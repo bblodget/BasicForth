@@ -4124,6 +4124,12 @@ variable (dp-note-a) variable (dp-note-u)   \ detail to show when it IS met
 64 constant (dp-qmax)                       \ files considered in one run
 create (dp-q) (dp-qmax) (dp-nmax) * allot   \ the queue: counted strings
 variable (dp-qn)
+\ Beside each queued name, WHICH queued file asked for it (-1: the one the user
+\ named). A name alone cannot be found again: REQUIRE looks beside the file
+\ doing the requiring first, so `art.fs` means the art.fs next to whoever
+\ wrote that line, and that is only knowable by walking back to them.
+create (dp-qp) (dp-qmax) cells allot        \ the queue: who required each
+variable (dp-par)                           \ the file being scanned, as a queue index
 \ A bound that truncates in silence turns this word into the thing it exists to
 \ prevent: a report that says everything is fine because it stopped looking.
 \ a real game already follows 11 files, so the bound is reachable, not
@@ -4150,6 +4156,7 @@ variable (dp-ta) variable (dp-tu)           \ its first token
     dup (dp-nmax) 1- >                      \ too long to hold...
     (dp-qn) @ (dp-qmax) < 0= or if          \ ...or no room left
         true (dp-cut) !  2drop exit  then
+    (dp-par) @  (dp-qn) @ cells (dp-qp) +  !
     (dp-qn) @ (dp-q-at) >r
     dup r@ c!  r> 1+ swap cmove  1 (dp-qn) +! ;
 
@@ -4182,6 +4189,42 @@ variable (dp-ta) variable (dp-tu)           \ its first token
     repeat                                  \ the exhausted (nb-next) pushed 0 0
     2drop 2drop false ;
 
+\ ...and BESIDE THE REQUIRING FILE before either, which is where REQUIRE
+\ itself looks first (see (here-path)). Without it `deps` called a package's
+\ own sibling MISSING, from any directory but the package's, and promised that
+\ a file would not load which then loaded.
+\ (dp-dir) is the directory of the file whose dep block is being read, with
+\ its trailing slash; empty when that file was reached by a bare name, since
+\ beside it is then the current directory and (dp-search) starts there anyway.
+create (dp-dir) 512 allot
+variable (dp-du)
+: (dp-dir!) ( -- )                          \ from the path just resolved
+    (dp-pu) @
+    begin  dup  while
+        dup 1- (dp-path) + c@ [char] / = if
+            dup (dp-du) !  (dp-path) (dp-dir) rot cmove  exit  then
+        1-
+    repeat  (dp-du) ! ;
+: (dp-beside) ( c-addr u -- flag )          \ a real file beside the one being read?
+    (dp-du) @ 0= if  2drop false exit  then
+    \ Too long to build is a miss, not a try: (dp-p+) drops what does not fit,
+    \ and what was left would be the directory -- which opens.
+    (dp-du) @ over + 511 > if  2drop false exit  then
+    (dp-p0)  (dp-dir) (dp-du) @ (dp-p+)  (dp-p+)
+    (dp-path$) (dp-try) ;
+: (dp-find) ( c-addr u -- flag )            \ resolve as REQUIRE would, from that file
+    2dup (dp-beside) if  2drop true exit  then
+    (dp-search) ;
+\ A queued file is found by finding its requirer first, all the way back to
+\ the named file. Parents sit earlier in the queue than their children, so
+\ this ends; it is redone per file rather than remembered because 64 resolved
+\ paths would cost 32 KB to save a handful of open() calls.
+: (dp-resolve) ( i -- flag )                \ queue entry i into (dp-path)
+    dup cells (dp-qp) + @                   ( i parent )
+    dup 0< if  drop  0 (dp-du) !
+    else  recurse 0= if  drop false exit  then  (dp-dir!)  then
+    (dp-q@) (dp-find) ;
+
 \ --- the block itself ---
 : (dp-skipb)  ( c-addr u -- c-addr u )      \ past any leading blanks
     begin  dup  while  over c@ bl > if  exit  then  1 /string  repeat ;
@@ -4201,9 +4244,9 @@ variable (dp-ta) variable (dp-tu)           \ its first token
     0 (nh-u) !  0 (dp-note-u) !
     2dup (inc-recorded?) if                 \ in memory: its own deps were met
         s" loaded" (dp-okw!)  true (dp-line)  exit  then
-    2dup (dp-search) if
+    2dup (dp-find) if
         s" found" (dp-okw!)  2dup (dp-q+)  true (dp-line)  exit  then
-    s" not in . or on BASICFORTH_PATH" (nh!)
+    s" not beside it, in . or on BASICFORTH_PATH" (nh!)
     false (dp-line) ;
 
 : (dp-req-line) ( -- )                      \ "require <file>" -- take the file
@@ -4234,8 +4277,10 @@ variable (dp-ta) variable (dp-tu)           \ its first token
     if  (dp-dep-line) true exit  then
     false ;
 
-: (dp-scan) ( c-addr u -- )                 \ read one file's dep block
-    (dp-search) 0= if  exit  then
+: (dp-scan) ( i -- )                        \ read one queued file's dep block
+    dup (dp-par) !                          \ whatever it requires, it required
+    (dp-resolve) 0= if  exit  then
+    (dp-dir!)                               \ its own lines resolve from here
     (dp-path$) r/o open-file if  drop exit  then   ( fid )
     >r
     begin
@@ -4284,15 +4329,15 @@ variable (dp-ta) variable (dp-tu)           \ its first token
 
 : (dp-run) ( c-addr u -- )
     0 (dp-qn) !  0 (dp-misses) !  0 (dp-soft) !  0 (dp-total) !  0 (dp-cut) !
-    (dp-q+)  0 (dp-i) !
+    -1 (dp-par) !  (dp-q+)  0 (dp-i) !
     begin  (dp-i) @ (dp-qn) @ <  while
         (dp-i) @ 0= dup (dp-top) !          ( top? )
         0= 2 and (dp-ind) !                 \ nested sections sit one step in
         (dp-misses) @ (dp-soft) @ + >r      \ what was missing before this file
-        true (dp-quiet) !  (dp-i) @ (dp-q@) (dp-scan)  false (dp-quiet) !
+        true (dp-quiet) !  (dp-i) @ (dp-scan)  false (dp-quiet) !
         (dp-misses) @ (dp-soft) @ + r> <>   ( found something? )
         (dp-top) @ or if                    \ the named file always prints
-            (dp-ind) @ spaces  (dp-i) @ (dp-q@) 2dup type cr  (dp-scan)
+            (dp-ind) @ spaces  (dp-i) @ (dp-q@) type cr  (dp-i) @ (dp-scan)
         then
         1 (dp-i) +!
     repeat ;
