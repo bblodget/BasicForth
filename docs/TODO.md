@@ -213,8 +213,13 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       the open questions below were settled for slice 1: hand-made layouts
       are adopted; `needs` is reported by running `deps` at the end of
       install, not gated; nothing shows a version yet.
-      Done when: the two package repos on this machine drop their
-      `install-package.sh` for `pkg-install`.
+      **Slice 1's done-when is met (2026-12-12):** `dark-star` and `greeting`
+      were adopted with `pkg-install` on this machine, and both repos dropped
+      their `install-package.sh`.
+      Known gap: adoption compares an existing link's RESOLVED target against
+      the unresolved `<dir>/src`, so a hand-made `lib/<name>` link is refused
+      as "points elsewhere" when the package's `src` is itself a symlink. It
+      refuses rather than replaces, so nothing is lost; resolve both sides.
 
       **No `[ENGINE]` work needed** — checked, and the prerequisite invented
       while scoping turns out to already exist. `argc` / `argv` / `arg` are
@@ -320,6 +325,19 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       through it instead of their own scripts.
       Detail: `docs/Package_Install.md` is the full story with the rejected
       alternatives; `docs/Package_Registry.md` §Sources and §Local Layout.
+
+- [ ] **`deps` reports a file beside the requiring one as MISSING.** Found
+      2026-12-12 adopting `dark-star`: `deps dark-star/dark-star.fs` ends
+      "will not load: 1 requirement missing" over `require art.fs`, and
+      `require dark-star/dark-star.fs` then loads without complaint. `require`
+      looks beside the requiring file before anywhere else; `(dp-require)`
+      asks `(dp-search)`, which looks in `.` and on `BASICFORTH_PATH` only.
+      `pkg-install` ends with this report, so every multi-file package now
+      installs to a verdict that is wrong. `core.fs` only, no assembly.
+      Done when: `deps` resolves each requirement the way `require` would from
+      that file, a suite case covers a two-file package reached through
+      `lib/<name>`, and the "not in . or on BASICFORTH_PATH" text names what
+      is actually searched.
 
 - [x] **`+to` silently did the wrong thing on a local — DONE 2026-09-03**
       (branch `2-plus-to-locals`). Found 2026-08-29 while writing a game loop:
