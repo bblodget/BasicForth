@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### Added: `pkg-install` and `pkg-remove` — the first packaging verbs
+
+- `require pkg.fs` brings two words that replace the per-package
+  `install-package.sh` script:
+
+      pkg-install ~/Dev/dark-star       \ link a checkout into ~/.basicforth
+      pkg-remove dark-star
+
+  `pkg-install` reads the checkout's `package.info`, shows every link it will
+  make — `lib/<name>`, each `docs/Packages` page and `docs/Tutorials` lesson
+  as `<name>::<page>.md`, and `bin/<name>` in `~/.local/bin` — asks, links,
+  records what it made in `<root>/installed`, and ends with the entry file's
+  `deps` report.
+
+- **Deletion is bounded twice.** `pkg-remove` deletes only what the manifest
+  authorises *and* what still has the shape install gives — a symlink, in the
+  directory install uses, pointing where the record says. Either alone is too
+  weak: the manifest is editable text, and the shape rule alone would claim
+  links made by hand. Every entry is checked before any is deleted, nothing is
+  followed or removed recursively, and a link that is simply gone is treated
+  as already done, so an interrupted install is undone by `pkg-remove`.
+
+- **A hand-made layout is adopted by installing over it.** A link that already
+  leads to the same target is recorded rather than refused, so the two
+  packages on a machine that predate `pkg.fs` become managed with one
+  `pkg-install` each. A link to anywhere else, or a file where the command
+  would go, is refused with the path named.
+
+- **Names are validated on read**, not trusted: `Package:` and page filenames
+  are lowercase letters, digits and internal dashes, because both are spliced
+  into paths under the root and `../../x` fits that pattern perfectly.
+
+- Not `install`/`remove`: those verbs are reserved for the `chip` command line
+  (still to come), where they have a namespace of their own. In the flat
+  dictionary `remove` is a name any list library wants, and `help install`
+  already answers with the installing guide. `pkg-` follows `snd-`, `pad-`,
+  `wav-`.
+
+- `pkg-yes`, `pkg-root` and `pkg-bin` round it out; `BASICFORTH_BIN` moves the
+  command directory the way `BASICFORTH_PACKAGES` moves the root, which is
+  what lets the suite install into throwaway directories. Reference:
+  `help pkg-install`.
+
 ### Added
 
 - **`s,` and `nl,`** — append the bytes of a string, and a newline, to the
@@ -22,6 +65,7 @@
   resolves — and shadows a `value` of the same name — exactly as it does when
   read. `+to` on a `value` and on a variable are unchanged, and the error paths
   are still `to`'s, verbatim. Found writing Dark Star's intro loop.
+
 
 ## v0.17.0 — 2026-08-23
 

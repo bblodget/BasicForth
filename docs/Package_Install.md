@@ -1,8 +1,21 @@
 # Adding a Package — the User Story
 
-**Status: design, nothing built.** Written 2026-08-22. This is what the
-packaging verbs sketched in `Package_Registry.md` look like from the user's
-side, start to finish.
+**Status: the local half is built.** Written 2026-08-22 as the target; on
+2026-12-12 `pkg.fs` shipped `pkg-install <path>` and `pkg-remove <name>` —
+installing from a checkout on this machine, the plan-and-ask, the `installed`
+manifest, and the doubly-bounded delete described under "What `remove` is
+allowed to delete". Sources, `packages`, install-by-name and `chip` are still
+the design below. Reference for what exists: `help pkg-install`.
+
+**The REPL verbs are `pkg-install` / `pkg-remove`**, not the bare `install` /
+`remove` this story was written with. `remove` is a name any list library
+wants in a flat dictionary, and `help install` already answers with the
+installing guide; `pkg-` follows `snd-`, `pad-`, `wav-`. The bare verbs stay
+with `chip`, which has a namespace of its own — so the `$` half of the story
+below is unchanged and the `>` half reads `pkg-install` / `pkg-remove`.
+
+This is what the packaging verbs sketched in `Package_Registry.md` look like
+from the user's side, start to finish.
 
 ---
 
@@ -33,7 +46,7 @@ side, start to finish.
       run     dark-star
       not installed
 
-    > install dark-star
+    > pkg-install dark-star
     From brandon, pinned at 4f1c9a2b.
       clone   -> ~/.basicforth/packages/dark-star
       link    -> ~/.basicforth/lib/dark-star
@@ -74,9 +87,10 @@ The same verbs from a shell, via `chip`:
 | `packages`                | all packages, `installed` / `outdated` marked |
 | `packages --outdated`     | just what has moved on                        |
 | `packages <name>`         | the detail view above                         |
-| `install <name>`          | show the plan, ask, clone at the pin          |
-| `install <name>@<sha>`    | that exact commit                             |
-| `remove <name>`           | undo an install                               |
+| `pkg-install <name>`      | show the plan, ask, clone at the pin          |
+| `pkg-install <name>@<sha>`| that exact commit                             |
+| `pkg-install <path>`      | **shipped:** link a local checkout            |
+| `pkg-remove <name>`       | undo an install — **shipped**                 |
 | `upgrade [<name>]`        | move to the source's newer pin                |
 | `rollback <name>`         | back to the pin before the last upgrade       |
 | `hold <name>` / `unhold`  | keep a package where it is                    |
@@ -112,18 +126,18 @@ branch, no pull. Only `upgrade` moves a pin, and it shows what it is moving:
 
 This is the supply-chain surface, so it is never silent. `upgrade` with no
 argument does every outdated package, listing them first and skipping held
-ones. `install` on something already installed refuses and points at `upgrade`.
+ones. `pkg-install` on something already installed refuses and points at `upgrade`.
 
 **A version number is for reading; the SHA is what is enforced.** A manifest
-carries both. Versions are not selectable — `install sprites@1.1` does not
+carries both. Versions are not selectable — `pkg-install sprites@1.1` does not
 exist.
 
-**`install <name>@<sha>` installs a tree nobody curated.** That is not a
+**`pkg-install <name>@<sha>` installs a tree nobody curated.** That is not a
 different version; it is stepping outside the one guarantee the design
 enforces, since the curator read the *pinned* tree and no other. So it warns,
 asks, and stays visible afterwards:
 
-    > install dark-star@a71c3f90
+    > pkg-install dark-star@a71c3f90
     a71c3f90 is not the commit brandon curated (9e21b70c).
     Nobody has reviewed this tree. Install anyway? (y/n)
 
@@ -288,8 +302,9 @@ library deleted upstream lingers in an install tree (measured 2026-08-22).
    trying before it is fixed.
 4. **Does the default source carry a non-installable `basicforth` entry**, so
    `chip` can notice the interpreter is behind?
-5. **Adopting hand-made installs** into the `installed` manifest, or telling
-   the user to unlink once.
+5. ~~**Adopting hand-made installs** into the `installed` manifest, or telling
+   the user to unlink once.~~ **Settled 2026-12-12:** a link that already leads
+   to the same target is adopted and recorded; install over it.
 
 ---
 
