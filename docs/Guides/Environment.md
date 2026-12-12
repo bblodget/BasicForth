@@ -11,6 +11,7 @@ At a glance:
     BASICFORTH_PATH       where include / require look for .fs files
     BASICFORTH_DOCS       where help / apropos / tutorial look for .md pages
     BASICFORTH_PACKAGES   your own package directory (default ~/.basicforth)
+    BASICFORTH_BIN        where pkg-install puts a package's command
     BASICFORTH_SESSION    force the interactive session on or off
     BASICFORTH_EDITOR     force the line editor on or off
     VOICE_ENGINE_CMD      the command `voice` shells out to
@@ -67,6 +68,11 @@ Three directories under it are appended to the searches above, if they exist:
 topic or lesson that ships with BasicForth, and a copy in the directory you are
 working in still beats both. (A file being loaded searches beside itself before
 any of this; see `BASICFORTH_PATH` above.)
+
+**`BASICFORTH_BIN`** — where `pkg-install` links a package's `bin/<name>`,
+default `$HOME/.local/bin`. The one place an install writes outside the
+package directory; point both variables at scratch directories to try an
+install without touching your own (`help pkg-install`).
 
 Point it at a directory that does not exist and the whole mechanism sits out.
 That is not a workaround; it is how the test suites stay independent of

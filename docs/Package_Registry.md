@@ -305,7 +305,9 @@ bites everyone who develops a package they have also installed.
           installed                     the install manifest
           index                         cached package index
 
-**Shipped 2026-08-19**, the three directories above the line. The rest is still
+**Shipped 2026-08-19**, the three directories above the line; **`installed`
+shipped 2026-12-12** with `pkg.fs` (`pkg-install` / `pkg-remove`, from a local
+checkout — `help pkg-install`). `packages/`, `sources` and `index` are still
 design.
 
 Startup appends each of those four directories to the matching variable, if it
@@ -634,8 +636,9 @@ build and cheap to change our minds about.
 
         packages                 list what the sources carry
         search <term>            match against cached descriptions
-        install <name>           fetch a package and link it into lib/ and docs/
-        remove <name>            unlink it and drop it from the manifest
+        pkg-install <name>       fetch a package and link it into lib/ and docs/
+        pkg-install <path>       ...from a local checkout -- SHIPPED 2026-12-12
+        pkg-remove <name>        unlink it and drop it from the manifest -- SHIPPED
         run <name>               install if needed, require, execute the run word
         update                   git pull each source, and report what changed
         add-source <name> <url>  add a source (an explicit act of trust)

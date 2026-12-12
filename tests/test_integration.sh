@@ -6760,9 +6760,9 @@ else
     #
     # If a new .fs lands in src/forth, add it here. That is the whole contract:
     # ls src/forth/*.fs should have nothing this loop cannot reach.
-    lib_words=$(printf 'require wav.fs\nrequire speech.fs\nrequire pad.fs\nrequire font-terminus-8x16.fs\nrequire font-vga-8x8.fs\nrequire threads.fs\nrequire voice.fs\nrequire disasm.fs\nwords\n' \
+    lib_words=$(printf 'require wav.fs\nrequire speech.fs\nrequire pad.fs\nrequire font-terminus-8x16.fs\nrequire font-vga-8x8.fs\nrequire threads.fs\nrequire voice.fs\nrequire disasm.fs\nrequire pkg.fs\nwords\n' \
         | BASICFORTH_PATH="$FORTH_LIB" timeout 25 $FORTH 2>&1 \
-        | sed -n '10p' | sed 's/ ok *$//')
+        | sed -n '11p' | sed 's/ ok *$//')     # line after the nine requires
     lib_core=$(printf 'words\n' | BASICFORTH_PATH="$FORTH_LIB" timeout 5 $FORTH 2>&1 \
         | sed -n '2p' | sed 's/ ok *$//')
     lib_missing=""
@@ -9121,6 +9121,237 @@ else
 fi
 
 rm -rf "$pkg_home" "$pkg_cwd"
+
+# =========================================================================
+section "PKG (pkg-install / pkg-remove)"
+# =========================================================================
+# pkg.fs links a package checkout into the package root and records every
+# link it made, with its target, in <root>/installed. pkg-remove deletes only
+# what that record authorises AND what still looks like it -- a symlink, in
+# the directory install uses, pointing where the record says. Each of those
+# three conditions is broken deliberately below, because the manifest is a
+# plain text file and the shape rule alone would claim links made by hand.
+#
+# Everything runs against throwaway roots (BASICFORTH_PACKAGES for the
+# package root, BASICFORTH_BIN for the command directory), so a developer's
+# real ~/.basicforth and ~/.local/bin are never touched. The binary needs an
+# absolute path because these checks cd elsewhere.
+pkgi_bin_="${FORTH##* }"
+pkgi_pre="${FORTH% *}"; [ "$pkgi_pre" = "$FORTH" ] && pkgi_pre=""
+pkgi_bin_="$(cd "$(dirname "$pkgi_bin_")" && pwd)/$(basename "$pkgi_bin_")"
+pkgi_forth="$pkgi_pre $pkgi_bin_"
+pkgi_root="$(mktemp -d)"; pkgi_bin="$(mktemp -d)"
+pkgi_src="$(mktemp -d)";  pkgi_cwd="$(mktemp -d)"
+pkgi_pkg="$pkgi_src/fixpkg"
+mkdir -p "$pkgi_pkg/src" "$pkgi_pkg/docs/Packages" "$pkgi_pkg/docs/Tutorials" "$pkgi_pkg/bin"
+cat > "$pkgi_pkg/package.info" <<'PKGEOF'
+# fixture
+Package:     fixpkg
+Version:     0.3
+Entry:       src/fixpkg.fs
+PKGEOF
+printf 'require shellutil.fs\n: fix-hello ." fixture speaking" cr ;\n' > "$pkgi_pkg/src/fixpkg.fs"
+printf '# Fixpkg words\n\n## fix-hello ( -- )\nSays hello from the fixture.\n' > "$pkgi_pkg/docs/Packages/words.md"
+printf '# Fixlesson\n\n## Step 1\nType fix-hello.\n' > "$pkgi_pkg/docs/Tutorials/lesson.md"
+printf '#!/usr/bin/env basicforth\nrequire fixpkg/fixpkg.fs\nfix-hello\nbye\n' > "$pkgi_pkg/bin/fixpkg"
+chmod +x "$pkgi_pkg/bin/fixpkg"
+pkgi_run() {                        # cwd  input  -> output with prompts stripped
+    ( cd "$1" && printf '%s\n' "$2" \
+      | BASICFORTH_PACKAGES="$pkgi_root" BASICFORTH_BIN="$pkgi_bin" \
+        BASICFORTH_PATH="$FORTH_LIB" \
+        BASICFORTH_DOCS="$REPO_ROOT/docs/Language-Reference:$REPO_ROOT/docs/Tutorials:$REPO_ROOT/docs/Guides" \
+        timeout 30 $pkgi_forth 2>&1 | sed '/^> /d; /^>$/d' )
+}
+pkgi_pass() { printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++)); }
+pkgi_fail() { printf "  ${RED}FAIL${NC}  %s\n    Got: %q\n" "$1" "$2"; ((failed++)); }
+pkgi_yes='require pkg.fs
+true to pkg-yes'
+
+# --- install ---------------------------------------------------------------
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"lib     -> $pkgi_root/lib/fixpkg"* \
+   && "$pkgi_out" == *"page    -> help fixpkg::words"* \
+   && "$pkgi_out" == *"lesson  -> tutorial fixpkg::lesson"* \
+   && "$pkgi_out" == *"command -> $pkgi_bin/fixpkg"* \
+   && "$pkgi_out" == *"fixpkg installed."* ]]; then
+    pkgi_pass "pkg-install shows its plan: lib, page, lesson, command"
+else pkgi_fail "pkg-install plan" "$pkgi_out"; fi
+if [ "$(readlink "$pkgi_root/lib/fixpkg")" = "$pkgi_pkg/src" ] \
+   && [ "$(readlink "$pkgi_root/docs/Packages/fixpkg::words.md")" = "$pkgi_pkg/docs/Packages/words.md" ] \
+   && [ "$(readlink "$pkgi_root/docs/Tutorials/fixpkg::lesson.md")" = "$pkgi_pkg/docs/Tutorials/lesson.md" ] \
+   && [ "$(readlink "$pkgi_bin/fixpkg")" = "$pkgi_pkg/bin/fixpkg" ]; then
+    pkgi_pass "the four links exist and point into the checkout"
+else pkgi_fail "links after install" "$(find "$pkgi_root" "$pkgi_bin" -type l -printf '%p -> %l\n')"; fi
+# the manifest: one package line and one line per link, tab-separated, targets recorded
+pkgi_man=$(cat "$pkgi_root/installed")
+if [ "$(printf '%s\n' "$pkgi_man" | grep -c '^fixpkg	')" = "5" ] \
+   && [[ "$pkgi_man" == *"fixpkg	package	$pkgi_pkg	local	0.3"* ]] \
+   && [[ "$pkgi_man" == *"fixpkg	command	$pkgi_bin/fixpkg	$pkgi_pkg/bin/fixpkg"* ]]; then
+    pkgi_pass "the manifest records each link with its target"
+else pkgi_fail "manifest contents" "$pkgi_man"; fi
+# This root did not exist before the install, so lib/ was not on the search
+# path when this session started: the deps report would answer "cannot find",
+# and `require fixpkg/...` would fail in THIS session. Install says so instead.
+if [[ "$pkgi_out" == *"the package root was just created"* ]]; then
+    pkgi_pass "an install that created the root says a restart is needed first"
+else pkgi_fail "fresh-root note" "$pkgi_out"; fi
+# ...and the package is usable from an unrelated directory, in a fresh session
+pkgi_use=$(pkgi_run "$pkgi_cwd" 'require fixpkg/fixpkg.fs
+fix-hello
+tutorial fixpkg::lesson
+next')
+if [[ "$pkgi_use" == *"fixture speaking"* && "$pkgi_use" == *"Type fix-hello."* ]]; then
+    pkgi_pass "the installed package loads and its lesson replays, from elsewhere"
+else pkgi_fail "using the installed package" "$pkgi_use"; fi
+case "$FORTH" in
+    *qemu*) printf "  ${YELLOW}SKIP${NC}  its page answers help <word> (slow emulated; covered on the Pi)\n" ;;
+    *)  pkgi_help=$(pkgi_run "$pkgi_cwd" 'help fix-hello')
+        if [[ "$pkgi_help" == *"Says hello from the fixture."* ]]; then
+            pkgi_pass "its page answers help <word>"
+        else pkgi_fail "help for an installed word" "$pkgi_help"; fi ;;
+esac
+# install twice: refused by the manifest, before the links are looked at
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"fixpkg is already installed"* ]]; then
+    pkgi_pass "installing an installed package is refused"
+else pkgi_fail "double install" "$pkgi_out"; fi
+
+# --- remove ----------------------------------------------------------------
+# A manifest line moved outside the package root: the SHAPE check. The link it
+# now names is a real link to the real target, so only the location says no.
+pkgi_victim="$(mktemp -d)"; ln -s "$pkgi_pkg/src" "$pkgi_victim/fixpkg"
+sed -i "s|	$pkgi_root/lib/fixpkg	|	$pkgi_victim/fixpkg	|" "$pkgi_root/installed"
+pkgi_out=$(pkgi_run "$pkgi_cwd" "$pkgi_yes
+pkg-remove fixpkg")
+if [[ "$pkgi_out" == *"is not in the directory install uses"* ]] && [ -L "$pkgi_victim/fixpkg" ] \
+   && [ -L "$pkgi_root/docs/Packages/fixpkg::words.md" ]; then
+    pkgi_pass "remove refuses a recorded path outside the install directories, deleting nothing"
+else pkgi_fail "manifest pointing outside the root" "$pkgi_out"; fi
+sed -i "s|	$pkgi_victim/fixpkg	|	$pkgi_root/lib/fixpkg	|" "$pkgi_root/installed"
+rm -rf "$pkgi_victim"
+# The link retargeted since install: the IDENTITY check.
+ln -sfn /etc "$pkgi_root/lib/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_cwd" "$pkgi_yes
+pkg-remove fixpkg")
+if [[ "$pkgi_out" == *"no longer points where it did"* ]] && [ -L "$pkgi_root/lib/fixpkg" ]; then
+    pkgi_pass "remove refuses a link that no longer points where it was recorded"
+else pkgi_fail "retargeted link" "$pkgi_out"; fi
+# A real directory standing where the link was: never followed, never deleted.
+rm "$pkgi_root/lib/fixpkg"; mkdir "$pkgi_root/lib/fixpkg"; : > "$pkgi_root/lib/fixpkg/keep"
+pkgi_out=$(pkgi_run "$pkgi_cwd" "$pkgi_yes
+pkg-remove fixpkg")
+if [[ "$pkgi_out" == *"is not a symlink"* ]] && [ -f "$pkgi_root/lib/fixpkg/keep" ]; then
+    pkgi_pass "remove refuses a real directory where a link was recorded"
+else pkgi_fail "directory in place of a link" "$pkgi_out"; fi
+# A recorded link that is simply gone is not a mismatch -- an interrupted
+# install leaves exactly this, and remove is how it is undone.
+rm -rf "$pkgi_root/lib/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_cwd" "$pkgi_yes
+pkg-remove fixpkg")
+if [[ "$pkgi_out" == *"(already gone)"* && "$pkgi_out" == *"fixpkg removed."* ]] \
+   && [ ! -e "$pkgi_bin/fixpkg" ] && [ ! -L "$pkgi_root/docs/Packages/fixpkg::words.md" ] \
+   && [ ! -s "$pkgi_root/installed" ] \
+   && [ -f "$pkgi_pkg/bin/fixpkg" ] && [ -f "$pkgi_pkg/docs/Packages/words.md" ]; then
+    pkgi_pass "remove unlinks the rest, empties the manifest, and the checkout is untouched"
+else pkgi_fail "remove" "$pkgi_out $(find "$pkgi_root" "$pkgi_bin")"; fi
+pkgi_out=$(pkgi_run "$pkgi_cwd" "$pkgi_yes
+pkg-remove fixpkg")
+if [[ "$pkgi_out" == *"fixpkg is not installed"* ]]; then
+    pkgi_pass "removing what the manifest does not know is refused"
+else pkgi_fail "remove unknown" "$pkgi_out"; fi
+
+# --- what install will not do ----------------------------------------------
+# A hand-made link to the SAME place is adopted (that is how a layout that
+# predates pkg.fs becomes a recorded one); one to a DIFFERENT place is not.
+ln -s "$pkgi_pkg/src" "$pkgi_root/lib/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"(already there, adopting it)"* && "$pkgi_out" == *"fixpkg installed."* ]] \
+   && grep -q "^fixpkg	lib	" "$pkgi_root/installed"; then
+    pkgi_pass "a hand-made link to the same target is adopted and recorded"
+else pkgi_fail "adopt" "$pkgi_out"; fi
+pkgi_run "$pkgi_cwd" "$pkgi_yes
+pkg-remove fixpkg" >/dev/null
+ln -s /etc "$pkgi_root/lib/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"already exists and points elsewhere"* ]] \
+   && [ "$(readlink "$pkgi_root/lib/fixpkg")" = "/etc" ] && [ ! -s "$pkgi_root/installed" ]; then
+    pkgi_pass "a link to somewhere else is refused and left alone"
+else pkgi_fail "foreign link" "$pkgi_out"; fi
+rm "$pkgi_root/lib/fixpkg"
+# The command directory is the one place install writes outside its root, and
+# a name there can belong to anything.
+printf 'not ours\n' > "$pkgi_bin/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"already exists and is not a link"* ]] \
+   && [ "$(cat "$pkgi_bin/fixpkg")" = "not ours" ] && [ ! -s "$pkgi_root/installed" ]; then
+    pkgi_pass "a taken command name is refused, and nothing was recorded"
+else pkgi_fail "taken command" "$pkgi_out"; fi
+rm "$pkgi_bin/fixpkg"
+# A name is validated on READ: it is spliced into <root>/lib/<name>, so a name
+# shaped like a path would land outside the root.
+mkdir -p "$pkgi_src/evil/src"; : > "$pkgi_src/evil/src/e.fs"
+printf 'Package: ../../escape\nEntry: src/e.fs\n' > "$pkgi_src/evil/package.info"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install evil")
+if [[ "$pkgi_out" == *"needs a Package: name of lowercase letters, digits and dashes"* ]] \
+   && [ ! -e "$pkgi_src/escape" ] && [ ! -e "$pkgi_root/escape" ]; then
+    pkgi_pass "a path-shaped package name is refused"
+else pkgi_fail "bad name" "$pkgi_out"; fi
+# A docs directory with more names than the listing buffer holds is refused --
+# and refused AFTER the pipe that listed it is closed. The descriptor count of
+# the BasicForth process is taken before and after, in one session: an abort
+# from inside the read loop leaves the pipe's read end open, and the second
+# count comes back one higher.
+mkdir -p "$pkgi_src/manypg/src" "$pkgi_src/manypg/docs/Packages"; : > "$pkgi_src/manypg/src/m.fs"
+printf 'Package: manypg\nEntry: src/m.fs\n' > "$pkgi_src/manypg/package.info"
+pkgi_long=$(printf 'a%.0s' $(seq 1 210))
+for pkgi_i in $(seq 10 29); do : > "$pkgi_src/manypg/docs/Packages/$pkgi_long-$pkgi_i.md"; done
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+sh ls /proc/\$PPID/fd | wc -l
+pkg-install manypg
+sh ls /proc/\$PPID/fd | wc -l")
+pkgi_fds=$(printf '%s\n' "$pkgi_out" | grep -E '^[0-9]+$' | tr '\n' ' ')
+read -r pkgi_fd1 pkgi_fd2 pkgi_fd3 <<< "$pkgi_fds"
+if [[ "$pkgi_out" == *"too many files in one docs directory"* ]] \
+   && [ -n "$pkgi_fd2" ] && [ -z "$pkgi_fd3" ] && [ "$pkgi_fd1" = "$pkgi_fd2" ] \
+   && [ ! -e "$pkgi_root/lib/manypg" ]; then
+    pkgi_pass "a docs directory too big to list is refused, with the listing pipe closed"
+else pkgi_fail "too many pages (descriptors before/after: $pkgi_fds)" "$pkgi_out"; fi
+# The prompt is real: n does nothing, y proceeds, and pkg-yes is not needed.
+pkgi_out=$(pkgi_run "$pkgi_src" 'require pkg.fs
+pkg-install fixpkg
+n')
+if [[ "$pkgi_out" == *"Install? (y/n) n"* && "$pkgi_out" == *"Nothing done."* ]] \
+   && [ ! -e "$pkgi_root/lib/fixpkg" ] && [ ! -s "$pkgi_root/installed" ]; then
+    pkgi_pass "answering n installs nothing"
+else pkgi_fail "answer n" "$pkgi_out"; fi
+pkgi_out=$(pkgi_run "$pkgi_src" 'require pkg.fs
+pkg-install fixpkg
+y')
+if [[ "$pkgi_out" == *"fixpkg installed."* ]] && [ -L "$pkgi_root/lib/fixpkg" ]; then
+    pkgi_pass "answering y installs"
+else pkgi_fail "answer y" "$pkgi_out"; fi
+# ...and with lib/ already on the search path, install ends by running deps
+# on the entry file, by the name you would type
+if [[ "$pkgi_out" == *"fixpkg/fixpkg.fs: all 1 requirement met."* ]]; then
+    pkgi_pass "install ends with the entry file's deps verdict"
+else pkgi_fail "deps verdict after install" "$pkgi_out"; fi
+# ~ is expanded by pkg-install itself, since every path is quoted past the shell
+pkgi_run "$pkgi_cwd" "$pkgi_yes
+pkg-remove fixpkg" >/dev/null
+pkgi_out=$( cd "$pkgi_cwd" && printf '%s\npkg-install ~/fixpkg\n' "$pkgi_yes" \
+      | HOME="$pkgi_src" BASICFORTH_PACKAGES="$pkgi_root" BASICFORTH_BIN="$pkgi_bin" \
+        BASICFORTH_PATH="$FORTH_LIB" timeout 30 $pkgi_forth 2>&1 )
+if [[ "$pkgi_out" == *"fixpkg installed."* ]] && [ -L "$pkgi_root/lib/fixpkg" ]; then
+    pkgi_pass "a ~/ path is expanded"
+else pkgi_fail "tilde" "$pkgi_out"; fi
+
+rm -rf "$pkgi_root" "$pkgi_bin" "$pkgi_src" "$pkgi_cwd"
 
 # =========================================================================
 section "BESIDE (a package finds its own files)"

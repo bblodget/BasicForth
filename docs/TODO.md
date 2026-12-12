@@ -202,6 +202,20 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       most of the specification. This is the thing that replaces the hand-rolled
       `install-package.sh` in each package repo.
 
+      **Slice 1 shipped 2026-12-12** (branch `3-pkg-install`): `pkg-install
+      <path>` and `pkg-remove <name>` from a local checkout, the `installed`
+      manifest, the doubly-bounded delete, adoption of hand-made links, and
+      name validation on read — `help pkg-install`. The REPL verbs are
+      `pkg-install`/`pkg-remove`; bare `install`/`remove` are `chip`'s.
+      Remaining, in order: (2) `packages` — the listing and detail view;
+      (3) `add-source` and install-by-name — git, and the source manifest,
+      which needs a description column; (4) `chip`, with `--yes`. Three of
+      the open questions below were settled for slice 1: hand-made layouts
+      are adopted; `needs` is reported by running `deps` at the end of
+      install, not gated; nothing shows a version yet.
+      Done when: the two package repos on this machine drop their
+      `install-package.sh` for `pkg-install`.
+
       **No `[ENGINE]` work needed** — checked, and the prerequisite invented
       while scoping turns out to already exist. `argc` / `argv` / `arg` are
       shipped and documented (`help arg`, `Scripting.md`), and BasicForth
