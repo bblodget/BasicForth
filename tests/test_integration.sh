@@ -4196,7 +4196,7 @@ else
 fi
 # The verdict is checked WITH its file name: a leak under the name prints some
 # other part of the stack there while every line above stays perfectly correct.
-if [[ "$dp_reqgone" == *"require dpnosuch.fs"*"MISSING -- not in . or on BASICFORTH_PATH"* \
+if [[ "$dp_reqgone" == *"require dpnosuch.fs"*"MISSING -- not beside it, in . or on BASICFORTH_PATH"* \
    && "$dp_reqgone" == *"dpgonereq.fs will not load: 1 requirement missing"* \
    && "$dp_depth" == *"0 |DEPTH"* ]]; then
     printf "  ${GREEN}PASS${NC}  a require naming a file that is not there, and deps leaves the stack clean\n"; ((passed++))
@@ -4209,6 +4209,63 @@ if [[ "$dp_ext" == *"dpmet.fs: all 2 requirements met"* \
     printf "  ${GREEN}PASS${NC}  deps takes the name with or without .fs, and says when it cannot find it\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  deps name handling\n    Got: %q / %q / %q\n" "$dp_ext" "$dp_gone" "$dp_usage"; ((failed++))
+fi
+
+# DEPS resolves a requirement the way REQUIRE would FROM THAT FILE: beside the
+# requiring file first. Every fixture above runs from the directory holding it,
+# where "beside it" and "the current directory" are the same place, so none of
+# them could tell. These run from somewhere else, with the package reached the
+# way pkg-install leaves it -- lib/<name> linked to the package's src/ -- and
+# before the fix `deps` called the package's own sibling MISSING and promised
+# that a file would not load which then loaded.
+dpb_root="$(mktemp -d)"; dpb_cwd="$(mktemp -d)"; dpb_decoy="$(mktemp -d)"
+mkdir -p "$dpb_root/co/src" "$dpb_root/lib"
+ln -s "$dpb_root/co/src" "$dpb_root/lib/dpbpk"
+printf 'require dpbart.fs\n: dpb-main  dpb-art ;\n'                    > "$dpb_root/co/src/main.fs"
+printf 'require dpbtiles.fs\n: dpb-art  ." the real sibling" cr ;\n'    > "$dpb_root/co/src/dpbart.fs"
+printf '\\ a leaf\n'              > "$dpb_root/co/src/dpbtiles.fs"
+# three deep, with the miss at the bottom: reading it at all means the leaf
+# was found through its requirer's requirer
+printf 'require dpbmid.fs\n'      > "$dpb_root/co/src/chain.fs"
+printf 'require dpbleaf.fs\n'     > "$dpb_root/co/src/dpbmid.fs"
+printf 'require dpbabsent.fs\n'   > "$dpb_root/co/src/dpbleaf.fs"
+# a file of the sibling's name where the user happens to be standing, whose
+# own requirement cannot be met: reading IT would report a miss
+printf 'require dpbstranger.fs\n' > "$dpb_decoy/dpbart.fs"
+dpb_run() {                             # dpb_run <cwd> <forth input>
+    printf '%s\nbye\n' "$2" \
+      | ( cd "$1" && timeout 10 env BASICFORTH_PATH="$FORTH_LIB:$dpb_root/lib" "${dp_cmd[@]}" 2>&1 ) \
+      | sed '/^> /d; /^>$/d'
+}
+dpb_sib=$(dpb_run   "$dpb_cwd"   "deps dpbpk/main")
+dpb_chain=$(dpb_run "$dpb_cwd"   "deps dpbpk/chain")
+dpb_dec=$(dpb_run   "$dpb_decoy" "deps dpbpk/main")
+dpb_load=$(dpb_run  "$dpb_decoy" "require dpbpk/main.fs
+dpb-main")
+rm -rf "$dpb_root" "$dpb_cwd" "$dpb_decoy"
+if [[ "$dpb_sib" == *"require dpbart.fs"*"found"* \
+   && "$dpb_sib" == *"dpbpk/main.fs: all 1 requirement met"* \
+   && "$dpb_sib" != *"MISSING"* ]]; then
+    printf "  ${GREEN}PASS${NC}  deps finds a file beside the one requiring it, from another directory\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  deps and a sibling file\n    Got: %q\n" "$dpb_sib"; ((failed++))
+fi
+if [[ "$dpb_chain" == *"require dpbmid.fs"*"found"* \
+   && "$dpb_chain" == *"dpbleaf.fs"*"require dpbabsent.fs"*"MISSING -- not beside it, in . or on BASICFORTH_PATH"* \
+   && "$dpb_chain" == *"dpbpk/chain.fs will not load: 1 requirement missing"* ]]; then
+    printf "  ${GREEN}PASS${NC}  deps follows siblings three deep, and still reports the one that is absent\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  deps and a chain of sibling files\n    Got: %q\n" "$dpb_chain"; ((failed++))
+fi
+# deps and require must agree, so the same decoy is put to both: require loads
+# the package's own sibling (a word only that file defines then runs), and
+# deps says it will.
+if [[ "$dpb_dec" == *"dpbpk/main.fs: all 1 requirement met"* \
+   && "$dpb_dec" != *"dpbstranger"* \
+   && "$dpb_load" == *"the real sibling"* && "$dpb_load" != *"dpbstranger"* ]]; then
+    printf "  ${GREEN}PASS${NC}  a same-named file in the working directory is not the one deps reads\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  deps read a decoy from the working directory\n    Got: %q / %q\n" "$dpb_dec" "$dpb_load"; ((failed++))
 fi
 
 # READ-LINE: one line at a time, terminator (and a CR before it) stripped, a

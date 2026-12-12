@@ -326,18 +326,21 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       Detail: `docs/Package_Install.md` is the full story with the rejected
       alternatives; `docs/Package_Registry.md` §Sources and §Local Layout.
 
-- [ ] **`deps` reports a file beside the requiring one as MISSING.** Found
+- [x] **`deps` reports a file beside the requiring one as MISSING — DONE
+      2026-12-12** (branch `1-deps-beside`). Found
       2026-12-12 adopting `dark-star`: `deps dark-star/dark-star.fs` ends
       "will not load: 1 requirement missing" over `require art.fs`, and
       `require dark-star/dark-star.fs` then loads without complaint. `require`
       looks beside the requiring file before anywhere else; `(dp-require)`
       asks `(dp-search)`, which looks in `.` and on `BASICFORTH_PATH` only.
-      `pkg-install` ends with this report, so every multi-file package now
-      installs to a verdict that is wrong. `core.fs` only, no assembly.
-      Done when: `deps` resolves each requirement the way `require` would from
-      that file, a suite case covers a two-file package reached through
-      `lib/<name>`, and the "not in . or on BASICFORTH_PATH" text names what
-      is actually searched.
+      `pkg-install` ends with this report, so every multi-file package
+      installed to a verdict that was wrong. `core.fs` only, no assembly.
+      Fixed by recording, beside each queued name, which queued file asked for
+      it, and resolving from that file's directory first. Three suite cases
+      run from an unrelated directory against a package reached through
+      `lib/<name>`: a sibling, a three-deep chain with the miss at the bottom,
+      and a decoy of the sibling's name in the working directory. The miss
+      text now reads "not beside it, in . or on BASICFORTH_PATH".
 
 - [x] **`+to` silently did the wrong thing on a local — DONE 2026-09-03**
       (branch `2-plus-to-locals`). Found 2026-08-29 while writing a game loop:

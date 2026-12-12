@@ -56,6 +56,17 @@
 
 ### Fixed
 
+- **`deps` called a package's own sibling file MISSING.** `require` looks
+  beside the requiring file before the current directory or `BASICFORTH_PATH`;
+  `deps` only looked in the last two. So from any directory but the package's
+  own, `deps dark-star/dark-star.fs` ended "will not load: 1 requirement
+  missing" over `require art.fs`, and `require` then loaded it. `pkg-install`
+  finishes with that report, which put a wrong verdict at the end of every
+  multi-file install. `deps` now resolves each requirement from the file that
+  states it, through as many files as the chain runs, and a same-named file in
+  the working directory no longer stands in for the sibling. The miss text
+  reads "not beside it, in . or on BASICFORTH_PATH".
+
 - **`+to` on a local stored the increment instead of adding it.** `1 +to n`
   in a loop gave `1 1 1 1 1`, silently, where a `value` gave `1 2 3 4 5`. The
   fetch was compiled by looking the name up with `find`, and a local is not in
