@@ -5,7 +5,7 @@
 installing from a checkout on this machine, the plan-and-ask, the `installed`
 manifest, and the doubly-bounded delete described under "What `remove` is
 allowed to delete". `packages` lists what is installed and shows one package
-in detail. On 2026-12-13 it gained `add-source`, `sources`, `pkg-install
+in detail. On 2026-12-13 it gained `add-source`, `sources`, `remove-source`, `pkg-install
 <name>` at a source's pinned commit, and the `installed` / `outdated` marks
 in the listing. Still the design below: `upgrade`, `rollback`, `hold`,
 `name@sha`, `refresh` and the refetch by age, the default source, and `chip`.

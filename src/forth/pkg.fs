@@ -13,6 +13,7 @@
 \
 \   add-source brandon https://github.com/bblodget/basicforth-packages
 \   sources                           \ the sources you have added
+\   remove-source brandon             \ stop trusting one
 \   pkg-install greeting              \ by name, from a source
 \
 \ A package is a directory with a package.info and a src/ (help pkg-install).
@@ -1047,7 +1048,7 @@ create (pk-tab) 9 c,
     (pk-s-nm$) (pk-src-url) if              ( url-a url-u )
         (pk-s-url$) compare if
             ." add-source: " (pk-s-nm$) type ."  is already a source, at another address" cr
-            true abort" it is one line in the `sources` file in the package root"  then
+            true abort" remove-source it first, then add it at the new address"  then
         ." Refetching " (pk-s-nm$) type ." ..." cr
         (pk-fetch-src)
     else
@@ -1210,3 +1211,51 @@ variable (pk-orph)                          \ the last group's heading is out
 : packages ( ["name"] -- )
     parse-word  (pk-begin)
     dup 0= if  2drop (pk-list) exit  then  (pk-detail) ;
+
+\ --- remove-source ---------------------------------------------------------
+\ The reverse of add-source: the source's line leaves the list and its
+\ fetched manifest is deleted. Packages installed from it are NOT touched --
+\ each is a clone at a commit, recorded in the manifest, and goes on working;
+\ `packages` lists them under "no longer offered by a source". They are named
+\ before the question so that is not a surprise.
+\ A name is matched against every line of the list, valid or not, so a line
+\ that add-source would never have written can still be taken out.
+: (pk-raw-line?) ( la lu -- )
+    (pk-line-name) (pk-s-nm$) compare 0= if  true (pk-su?) !  then ;
+: (pk-src-listed?) ( -- f )
+    false (pk-su?) !  (pk-srcs) (pk-srcs#) @ ['] (pk-raw-line?) (pk-lines-each)  (pk-su?) @ ;
+: (pk-srcs-keep) ( la lu -- )
+    2dup (pk-line-name) (pk-s-nm$) compare 0= if  2drop exit  then
+    (pk-wfid) @ write-line abort" remove-source: cannot write the source list" ;
+: (pk-srcs-drop) ( -- )                     \ the list without (pk-s-nm$); whole or not at all
+    (pk-p0)  (pk-root$) (sp-add)  s" /sources.tmp" (sp-add)  (pk-p!)
+    (pk-t0)  (pk-root$) (sp-add)  s" /sources" (sp-add)  (pk-t!)
+    (pk-p$) w/o create-file abort" remove-source: cannot write the source list"  (pk-wfid) !
+    (pk-srcs) (pk-srcs#) @ ['] (pk-srcs-keep) (pk-lines-each)
+    (pk-wfid) @ close-file drop
+    (pk-p$) (pk-t$) rename-file abort" remove-source: cannot replace the source list" ;
+: (pk-from-src?) ( la lu -- f )  (pk-line-tgt) (pk-s-nm$) compare 0= ;
+: (pk-count-from) ( la lu -- )  (pk-from-src?) if  (pk-n+)  then ;
+: (pk-print-from) ( la lu -- )
+    2dup (pk-from-src?) if  ."     " (pk-line-name) type cr  else  2drop  then ;
+: remove-source ( "name" -- )
+    parse-word dup 0= if  2drop ." usage: remove-source <name>" cr exit  then
+    2dup (pk-name?) 0= if  ." remove-source: not a source name: " (pk-type) cr abort  then
+    (pk-s-nm) 64 (pk-s-nm#) (pk-!)
+    (pk-begin)  s" remove-source" (pk-who) 2!
+    (pk-srcs-load)
+    (pk-src-listed?) 0= if
+        ." remove-source: " (pk-s-nm$) type ."  is not a source (`sources` lists them)" cr exit  then
+    ." Removing source " (pk-s-nm$) type ." :" cr
+    (pk-s-nm$) (pk-src-url) if  ."   address  " (pk-type) cr  then
+    ."   delete   " (pk-s-nm$) (pk-indexdir) type cr
+    (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
+    0 (pk-n) !  ['] (pk-count-from) (pk-plan-each)
+    (pk-n) @ if
+        ."   installed from it, and staying installed:" cr
+        ['] (pk-print-from) (pk-plan-each)  then
+    s" Remove?" (pk-ask) 0= if  ." Nothing done." cr exit  then
+    (pk-s-nm$) (pk-indexdir) s" index" (pk-rm-tree)
+    (pk-newdir) s" index" (pk-rm-tree)
+    (pk-srcs-drop)
+    (pk-s-nm$) type ."  is no longer a source." cr ;

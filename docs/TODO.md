@@ -209,8 +209,8 @@ carry no such limit and run in parallel freely.
       path) because git has forms that run a command; `add-source` on a
       known source refetches without asking. NOT built: `upgrade`,
       `rollback`, `hold`, `name@sha`, a manifest refetched by age, choosing
-      between two sources that offer one name (refused, both named), and any
-      way to drop a source but editing `<root>/sources`.
+      between two sources that offer one name (refused, both named).
+      `remove-source` followed the same day (branch `remove-source`).
       Remaining, in order:
       (4) `upgrade` / `rollback`, which need the kept clone; (5) `chip`,
       with `--yes`. Three of
