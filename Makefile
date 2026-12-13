@@ -103,14 +103,26 @@ run-lessons:
 # shell of whoever ran it is not a gate, so both are cleared here.
 # gates-all adds the ARM64 suites under qemu, for a change to a .s file or to
 # core.fs; on an ARM64 host the native run already is that, so it adds nothing.
+#
+# One suite to a recipe line, never several goals to one $(MAKE): under
+# `make -j` the goals of a single sub-make run at once, each in its own
+# make in the same arch directory, and they race to build the binary they
+# share (seen: two of four fail on version.inc from a clean tree). Recipe
+# lines run in order whatever -j says.
 GATE_ENV = env -u BASICFORTH_PATH -u BASICFORTH_DOCS
 
 gates:
-	$(GATE_ENV) $(MAKE) run-test run-integration run-pty run-lessons
+	$(GATE_ENV) $(MAKE) run-test
+	$(GATE_ENV) $(MAKE) run-integration
+	$(GATE_ENV) $(MAKE) run-pty
+	$(GATE_ENV) $(MAKE) run-lessons
 
 ifeq ($(NATIVE),x86)
 gates-all: gates
-	$(GATE_ENV) $(MAKE) run-test-arm64 run-integration-arm64 run-pty-arm64 run-lessons-arm64
+	$(GATE_ENV) $(MAKE) run-test-arm64
+	$(GATE_ENV) $(MAKE) run-integration-arm64
+	$(GATE_ENV) $(MAKE) run-pty-arm64
+	$(GATE_ENV) $(MAKE) run-lessons-arm64
 else
 gates-all: gates
 endif
