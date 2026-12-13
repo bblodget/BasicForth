@@ -9730,7 +9730,7 @@ else pkgi_fail "using a package installed by name" "$pks_out"; fi
 pks_out=$(pks_run "$pkgi_yes
 pkg-install gx
 pkg-install $pks_clone")
-if [[ "$pks_out" == *"gx is already installed, from source test"*"not built yet"*"gx is already installed, from source test"*"pkg-remove it first"* ]] \
+if [[ "$pks_out" == *"gx is already installed, from source test"*"upgrade moves it to a newer commit"*"gx is already installed, from source test"*"pkg-remove it first"* ]] \
    && [ "$(grep -c '^gx	' "$pks_root/installed")" = "5" ]; then
     pkgi_pass "a package installed from a source is not reinstalled or refreshed in place"
 else pkgi_fail "reinstall from a source" "$pks_out"; fi
@@ -9836,6 +9836,164 @@ if [[ "$pks_out" == *"test:"$'\n'"  unrelated  "*"no longer offered by a source:
    && [ ! -e "$pks_root/packages/gx" ]; then
     pkgi_pass "a package its source has dropped stays in the listing, and can still be removed"
 else pkgi_fail "installed but no longer offered" "$pks_out"; fi
+# refresh, upgrade, rollback. A third commit drops one page, adds another and
+# changes the version, so a move between commits has links to make and unmake.
+( cd "$pks_w/gx" && printf 'Package: gx\nVersion: 3.0\nDescription: from package.info\nEntry: src/gx.fs\n' > package.info \
+  && printf ': gx-hi ." gx three" cr ;\n' > src/gx.fs \
+  && printf '# More\n\n## gx-more ( -- )\nMore.\n' > docs/Packages/more.md \
+  && git rm -q docs/Packages/words.md && pks_git add -A && pks_git commit -qm three )
+pks_sha3=$(git -C "$pks_w/gx" rev-parse HEAD)
+pks_c1="$pks_root/packages/gx/$pks_sha1"; pks_c2="$pks_root/packages/gx/$pks_sha2"; pks_c3="$pks_root/packages/gx/$pks_sha3"
+pks_manifest "$pks_sha1"
+pks_run "$pkgi_yes
+add-source test $pks_w/src
+pkg-install gx" >/dev/null
+pks_out=$(pks_run "$pkgi_yes
+upgrade
+upgrade gx
+rollback gx
+upgrade nosuch
+upgrade Bad/Name")
+if [[ "$pks_out" == *"Nothing to upgrade.  (refresh fetches the latest lists.)"*"gx is up to date, at ${pks_sha1:0:8}."*"gx has no earlier version kept"*"upgrade: nosuch is not installed"*"not a package name: Bad/Name"* ]] \
+   && [ "$(ls "$pks_root/packages/gx")" = "$pks_sha1" ]; then
+    pkgi_pass "upgrade and rollback with nothing to do say so, and change nothing"
+else pkgi_fail "upgrade with nothing to do" "$pks_out"; fi
+# the source moves its pin. upgrade reads the list on THIS machine, so until
+# refresh has run there is still nothing to upgrade.
+pks_manifest "$pks_sha3"
+pks_out=$(pks_run "$pkgi_yes
+upgrade
+refresh
+packages")
+if [[ "$pks_out" == *"Nothing to upgrade."*"Refetching test..."*"test: 2 packages."*"  gx        outdated   A test package"* \
+   && "$pks_out" != *"decision to trust"* && "$pks_out" != *"Upgrading"* ]] \
+   && [ ! -e "$pks_c3" ] && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c1/src" ]; then
+    pkgi_pass "upgrade does not fetch the lists; refresh does, and touches nothing installed"
+else pkgi_fail "refresh" "$pks_out"; fi
+pks_out=$(pks_run "require pkg.fs
+upgrade gx
+n")
+if [[ "$pks_out" == *"Fetching $pks_w/gx ..."$'\n'"Upgrading gx:"$'\n'"  commit   ${pks_sha1:0:8} -> ${pks_sha3:0:8}"$'\n'"  version  1.0 -> 3.0"$'\n'"  clone   -> $pks_c3"$'\n'"  page    -> help gx::more"$'\n'"  unlink   $pks_root/docs/Packages/gx::words.md"$'\n'"  kept     $pks_c1"$'\n'"Upgrade? (y/n) n"*"Nothing done."* ]] \
+   && [ ! -e "$pks_c3" ] && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c1/src" ] \
+   && [ "$(grep -c '^gx	' "$pks_root/installed")" = "5" ]; then
+    pkgi_pass "upgrade shows only what moves, and answering n removes the fetched clone"
+else pkgi_fail "upgrade declined" "$pks_out"; fi
+# the record is checked against the disk before anything is fetched or moved
+ln -sfn "$pks_w" "$pks_root/lib/gx"
+pks_out=$(pks_run "$pkgi_yes
+upgrade gx")
+pks_ok=1
+[[ "$pks_out" == *"upgrade: $pks_root/lib/gx no longer points where it did"* && "$pks_out" != *"Fetching"* ]] || pks_ok=0
+ln -sfn "$pks_c1/src" "$pks_root/lib/gx"
+pks_victim="$(mktemp -d)"; mkdir -p "$pks_victim/gx/$pks_sha1"; : > "$pks_victim/gx/$pks_sha1/keep"
+mv "$pks_root/packages" "$pks_root/packages.real"; ln -s "$pks_victim" "$pks_root/packages"
+pks_out2=$(pks_run "$pkgi_yes
+upgrade gx")
+[[ "$pks_out2" == *"upgrade: $pks_c1 is not a clone install would have made"* && "$pks_out2" != *"Fetching"* ]] || pks_ok=0
+[ "$(ls "$pks_victim/gx")" = "$pks_sha1" ] && [ -e "$pks_victim/gx/$pks_sha1/keep" ] || pks_ok=0
+rm "$pks_root/packages"; mv "$pks_root/packages.real" "$pks_root/packages"; rm -rf "$pks_victim"
+if [ "$pks_ok" = 1 ] && [ "$(grep -c '^gx	' "$pks_root/installed")" = "5" ]; then
+    pkgi_pass "upgrade refuses a repointed link and a linked packages/, before fetching anything"
+else pkgi_fail "upgrade against a record that does not match the disk" "$pks_out $pks_out2"; fi
+pks_out=$(pks_run "$pkgi_yes
+upgrade
+packages
+packages gx")
+pks_man=$(cat "$pks_root/installed")
+if [[ "$pks_out" == *"1 package to upgrade: gx"*"Upgrading gx:"*"gx upgraded."$'\n'"  rollback gx"*"to go back to ${pks_sha1:0:8}"* \
+   && "$pks_out" == *"  gx        installed  A test package"* \
+   && "$pks_out" == *"  commit   $pks_sha3"*"  page     help gx::more"*"  kept     $pks_sha1  (rollback returns to it)"* ]] \
+   && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c3/src" ] && [ "$(readlink "$pks_bin/gx")" = "$pks_c3/bin/gx" ] \
+   && [ -L "$pks_root/docs/Packages/gx::more.md" ] && [ ! -L "$pks_root/docs/Packages/gx::words.md" ] \
+   && [[ "$pks_man" == *"gx	package	$pks_c3	test	3.0"*"gx	clone	$pks_c3	$pks_w/gx"*"gx	kept	$pks_c1	$pks_w/gx"* ]] \
+   && [ -d "$pks_c1" ] && [ "$(git -C "$pks_c3" rev-parse HEAD)" = "$pks_sha3" ] \
+   && [[ "$(pks_run "require gx/gx.fs
+gx-hi")" == *"gx three"* ]]; then
+    pkgi_pass "upgrade moves every link to the new commit, records it, and keeps the old clone"
+else pkgi_fail "upgrade" "$pks_out $pks_man"; fi
+# an upgrade interrupted after the record was replaced leaves a link still
+# leading into the kept clone: that is cleared up, not refused
+ln -sfn "$pks_c1/src" "$pks_root/lib/gx"
+pks_out=$(pks_run "$pkgi_yes
+rollback gx
+upgrade gx")
+if [[ "$pks_out" == *"gx rolled back to ${pks_sha1:0:8}."*"gx upgraded."* && "$pks_out" != *"no longer points"* ]] \
+   && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c3/src" ] \
+   && [[ "$(cat "$pks_root/installed")" == *"gx	package	$pks_c3	test	3.0"*"gx	kept	$pks_c1	$pks_w/gx"* ]]; then
+    pkgi_pass "a link left pointing into the kept clone is accepted, and a rollback and upgrade put it right"
+else pkgi_fail "links left by an interrupted upgrade" "$pks_out"; fi
+# rollback is the kept clone, checked to be at the commit it is named for
+git -C "$pks_c1" -c advice.detachedHead=false checkout -q --detach "$pks_sha2"
+pks_out=$(pks_run "$pkgi_yes
+rollback gx")
+pks_ok=1
+[[ "$pks_out" == *"rollback: the clone is not at the commit it is named for"* ]] \
+   && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c3/src" ] || pks_ok=0
+git -C "$pks_c1" -c advice.detachedHead=false checkout -q --detach "$pks_sha1"
+pks_out2=$(pks_run "$pkgi_yes
+rollback gx
+packages")
+pks_man=$(cat "$pks_root/installed")
+if [ "$pks_ok" = 1 ] \
+   && [[ "$pks_out2" == *"Rolling back gx:"$'\n'"  commit   ${pks_sha3:0:8} -> ${pks_sha1:0:8}"$'\n'"  version  3.0 -> 1.0"$'\n'"  page    -> help gx::words"$'\n'"  unlink   $pks_root/docs/Packages/gx::more.md"$'\n'"  kept     $pks_c3"$'\n'"Roll back? (y/n) y"$'\n'"gx rolled back to ${pks_sha1:0:8}."* \
+   && "$pks_out2" == *"to return to ${pks_sha3:0:8}"*"  gx        outdated   A test package"* && "$pks_out2" != *"Fetching"* ]] \
+   && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c1/src" ] \
+   && [ -L "$pks_root/docs/Packages/gx::words.md" ] && [ ! -L "$pks_root/docs/Packages/gx::more.md" ] \
+   && [[ "$pks_man" == *"gx	package	$pks_c1	test	1.0"*"gx	kept	$pks_c3	$pks_w/gx"* ]] \
+   && [[ "$(pks_run "require gx/gx.fs
+gx-hi")" == *"gx one"* ]]; then
+    pkgi_pass "rollback returns to the kept clone without fetching, and refuses one at the wrong commit"
+else pkgi_fail "rollback" "$pks_out $pks_out2 $pks_man"; fi
+# forward again is the kept clone too; then a third commit drops the oldest
+pks_out=$(pks_run "$pkgi_yes
+upgrade gx")
+pks_manifest "$pks_sha2"
+pks_out2=$(pks_run "$pkgi_yes
+refresh
+upgrade gx")
+pks_man=$(cat "$pks_root/installed")
+if [[ "$pks_out" == *"gx upgraded."* && "$pks_out" != *"Fetching"* && "$pks_out" != *"clone   ->"* \
+   && "$pks_out2" == *"  commit   ${pks_sha3:0:8} -> ${pks_sha2:0:8}"*"  kept     $pks_c3"$'\n'"  delete   $pks_c1"$'\n'"Upgrade? (y/n) y"*"gx upgraded."* ]] \
+   && [ ! -e "$pks_c1" ] && [ -d "$pks_c3" ] && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c2/src" ] \
+   && [[ "$pks_man" == *"gx	package	$pks_c2	test	1.0"*"gx	kept	$pks_c3	$pks_w/gx"* ]] \
+   && [ "$(grep -c '	kept	' "$pks_root/installed")" = "1" ]; then
+    pkgi_pass "upgrade back onto the kept clone fetches nothing, and an upgrade past it deletes the older one"
+else pkgi_fail "upgrade twice" "$pks_out $pks_out2 $pks_man"; fi
+rm -rf "$pks_c3"
+pks_out=$(pks_run "$pkgi_yes
+rollback gx
+rollback gx")
+if [[ "$pks_out" == *"the earlier version is no longer on disk: $pks_c3"*"the record of it is dropped"*"gx has no earlier version kept"* ]] \
+   && ! grep -q '	kept	' "$pks_root/installed" && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c2/src" ] \
+   && [ "$(grep -c '^gx	' "$pks_root/installed")" = "5" ]; then
+    pkgi_pass "rollback with the kept clone gone says so, and drops only that record"
+else pkgi_fail "rollback with nothing kept on disk" "$pks_out"; fi
+# refresh: one source that cannot be fetched does not stop the others
+printf 'gone\t%s\n' "$pks_w/nowhere" >> "$pks_root/sources"
+pks_manifest "$pks_sha3"
+pks_out=$(pks_run "$pkgi_yes
+refresh
+packages" 2>&1)
+sed -i '/^gone	/d' "$pks_root/sources"
+if [[ "$pks_out" == *"Refetching test..."*"test: 2 packages."*"Refetching gone..."*"refresh: could not fetch $pks_w/nowhere"*"refresh: 1 not refetched"* \
+   && "$pks_out" == *"  gx        outdated   A test package"* ]] && [ ! -e "$pks_root/index/gone" ]; then
+    pkgi_pass "refresh carries on past a source it cannot fetch, and says how many it missed"
+else pkgi_fail "refresh with a source that fails" "$pks_out"; fi
+# pkg-remove takes the kept clone too; and a directory install has no pin to move
+pks_out=$(pks_run "$pkgi_yes
+upgrade gx
+pkg-remove gx")
+pks_out2=$(pks_run "$pkgi_yes
+pkg-install gx
+upgrade gx
+upgrade
+rollback gx
+pkg-remove gx" "$pks_cwd/near")
+if [[ "$pks_out" == *"gx upgraded."*"  delete   $pks_c3"*"  delete   $pks_c2"*"gx removed."* \
+   && "$pks_out2" == *"upgrade: gx is installed from a directory, $pks_cwd/near/gx"*"a git pull there is the upgrade"*"Nothing to upgrade."*"gx has no earlier version kept"*"gx removed."* ]] \
+   && [ ! -e "$pks_root/packages/gx" ] && [ ! -s "$pks_root/installed" ]; then
+    pkgi_pass "pkg-remove deletes the kept clone with the live one, and upgrade explains a directory install"
+else pkgi_fail "remove after an upgrade" "$pks_out $pks_out2"; fi
 # remove-source: the list loses the line and the fetched manifest goes; a
 # package installed from it stays, and is named before the question.
 pks_manifest "$pks_sha1"

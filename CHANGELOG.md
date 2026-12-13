@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Added: `refresh`, `upgrade` and `rollback`
+
+A package installed by name stays at its commit until you move it.
+
+    refresh
+    packages
+    upgrade dark-star
+    rollback dark-star
+
+- `refresh` fetches every source's list again and changes nothing installed.
+  A source that cannot be fetched keeps the list it had.
+- `upgrade <name>` moves a package to the commit its source now pins. It
+  clones that commit beside the current one, shows the old and new commit,
+  the version, and any page, lesson or command added or dropped, and asks.
+  Answer `n` and the new clone is removed. With no name it goes through every
+  outdated package, asking about each.
+- `upgrade` does not fetch the lists: it acts on what `packages` shows, and
+  `refresh` is the step that learns of newer commits.
+- `rollback <name>` returns to the clone the upgrade kept, with no network.
+  The commit it leaves is kept in turn, so a second `rollback` goes forward
+  again. One earlier commit is kept; the next upgrade deletes the older one.
+- Both check the package's links and clones against the record before
+  changing anything, as `pkg-remove` does.
+- `pkg-remove` deletes the kept clone along with the live one, and
+  `packages <name>` shows the kept commit.
+- The record of installed packages gains a `kept` line. A BasicForth older
+  than this one stops with a message at a record that has one.
+
 ## v0.20.0 — 2026-12-13
 
 **Install a package by name.** Add a source once, and `pkg-install <name>`

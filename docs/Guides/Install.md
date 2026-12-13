@@ -263,6 +263,13 @@ That adds three things to the package root: `sources`, the list of sources;
 `index/`, each source's repository; and `packages/<name>/`, the fetched copy
 of each package installed by name.
 
+A package installed by name stays at its commit until you move it:
+
+    refresh                         \ fetch the sources' lists again
+    packages                        \ `outdated` marks what has moved on
+    upgrade greeting                \ move to the newer commit
+    rollback greeting               \ and back, from the copy that was kept
+
 `make install` deliberately does not create the directory, since it may run as
 root and this directory is yours; the first `pkg-install` does, or make it
 yourself:

@@ -7,8 +7,9 @@ manifest, and the doubly-bounded delete described under "What `remove` is
 allowed to delete". `packages` lists what is installed and shows one package
 in detail. On 2026-12-13 it gained `add-source`, `sources`, `remove-source`, `pkg-install
 <name>` at a source's pinned commit, and the `installed` / `outdated` marks
-in the listing. Still the design below: `upgrade`, `rollback`, `hold`,
-`name@sha`, `refresh` and the refetch by age, the default source, and `chip`.
+in the listing, and then `refresh`, `upgrade` and `rollback`. Still the
+design below: `hold`, `name@sha`, `packages --outdated`, the refetch by age,
+the default source, and `chip`.
 Reference for what exists: `help pkg-install`, `help packages`,
 `help add-source`.
 
@@ -18,6 +19,11 @@ description (open question 1). `pkg-install <name>` fetches BEFORE it shows
 the plan, since the plan is read off the tree, and removes the clone on `n`.
 `add-source` on a source you already have refetches it. And a bare name that
 is also a package directory in the current directory means the directory.
+The lists are fetched only by `refresh` (and `add-source`): `packages` and
+`upgrade` read them as they are on this machine and never refetch by age, so
+the list you read is the list `upgrade` acts on. `upgrade` shows the commits,
+the version and the links that change, not dates or `needs`; with no name it
+asks per package. `rollback` shows its plan and asks.
 
 **The REPL verbs are `pkg-install` / `pkg-remove`**, not the bare `install` /
 `remove` this story was written with. `remove` is a name any list library
