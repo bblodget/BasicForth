@@ -68,38 +68,32 @@ and project phases.
 
 ## Status
 
-**v0.17.0** — **Somewhere for your code to live.** BasicForth learns to
-**install**: `make install` puts a relocatable copy under a prefix, and the
-binary works out where its library and documentation are from its own path, so
-an installed BasicForth needs no environment at all. `~/.basicforth/` is yours —
-drop a file in `lib/` and `require` finds it from any directory, with nothing to
-set up.
+**v0.18.0** — **One word to install a package.** `pkg-install` takes the path
+to a package checkout, shows every link it is about to make, asks, and links
+the package into `~/.basicforth`: its `src/` as `lib/<name>`, its pages and
+lessons into `help` and `tutorials` under a `<name>::` prefix, and its
+`bin/<name>` as a command in `~/.local/bin`. Nothing is copied, so the checkout
+you edit is the installed package.
 
-**Packages get a directory**, not a loose file. `~/.basicforth/lib/<name>/` is a
-symlink to the package's own source tree, so you load it as
-`require <name>/<file>.fs` and the name you type says where the code came from.
-Two packages can each ship an `art.fs`. A package can also **find its own
-files**: `require` and `include` look beside the file doing the including
-*before* the working directory, so a multi-file package loads its siblings and
-opens its own assets from anywhere — and a stray `art.fs` where you happen to be
-standing cannot hijack it.
+    require pkg.fs
+    pkg-install ~/Dev/dark-star
 
-Two files can now hold the same name without one shadowing the other, which
-makes "which one am I running?" a question worth answering: **`where <word>`**
-prints the file a word came from — the full path, because a checkout and an
-installed tree can both hold a `disasm.fs`. **`word-deps <word>`** goes one
-step further and reports what that file requires.
+**`pkg-remove`** takes it out again. It deletes only the links install recorded
+making, and only while each is still a link pointing where it was left, so a
+hand-edited record cannot aim it at anything else.
 
-The package *system* is still being built: this is the groundwork beneath one,
-usable by hand today, with the layer that would fetch and manage packages for
-you still a design sketch.
+This is the local half of the package system: the package has to be on your
+machine already. Listing what is available, adding a source and installing by
+name are designed (`docs/Package_Install.md`) and come next.
 
-The lessons directory is now `docs/Tutorials/`, matching the `tutorials` word
-that lists it, and that listing prints **the name you actually type** rather
-than a title that only agreed with it by luck. The dictionary is 512 KB, because
-`include core.fs` loads a second copy and every byte in `core.fs` was costing
-two. Builds on v0.16.0.
-123 unit tests + 1257 integration tests + 36 PTY tests + 32 lesson replays.
+**`deps` agrees with `require`** about a package's own files. It looks beside
+the requiring file first, so the report that ends every install holds from any
+directory. **`+to` works on a local**, where it had been storing the increment
+instead of adding it. And **`s,`** and **`nl,`** compile a string and a newline
+into the dictionary, beside `,` and `c,`.
+
+This README now opens with a Quick Install. Builds on v0.17.0.
+123 unit tests + 1287 integration tests + 36 PTY tests + 32 lesson replays.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:
@@ -198,6 +192,14 @@ What works today:
   `NEEDS-LIB` stop the load with an actionable message rather than half-loading,
   `WANTS-CMD`/`WANTS-LIB` declare what it can run degraded without, and
   `DEPS <file>` reports the lot against this machine without loading a line
+- Installing: `make install` puts a relocatable copy under a prefix, and the
+  binary finds its library and documentation from its own path, so an
+  installed BasicForth needs no environment
+- Packages: `~/.basicforth/lib/<name>/` is a package's own directory, loaded as
+  `require <name>/<file>.fs` from anywhere; a file finds its siblings beside
+  itself first. `PKG-INSTALL` and `PKG-REMOVE` link a checkout in and out
+- `WHERE <word>` prints the file a word came from, and `WORD-DEPS <word>`
+  reports what that file requires
 - Integer literals (decimal, `$hex`, `%binary`, `#decimal`)
 - Guard pages catch stack overflow/underflow with clean recovery
 - Control-flow safety: tag mismatch and balance checking

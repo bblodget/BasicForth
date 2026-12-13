@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.18.0 — 2026-12-12
+
+**One word to install a package.** `pkg-install` links a package checkout into
+`~/.basicforth`, and `pkg-remove` takes it out again, which retires the install
+script each package had been carrying by hand. **This is the local half
+only.** The package has to be on your machine already: listing what is
+available, adding a source, installing by name and the `chip` command line are
+still the design in `docs/Package_Install.md`.
 
 ### Added: `pkg-install` and `pkg-remove` — the first packaging verbs
 
@@ -76,6 +83,23 @@
   resolves — and shadows a `value` of the same name — exactly as it does when
   read. `+to` on a `value` and on a variable are unchanged, and the error paths
   are still `to`'s, verbatim. Found writing Dark Star's intro loop.
+
+- **Three `help` assertions in the integration suite read the developer's
+  environment.** They took their docs path from the surrounding shell: green
+  after `. ./setup.sh`, and `(BASICFORTH_DOCS not set)` in a clean one. One of
+  the three checked only that "no help for" was absent, which it also is when
+  help cannot run at all, so it passed hardest when help was most broken. The
+  suite sets the path itself now and passes in a bare shell. Found by running
+  v0.17.0's suites on a machine with no `~/.basicforth`.
+
+### Changed
+
+- **The README opens with a Quick Install**: the commands from a bare Debian,
+  Ubuntu or Raspberry Pi OS machine to a `basicforth` prompt, then the optional
+  libraries.
+- **`make help` says `uninstall` needs the `PREFIX` you installed with**, and
+  the install guide says to build as yourself before `sudo make install`, since
+  building under `sudo` leaves root-owned files in the checkout.
 
 
 ## v0.17.0 — 2026-08-23
