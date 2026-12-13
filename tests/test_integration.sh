@@ -9616,7 +9616,7 @@ else pkgi_fail "packages with package.info gone" "$pkgl_out"; fi
 rm -rf "$pkgl_root" "$pkgl_bin" "$pkgl_src"
 
 # --- sources: add-source, sources, install by name ------------------------
-# A source is a git repository holding packages.info, and each entry names a
+# A source is a git repository holding a file called packages, and each entry names a
 # package's own repository and a full commit id. Everything here is a
 # throwaway repository on disk, so nothing touches the network. What a source
 # says is remote data: a bad name, address or commit id must not be offered,
@@ -9642,7 +9642,7 @@ mkdir -p "$pks_w/gx/src" "$pks_w/gx/docs/Packages" "$pks_w/gx/bin"
   && printf ': gx-hi ." gx two" cr ;\n' > src/gx.fs && pks_git commit -qam two )
 pks_sha1=$(git -C "$pks_w/gx" rev-parse HEAD~1); pks_sha2=$(git -C "$pks_w/gx" rev-parse HEAD)
 pks_manifest() {                    # the commit gx is pinned at
-    cat > "$pks_w/src/packages.info" <<PKSEOF
+    cat > "$pks_w/src/packages" <<PKSEOF
 # a source
 Package:     gx
 Description: A test package, as the source describes it
@@ -9755,7 +9755,7 @@ if [[ "$pks_out" == *"test is already a source, at another address"* \
    && "$pks_out" == *"not an address this accepts: ext::sh"* \
    && "$pks_out" == *"not a source name: Bad/Name"* \
    && "$pks_out" == *"already means this machine"* \
-   && "$pks_out" == *"has no packages.info"* ]] \
+   && "$pks_out" == *"has no \`packages\` file"* ]] \
    && [ "$(cat "$pks_root/sources")" = "test	$pks_w/src" ] && [ "$(ls "$pks_root/index")" = "test" ]; then
     pkgi_pass "add-source refuses a changed address, a command-shaped one, bad names, and a non-source"
 else pkgi_fail "add-source refusals" "$pks_out $(ls "$pks_root/index")"; fi
@@ -9810,7 +9810,7 @@ if [[ "$pks_out" == *"gx is already installed, from $pks_cwd/near/gx"*"pkg-insta
 else pkgi_fail "name install over a local one" "$pks_out"; fi
 # two sources offering one name: refused, both named
 mkdir -p "$pks_w/src2" && ( cd "$pks_w/src2" && pks_git init -q \
-  && printf 'Package: gx\nDescription: The other gx\nRepo: %s\nCommit: %s\n' "$pks_w/gx" "$pks_sha1" > packages.info \
+  && printf 'Package: gx\nDescription: The other gx\nRepo: %s\nCommit: %s\n' "$pks_w/gx" "$pks_sha1" > packages \
   && pks_git add -A && pks_git commit -qm two )
 pks_out=$(pks_run "$pkgi_yes
 add-source second $pks_w/src2
@@ -9826,7 +9826,7 @@ else pkgi_fail "one name, two sources" "$pks_out"; fi
 sed -i '/^second	/d' "$pks_root/sources"; rm -rf "$pks_root/index/second"
 pks_run "$pkgi_yes
 pkg-install gx" >/dev/null
-printf 'Package: unrelated\nRepo: %s\nCommit: %s\n' "$pks_w/gx" "$pks_sha1" > "$pks_w/src/packages.info"
+printf 'Package: unrelated\nRepo: %s\nCommit: %s\n' "$pks_w/gx" "$pks_sha1" > "$pks_w/src/packages"
 ( cd "$pks_w/src" && pks_git commit -qam "drop gx" )
 pks_out=$(pks_run "$pkgi_yes
 add-source test $pks_w/src

@@ -310,7 +310,7 @@ shipped 2026-12-12** with `pkg.fs` (`pkg-install` / `pkg-remove`, from a local
 checkout — `help pkg-install`); **`packages/`, `sources` and `index/` shipped
 2026-12-13** with `add-source` and install by name. A package's clone is
 `packages/<name>/<commit>/`, and a source's manifest is the file
-`packages.info` at the top of its repository (`help add-source`).
+`packages` at the top of its repository (`help add-source`).
 
 Startup appends each of those four directories to the matching variable, if it
 exists. `$BASICFORTH_PACKAGES` names the root; failing that `$HOME/.basicforth`;

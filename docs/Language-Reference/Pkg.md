@@ -230,7 +230,7 @@ Run it again with the same name and address to **refetch** what the source
 offers. That does not ask: the source is already trusted. A different
 address for a name you already have is refused.
 
-A source is a repository with one file at its top, `packages.info`, holding a
+A source is a repository with one file at its top, `packages`, holding a
 block of `Key: value` lines per package:
 
     Package:     greeting
