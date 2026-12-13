@@ -90,8 +90,8 @@ that claim gets tested.
 
 ## Getting the source onto the board
 
-**Do not rsync a git worktree.** We develop in several worktrees at once
-(`BasicForth-2`, `BasicForth-3`, …), and a worktree's `.git` is a
+**Do not rsync a git worktree.** A task handed to a worker is done in a
+worktree of its own, and a worktree's `.git` is a
 *file* pointing into the main repo's `.git/worktrees/`, not a directory. A
 copy therefore lands on the board as a broken repository. That also breaks
 `git describe --tags`, which is where `VERSION` comes from — the binary then
@@ -149,7 +149,7 @@ outright:
 
 So bundle a *name*, and run the command with `-C <the worktree you mean>`:
 
-    git -C ~/Dev/BasicForth-2 bundle create /tmp/delta.bundle origin/main..HEAD
+    git -C <worktree> bundle create /tmp/delta.bundle origin/main..HEAD
     scp /tmp/delta.bundle <board>:~/
 
 **The ref name inside the bundle depends on what you named**, which is the

@@ -20,54 +20,37 @@ here blocks a release; an unfinished item just stays in the bucket. See
 Each item carries a **Done when** line, because release day's only real question
 is *in or out* and that needs an observable answer rather than a judgment call.
 
-**Before taking an item, check who already has it:**
+**Who does the work is in `CLAUDE.md`, under Conductor:** one session plans
+with Brandon, does or delegates each item, checks it and merges it. An item in
+flight is a branch named for it, so the branch list shows what is live now,
+which this file cannot:
 
 ```
 git branch --format='%(refname:short)  %(worktreepath)'
 ```
 
-Branches and worktree paths are shared between all worktrees of the repo, so
-that command sees work in progress *now*. This file cannot: a claim written
-here lives on a branch, and no other worktree sees it until that branch merges
-— by which point the work is done. So name a branch after the item you're
-taking, and let the branch list be the claim.
-
-**Put your worktree number in the branch name: `<n>-<item>`** —
-`2-files-lesson`, `3-make-install`. Worktrees are numbered by their directory
-(`BasicForth` is 1, the main checkout and the one holding every worktree's
-objects; `BasicForth-2`, `BasicForth-3` after that), so the number is read off
-`git worktree list` rather than recorded anywhere that can go stale.
-
-The number is not for ownership — it is so the branch list answers *which
-session* at a glance, without matching long paths by eye. Marking the same thing
-in this file was tried and dropped: a `[2 working]` beside an item is invisible
-to the other worktrees until it merges, needs a second merge to say `done`, and
-costs a conflict on the one file all three edit.
-
 ### `[ENGINE]` — one at a time
 
 An item tagged **`[ENGINE]`** touches `src/arch/*/*.s` or `src/arch/*/core.fs`
-— the hand-mirrored pair. That is the same criterion that already decides
-whether a branch needs a full suite run before merge, so it is one rule under
-one name, not a new judgment call.
+— the hand-mirrored pair. That is the same criterion that decides whether a
+branch needs `make gates-all` and a run on the Pi before merge, so it is one
+rule under one name, not a new judgment call.
 
 **Take at most one `[ENGINE]` item at a time.** Not because the files
-necessarily collide — two emitters can sit far apart — but because two
-unreviewed engine changes landing in the same Sunday sweep cannot be told
-apart when something breaks, and each costs a five-suite two-arch run. Sequence
-them instead; there is always non-engine work to run alongside.
+necessarily collide — two emitters can sit far apart — but because two engine
+changes landing together cannot be told apart when something breaks, and each
+costs a full two-arch run. Sequence them instead; there is always non-engine
+work to run alongside.
 
-**Name the branch `engine/<n>-<item>`** — `engine/2-evaluate-propagation`. The
-tag in this file is documentation and arrives only at merge time; the branch
-prefix is the part that enforces anything, because refs are shared the moment
-they exist:
+**Name the branch `engine/<item>`** — `engine/evaluate-propagation` — so the
+slot shows in the branch list:
 
 ```
 git branch --list 'engine/*'
 ```
 
-Anything listed means an engine item is live — take a different one. Docs,
-lessons, tests and tooling carry no such limit and run in parallel freely.
+Anything listed means an engine item is live. Docs, lessons, tests and tooling
+carry no such limit and run in parallel freely.
 
 ### Queued
 
