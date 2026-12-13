@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.20.0 — 2026-12-13
 
-### Added: sources — `add-source`, `sources`, and `pkg-install <name>`
+**Install a package by name.** Add a source once, and `pkg-install <name>`
+fetches a package at the commit that source pins. No assembly changed since
+v0.19.0; the suites ran at `c4422e2` on x86-64, under qemu, and on the Pi 400.
+
+### Added: sources — `add-source`, `sources`, `remove-source`, and `pkg-install <name>`
 
 A **source** is a git repository holding one file, `packages`, that
 lists packages: for each, a description, the package's own repository, and

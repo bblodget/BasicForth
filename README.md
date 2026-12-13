@@ -68,34 +68,33 @@ and project phases.
 
 ## Status
 
-**v0.19.0** — **See what is installed, and keep it current.** `packages`
-lists the packages `pkg-install` has put in place, each with its description,
-and `packages <name>` shows one: its version, home page, where its checkout
-is, and what to type for each thing it installed.
+**v0.20.0** — **Install a package by name.** A *source* is a git repository
+that lists packages, each pinned to one commit. Add a source once, and
+`pkg-install` fetches from it by name.
 
     require pkg.fs
-    pkg-install ~/Dev/dark-star
+    add-source brandon https://github.com/bblodget/basicforth-packages
     packages
-    packages dark-star
+    pkg-install greeting
 
-**`pkg-install` on an installed package refreshes it.** An install is links
-into the checkout, so a `git pull` there is the update. Running `pkg-install`
-on it again links a page, lesson or command the pull added, unlinks one it
-dropped, and with nothing to change says so and asks nothing.
+**`add-source` is the trust decision.** It says what trusting a source means
+and asks before fetching anything. `sources` lists the ones you have, and
+`remove-source` takes one off the list, leaving what you installed from it in
+place.
 
-**`bye` no longer asks about unsaved changes** when all a session with no file
-did was `require` a library, which is what running one packaging word looks
-like.
+**`pkg-install <name>` installs exactly the pinned commit.** It clones the
+package into `~/.basicforth/packages/`, checks the clone is at that commit,
+shows the plan and asks. Answer `n` and the clone is removed.
 
-This is still the local half of the package system: the package has to be on
-your machine already. Adding a source and installing by name are designed
-(`docs/Package_Install.md`) and come next.
+**`packages` lists what each source offers** beside what is installed, and
+marks a package `outdated` when its source has moved the pin on.
 
-**`make gates`** runs the pre-merge suites as one command, and `make
-gates-all` adds the ARM64 runs under qemu.
+A package directory on your own machine still installs by path, as before.
+Moving an installed package to a newer commit is `pkg-remove` and
+`pkg-install` again for now; `upgrade` and `rollback` come next.
 
-Builds on v0.18.0, which brought `pkg-install` and `pkg-remove`.
-123 unit tests + 1303 integration tests + 39 PTY tests + 32 lesson replays.
+Builds on v0.19.0, which brought `packages` and the `pkg-install` refresh.
+123 unit tests + 1322 integration tests + 39 PTY tests + 32 lesson replays.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:
