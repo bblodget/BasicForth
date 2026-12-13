@@ -196,9 +196,24 @@ carry no such limit and run in parallel freely.
       detail view. Installed packages only, since there are no sources yet;
       `needs` / `wants` are not shown. Text from `package.info` is printed
       with control characters replaced.
+      **Slice 3 shipped 2026-12-13** (branch `pkg-sources`): `add-source`,
+      `sources`, `pkg-install <name>` (clone at the pinned full SHA into
+      `packages/<name>/<sha>/`, verified, then linked), `pkg-remove` deleting
+      that clone, and `packages` listing what each source offers with
+      `installed` / `outdated`. The source's manifest is `packages.info`,
+      `Key: value` blocks, and it carries the description. Decided on the
+      way: a package directory of the typed name in the current directory
+      wins over a source, with a note naming the source it hides; the fetch
+      comes BEFORE the plan, since the plan is read off the tree, and is
+      undone on `n`; addresses are an allow-list (https, ssh, git@, absolute
+      path) because git has forms that run a command; `add-source` on a
+      known source refetches without asking. NOT built: `upgrade`,
+      `rollback`, `hold`, `name@sha`, a manifest refetched by age, choosing
+      between two sources that offer one name (refused, both named), and any
+      way to drop a source but editing `<root>/sources`.
       Remaining, in order:
-      (3) `add-source` and install-by-name — git, and the source manifest,
-      which needs a description column; (4) `chip`, with `--yes`. Three of
+      (4) `upgrade` / `rollback`, which need the kept clone; (5) `chip`,
+      with `--yes`. Three of
       the open questions below were settled for slice 1: hand-made layouts
       are adopted; `needs` is reported by running `deps` at the end of
       install, not gated; the version is shown by `packages <name>` only.

@@ -200,7 +200,9 @@ What works today:
 - Packages: `~/.basicforth/lib/<name>/` is a package's own directory, loaded as
   `require <name>/<file>.fs` from anywhere; a file finds its siblings beside
   itself first. `PKG-INSTALL` and `PKG-REMOVE` link a checkout in and out,
-  and `PACKAGES` lists what is installed
+  `ADD-SOURCE` trusts a git repository that lists packages, `PKG-INSTALL
+  <name>` fetches one at the commit that source pins, and `PACKAGES` lists
+  what is installed and on offer
 - `WHERE <word>` prints the file a word came from, and `WORD-DEPS <word>`
   reports what that file requires
 - Integer literals (decimal, `$hex`, `%binary`, `#decimal`)

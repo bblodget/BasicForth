@@ -9615,6 +9615,230 @@ if [[ "$pkgl_out" == *"  ab           installed  (no package.info in $pkgl_src/a
 else pkgi_fail "packages with package.info gone" "$pkgl_out"; fi
 rm -rf "$pkgl_root" "$pkgl_bin" "$pkgl_src"
 
+# --- sources: add-source, sources, install by name ------------------------
+# A source is a git repository holding packages.info, and each entry names a
+# package's own repository and a full commit id. Everything here is a
+# throwaway repository on disk, so nothing touches the network. What a source
+# says is remote data: a bad name, address or commit id must not be offered,
+# and an address in git's command-running form must never reach git.
+if ! command -v git >/dev/null 2>&1; then
+    printf "  ${YELLOW}SKIP${NC}  sources (git is not installed)\n"
+else
+pks_root="$(mktemp -d)"; pks_bin="$(mktemp -d)"; pks_w="$(mktemp -d)"; pks_cwd="$(mktemp -d)"
+pks_git() { git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main "$@"; }
+pks_run() {
+    ( cd "${2:-$pks_cwd}" && printf '%s\n' "$1" \
+      | BASICFORTH_PACKAGES="$pks_root" BASICFORTH_BIN="$pks_bin" BASICFORTH_PATH="$FORTH_LIB" \
+        timeout 60 $pkgi_forth 2>&1 | sed '/^> /d; /^>$/d' )
+}
+# the package's own repository: two commits, so the pin can be told from the tip
+mkdir -p "$pks_w/gx/src" "$pks_w/gx/docs/Packages" "$pks_w/gx/bin"
+( cd "$pks_w/gx" && pks_git init -q \
+  && printf 'Package: gx\nVersion: 1.0\nDescription: from package.info\nEntry: src/gx.fs\n' > package.info \
+  && printf ': gx-hi ." gx one" cr ;\n' > src/gx.fs \
+  && printf '# Gx\n\n## gx-hi ( -- )\nHi.\n' > docs/Packages/words.md \
+  && printf '#!/bin/sh\n' > bin/gx && chmod +x bin/gx \
+  && pks_git add -A && pks_git commit -qm one \
+  && printf ': gx-hi ." gx two" cr ;\n' > src/gx.fs && pks_git commit -qam two )
+pks_sha1=$(git -C "$pks_w/gx" rev-parse HEAD~1); pks_sha2=$(git -C "$pks_w/gx" rev-parse HEAD)
+pks_manifest() {                    # the commit gx is pinned at
+    cat > "$pks_w/src/packages.info" <<PKSEOF
+# a source
+Package:     gx
+Description: A test package, as the source describes it
+Version:     1.0
+Repo:        $pks_w/gx
+Commit:      $1
+
+Package:     shortsha
+Repo:        $pks_w/gx
+Commit:      abc123
+
+Package:     evil
+Repo:        ext::sh -c touch%20$pks_w/PWNED
+Commit:      $pks_sha1
+
+Package:     misnamed
+Description: Its repository calls itself gx
+Repo:        $pks_w/gx
+Commit:      $pks_sha2
+PKSEOF
+    ( cd "$pks_w/src" && pks_git add -A && pks_git commit -qm "pin $1" )
+}
+mkdir -p "$pks_w/src" && ( cd "$pks_w/src" && pks_git init -q ) && pks_manifest "$pks_sha1"
+
+pks_out=$(pks_run "require pkg.fs
+sources
+add-source test $pks_w/src
+n
+sources")
+if [[ "$pks_out" == *"No sources."*"decision to trust it"*"Add test? (y/n) n"*"Nothing done."*"No sources."* ]] \
+   && [ ! -e "$pks_root/sources" ] && [ ! -e "$pks_root/index/test" ]; then
+    pkgi_pass "add-source says what trusting a source means, and n adds nothing"
+else pkgi_fail "add-source declined" "$pks_out"; fi
+pks_out=$(pks_run "$pkgi_yes
+add-source test $pks_w/src
+sources
+.s")
+if [[ "$pks_out" == *"test: 2 packages."*"2 more passed over"*"  test  $pks_w/src"*"<0>"* ]] \
+   && [ "$(cat "$pks_root/sources")" = "test	$pks_w/src" ] && [ ! -e "$pks_w/PWNED" ]; then
+    pkgi_pass "add-source fetches the manifest, counts what it accepts, and records the source"
+else pkgi_fail "add-source" "$pks_out"; fi
+pks_out=$(pks_run "require pkg.fs
+packages
+packages gx
+packages evil")
+if [[ "$pks_out" == *"test:"$'\n'"  gx                   A test package, as the source describes it"$'\n'"  misnamed             Its repository"* \
+   && "$pks_out" != *"shortsha"* && "$pks_out" != *"  evil"* \
+   && "$pks_out" == *"gx                  test"$'\n'"  A test package, as the source describes it"$'\n'"  version  1.0"$'\n'"  repo     $pks_w/gx"$'\n'"  commit   $pks_sha1"$'\n'"  not installed"* \
+   && "$pks_out" == *"packages: evil is not installed, and no source offers it"* ]]; then
+    pkgi_pass "packages lists what a source offers, and never an entry that failed its checks"
+else pkgi_fail "packages with a source" "$pks_out"; fi
+
+# install by name: the clone is AT the pinned commit, not the tip
+pks_clone="$pks_root/packages/gx/$pks_sha1"
+pks_out=$(pks_run "require pkg.fs
+pkg-install gx
+n")
+if [[ "$pks_out" == *"From test, pinned at ${pks_sha1:0:8}."*"clone   -> $pks_clone"*"Install? (y/n) n"*"Nothing done."* ]] \
+   && [ ! -e "$pks_root/packages/gx" ] && [ ! -s "$pks_root/installed" ] && [ ! -e "$pks_root/lib/gx" ]; then
+    pkgi_pass "install by name fetches, shows the plan, and n leaves no clone behind"
+else pkgi_fail "install by name declined" "$pks_out $(ls -R "$pks_root/packages" 2>&1)"; fi
+pks_out=$(pks_run "$pkgi_yes
+pkg-install gx
+.s")
+pks_man=$(cat "$pks_root/installed" 2>/dev/null)
+if [[ "$pks_out" == *"clone   -> $pks_clone"*"lib     -> $pks_root/lib/gx"*"page    -> help gx::words"*"command -> $pks_bin/gx"*"gx installed."*"<0>"* ]] \
+   && [ "$(git -C "$pks_clone" rev-parse HEAD)" = "$pks_sha1" ] \
+   && [ "$(readlink "$pks_root/lib/gx")" = "$pks_clone/src" ] \
+   && [ "$(readlink "$pks_bin/gx")" = "$pks_clone/bin/gx" ] \
+   && [[ "$pks_man" == *"gx	package	$pks_clone	test	1.0"* ]] \
+   && [[ "$pks_man" == *"gx	clone	$pks_clone	$pks_w/gx"* ]]; then
+    pkgi_pass "pkg-install <name> clones at the pinned commit, links it, and records both"
+else pkgi_fail "install by name" "$pks_out $pks_man"; fi
+pks_out=$(pks_run "require gx/gx.fs
+gx-hi
+require pkg.fs
+packages
+packages gx")
+if [[ "$pks_out" == *"gx one"* && "$pks_out" != *"gx two"* \
+   && "$pks_out" == *"  gx        installed  A test package"* \
+   && "$pks_out" == *"gx                  test"$'\n'"  from package.info"*"  repo     $pks_w/gx"$'\n'"  commit   $pks_sha1"*"  run      gx"$'\n'"  installed"* ]]; then
+    pkgi_pass "the installed package is the pinned tree, and packages shows where it came from"
+else pkgi_fail "using a package installed by name" "$pks_out"; fi
+# installed from a source: neither the name nor the clone's own path reinstalls it
+pks_out=$(pks_run "$pkgi_yes
+pkg-install gx
+pkg-install $pks_clone")
+if [[ "$pks_out" == *"gx is already installed, from source test"*"not built yet"*"gx is already installed, from source test"*"pkg-remove it first"* ]] \
+   && [ "$(grep -c '^gx	' "$pks_root/installed")" = "5" ]; then
+    pkgi_pass "a package installed from a source is not reinstalled or refreshed in place"
+else pkgi_fail "reinstall from a source" "$pks_out"; fi
+# the source moves its pin: add-source again refetches, and the listing says outdated
+pks_manifest "$pks_sha2"
+pks_out=$(pks_run "$pkgi_yes
+add-source test $pks_w/src
+packages")
+if [[ "$pks_out" == *"Refetching test..."*"test: 2 packages."* && "$pks_out" != *"decision to trust"* \
+   && "$pks_out" == *"  gx        outdated   A test package"* ]] \
+   && [ "$(wc -l < "$pks_root/sources")" = "1" ]; then
+    pkgi_pass "add-source on a known source refetches without asking, and a moved pin shows as outdated"
+else pkgi_fail "refetch" "$pks_out"; fi
+pks_out=$(pks_run "$pkgi_yes
+add-source test $pks_w/elsewhere
+add-source bad ext::sh
+add-source Bad/Name $pks_w/src
+add-source local $pks_w/src
+add-source nosrc $pks_w/gx
+sources")
+if [[ "$pks_out" == *"test is already a source, at another address"* \
+   && "$pks_out" == *"not an address this accepts: ext::sh"* \
+   && "$pks_out" == *"not a source name: Bad/Name"* \
+   && "$pks_out" == *"already means this machine"* \
+   && "$pks_out" == *"has no packages.info"* ]] \
+   && [ "$(cat "$pks_root/sources")" = "test	$pks_w/src" ] && [ "$(ls "$pks_root/index")" = "test" ]; then
+    pkgi_pass "add-source refuses a changed address, a command-shaped one, bad names, and a non-source"
+else pkgi_fail "add-source refusals" "$pks_out $(ls "$pks_root/index")"; fi
+
+# remove: the clone is the one recursive delete, so it must be where install
+# puts one. Swap packages/ for a link to a directory holding the same shape.
+pks_victim="$(mktemp -d)"; mkdir -p "$pks_victim/gx/$pks_sha1"; : > "$pks_victim/gx/$pks_sha1/keep"
+mv "$pks_root/packages" "$pks_root/packages.real"; ln -s "$pks_victim" "$pks_root/packages"
+pks_out=$(pks_run "$pkgi_yes
+pkg-remove gx")
+if [[ "$pks_out" == *"pkg-remove: $pks_clone is not a clone install would have made"* ]] \
+   && [ -e "$pks_victim/gx/$pks_sha1/keep" ] && [ -L "$pks_root/lib/gx" ] \
+   && [ "$(grep -c '^gx	' "$pks_root/installed")" = "5" ]; then
+    pkgi_pass "remove refuses to delete a clone reached through a link, deleting nothing"
+else pkgi_fail "remove through a linked packages/" "$pks_out"; fi
+rm "$pks_root/packages"; mv "$pks_root/packages.real" "$pks_root/packages"; rm -rf "$pks_victim"
+pks_out=$(pks_run "$pkgi_yes
+pkg-remove gx
+packages")
+if [[ "$pks_out" == *"delete   $pks_clone"*"unlink   $pks_root/lib/gx"*"gx removed."* \
+   && "$pks_out" == *"  gx                   A test package"* ]] \
+   && [ ! -e "$pks_root/packages/gx" ] && [ ! -L "$pks_root/lib/gx" ] && [ ! -L "$pks_bin/gx" ] \
+   && [ ! -L "$pks_root/docs/Packages/gx::words.md" ] && [ ! -s "$pks_root/installed" ]; then
+    pkgi_pass "pkg-remove unlinks a package installed by name and deletes its clone"
+else pkgi_fail "remove a package installed by name" "$pks_out"; fi
+# the repository at the pinned commit must be the package the source named
+pks_out=$(pks_run "$pkgi_yes
+pkg-install misnamed
+pkg-install nosuch")
+if [[ "$pks_out" == *"the repository calls itself gx, not misnamed"*"the source and the package disagree"* \
+   && "$pks_out" == *"there is no directory nosuch here, and no source offers a package by that name"* ]] \
+   && [ ! -e "$pks_root/packages/misnamed" ] && [ ! -s "$pks_root/installed" ]; then
+    pkgi_pass "a package that is not what the source called it is refused, and its clone removed"
+else pkgi_fail "misnamed package" "$pks_out $(ls "$pks_root/packages" 2>&1)"; fi
+# a bare name that is ALSO a package directory right here means the directory
+mkdir -p "$pks_cwd/near" && cp -r "$pks_w/gx" "$pks_cwd/near/gx" && rm -rf "$pks_cwd/near/gx/.git"
+pks_out=$(pks_run "$pkgi_yes
+pkg-install gx" "$pks_cwd/near")
+if [[ "$pks_out" == *"Installing gx from $pks_cwd/near/gx:"$'\n'"  (the local directory here, not the gx that source test offers)"* \
+   && "$pks_out" != *"clone "* && "$pks_out" == *"gx installed."* ]] \
+   && grep -q "^gx	package	$pks_cwd/near/gx	local	" "$pks_root/installed" \
+   && [ ! -e "$pks_root/packages/gx" ]; then
+    pkgi_pass "a package directory of that name here wins, and the plan says which source it hides"
+else pkgi_fail "local directory against a source" "$pks_out"; fi
+pks_out=$(pks_run "$pkgi_yes
+pkg-install gx
+packages
+pkg-remove gx")
+if [[ "$pks_out" == *"gx is already installed, from $pks_cwd/near/gx"*"pkg-install that directory to refresh it"* \
+   && "$pks_out" == *"local:"$'\n'"  gx        installed  from package.info"$'\n'"test:"$'\n'"  gx                   A test package"* ]]; then
+    pkgi_pass "a name installed from a directory is not fetched over, and both listings stay distinct"
+else pkgi_fail "name install over a local one" "$pks_out"; fi
+# two sources offering one name: refused, both named
+mkdir -p "$pks_w/src2" && ( cd "$pks_w/src2" && pks_git init -q \
+  && printf 'Package: gx\nDescription: The other gx\nRepo: %s\nCommit: %s\n' "$pks_w/gx" "$pks_sha1" > packages.info \
+  && pks_git add -A && pks_git commit -qm two )
+pks_out=$(pks_run "$pkgi_yes
+add-source second $pks_w/src2
+pkg-install gx
+packages gx")
+if [[ "$pks_out" == *"second: 1 package."* \
+   && "$pks_out" == *"gx is offered by more than one source: test second"*"not built yet"* \
+   && "$pks_out" == *"gx                  test"*"gx                  second"$'\n'"  The other gx"* ]] \
+   && [ ! -e "$pks_root/packages/gx" ]; then
+    pkgi_pass "a name two sources offer is refused with both named, and packages shows each"
+else pkgi_fail "one name, two sources" "$pks_out"; fi
+# installed from a source that then drops it: still listed
+sed -i '/^second	/d' "$pks_root/sources"; rm -rf "$pks_root/index/second"
+pks_run "$pkgi_yes
+pkg-install gx" >/dev/null
+printf 'Package: unrelated\nRepo: %s\nCommit: %s\n' "$pks_w/gx" "$pks_sha1" > "$pks_w/src/packages.info"
+( cd "$pks_w/src" && pks_git commit -qam "drop gx" )
+pks_out=$(pks_run "$pkgi_yes
+add-source test $pks_w/src
+packages
+pkg-remove gx")
+if [[ "$pks_out" == *"test:"$'\n'"  unrelated  "*"no longer offered by a source:"$'\n'"  gx         installed  from package.info"*"gx removed."* ]] \
+   && [ ! -e "$pks_root/packages/gx" ]; then
+    pkgi_pass "a package its source has dropped stays in the listing, and can still be removed"
+else pkgi_fail "installed but no longer offered" "$pks_out"; fi
+rm -rf "$pks_root" "$pks_bin" "$pks_w" "$pks_cwd"
+fi
+
 rm -rf "$pkgi_root" "$pkgi_bin" "$pkgi_src" "$pkgi_cwd"
 
 # =========================================================================
