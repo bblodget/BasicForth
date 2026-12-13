@@ -4,8 +4,10 @@
 2026-12-12 `pkg.fs` shipped `pkg-install <path>` and `pkg-remove <name>` —
 installing from a checkout on this machine, the plan-and-ask, the `installed`
 manifest, and the doubly-bounded delete described under "What `remove` is
-allowed to delete". Sources, `packages`, install-by-name and `chip` are still
-the design below. Reference for what exists: `help pkg-install`.
+allowed to delete". `packages` lists what is installed and shows one package
+in detail. Sources, install-by-name, the `outdated` state and `chip` are still
+the design below, as is everything the listing says about a package that is
+not installed. Reference for what exists: `help pkg-install`, `help packages`.
 
 **The REPL verbs are `pkg-install` / `pkg-remove`**, not the bare `install` /
 `remove` this story was written with. `remove` is a name any list library

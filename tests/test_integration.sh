@@ -9408,6 +9408,91 @@ if [[ "$pkgi_out" == *"fixpkg installed."* ]] && [ -L "$pkgi_root/lib/fixpkg" ];
     pkgi_pass "a ~/ path is expanded"
 else pkgi_fail "tilde" "$pkgi_out"; fi
 
+# --- packages --------------------------------------------------------------
+# The listing takes WHAT is installed from the manifest and what each package
+# says about itself from its own package.info, read at the moment of asking.
+# Its own roots, so the order and the column width below do not depend on
+# what the checks above left installed.
+pkgl_root="$(mktemp -d)"; pkgl_bin="$(mktemp -d)"; pkgl_src="$(mktemp -d)"
+pkgl_mk() {                         # name  description (a printf format)
+    mkdir -p "$pkgl_src/$1/src"
+    { printf 'Package: %s\nVersion: 1.4\nEntry: src/%s.fs\n' "$1" "$1"
+      printf 'Homepage: https://example.invalid/%s\nDescription: ' "$1"
+      printf "$2"; printf '\n'; } > "$pkgl_src/$1/package.info"
+    printf ': %s-word ;\n' "$1" > "$pkgl_src/$1/src/$1.fs"
+}
+pkgl_run() {
+    ( cd "$pkgl_src" && printf '%s\n' "$1" \
+      | BASICFORTH_PACKAGES="$pkgl_root" BASICFORTH_BIN="$pkgl_bin" \
+        BASICFORTH_PATH="$FORTH_LIB" \
+        timeout 30 $pkgi_forth 2>&1 | sed '/^> /d; /^>$/d' )
+}
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages')
+if [[ "$pkgl_out" == *"No packages installed."* ]]; then
+    pkgi_pass "packages on an empty root says nothing is installed"
+else pkgi_fail "packages, nothing installed" "$pkgl_out"; fi
+# Two packages. The first carries a page, a lesson and a command; the second
+# has a longer name, which sets the column, and a description holding a
+# terminal escape sequence.
+pkgl_mk ab 'first: the short one'
+mkdir -p "$pkgl_src/ab/docs/Packages" "$pkgl_src/ab/docs/Tutorials" "$pkgl_src/ab/bin"
+printf '# Ab\n\n## ab-word ( -- )\nNothing.\n' > "$pkgl_src/ab/docs/Packages/words.md"
+printf '# Ablesson\n\n## Step 1\nType ab-word.\n' > "$pkgl_src/ab/docs/Tutorials/lesson.md"
+printf '#!/usr/bin/env basicforth\nbye\n' > "$pkgl_src/ab/bin/ab"; chmod +x "$pkgl_src/ab/bin/ab"
+pkgl_mk longer-name 'red \033[31malert'
+pkgl_run "$pkgi_yes
+pkg-install ab
+pkg-install longer-name" > /dev/null
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages')
+if [[ "$pkgl_out" == *"local:"$'\n'"  ab           installed  first: the short one"$'\n'"  longer-name  installed  red ?[31malert"* ]] \
+   && [ "$(printf '%s\n' "$pkgl_out" | grep -c '^local:$')" = "1" ]; then
+    pkgi_pass "packages lists each one under its source, names in one column"
+else pkgi_fail "packages listing" "$pkgl_out"; fi
+# A description is someone else's text. It does not get to drive the terminal.
+if [[ "$pkgl_out" != *$'\033'* ]]; then
+    pkgi_pass "an escape sequence in a description is not sent to the terminal"
+else pkgi_fail "escape sequence reached the output" "$pkgl_out"; fi
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages ab')
+if [[ "$pkgl_out" == *"ab                  local"$'\n'"  first: the short one"$'\n'"  version  1.4"$'\n'"  home     https://example.invalid/ab"$'\n'"  from     $pkgl_src/ab"$'\n'"  use      require ab/ab.fs"* \
+   && "$pkgl_out" == *"  page     help ab::words"* \
+   && "$pkgl_out" == *"  lesson   tutorial ab::lesson"* \
+   && "$pkgl_out" == *"  run      ab"$'\n'* \
+   && "$pkgl_out" == *"  installed"* ]]; then
+    pkgi_pass "packages <name> shows one package, its links as what you would type"
+else pkgi_fail "packages detail" "$pkgl_out"; fi
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages nosuch
+packages ../x')
+if [[ "$pkgl_out" == *"packages: nosuch is not installed"* \
+   && "$pkgl_out" == *"packages: not a package name: ../x"* ]]; then
+    pkgi_pass "packages <name> says so for an unknown name and for a malformed one"
+else pkgi_fail "packages, unknown and malformed names" "$pkgl_out"; fi
+# A checkout edited since it was installed. pkg-install would refuse this
+# package.info (a version too long to store); the listing must not stop on
+# it, must go on to the package after it, and must keep the name the manifest
+# has -- that is the name pkg-remove will take.
+printf 'Package: zzz\nVersion: %s\nEntry: src/ab.fs\nDescription: edited since\n' \
+    "$(printf 'v%.0s' $(seq 1 100))" > "$pkgl_src/ab/package.info"
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages')
+if [[ "$pkgl_out" == *"  ab           installed  edited since"$'\n'"  longer-name  installed  "* \
+   && "$pkgl_out" != *"zzz"* && "$pkgl_out" != *"too long"* ]]; then
+    pkgi_pass "a package.info install would refuse does not stop the listing"
+else pkgi_fail "packages over an edited package.info" "$pkgl_out"; fi
+# The checkout's package.info gone altogether: said, not fatal.
+rm "$pkgl_src/ab/package.info"
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages
+packages ab')
+if [[ "$pkgl_out" == *"  ab           installed  (no package.info in $pkgl_src/ab)"$'\n'"  longer-name  installed  "* \
+   && "$pkgl_out" == *"ab                  local"$'\n'"  (no package.info in $pkgl_src/ab)"$'\n'"  from     $pkgl_src/ab"$'\n'"  page     help ab::words"* ]]; then
+    pkgi_pass "a missing package.info is reported in place, in both views"
+else pkgi_fail "packages with package.info gone" "$pkgl_out"; fi
+rm -rf "$pkgl_root" "$pkgl_bin" "$pkgl_src"
+
 rm -rf "$pkgi_root" "$pkgi_bin" "$pkgi_src" "$pkgi_cwd"
 
 # =========================================================================

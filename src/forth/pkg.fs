@@ -1,12 +1,14 @@
-\ BasicForth pkg.fs -- install and remove packages
+\ BasicForth pkg.fs -- install, remove and list packages
 \ Copyright (C) 2026 Brandon Blodget
 \ SPDX-License-Identifier: GPL-2.0-only
 \
-\ The two verbs that put a package where BasicForth looks for one, and take
-\ it out again:
+\ The verbs that put a package where BasicForth looks for one, take it out
+\ again, and say what is there:
 \
 \   require pkg.fs
 \   pkg-install ~/Dev/dark-star       \ from a checkout on this machine
+\   packages                          \ what is installed
+\   packages dark-star                \ one of them, in detail
 \   pkg-remove dark-star
 \
 \ A package is a directory with a package.info and a src/ (help pkg-install).
@@ -58,6 +60,9 @@ false value pkg-yes                         \ true: never ask (y/n)
 64           (pk-alloc) constant (pk-nm)    variable (pk-nm#)    \ Package:
 64           (pk-alloc) constant (pk-ver)   variable (pk-ver#)   \ Version:
 256          (pk-alloc) constant (pk-ent)   variable (pk-ent#)   \ Entry:
+256          (pk-alloc) constant (pk-desc)  variable (pk-desc#)  \ Description:
+256          (pk-alloc) constant (pk-home)  variable (pk-home#)  \ Homepage:
+64           (pk-alloc) constant (pk-src)   variable (pk-src#)   \ the source heading last printed
 \ One entry being built: its path and its target. 2 KB each, which no
 \ combination of the bounded pieces below can reach (root 512 + name 64 +
 \ page 256 + fixed text), so (sp-add)'s lack of a bounds check is safe here.
@@ -77,6 +82,9 @@ variable (pk-fresh)                         \ did install have to create lib/?
     {: buf max var :}
     dup max > abort" pkg: a path or name is too long"
     dup var !  buf swap cmove ;
+: (pk-!cut) ( a u buf max var -- )          \ copy what fits; for text that is only shown
+    {: buf max var :}
+    max min  dup var !  buf swap cmove ;
 : (pk-dir$)  ( -- a u )  (pk-dir)  (pk-dir#)  @ ;
 : (pk-root$) ( -- a u )  (pk-root) (pk-root#) @ ;
 : (pk-bin$)  ( -- a u )  (pk-bin)  (pk-bin#)  @ ;
@@ -85,6 +93,8 @@ variable (pk-fresh)                         \ did install have to create lib/?
 : (pk-nm$)   ( -- a u )  (pk-nm)   (pk-nm#)   @ ;
 : (pk-ver$)  ( -- a u )  (pk-ver)  (pk-ver#)  @ ;
 : (pk-ent$)  ( -- a u )  (pk-ent)  (pk-ent#)  @ ;
+: (pk-desc$) ( -- a u )  (pk-desc) (pk-desc#) @ ;
+: (pk-home$) ( -- a u )  (pk-home) (pk-home#) @ ;
 : (pk-p$)    ( -- a u )  (pk-p)    (pk-p#)    @ ;
 : (pk-t$)    ( -- a u )  (pk-t)    (pk-t#)    @ ;
 
@@ -259,7 +269,7 @@ variable (pk-wfid)
 \ --- the plan --------------------------------------------------------------
 : (pk-plan0) ( -- )  0 (pk-plan#) ! ;
 : (pk-plan-room) ( n -- )
-    (pk-plan#) @ + (pk-plmax) > abort" pkg: too many entries for one package" ;
+    (pk-plan#) @ + (pk-plmax) > abort" pkg: too many entries to hold at once" ;
 : (pk-plan-begin) ( -- )  (pk-plan) (pk-plan#) @ + (sp-end) ! ;
 : (pk-plan-end) ( -- )    (sp-end) @ (pk-plan) - (pk-plan#) ! ;
 : (pk-plan+) ( kind-a kind-u -- )           \ record (pk-nm$) kind (pk-p$) (pk-t$)
@@ -384,24 +394,42 @@ variable (pk-wfid)
     ['] (pk-apply-line) (pk-plan-each) ;
 
 \ --- package.info ----------------------------------------------------------
-\ Read as data: Key: value lines, # comments. Only what install needs is kept.
+\ Read as data: Key: value lines, # comments. Only what is used is kept.
 \ Deciding whether to install a package must never run its code.
+\
+\ Two readers share this. pkg-install is STRICT: a name, version or entry too
+\ long for its buffer is a reason to stop. `packages` is not: it is reading a
+\ checkout that was valid when it was installed and may have been edited
+\ since, and one bad file must not take the whole listing down with it, so
+\ there the same fields are cut to fit. Description and Homepage are only
+\ ever shown, and are cut for both. A value of `-` means "none".
+variable (pk-strict)  true (pk-strict) !
+: (pk-keep) ( a u buf max var -- )  (pk-strict) @ if  (pk-!)  else  (pk-!cut)  then ;
+: (pk-show) ( a u buf max var -- )
+    {: buf max var :}
+    2dup s" -" compare 0= if  2drop 0 var ! exit  then
+    buf max var (pk-!cut) ;
 : (pk-info-line) ( a u -- )
     (pk-ltrim) (pk-rtrim)  dup 0= if  2drop exit  then
     over c@ [char] # = if  2drop exit  then
     [char] : (pk-split)  (pk-ltrim) (pk-rtrim)  2swap (pk-rtrim)  ( va vu ka ku )
-    2dup s" Package" (ci=) if  2drop (pk-nm)  64  (pk-nm#)  (pk-!) exit  then
-    2dup s" Version" (ci=) if  2drop (pk-ver) 64  (pk-ver#) (pk-!) exit  then
-    2dup s" Entry"   (ci=) if  2drop (pk-ent) 256 (pk-ent#) (pk-!) exit  then
+    2dup s" Package" (ci=) if  2drop (pk-nm)  64  (pk-nm#)  (pk-keep) exit  then
+    2dup s" Version" (ci=) if  2drop (pk-ver) 64  (pk-ver#) (pk-keep) exit  then
+    2dup s" Entry"   (ci=) if  2drop (pk-ent) 256 (pk-ent#) (pk-keep) exit  then
+    2dup s" Description" (ci=) if  2drop (pk-desc) 256 (pk-desc#) (pk-show) exit  then
+    2dup s" Homepage"    (ci=) if  2drop (pk-home) 256 (pk-home#) (pk-show) exit  then
     2drop 2drop ;
-: (pk-read-info) ( -- )
-    0 (pk-nm#) !  0 (pk-ver#) !  0 (pk-ent#) !
-    (pk-dir$) s" package.info" path-join r/o open-file
-    abort" pkg-install: no package.info there -- is that a package?"
-    begin
-        (pk-line) 2047 2 pick read-line abort" pkg-install: cannot read package.info"
+: (pk-info) ( -- n )                        \ 0 read, 1 cannot open, 2 cannot read
+    0 (pk-nm#) !  0 (pk-ver#) !  0 (pk-ent#) !  0 (pk-desc#) !  0 (pk-home#) !
+    (pk-dir$) s" package.info" path-join r/o open-file if  drop 1 exit  then
+    begin                                   ( fid )
+        (pk-line) 2047 2 pick read-line if  2drop close-file drop  2 exit  then
     while  (pk-line) swap (pk-info-line)  repeat
-    drop close-file drop ;
+    drop close-file drop  0 ;
+: (pk-read-info) ( -- )                    \ install's reader: strict, whatever came before
+    true (pk-strict) !  (pk-info)
+    dup 1 = abort" pkg-install: no package.info there -- is that a package?"
+    2 = abort" pkg-install: cannot read package.info" ;
 
 \ --- the verbs -------------------------------------------------------------
 \ `~` is the shell's, and every path here is quoted so the shell never sees
@@ -531,3 +559,89 @@ variable (pk-gone)                          \ entries no longer on disk
     ['] (pk-remove-line) (pk-plan-each)
     (pk-plan0)  (pk-man-rewrite)
     (pk-nm$) type ."  removed." cr ;
+
+\ --- packages --------------------------------------------------------------
+\ What is installed, read back from the manifest. The description, version
+\ and homepage come from each package's own package.info at the moment of
+\ asking: the checkout is the installed copy, so that file is the truth, and
+\ the version the manifest holds is only what was true on the day.
+\
+\ That text is somebody else's. Today it is a file on this machine; once
+\ sources exist it will be a manifest fetched from one. So it is printed with
+\ control characters replaced -- a description does not get to move the
+\ cursor or recolour the terminal.
+: (pk-type) ( a u -- )
+    0 ?do  dup i + c@  dup bl < over 127 = or if  drop [char] ?  then  emit  loop  drop ;
+
+variable (pk-w)                             \ the widest name in the listing
+variable (pk-info-rc)                       \ what (pk-info) answered for this package
+: (pk-gather-pkg) ( la lu -- )              \ the package lines, and only those
+    2dup (pk-line-kind) s" package" compare if  2drop exit  then
+    dup 1+ (pk-plan-room)
+    (pk-plan-begin)  (sp-add)  10 (sp-c)  (pk-plan-end) ;
+: (pk-width-line) ( la lu -- )  (pk-line-name) nip  (pk-w) @ max  (pk-w) ! ;
+\ A package line -> (pk-dir$), its package.info read, and (pk-nm$). The name
+\ is set LAST and from the manifest: package.info has a Package: line too,
+\ and the name something was installed under is the one that removes it.
+: (pk-line>pkg) ( la lu -- )
+    2dup (pk-line-path) (pk-dir) (pk-pmax) (pk-dir#) (pk-!cut)
+    false (pk-strict) !  (pk-info) (pk-info-rc) !  true (pk-strict) !
+    (pk-line-name) (pk-nm) 64 (pk-nm#) (pk-!cut) ;
+: (pk-no-info) ( -- )  ." (no package.info in " (pk-dir$) (pk-type) ." )" ;
+\ The listing is grouped by where a package came from, which today is always
+\ `local`: a checkout on this machine.
+: (pk-source-head) ( la lu -- )
+    (pk-line-tgt)
+    (pk-src#) @ 0< 0= if
+        2dup (pk-src) (pk-src#) @ compare 0= if  2drop exit  then  then
+    2dup (pk-src) 64 (pk-src#) (pk-!cut)  (pk-type) ." :" cr ;
+: (pk-list-line) ( la lu -- )
+    2dup (pk-source-head)  (pk-line>pkg)
+    ."   " (pk-nm$) (pk-type)  (pk-w) @ (pk-nm#) @ - 0 max 2 + spaces
+    ." installed  "
+    (pk-info-rc) @ if  (pk-no-info)  else  (pk-desc$) (pk-type)  then  cr ;
+: (pk-list) ( -- )
+    (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
+    (pk-plan#) @ 0= if
+        ." No packages installed.  pkg-install <path> adds one." cr exit  then
+    0 (pk-w) !  ['] (pk-width-line) (pk-plan-each)
+    -1 (pk-src#) !
+    ['] (pk-list-line) (pk-plan-each) ;
+
+\ One package. Its links print as what you would TYPE to use each, the way
+\ pkg-install's plan does.
+: (pk-detail-head) ( la lu -- )             \ from the package line
+    2dup (pk-line-kind) s" package" compare if  2drop exit  then
+    2dup (pk-line>pkg)
+    (pk-nm$) (pk-type)  20 (pk-nm#) @ - 1 max spaces  (pk-line-tgt) (pk-type) cr
+    (pk-info-rc) @ if  ."   " (pk-no-info) cr
+    else
+        (pk-desc#) @ if  ."   " (pk-desc$) (pk-type) cr  then
+        (pk-ver#)  @ if  ."   version  " (pk-ver$)  (pk-type) cr  then
+        (pk-home#) @ if  ."   home     " (pk-home$) (pk-type) cr  then
+    then
+    ."   from     " (pk-dir$) (pk-type) cr
+    (pk-info-rc) @ if  exit  then
+    (pk-ent$) s" src/" (pk-starts?) if
+        ."   use      require " (pk-req-name) (pk-type) cr  then ;
+: (pk-detail-line) ( la lu -- )             \ from each link's line
+    2dup (pk-line-kind) s" page"    compare 0= if
+        ."   page     help "     (pk-page-name) (pk-type) cr exit  then
+    2dup (pk-line-kind) s" lesson"  compare 0= if
+        ."   lesson   tutorial " (pk-page-name) (pk-type) cr exit  then
+    2dup (pk-line-kind) s" command" compare 0= if
+        ."   run      " (pk-line-path) (basename) (pk-type) cr exit  then
+    2drop ;
+: (pk-detail) ( a u -- )
+    2dup (pk-name?) 0= if  ." packages: not a package name: " (pk-type) cr exit  then
+    (pk-nm) 64 (pk-nm#) (pk-!)
+    (pk-installed?) 0= if
+        ." packages: " (pk-nm$) type ."  is not installed" cr exit  then
+    (pk-plan0)  ['] (pk-gather-line) (pk-man-each)
+    ['] (pk-detail-head) (pk-plan-each)
+    ['] (pk-detail-line) (pk-plan-each)
+    ."   installed" cr ;
+
+: packages ( ["name"] -- )
+    parse-word  (pk-begin)
+    dup 0= if  2drop (pk-list) exit  then  (pk-detail) ;

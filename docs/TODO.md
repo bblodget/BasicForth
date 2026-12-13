@@ -190,12 +190,18 @@ carry no such limit and run in parallel freely.
       manifest, the doubly-bounded delete, adoption of hand-made links, and
       name validation on read — `help pkg-install`. The REPL verbs are
       `pkg-install`/`pkg-remove`; bare `install`/`remove` are `chip`'s.
-      Remaining, in order: (2) `packages` — the listing and detail view;
+      **Slice 2 shipped 2026-12-12** (branch `packages`): `packages` lists
+      what the manifest holds under its source, with each description read
+      from the package's own `package.info`, and `packages <name>` is the
+      detail view. Installed packages only, since there are no sources yet;
+      `needs` / `wants` are not shown. Text from `package.info` is printed
+      with control characters replaced.
+      Remaining, in order:
       (3) `add-source` and install-by-name — git, and the source manifest,
       which needs a description column; (4) `chip`, with `--yes`. Three of
       the open questions below were settled for slice 1: hand-made layouts
       are adopted; `needs` is reported by running `deps` at the end of
-      install, not gated; nothing shows a version yet.
+      install, not gated; the version is shown by `packages <name>` only.
       **Slice 1's done-when is met (2026-12-12):** `dark-star` and `greeting`
       were adopted with `pkg-install` on this machine, and both repos dropped
       their `install-package.sh`.
