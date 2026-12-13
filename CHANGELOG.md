@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.19.0 — 2026-12-13
+
+**See what is installed, and keep it current.** `packages` lists what
+`pkg-install` has put in place, and `pkg-install` on a package that is already
+installed now refreshes it instead of refusing. **Still the local half
+only.** Adding a source, installing by name and the `chip` command line remain
+the design in `docs/Package_Install.md`. No assembly changed in this release;
+all four suites ran on the Pi 400 at `532426a`.
 
 ### Added: `packages` — what is installed
 
