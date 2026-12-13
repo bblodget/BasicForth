@@ -251,6 +251,18 @@ The install is links into the checkout, so a `git pull` there is the update.
 Run `pkg-install` on it again afterwards to pick up a page or lesson the pull
 added.
 
+A package can also come from a **source**, a git repository that lists
+packages, each pinned to one commit. Adding one is a decision to trust it
+(`help add-source`):
+
+    add-source brandon https://github.com/bblodget/basicforth-packages
+    packages                        \ now also what the source offers
+    pkg-install greeting            \ by name: fetched at the pinned commit
+
+That adds three things to the package root: `sources`, the list of sources;
+`index/`, each source's repository; and `packages/<name>/`, the fetched copy
+of each package installed by name.
+
 `make install` deliberately does not create the directory, since it may run as
 root and this directory is yours; the first `pkg-install` does, or make it
 yourself:

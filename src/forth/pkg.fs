@@ -1,4 +1,4 @@
-\ BasicForth pkg.fs -- install, remove and list packages
+\ BasicForth pkg.fs -- install, remove and list packages, and the sources of them
 \ Copyright (C) 2026 Brandon Blodget
 \ SPDX-License-Identifier: GPL-2.0-only
 \
@@ -10,6 +10,11 @@
 \   packages                          \ what is installed
 \   packages dark-star                \ one of them, in detail
 \   pkg-remove dark-star
+\
+\   add-source brandon https://github.com/bblodget/basicforth-packages
+\   sources                           \ the sources you have added
+\   remove-source brandon             \ stop trusting one
+\   pkg-install greeting              \ by name, from a source
 \
 \ A package is a directory with a package.info and a src/ (help pkg-install).
 \ Installing it does not copy anything. It LINKS: src/ becomes lib/<name>
@@ -43,6 +48,15 @@
 \ REFRESHES it: links for pages the checkout has gained, and the same checked
 \ removal for ones it has lost.
 \
+\ A SOURCE is a git repository holding one file, `packages`: a block of
+\ Key: value lines per package, naming the package's own repository and the
+\ full commit id the source's keeper read. add-source is the decision to
+\ trust one, and it asks. pkg-install <name> then clones that repository AT
+\ THAT COMMIT into <root>/packages/<name>/<commit>/ and links it exactly as
+\ a local checkout is linked. Everything a source says is remote data: a
+\ name, an address and a commit id are each validated when read, and an
+\ entry that fails is not offered.
+\
 \ Every step that touches the filesystem shells out (ln, mkdir, readlink,
 \ rm, test), through shellutil.fs so each path is quoted data. There are no
 \ link or directory primitives, and this is not the place to grow them.
@@ -66,7 +80,7 @@ false value pkg-yes                         \ true: never ask (y/n)
 256          (pk-alloc) constant (pk-ent)   variable (pk-ent#)   \ Entry:
 256          (pk-alloc) constant (pk-desc)  variable (pk-desc#)  \ Description:
 256          (pk-alloc) constant (pk-home)  variable (pk-home#)  \ Homepage:
-64           (pk-alloc) constant (pk-src)   variable (pk-src#)   \ the source heading last printed
+64           (pk-alloc) constant (pk-src)   variable (pk-src#)   \ the source being listed
 \ One entry being built: its path and its target. 2 KB each, which no
 \ combination of the bounded pieces below can reach (root 512 + name 64 +
 \ page 256 + fixed text), so (sp-add)'s lack of a bounds check is safe here.
@@ -84,6 +98,32 @@ false value pkg-yes                         \ true: never ask (y/n)
 4096 constant (pk-lsmax)                    \ filenames listed from one docs dir
 (pk-lsmax)   (pk-alloc) constant (pk-ls)    variable (pk-ls#)
 variable (pk-fresh)                         \ did install have to create lib/?
+\ A scratch path of our own making: <root>/packages/..., <root>/index/...
+(pk-pmax) 2* (pk-alloc) constant (pk-q)     variable (pk-q#)
+\ What was typed, when it could be a package name; and the source a local
+\ directory of that name hides.
+64           (pk-alloc) constant (pk-arg)    variable (pk-arg#)
+64           (pk-alloc) constant (pk-shadow) variable (pk-shadow#)
+\ Where the package in hand comes from: `local`, or a source's name.
+64           (pk-alloc) constant (pk-from)   variable (pk-from#)
+variable (pk-cloned)                        \ true: (pk-dir$) is a clone we made
+\ The source list (<root>/sources) and one source's manifest are each read
+\ WHOLE, so walking them can nest with anything that reads a file by lines.
+4096  constant (pk-srcmax)
+(pk-srcmax)  (pk-alloc) constant (pk-srcs)   variable (pk-srcs#)
+65536 constant (pk-catmax)
+(pk-catmax)  (pk-alloc) constant (pk-cat)    variable (pk-cat#)
+\ One entry of a source's manifest.
+64           (pk-alloc) constant (pk-c-nm)   variable (pk-c-nm#)
+256          (pk-alloc) constant (pk-c-desc) variable (pk-c-desc#)
+64           (pk-alloc) constant (pk-c-ver)  variable (pk-c-ver#)
+512          (pk-alloc) constant (pk-c-repo) variable (pk-c-repo#)
+64           (pk-alloc) constant (pk-c-sha)  variable (pk-c-sha#)
+\ add-source's two arguments.
+64           (pk-alloc) constant (pk-s-nm)   variable (pk-s-nm#)
+512          (pk-alloc) constant (pk-s-url)  variable (pk-s-url#)
+128          (pk-alloc) constant (pk-sb)     variable (pk-sb#)    \ "packages/<name>"
+512          (pk-alloc) constant (pk-offers) variable (pk-offers#) \ sources offering a name
 
 : (pk-!) ( a u buf max var -- )             \ copy into a buffer, refusing overflow
     {: buf max var :}
@@ -104,6 +144,18 @@ variable (pk-fresh)                         \ did install have to create lib/?
 : (pk-home$) ( -- a u )  (pk-home) (pk-home#) @ ;
 : (pk-p$)    ( -- a u )  (pk-p)    (pk-p#)    @ ;
 : (pk-t$)    ( -- a u )  (pk-t)    (pk-t#)    @ ;
+: (pk-q$)    ( -- a u )  (pk-q)    (pk-q#)    @ ;
+: (pk-arg$)  ( -- a u )  (pk-arg)  (pk-arg#)  @ ;
+: (pk-from$) ( -- a u )  (pk-from) (pk-from#) @ ;
+: (pk-src$)  ( -- a u )  (pk-src)  (pk-src#)  @ ;
+: (pk-sb$)   ( -- a u )  (pk-sb)   (pk-sb#)   @ ;
+: (pk-c-nm$)   ( -- a u )  (pk-c-nm)   (pk-c-nm#)   @ ;
+: (pk-c-desc$) ( -- a u )  (pk-c-desc) (pk-c-desc#) @ ;
+: (pk-c-ver$)  ( -- a u )  (pk-c-ver)  (pk-c-ver#)  @ ;
+: (pk-c-repo$) ( -- a u )  (pk-c-repo) (pk-c-repo#) @ ;
+: (pk-c-sha$)  ( -- a u )  (pk-c-sha)  (pk-c-sha#)  @ ;
+: (pk-s-nm$)   ( -- a u )  (pk-s-nm)   (pk-s-nm#)   @ ;
+: (pk-s-url$)  ( -- a u )  (pk-s-url)  (pk-s-url#)  @ ;
 
 \ Building a path piecewise. (sp-end)/(sp-add) are core.fs's write pointer and
 \ appender, the same pair path-join uses.
@@ -112,6 +164,8 @@ variable (pk-fresh)                         \ did install have to create lib/?
 : (pk-p!) ( -- )  (sp-end) @ (pk-p) - (pk-p#) ! ;
 : (pk-t0) ( -- )  (pk-t) (sp-end) ! ;
 : (pk-t!) ( -- )  (sp-end) @ (pk-t) - (pk-t#) ! ;
+: (pk-q0) ( -- )  (pk-q) (sp-end) ! ;
+: (pk-q!) ( -- )  (sp-end) @ (pk-q) - (pk-q#) ! ;
 
 \ --- strings ---------------------------------------------------------------
 : (pk-index) ( a u ch -- i | -1 )           \ first position of ch
@@ -161,6 +215,36 @@ variable (pk-fresh)                         \ did install have to create lib/?
     0 ?do  dup i + c@ (pk-name-ch?) 0= if  drop false unloop exit  then  loop
     drop true ;
 
+\ A COMMIT ID IS THE WHOLE THING OR NOTHING: 40 lowercase hex digits. A tag
+\ is a pointer its owner can move and a short id is a prefix, so neither
+\ pins anything.
+: (pk-sha?) ( a u -- f )
+    dup 40 <> if  2drop false exit  then
+    0 ?do  dup i + c@
+        dup [char] 0 [char] 9 1+ within  swap [char] a [char] f 1+ within  or
+        0= if  drop false unloop exit  then
+    loop  drop true ;
+: (pk-has?) ( a u pa pu -- f )              \ does a u contain pa pu?
+    {: pa pu :}
+    begin  dup pu < 0=  while
+        2dup pa pu (pk-starts?) if  2drop true exit  then  1 /string
+    repeat  2drop false ;
+\ AN ADDRESS IS AN ALLOW-LIST. git accepts address forms that run a command
+\ (ext::...), and an address from a source's manifest is remote data. So:
+\ printable, no spaces, and one of https://, ssh://, git@host:path, file:///
+\ or an absolute path -- with no `-` where a host would begin, which is how
+\ an address has been made to pass ssh an option.
+: (pk-url?) ( a u -- f )
+    dup 1 < over 500 > or if  2drop false exit  then
+    2dup 0 ?do  dup i + c@  dup 33 < swap 126 > or if  drop 2drop false unloop exit  then  loop  drop
+    2dup s" ://-" (pk-has?) if  2drop false exit  then
+    2dup s" @-"   (pk-has?) if  2drop false exit  then
+    2dup s" https://" (pk-starts?) if  2drop true exit  then
+    2dup s" ssh://"   (pk-starts?) if  2drop true exit  then
+    2dup s" git@"     (pk-starts?) if  2drop true exit  then
+    2dup s" file:///" (pk-starts?) if  2drop true exit  then
+    drop c@ [char] / = ;
+
 \ --- shelling out ----------------------------------------------------------
 \ Every path is (cmd+q)'d: quoted data, never syntax. `--` ends option parsing
 \ so a path beginning with `-` cannot become one.
@@ -186,6 +270,26 @@ variable (pk-fresh)                         \ did install have to create lib/?
 : (pk-ln) ( ta tu pa pu -- f )              \ ln -sfn 'target' 'path'
     (cmd0) s" ln -sfn -- " (cmd+) 2swap (cmd+q) bl (cmd+c) (cmd+q) (pk-ok?) ;
 : (pk-rm) ( a u -- f )  (cmd0) s" rm -f -- " (cmd+) (cmd+q) (pk-ok?) ;
+\ Several checks serve more than one verb; a refusal
+\ is signed with the verb that was typed.
+2variable (pk-who)
+: (pk-who.) ( -- )  (pk-who) 2@ type ." : " ;
+
+\ git. Never asked to prompt (a REPL is no place for a password dialogue),
+\ never allowed the ext:: transport, and every address and path quoted.
+: (pk-git0) ( -- )  (cmd0) s" GIT_TERMINAL_PROMPT=0 git -c protocol.ext.allow=never " (cmd+) ;
+: (pk-git-src) ( url-a url-u dir-a dir-u -- f )     \ a source: its tip, no history
+    (pk-git0) s" clone -q --no-local --depth 1 -- " (cmd+)
+    2swap (cmd+q) bl (cmd+c) (cmd+q) (pk-ok?) ;
+: (pk-git-at) ( url-a url-u dir-a dir-u sha-a sha-u -- f )   \ a package, at one commit
+    {: da du sa su :}
+    (pk-git0) s" clone -q --no-local --no-checkout -- " (cmd+)
+    (cmd+q) bl (cmd+c) da du (cmd+q)
+    s"  && git -C " (cmd+) da du (cmd+q)
+    s"  -c advice.detachedHead=false checkout -q --detach " (cmd+) sa su (cmd+q)
+    (pk-ok?) ;
+: (pk-git-head) ( dir-a dir-u -- a u true | false ) \ the commit a clone is at
+    (cmd0) s" git -C " (cmd+) (cmd+q) s"  rev-parse HEAD" (cmd+) (pk-capture) ;
 
 \ Listing a docs directory. The names are COLLECTED before anything else runs,
 \ because reading the pipe and running a test share one command buffer.
@@ -234,13 +338,46 @@ variable (pk-ls-err)                        \ 0 fine, 1 a name too long, 2 too m
     (pk-root$) s" installed"     path-join (pk-man) (pk-pmax) (pk-man#) (pk-!)
     (pk-root$) s" installed.tmp" path-join (pk-tmp) (pk-pmax) (pk-tmp#) (pk-!) ;
 
+\ --- trees we own ----------------------------------------------------------
+\ Two places under the root hold whole directory trees, and those are the
+\ only things here ever deleted recursively: a source's clone in index/, and
+\ a package's clone in packages/<name>/. A recursive delete follows its
+\ PATH, so a link standing where `packages` or `<name>` should be would aim
+\ it somewhere else. So before one: the entry itself must not be a link, and
+\ its parent, resolved, must be exactly <root>/<sub>, resolved -- which makes
+\ every component above it a real directory inside the real root.
+: (pk-in-root?) ( path-a path-u sub-a sub-u -- f )
+    {: pa pu sa su :}
+    pa pu (pk-link?) if  false exit  then
+    (pk-root$) (pk-canon) 0= if  false exit  then
+    (pk-t0)  (sp-add)  [char] / (sp-c)  sa su (sp-add)  (pk-t!)
+    pa pu (pk-parent) (pk-canon) 0= if  false exit  then
+    (pk-t$) compare 0= ;
+: (pk-rm-tree) ( path-a path-u sub-a sub-u -- )     \ nothing there is not an error
+    2over (pk-there?) 0= if  2drop 2drop exit  then
+    2over 2swap (pk-in-root?) 0= if
+        (pk-who.) type ."  is not inside the package root where it should be" cr
+        true abort" refusing to delete it"  then
+    (cmd0) s" rm -rf -- " (cmd+) (cmd+q)
+    (pk-ok?) 0= abort" pkg: could not delete a directory" ;
+: (pk-pkgdir) ( name-a name-u -- a u )      \ <root>/packages/<name>, in (pk-q)
+    (pk-q0)  (pk-root$) (sp-add)  s" /packages/" (sp-add)  (sp-add)  (pk-q!)  (pk-q$) ;
+: (pk-indexdir) ( src-a src-u -- a u )      \ <root>/index/<source>, in (pk-q)
+    (pk-q0)  (pk-root$) (sp-add)  s" /index/" (sp-add)  (sp-add)  (pk-q!)  (pk-q$) ;
+: (pk-sub-pkg) ( name-a name-u -- a u )     \ "packages/<name>", in (pk-sb)
+    (pk-sb) (sp-end) !  s" packages/" (sp-add)  (sp-add)
+    (sp-end) @ (pk-sb) - (pk-sb#) !  (pk-sb$) ;
+
 \ --- the manifest ----------------------------------------------------------
 \ One line per thing install made, tab-separated:
-\   <name>  package  <package dir>  local  <version>
+\   <name>  package  <package dir>  <source, or `local`>  <version>
+\   <name>  clone    <the clone>    <the repository it came from>
 \   <name>  lib      <link>         <target>
 \   <name>  page     <link>         <target>
 \   <name>  lesson   <link>         <target>
 \   <name>  command  <link>         <target>
+\ A clone line is there only for a package installed from a source; its last
+\ path component is the commit.
 \ Tabs, because a home directory can contain a space. Recording the target,
 \ not just the link, is what lets remove check that a link still points where
 \ it did -- and what a later version needs when a package moves its files.
@@ -293,10 +430,10 @@ variable (pk-wfid)
     (pk-p$) (sp-add)   9 (sp-c)  (pk-t$) (sp-add)  10 (sp-c)
     (pk-plan-end) ;
 : (pk-plan-pkg) ( -- )                      \ the package line
-    (pk-nm#) @ (pk-dir#) @ + (pk-ver#) @ + 32 + (pk-plan-room)
+    (pk-nm#) @ (pk-dir#) @ + (pk-ver#) @ + (pk-from#) @ + 32 + (pk-plan-room)
     (pk-plan-begin)
     (pk-nm$) (sp-add)  9 (sp-c)  s" package" (sp-add)  9 (sp-c)
-    (pk-dir$) (sp-add)  9 (sp-c)  s" local" (sp-add)  9 (sp-c)
+    (pk-dir$) (sp-add)  9 (sp-c)  (pk-from$) (sp-add)  9 (sp-c)
     (pk-ver$) (sp-add)  10 (sp-c)
     (pk-plan-end) ;
 : (pk-lines-each) ( a u xt -- )              \ xt ( la lu -- ), one line at a time
@@ -351,6 +488,11 @@ variable (pk-wfid)
 : (pk-plan-build) ( -- )
     (pk-plan0)
     (pk-plan-pkg)
+    (pk-cloned) @ if                        \ the clone, and where it came from
+        (pk-p0)  (pk-dir$) (sp-add)  (pk-p!)
+        (pk-t0)  (pk-c-repo$) (sp-add)  (pk-t!)
+        s" clone" (pk-plan+)
+    then
     \ lib/<name> -> <dir>/src
     (pk-t0)  (pk-dir$) (sp-add)  s" /src" (sp-add)  (pk-t!)
     (pk-t$) (pk-dir?) 0= abort" pkg-install: the package has no src/ directory"
@@ -390,6 +532,7 @@ variable (pk-wfid)
 \ pkg-remove, which treats a recorded link that is not there as already gone.
 : (pk-apply-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
+    2dup (pk-line-kind) s" clone"   compare 0= if  2drop exit  then   \ made already
     2dup (pk-line-tgt) 2swap (pk-line-path) 2over 2over (pk-ln) 0= if
         ." pkg-install: could not link " type ."  -> " type cr
         true abort" the install is recorded; pkg-remove it, fix the cause, and try again"
@@ -446,6 +589,107 @@ variable (pk-strict)  true (pk-strict) !
     dup 1 = abort" pkg-install: no package.info there -- is that a package?"
     2 = abort" pkg-install: cannot read package.info" ;
 
+\ --- sources ---------------------------------------------------------------
+\ <root>/sources is the list: one `<name> TAB <address>` line per source.
+\ <root>/index/<name>/ is that source's repository, cloned, and the file
+\ `packages` inside it is what the source offers:
+\
+\   Package:     greeting
+\   Description: say hello -- a worked example of a BasicForth package
+\   Version:     0.1
+\   Repo:        https://github.com/bblodget/basicforth-greeting
+\   Commit:      3a490f5c... (all 40 digits)
+\
+\ A block per package; a `Package:` line starts the next one. The list is a
+\ file anyone can edit and the manifest is somebody else's, so both are
+\ checked as they are read, and a line or entry that fails is passed over.
+: (pk-slurp) ( path-a path-u buf max -- u rc )  \ rc 0 whole, 1 cannot open, 2 too large
+    {: buf max | fid :}
+    r/o open-file if  drop 0 1 exit  then  to fid
+    buf max fid read-file  fid close-file drop      ( u ior )
+    if  drop 0 2 exit  then
+    dup max = if  drop 0 2 exit  then  0 ;
+: (pk-srcs-load) ( -- )
+    (pk-root$) s" sources" path-join (pk-srcs) (pk-srcmax) (pk-slurp)
+    2 = abort" pkg: the source list is too large to read"
+    (pk-srcs#) ! ;
+: (pk-src-line?) ( la lu -- f )
+    2dup (pk-line-name) (pk-name?) >r  1 (pk-field) (pk-url?)  r> and ;
+: (pk-srcs-each) ( xt -- )                  \ xt ( la lu -- ), each valid line
+    {: xt :}
+    (pk-srcs) (pk-srcs#) @
+    begin  dup  while
+        10 (pk-split) 2swap
+        2dup (pk-src-line?) if  xt execute  else  2drop  then
+    repeat  2drop ;
+2variable (pk-swant)   2variable (pk-su)   variable (pk-su?)
+: (pk-src-url-line) ( la lu -- )
+    2dup (pk-line-name) (pk-swant) 2@ compare 0= if
+        1 (pk-field) (pk-su) 2!  true (pk-su?) !
+    else  2drop  then ;
+: (pk-src-url) ( name-a name-u -- url-a url-u true | false )
+    (pk-swant) 2!  false (pk-su?) !  ['] (pk-src-url-line) (pk-srcs-each)
+    (pk-su?) @ if  (pk-su) 2@ true  else  false  then ;
+
+: (pk-cat-load) ( src-a src-u -- f )        \ that source's manifest -> (pk-cat)
+    (pk-indexdir) s" packages" path-join (pk-cat) (pk-catmax) (pk-slurp)
+    swap (pk-cat#) !  0= ;
+variable (pk-c-open)                        \ an entry is being gathered
+variable (pk-c-xt)                          \ what to do with each good one
+variable (pk-c-bad)                         \ entries passed over
+variable (pk-c-stop)                        \ set by the xt: keep this entry, read no more
+: (pk-c0) ( -- )
+    0 (pk-c-nm#) !  0 (pk-c-desc#) !  0 (pk-c-ver#) !  0 (pk-c-repo#) !  0 (pk-c-sha#) ! ;
+: (pk-c-ok?) ( -- f )
+    (pk-c-nm$) (pk-name?)  (pk-c-repo$) (pk-url?) and  (pk-c-sha$) (pk-sha?) and ;
+: (pk-c-emit) ( -- )
+    (pk-c-open) @ 0= if  exit  then  false (pk-c-open) !
+    (pk-c-ok?) if  (pk-c-xt) @ execute  else  1 (pk-c-bad) +!  then ;
+: (pk-c-line) ( la lu -- )
+    (pk-c-stop) @ if  2drop exit  then
+    (pk-ltrim) (pk-rtrim)  dup 0= if  2drop exit  then
+    over c@ [char] # = if  2drop exit  then
+    [char] : (pk-split)  (pk-ltrim) (pk-rtrim)  2swap (pk-rtrim)  ( va vu ka ku )
+    2dup s" Package" (ci=) if
+        2drop  (pk-c-emit)  (pk-c-stop) @ if  2drop exit  then
+        (pk-c0)  true (pk-c-open) !  (pk-c-nm) 64 (pk-c-nm#) (pk-!cut) exit  then
+    (pk-c-open) @ 0= if  2drop 2drop exit  then
+    2dup s" Description" (ci=) if  2drop (pk-c-desc) 256 (pk-c-desc#) (pk-show)  exit  then
+    2dup s" Version"     (ci=) if  2drop (pk-c-ver)  64  (pk-c-ver#)  (pk-!cut)  exit  then
+    2dup s" Repo"        (ci=) if  2drop (pk-c-repo) 512 (pk-c-repo#) (pk-!cut)  exit  then
+    2dup s" Commit"      (ci=) if  2drop (pk-c-sha)  64  (pk-c-sha#)  (pk-!cut)  exit  then
+    2drop 2drop ;
+: (pk-cat-each) ( xt -- )                   \ xt ( -- ), the entry in the c- buffers
+    (pk-c-xt) !  false (pk-c-open) !  false (pk-c-stop) !  0 (pk-c-bad) !
+    (pk-cat) (pk-cat#) @ ['] (pk-c-line) (pk-lines-each)
+    (pk-c-stop) @ 0= if  (pk-c-emit)  then ;
+variable (pk-n)
+variable (pk-w)                             \ the widest name in a listing
+: (pk-n+) ( -- )  1 (pk-n) +! ;
+: (pk-cat-count) ( -- n )  0 (pk-n) !  ['] (pk-n+) (pk-cat-each)  (pk-n) @ ;
+\ Finding (pk-arg$) in the loaded manifest. On a match the walk stops, so the
+\ entry is still in the c- buffers afterwards.
+variable (pk-c-hit)
+: (pk-cat-match) ( -- )
+    (pk-c-nm$) (pk-arg$) compare 0= if  true (pk-c-stop) !  true (pk-c-hit) !  then ;
+: (pk-cat-find) ( -- f )
+    false (pk-c-hit) !  ['] (pk-cat-match) (pk-cat-each)  (pk-c-hit) @ ;
+\ Which sources offer (pk-arg$)? Their names go to (pk-offers), the last one
+\ to (pk-from$). With exactly one, (pk-offer-load) brings its entry back.
+variable (pk-offer-n)
+: (pk-offer-src) ( la lu -- )
+    (pk-line-name)  2dup (pk-cat-load) 0= if  2drop exit  then
+    (pk-cat-find) 0= if  2drop exit  then
+    1 (pk-offer-n) +!
+    2dup (pk-from) 64 (pk-from#) (pk-!cut)
+    (pk-offers#) @ over + 2 + 512 > if  2drop exit  then
+    (pk-offers#) @ if  bl (pk-offers) (pk-offers#) @ + c!  1 (pk-offers#) +!  then
+    (pk-offers) (pk-offers#) @ +  swap dup (pk-offers#) +!  cmove ;
+: (pk-offer-scan) ( -- n )
+    0 (pk-offers#) !  0 (pk-offer-n) !
+    ['] (pk-offer-src) (pk-srcs-each)  (pk-offer-n) @ ;
+: (pk-offer-load) ( -- )  (pk-from$) (pk-cat-load) drop  (pk-cat-find) drop ;
+
 \ --- the verbs -------------------------------------------------------------
 \ `~` is the shell's, and every path here is quoted so the shell never sees
 \ it. Expand the one spelling people type -- a leading ~/ -- ourselves.
@@ -476,10 +720,6 @@ variable (pk-strict)  true (pk-strict) !
 \ that has drifted from the disk stops the whole operation with the entry
 \ named, and nothing is half-removed.
 variable (pk-gone)                          \ entries no longer on disk
-\ The checks below serve pkg-remove and a refreshing pkg-install; a refusal
-\ is signed with the verb that was typed.
-2variable (pk-who)
-: (pk-who.) ( -- )  (pk-who) 2@ type ." : " ;
 : (pk-kind-dir) ( kind-a kind-u -- )        \ where install puts that kind -> (pk-t$)
     (pk-t0)
     2dup s" command" compare 0= if  2drop (pk-bin$) (sp-add) (pk-t!) exit  then
@@ -500,8 +740,19 @@ variable (pk-gone)                          \ entries no longer on disk
         3 - (pk-name?) exit
     then
     (pk-line-path) (basename) (pk-nm$) compare 0= ;
+\ A clone is ours when its last component is a commit id and it stands in
+\ <root>/packages/<name>/ (see "trees we own").
+: (pk-clone-ours?) ( la lu -- f )
+    (pk-line-path)  2dup (basename) (pk-sha?) 0= if  2drop false exit  then
+    (pk-nm$) (pk-sub-pkg) (pk-in-root?) ;
+: (pk-verify-clone) ( la lu -- )
+    2dup (pk-line-path) (pk-there?) 0= if  1 (pk-gone) +!  2drop exit  then
+    2dup (pk-clone-ours?) if  2drop exit  then
+    (pk-who.) (pk-line-path) type ."  is not a clone install would have made" cr
+    true abort" refusing -- the manifest does not match the disk" ;
 : (pk-verify-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
+    2dup (pk-line-kind) s" clone"   compare 0= if  (pk-verify-clone) exit  then
     2dup (pk-line-path) (pk-there?) 0= if  1 (pk-gone) +!  2drop exit  then
     \ shape: the parent, resolved, must be the directory install uses for
     \ this kind, also resolved; and the last component must be the name
@@ -526,9 +777,15 @@ variable (pk-gone)                          \ entries no longer on disk
     2drop ;
 : (pk-remove-print) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
-    ."   unlink   " (pk-line-path) 2dup type (pk-there?) 0= if  ."   (already gone)" then  cr ;
+    2dup (pk-line-kind) s" clone" compare 0= if  ."   delete   "  else  ."   unlink   "  then
+    (pk-line-path) 2dup type (pk-there?) 0= if  ."   (already gone)" then  cr ;
+: (pk-remove-clone) ( la lu -- )            \ the one recursive delete; checked again here
+    2dup (pk-line-kind) s" clone" compare if  2drop exit  then
+    (pk-line-path)  2dup (pk-nm$) (pk-sub-pkg) (pk-rm-tree)
+    (pk-parent)  (cmd0) s" rmdir -- " (cmd+) (cmd+q) s"  2>/dev/null" (cmd+)  (cmd-run) drop ;
 : (pk-remove-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
+    2dup (pk-line-kind) s" clone"   compare 0= if  2drop exit  then   \ (pk-remove-clone)'s
     (pk-line-path) 2dup (pk-there?) 0= if  2drop exit  then
     2dup (pk-rm) 0= if  (pk-who.) ." could not remove " type cr abort  then  2drop ;
 \ Gather this package's lines into the plan buffer, so they can be checked,
@@ -559,8 +816,18 @@ variable (pk-gone)                          \ entries no longer on disk
     (pk-want) 2!  false (pk-hit) !  ['] (pk-same-line) (pk-plan-each)  (pk-hit) @ ;
 : (pk-pkg-line?) ( la lu -- f )  (pk-line-kind) s" package" compare 0= ;
 2variable (pk-odir)                         \ the checkout the record names
+2variable (pk-osrc)                         \ and where it says that came from
 : (pk-odir-line) ( la lu -- )
-    2dup (pk-pkg-line?) if  (pk-line-path) (pk-odir) 2!  else  2drop  then ;
+    2dup (pk-pkg-line?) if
+        2dup (pk-line-tgt) (pk-osrc) 2!  (pk-line-path) (pk-odir) 2!
+    else  2drop  then ;
+: (pk-old-origin) ( -- )                    \ (pk-nm$)'s record -> (pk-old), (pk-odir), (pk-osrc)
+    (pk-old<man)
+    0 0 (pk-odir) 2!  s" local" (pk-osrc) 2!  ['] (pk-odir-line) (pk-old-each) ;
+: (pk-shadow-note) ( -- )
+    (pk-shadow#) @ 0= if  exit  then
+    ."   (the local directory here, not the " (pk-arg$) type
+    ."  that source " (pk-shadow) (pk-shadow#) @ type ."  offers)" cr ;
 \ A planned link is NEW when the record lacks it -- or has it, and the link
 \ is gone from the disk, so a refresh also puts back one deleted by hand.
 : (pk-new?) ( la lu -- f )
@@ -586,8 +853,11 @@ variable (pk-chg)
 : (pk-drop-old) ( la lu -- )
     2dup (pk-stale?) if  (pk-remove-line)  else  2drop  then ;
 : (pk-refresh) ( -- )
-    (pk-old<man)
-    0 0 (pk-odir) 2!  ['] (pk-odir-line) (pk-old-each)
+    (pk-old-origin)
+    (pk-osrc) 2@ s" local" compare if       \ a clone is not a checkout to refresh from
+        ." pkg-install: " (pk-nm$) type ."  is already installed, from source "
+        (pk-osrc) 2@ (pk-type) cr
+        true abort" pkg-remove it first"  then
     (pk-odir) 2@ (pk-dir$) compare if
         ." pkg-install: " (pk-nm$) type ."  is already installed, from "
         (pk-odir) 2@ (pk-type) cr
@@ -599,31 +869,113 @@ variable (pk-chg)
     s" pkg-install" (pk-who) 2!
     0 (pk-gone) !  ['] (pk-verify-old) (pk-old-each)
     ." Refreshing " (pk-nm$) type ."  from " (pk-dir$) type ." :" cr
+    (pk-shadow-note)
     ['] (pk-show-new) (pk-plan-each)  ['] (pk-show-old) (pk-old-each)
     s" Refresh?" (pk-ask) 0= if  ." Nothing done." cr exit  then
     ['] (pk-drop-old) (pk-old-each)         \ unlink first: a recorded link that
     (pk-plan-apply)                         \ is gone is harmless, the reverse is not
     (pk-nm$) type ."  refreshed." cr ;
 
-: pkg-install ( "path" -- )
-    parse-word dup 0= if  2drop ." usage: pkg-install <path-to-package>" cr exit  then
-    (pk-begin)  (pk-untilde)
-    2dup (pk-canon) 0= if  ." pkg-install: no such directory: " type cr abort  then
-    (pk-dir) (pk-pmax) (pk-dir#) (pk-!)  2drop
-    (pk-dir$) (pk-dir?) 0= abort" pkg-install: that is not a directory"
-    (pk-read-info)
+: (pk-check-info) ( -- )
     (pk-nm$) (pk-name?) 0= abort" pkg-install: package.info needs a Package: name of lowercase letters, digits and dashes"
     (pk-ent#) @ 0= abort" pkg-install: package.info has no Entry: line"
     (pk-ent$) s" src/" (pk-starts?) 0= abort" pkg-install: Entry: must be a file under src/"
-    (pk-dir$) (pk-ent$) path-join (pk-file?) 0= abort" pkg-install: the Entry: file is not there"
+    (pk-dir$) (pk-ent$) path-join (pk-file?) 0= abort" pkg-install: the Entry: file is not there" ;
+: (pk-install-path) ( a u -- )              \ from a checkout on this machine
+    s" local" (pk-from) 64 (pk-from#) (pk-!)  false (pk-cloned) !
+    (pk-untilde)
+    2dup (pk-canon) 0= if  ." pkg-install: no such directory: " type cr abort  then
+    (pk-dir) (pk-pmax) (pk-dir#) (pk-!)  2drop
+    (pk-dir$) (pk-dir?) 0= abort" pkg-install: that is not a directory"
+    (pk-read-info)  (pk-check-info)
     (pk-installed?) if  (pk-refresh) exit  then
     (pk-plan-build)
     ." Installing " (pk-nm$) type ."  from " (pk-dir$) type ." :" cr
+    (pk-shadow-note)
     (pk-plan-print)
     s" Install?" (pk-ask) 0= if  ." Nothing done." cr exit  then
     (pk-plan-apply)
     (pk-nm$) type ."  installed." cr
     (pk-hints) ;
+
+\ --- installing by name ----------------------------------------------------
+\ The package is fetched BEFORE the plan is shown, because the plan is read
+\ off the tree: which pages, which lessons, whether there is a command. The
+\ fetch writes only inside <root>/packages/<name>/, runs nothing and links
+\ nothing; saying no, or any refusal after it, takes the clone away again.
+\ What makes a fetched tree trustworthy is the commit id: the clone is checked
+\ to be AT the commit the source pinned before anything reads it.
+: (pk-clonedir) ( -- a u )                  \ <root>/packages/<name>/<commit>, in (pk-q)
+    (pk-q0)  (pk-root$) (sp-add)  s" /packages/" (sp-add)  (pk-arg$) (sp-add)
+    [char] / (sp-c)  (pk-c-sha$) (sp-add)  (pk-q!)  (pk-q$) ;
+: (pk-unclone) ( -- )  (pk-arg$) (pk-pkgdir) s" packages" (pk-rm-tree) ;
+: (pk-src-prepare) ( -- )                   \ the clone is in place: read it, plan from it
+    (pk-read-info)
+    (pk-nm$) (pk-arg$) compare if
+        ." pkg-install: at that commit the repository calls itself "
+        (pk-nm$) (pk-type) ." , not " (pk-arg$) type cr
+        true abort" refusing -- the source and the package disagree"  then
+    (pk-check-info)
+    (pk-plan-build) ;
+: (pk-install-name) ( -- )                  \ (pk-arg$), offered by (pk-from$) alone
+    (pk-arg$) (pk-nm) 64 (pk-nm#) (pk-!)
+    (pk-installed?) if
+        (pk-old-origin)
+        ." pkg-install: " (pk-nm$) type ."  is already installed, from "
+        (pk-osrc) 2@ s" local" compare if
+            ." source " (pk-osrc) 2@ (pk-type) cr
+            true abort" moving to a newer commit is not built yet -- pkg-remove it first"  then
+        (pk-odir) 2@ (pk-type) cr
+        true abort" pkg-install that directory to refresh it, or pkg-remove it first"  then
+    (pk-offer-load)  true (pk-cloned) !
+    ." From " (pk-from$) type ." , pinned at " (pk-c-sha$) 8 min type ." ." cr
+    (pk-root$) s" packages" path-join (pk-mkdir) 0= abort" pkg-install: cannot create the package root"
+    (pk-unclone)
+    (pk-arg$) (pk-pkgdir) (pk-mkdir) 0= abort" pkg-install: cannot create the package's directory"
+    ." Fetching " (pk-c-repo$) (pk-type) ."  ..." cr
+    (pk-c-repo$) (pk-clonedir) (pk-c-sha$) (pk-git-at) 0= if
+        (pk-unclone)
+        ." pkg-install: could not fetch " (pk-c-repo$) (pk-type) ."  at " (pk-c-sha$) type cr
+        abort  then
+    (pk-clonedir) (pk-git-head) 0= if  0 0  then  (pk-c-sha$) compare if
+        (pk-unclone)  true abort" pkg-install: the clone is not at the pinned commit"  then
+    (pk-clonedir) (pk-canon) 0= if
+        (pk-unclone)  true abort" pkg-install: the package root's path is too long"  then
+    (pk-dir) (pk-pmax) (pk-dir#) (pk-!)
+    ['] (pk-src-prepare) catch ?dup if  (pk-unclone)  throw  then
+    ." Installing " (pk-nm$) type ." :" cr
+    (pk-plan-print)
+    s" Install?" (pk-ask) 0= if  (pk-unclone)  ." Nothing done." cr exit  then
+    (pk-plan-apply)
+    (pk-nm$) type ."  installed." cr
+    (pk-hints) ;
+
+\ ONE WORD, A PATH OR A NAME. Anything with a `/` in it, or that is not shaped
+\ like a package name, is a path. A bare name is a path too when a package
+\ directory of that name is right here -- the checkout you are sitting next to
+\ is the one you mean -- and the plan then says which source it is hiding.
+\ Otherwise it is looked up in the sources.
+: (pk-local-pkg?) ( a u -- f )  s" package.info" path-join (pk-file?) ;
+: pkg-install ( "path-or-name" -- )
+    parse-word dup 0= if  2drop ." usage: pkg-install <path-to-package>, or <name> from a source" cr exit  then
+    (pk-begin)  s" pkg-install" (pk-who) 2!  0 (pk-shadow#) !
+    2dup (pk-name?) 0= if  (pk-install-path) exit  then
+    2dup (pk-arg) 64 (pk-arg#) (pk-!)
+    (pk-srcs-load)
+    2dup (pk-local-pkg?) if
+        (pk-offer-scan) if  (pk-from$) (pk-shadow) 64 (pk-shadow#) (pk-!cut)  then
+        (pk-install-path) exit  then
+    (pk-offer-scan)                         ( a u n )
+    dup 1 > if
+        drop 2drop
+        ." pkg-install: " (pk-arg$) type ."  is offered by more than one source: "
+        (pk-offers) (pk-offers#) @ type cr
+        true abort" choosing between sources is not built yet"  then
+    if  2drop (pk-install-name) exit  then
+    2dup (pk-there?) if  (pk-install-path) exit  then
+    2drop
+    ." pkg-install: there is no directory " (pk-arg$) type
+    ."  here, and no source offers a package by that name" cr  abort ;
 
 : pkg-remove ( "name" -- )
     parse-word dup 0= if  2drop ." usage: pkg-remove <name>" cr exit  then
@@ -640,22 +992,98 @@ variable (pk-chg)
     ['] (pk-remove-print) (pk-plan-each)
     s" Remove?" (pk-ask) 0= if  ." Nothing done." cr exit  then
     ['] (pk-remove-line) (pk-plan-each)
+    ['] (pk-remove-clone) (pk-plan-each)    \ links first, then the tree they led into
     (pk-plan0)  (pk-man-rewrite)
     (pk-nm$) type ."  removed." cr ;
 
-\ --- packages --------------------------------------------------------------
-\ What is installed, read back from the manifest. The description, version
-\ and homepage come from each package's own package.info at the moment of
-\ asking: the checkout is the installed copy, so that file is the truth, and
-\ the version the manifest holds is only what was true on the day.
+\ --- add-source, sources ---------------------------------------------------
+\ Adding a source is the trust decision, so it is the one that asks. The
+\ repository is cloned to <name>.new and only swapped into place once it has
+\ proved to be a source, so a failed refetch leaves the manifest that was
+\ there. `.` cannot appear in a source name, so <name>.new is nobody's name.
+: (pk-newdir) ( -- a u )                    \ <root>/index/<name>.new, in (pk-q)
+    (pk-q0)  (pk-root$) (sp-add)  s" /index/" (sp-add)  (pk-s-nm$) (sp-add)
+    s" .new" (sp-add)  (pk-q!)  (pk-q$) ;
+: (pk-fetch-src) ( -- )                     \ (pk-s-nm$) from (pk-s-url$)
+    (pk-root$) s" index" path-join (pk-mkdir) 0= abort" add-source: cannot create the package root"
+    (pk-newdir) s" index" (pk-rm-tree)
+    (pk-s-url$) (pk-newdir) (pk-git-src) 0= if
+        (pk-newdir) s" index" (pk-rm-tree)
+        ." add-source: could not fetch " (pk-s-url$) (pk-type) cr  abort  then
+    (pk-newdir) s" packages" path-join (pk-file?) 0= if
+        (pk-newdir) s" index" (pk-rm-tree)
+        true abort" add-source: that repository has no `packages` file -- is it a source?"  then
+    (pk-s-nm$) (pk-indexdir) s" index" (pk-rm-tree)
+    (cmd0) s" mv -- " (cmd+)  (pk-newdir) (cmd+q)  bl (cmd+c)  (pk-s-nm$) (pk-indexdir) (cmd+q)
+    (pk-ok?) 0= abort" add-source: could not put the fetched manifest in place" ;
+create (pk-tab) 9 c,
+: (pk-srcs-add) ( -- )                      \ the list, plus this source; whole or not at all
+    (pk-p0)  (pk-root$) (sp-add)  s" /sources.tmp" (sp-add)  (pk-p!)
+    (pk-t0)  (pk-root$) (sp-add)  s" /sources" (sp-add)  (pk-t!)
+    (pk-p$) w/o create-file abort" add-source: cannot write the source list"  (pk-wfid) !
+    (pk-srcs) (pk-srcs#) @ (pk-wfid) @ write-file abort" add-source: cannot write the source list"
+    (pk-srcs#) @ if  (pk-srcs) (pk-srcs#) @ + 1- c@ 10 <> if
+        s" " (pk-wfid) @ write-line drop  then  then
+    (pk-s-nm$) (pk-wfid) @ write-file drop  (pk-tab) 1 (pk-wfid) @ write-file drop
+    (pk-s-url$) (pk-wfid) @ write-line abort" add-source: cannot write the source list"
+    (pk-wfid) @ close-file drop
+    (pk-p$) (pk-t$) rename-file abort" add-source: cannot replace the source list" ;
+: (pk-src-report) ( -- )                    \ "<name>: 12 packages."
+    (pk-s-nm$) (pk-cat-load) drop  (pk-cat-count)
+    (pk-s-nm$) type ." : " dup .  1 = if  ." package."  else  ." packages."  then  cr
+    (pk-c-bad) @ ?dup if
+        ."   (" . ." more passed over: a name, address or commit id this does not accept)" cr  then ;
+: add-source ( "name" "address" -- )
+    parse-word parse-word                   ( na nu ua uu )
+    dup 0= if  2drop 2drop ." usage: add-source <name> <address>" cr exit  then
+    (pk-begin)  s" add-source" (pk-who) 2!
+    2dup (pk-url?) 0= if
+        ." add-source: not an address this accepts: " (pk-type) cr  2drop
+        ."   (https://, ssh://, git@host:path, or an absolute path)" cr  abort  then
+    (pk-s-url) 512 (pk-s-url#) (pk-!)
+    2dup (pk-name?) 0= if  ." add-source: not a source name: " (pk-type) cr abort  then
+    2dup s" local" compare 0= abort" add-source: `local` already means this machine; pick another name"
+    (pk-s-nm) 64 (pk-s-nm#) (pk-!)
+    (pk-srcs-load)
+    (pk-s-nm$) (pk-src-url) if              ( url-a url-u )
+        (pk-s-url$) compare if
+            ." add-source: " (pk-s-nm$) type ."  is already a source, at another address" cr
+            true abort" remove-source it first, then add it at the new address"  then
+        ." Refetching " (pk-s-nm$) type ." ..." cr
+        (pk-fetch-src)
+    else
+        ." Adding a source is a decision to trust it. Packages from here run with" cr
+        ." your permissions, and a source can change what it offers at any time." cr
+        ." Add " (pk-s-nm$) type  s" ?" (pk-ask) 0= if  ." Nothing done." cr exit  then
+        (pk-fetch-src)  (pk-srcs-add)
+    then
+    (pk-src-report) ;
 
-variable (pk-w)                             \ the widest name in the listing
+: (pk-n-line) ( la lu -- )  2drop (pk-n+) ;
+: (pk-src-w) ( la lu -- )  (pk-line-name) nip  (pk-w) @ max  (pk-w) ! ;
+: (pk-src-print) ( la lu -- )
+    ."   " 2dup (pk-line-name) dup >r type  (pk-w) @ r> - 2 + spaces
+    1 (pk-field) (pk-type) cr ;
+: sources ( -- )
+    (pk-begin)  (pk-srcs-load)
+    0 (pk-n) !  ['] (pk-n-line) (pk-srcs-each)
+    (pk-n) @ 0= if  ." No sources.  add-source <name> <address> adds one." cr exit  then
+    0 (pk-w) !  ['] (pk-src-w) (pk-srcs-each)
+    ['] (pk-src-print) (pk-srcs-each) ;
+
+\ --- packages --------------------------------------------------------------
+\ What is installed, and what the sources offer. Which packages are installed
+\ comes from the manifest. For a local install the description, version and
+\ homepage come from the package's own package.info at the moment of asking:
+\ the checkout is the installed copy, so that file is the truth. For what a
+\ source offers they come from the source's manifest, since nothing of the
+\ package is on this machine until it is installed.
+
 variable (pk-info-rc)                       \ what (pk-info) answered for this package
 : (pk-gather-pkg) ( la lu -- )              \ the package lines, and only those
     2dup (pk-line-kind) s" package" compare if  2drop exit  then
     dup 1+ (pk-plan-room)
     (pk-plan-begin)  (sp-add)  10 (sp-c)  (pk-plan-end) ;
-: (pk-width-line) ( la lu -- )  (pk-line-name) nip  (pk-w) @ max  (pk-w) ! ;
 \ A package line -> (pk-dir$), its package.info read, and (pk-nm$). The name
 \ is set LAST and from the manifest: package.info has a Package: line too,
 \ and the name something was installed under is the one that removes it.
@@ -664,25 +1092,70 @@ variable (pk-info-rc)                       \ what (pk-info) answered for this p
     false (pk-strict) !  (pk-info) (pk-info-rc) !  true (pk-strict) !
     (pk-line-name) (pk-nm) 64 (pk-nm#) (pk-!cut) ;
 : (pk-no-info) ( -- )  ." (no package.info in " (pk-dir$) (pk-type) ." )" ;
-\ The listing is grouped by where a package came from, which today is always
-\ `local`: a checkout on this machine.
-: (pk-source-head) ( la lu -- )
-    (pk-line-tgt)
-    (pk-src#) @ 0< 0= if
-        2dup (pk-src) (pk-src#) @ compare 0= if  2drop exit  then  then
-    2dup (pk-src) 64 (pk-src#) (pk-!cut)  (pk-type) ." :" cr ;
-: (pk-list-line) ( la lu -- )
-    2dup (pk-source-head)  (pk-line>pkg)
-    ."   " (pk-nm$) (pk-type)  (pk-w) @ (pk-nm#) @ - 0 max 2 + spaces
-    ." installed  "
+
+\ The listing is walked twice over the same rows: once to find the widest
+\ name, once to print. The installed package lines sit in the plan buffer
+\ throughout. Groups: `local` (checkouts on this machine), then each source
+\ with everything it offers, then anything installed from a source that no
+\ longer offers it -- so nothing installed can drop out of the list.
+variable (pk-pass)                          \ 0 measuring, 1 printing
+: (pk-row-name) ( a u -- )
+    (pk-pass) @ 0= if  nip (pk-w) @ max (pk-w) ! exit  then
+    ."   " 2dup (pk-type)  nip (pk-w) @ swap - 0 max 2 + spaces ;
+: (pk-heading) ( a u -- )  (pk-pass) @ if  (pk-type) ." :" cr  else  2drop  then ;
+: (pk-row-inst) ( la lu -- )                \ an installed package, from its manifest line
+    2dup (pk-line-name) (pk-row-name)
+    (pk-pass) @ 0= if  2drop exit  then
+    (pk-line>pkg)  ." installed  "
     (pk-info-rc) @ if  (pk-no-info)  else  (pk-desc$) (pk-type)  then  cr ;
+: (pk-local-line?) ( la lu -- f )  (pk-line-tgt) s" local" compare 0= ;
+: (pk-count-local) ( la lu -- )  (pk-local-line?) if  (pk-n+)  then ;
+: (pk-row-local) ( la lu -- )  2dup (pk-local-line?) if  (pk-row-inst)  else  2drop  then ;
+\ An offered package is `installed` when the manifest has it from this source
+\ at the commit the source pins, and `outdated` when the commit differs.
+variable (pk-st)
+: (pk-st-line) ( la lu -- )
+    2dup (pk-line-name) (pk-c-nm$) compare if  2drop exit  then
+    2dup (pk-line-tgt) (pk-src$) compare if  2drop exit  then
+    (pk-line-path) (basename) (pk-c-sha$) compare if  2  else  1  then  (pk-st) ! ;
+: (pk-row-cat) ( -- )                       \ the manifest entry in the c- buffers
+    (pk-c-nm$) (pk-row-name)
+    (pk-pass) @ 0= if  exit  then
+    0 (pk-st) !  ['] (pk-st-line) (pk-plan-each)
+    (pk-st) @ 1 = if  ." installed  "  then
+    (pk-st) @ 2 = if  ." outdated   "  then
+    (pk-st) @ 0=  if  11 spaces  then
+    (pk-c-desc$) (pk-type) cr ;
+: (pk-walk-src) ( la lu -- )                \ a line of the source list
+    (pk-line-name)  2dup (pk-src) 64 (pk-src#) (pk-!cut)
+    2dup (pk-heading)
+    (pk-cat-load) 0= if
+        (pk-pass) @ if  ."   (its manifest is not here -- add-source it again to fetch it)" cr  then
+        exit  then
+    ['] (pk-row-cat) (pk-cat-each) ;
+variable (pk-orph)                          \ the last group's heading is out
+: (pk-offered?) ( la lu -- f )              \ does this installed line's source still offer it?
+    2dup (pk-line-name) (pk-arg) 64 (pk-arg#) (pk-!cut)
+    (pk-line-tgt)  2dup (pk-src-url) 0= if  2drop false exit  then  2drop
+    (pk-cat-load) 0= if  false exit  then
+    (pk-cat-find) ;
+: (pk-row-orphan) ( la lu -- )
+    2dup (pk-local-line?) if  2drop exit  then
+    2dup (pk-offered?) if  2drop exit  then
+    (pk-orph) @ 0= if  true (pk-orph) !  s" no longer offered by a source" (pk-heading)  then
+    (pk-row-inst) ;
+: (pk-walk) ( -- )
+    0 (pk-n) !  ['] (pk-count-local) (pk-plan-each)
+    (pk-n) @ if  s" local" (pk-heading)  ['] (pk-row-local) (pk-plan-each)  then
+    ['] (pk-walk-src) (pk-srcs-each)
+    false (pk-orph) !  ['] (pk-row-orphan) (pk-plan-each) ;
 : (pk-list) ( -- )
     (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
-    (pk-plan#) @ 0= if
+    (pk-srcs-load)  0 (pk-n) !  ['] (pk-n-line) (pk-srcs-each)
+    (pk-plan#) @ 0=  (pk-n) @ 0=  and if
         ." No packages installed.  pkg-install <path> adds one." cr exit  then
-    0 (pk-w) !  ['] (pk-width-line) (pk-plan-each)
-    -1 (pk-src#) !
-    ['] (pk-list-line) (pk-plan-each) ;
+    0 (pk-w) !  0 (pk-pass) !  (pk-walk)
+    1 (pk-pass) !  (pk-walk) ;
 
 \ One package. Its links print as what you would TYPE to use each, the way
 \ pkg-install's plan does.
@@ -707,12 +1180,29 @@ variable (pk-info-rc)                       \ what (pk-info) answered for this p
         ."   lesson   tutorial " (pk-page-name) (pk-type) cr exit  then
     2dup (pk-line-kind) s" command" compare 0= if
         ."   run      " (pk-line-path) (basename) (pk-type) cr exit  then
+    2dup (pk-line-kind) s" clone"   compare 0= if
+        ."   repo     " 2dup (pk-line-tgt) (pk-type) cr
+        ."   commit   " (pk-line-path) (basename) (pk-type) cr exit  then
     2drop ;
+: (pk-offer-show) ( la lu -- )              \ a source: show (pk-arg$) if it is offered there
+    (pk-line-name)  2dup (pk-cat-load) 0= if  2drop exit  then
+    (pk-cat-find) 0= if  2drop exit  then
+    (pk-n+)
+    (pk-c-nm$) type  20 (pk-c-nm#) @ - 1 max spaces  (pk-type) cr
+    (pk-c-desc#) @ if  ."   " (pk-c-desc$) (pk-type) cr  then
+    (pk-c-ver#)  @ if  ."   version  " (pk-c-ver$) (pk-type) cr  then
+    ."   repo     " (pk-c-repo$) (pk-type) cr
+    ."   commit   " (pk-c-sha$) type cr
+    ."   not installed" cr ;
 : (pk-detail) ( a u -- )
     2dup (pk-name?) 0= if  ." packages: not a package name: " (pk-type) cr exit  then
+    2dup (pk-arg) 64 (pk-arg#) (pk-!)
     (pk-nm) 64 (pk-nm#) (pk-!)
     (pk-installed?) 0= if
-        ." packages: " (pk-nm$) type ."  is not installed" cr exit  then
+        (pk-srcs-load)  0 (pk-n) !  ['] (pk-offer-show) (pk-srcs-each)
+        (pk-n) @ 0= if
+            ." packages: " (pk-nm$) type ."  is not installed, and no source offers it" cr  then
+        exit  then
     (pk-plan0)  ['] (pk-gather-line) (pk-man-each)
     ['] (pk-detail-head) (pk-plan-each)
     ['] (pk-detail-line) (pk-plan-each)
@@ -721,3 +1211,51 @@ variable (pk-info-rc)                       \ what (pk-info) answered for this p
 : packages ( ["name"] -- )
     parse-word  (pk-begin)
     dup 0= if  2drop (pk-list) exit  then  (pk-detail) ;
+
+\ --- remove-source ---------------------------------------------------------
+\ The reverse of add-source: the source's line leaves the list and its
+\ fetched manifest is deleted. Packages installed from it are NOT touched --
+\ each is a clone at a commit, recorded in the manifest, and goes on working;
+\ `packages` lists them under "no longer offered by a source". They are named
+\ before the question so that is not a surprise.
+\ A name is matched against every line of the list, valid or not, so a line
+\ that add-source would never have written can still be taken out.
+: (pk-raw-line?) ( la lu -- )
+    (pk-line-name) (pk-s-nm$) compare 0= if  true (pk-su?) !  then ;
+: (pk-src-listed?) ( -- f )
+    false (pk-su?) !  (pk-srcs) (pk-srcs#) @ ['] (pk-raw-line?) (pk-lines-each)  (pk-su?) @ ;
+: (pk-srcs-keep) ( la lu -- )
+    2dup (pk-line-name) (pk-s-nm$) compare 0= if  2drop exit  then
+    (pk-wfid) @ write-line abort" remove-source: cannot write the source list" ;
+: (pk-srcs-drop) ( -- )                     \ the list without (pk-s-nm$); whole or not at all
+    (pk-p0)  (pk-root$) (sp-add)  s" /sources.tmp" (sp-add)  (pk-p!)
+    (pk-t0)  (pk-root$) (sp-add)  s" /sources" (sp-add)  (pk-t!)
+    (pk-p$) w/o create-file abort" remove-source: cannot write the source list"  (pk-wfid) !
+    (pk-srcs) (pk-srcs#) @ ['] (pk-srcs-keep) (pk-lines-each)
+    (pk-wfid) @ close-file drop
+    (pk-p$) (pk-t$) rename-file abort" remove-source: cannot replace the source list" ;
+: (pk-from-src?) ( la lu -- f )  (pk-line-tgt) (pk-s-nm$) compare 0= ;
+: (pk-count-from) ( la lu -- )  (pk-from-src?) if  (pk-n+)  then ;
+: (pk-print-from) ( la lu -- )
+    2dup (pk-from-src?) if  ."     " (pk-line-name) type cr  else  2drop  then ;
+: remove-source ( "name" -- )
+    parse-word dup 0= if  2drop ." usage: remove-source <name>" cr exit  then
+    2dup (pk-name?) 0= if  ." remove-source: not a source name: " (pk-type) cr abort  then
+    (pk-s-nm) 64 (pk-s-nm#) (pk-!)
+    (pk-begin)  s" remove-source" (pk-who) 2!
+    (pk-srcs-load)
+    (pk-src-listed?) 0= if
+        ." remove-source: " (pk-s-nm$) type ."  is not a source (`sources` lists them)" cr exit  then
+    ." Removing source " (pk-s-nm$) type ." :" cr
+    (pk-s-nm$) (pk-src-url) if  ."   address  " (pk-type) cr  then
+    ."   delete   " (pk-s-nm$) (pk-indexdir) type cr
+    (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
+    0 (pk-n) !  ['] (pk-count-from) (pk-plan-each)
+    (pk-n) @ if
+        ."   installed from it, and staying installed:" cr
+        ['] (pk-print-from) (pk-plan-each)  then
+    s" Remove?" (pk-ask) 0= if  ." Nothing done." cr exit  then
+    (pk-s-nm$) (pk-indexdir) s" index" (pk-rm-tree)
+    (pk-newdir) s" index" (pk-rm-tree)
+    (pk-srcs-drop)
+    (pk-s-nm$) type ."  is no longer a source." cr ;

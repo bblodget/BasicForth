@@ -5,9 +5,19 @@
 installing from a checkout on this machine, the plan-and-ask, the `installed`
 manifest, and the doubly-bounded delete described under "What `remove` is
 allowed to delete". `packages` lists what is installed and shows one package
-in detail. Sources, install-by-name, the `outdated` state and `chip` are still
-the design below, as is everything the listing says about a package that is
-not installed. Reference for what exists: `help pkg-install`, `help packages`.
+in detail. On 2026-12-13 it gained `add-source`, `sources`, `remove-source`, `pkg-install
+<name>` at a source's pinned commit, and the `installed` / `outdated` marks
+in the listing. Still the design below: `upgrade`, `rollback`, `hold`,
+`name@sha`, `refresh` and the refetch by age, the default source, and `chip`.
+Reference for what exists: `help pkg-install`, `help packages`,
+`help add-source`.
+
+**Where the build departs from the story.** The source's manifest is
+the file `packages`, blocks of `Key: value` lines, and it carries the
+description (open question 1). `pkg-install <name>` fetches BEFORE it shows
+the plan, since the plan is read off the tree, and removes the clone on `n`.
+`add-source` on a source you already have refetches it. And a bare name that
+is also a package directory in the current directory means the directory.
 
 **The REPL verbs are `pkg-install` / `pkg-remove`**, not the bare `install` /
 `remove` this story was written with. `remove` is a name any list library
