@@ -77,7 +77,7 @@ install without touching your own (`help pkg-install`).
 Point it at a directory that does not exist and the whole mechanism sits out.
 That is not a workaround; it is how the test suites stay independent of
 whatever the person running them has installed. Set neither it nor `HOME` and
-the same applies. See `help packages`.
+the same applies. See `help package-root`.
 
 ## session
 

@@ -28,6 +28,8 @@ sharedir = $(DESTDIR)$(PREFIX)/share/basicforth
         run-test run-test-x86 run-test-arm64 \
         run-integration run-integration-x86 run-integration-arm64 \
         run-pty run-pty-x86 run-pty-arm64 \
+        run-lessons run-lessons-x86 run-lessons-arm64 \
+        gates gates-all \
         install uninstall \
         clean help
 
@@ -95,6 +97,35 @@ run-lessons-arm64:
 
 run-lessons:
 	$(MAKE) -C src/arch/$(NATIVE) run-lessons
+
+# The checks a branch passes before it merges. The suites read BASICFORTH_PATH
+# and BASICFORTH_DOCS when they are set, and a gate that passes only in the
+# shell of whoever ran it is not a gate, so both are cleared here.
+# gates-all adds the ARM64 suites under qemu, for a change to a .s file or to
+# core.fs; on an ARM64 host the native run already is that, so it adds nothing.
+#
+# One suite to a recipe line, never several goals to one $(MAKE): under
+# `make -j` the goals of a single sub-make run at once, each in its own
+# make in the same arch directory, and they race to build the binary they
+# share (seen: two of four fail on version.inc from a clean tree). Recipe
+# lines run in order whatever -j says.
+GATE_ENV = env -u BASICFORTH_PATH -u BASICFORTH_DOCS
+
+gates:
+	$(GATE_ENV) $(MAKE) run-test
+	$(GATE_ENV) $(MAKE) run-integration
+	$(GATE_ENV) $(MAKE) run-pty
+	$(GATE_ENV) $(MAKE) run-lessons
+
+ifeq ($(NATIVE),x86)
+gates-all: gates
+	$(GATE_ENV) $(MAKE) run-test-arm64
+	$(GATE_ENV) $(MAKE) run-integration-arm64
+	$(GATE_ENV) $(MAKE) run-pty-arm64
+	$(GATE_ENV) $(MAKE) run-lessons-arm64
+else
+gates-all: gates
+endif
 
 # The layout here is not free-form: the binary derives BASICFORTH_PATH and
 # BASICFORTH_DOCS from its own location as <prefix>/share/basicforth/{forth,
@@ -165,6 +196,8 @@ help:
 	@echo "  make run-integration Run integration tests for native arch"
 	@echo "  make run-pty         Run line-editor PTY tests (scrolling) for native arch"
 	@echo "  make run-lessons     Replay the docs/Tutorials lessons and examples"
+	@echo "  make gates           The four suites, environment cleared: run before a merge"
+	@echo "  make gates-all       gates, plus the ARM64 suites under qemu"
 	@echo ""
 	@echo "Install:"
 	@echo "  make install         Install to $(PREFIX) (override: PREFIX=~/.local)"

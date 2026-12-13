@@ -32,7 +32,7 @@ At a glance — each of these is `help <topic>`:
     build           x86-64, ARM64 cross-compile, or both
     verify          the four test suites
     installing      make install, for a permanent copy
-    packages        installing and using add-on packages
+    package-root    installing and using add-on packages
     path            setup.sh, and what it exports
     first-run       your first prompt
     libraries       SDL3, flite, piper — the optional half
@@ -230,7 +230,7 @@ is what lets you develop against one and have the other installed.
 Nothing about installing changes the optional libraries: SDL3, flite and a
 speech engine are found the same way — see `help libraries`.
 
-## packages
+## package-root
 
 Files you drop in your own package directory are found from **any** working
 directory, without editing an environment variable:
@@ -245,6 +245,11 @@ takes it away again (`help pkg-install`):
 
     require pkg.fs
     pkg-install ~/Dev/dark-star
+    packages                        \ what is installed
+
+The install is links into the checkout, so a `git pull` there is the update.
+Run `pkg-install` on it again afterwards to pick up a page or lesson the pull
+added.
 
 `make install` deliberately does not create the directory, since it may run as
 root and this directory is yours; the first `pkg-install` does, or make it
@@ -536,7 +541,7 @@ output. That is how 3.2.10 was cleared.
     docs/Tutorials/     the lessons `tutorial` reads
     docs/Language-Reference/   the pages `help` reads
 
-Your own package directory sits outside the checkout — see `help packages`:
+Your own package directory sits outside the checkout — see `help package-root`:
 
     ~/.basicforth/lib/          .fs files, searched after BASICFORTH_PATH
     ~/.basicforth/docs/Packages/    .md pages, listed under "Packages"

@@ -1,5 +1,64 @@
 # Changelog
 
+## v0.19.0 — 2026-12-13
+
+**See what is installed, and keep it current.** `packages` lists what
+`pkg-install` has put in place, and `pkg-install` on a package that is already
+installed now refreshes it instead of refusing. **Still the local half
+only.** Adding a source, installing by name and the `chip` command line remain
+the design in `docs/Package_Install.md`. No assembly changed in this release;
+all four suites ran on the Pi 400 at `532426a`.
+
+### Added: `packages` — what is installed
+
+`packages` lists the installed packages with their descriptions, and
+`packages <name>` shows one: its version, home page, where its checkout is,
+and what to type for each thing it installed (`require`, `help`, `tutorial`,
+the command). In `pkg.fs` with `pkg-install` and `pkg-remove`; `help packages`.
+
+Which packages are installed comes from the record `pkg-install` keeps. What a
+package says about itself is read from its `package.info` each time, so it
+follows the checkout, and it is printed with control characters replaced: a
+description cannot send escape sequences to the terminal. A `package.info`
+that has since been edited into something `pkg-install` would refuse, or
+deleted, is noted beside that package and does not stop the listing.
+
+Only installed packages are listed. Packages that could be installed from a
+source are still the design in `docs/Package_Install.md`.
+
+`help packages` now answers with this word. The installing guide's section on
+the package directory, which had that name, is `help package-root`.
+
+### Changed: `pkg-install` on an installed package refreshes it
+
+A local install is links into the checkout, so a `git pull` there was already
+live for everything under `src/`. A page, lesson or command the pull ADDED was
+not, and `pkg-install` answered "is already installed". It now compares the
+checkout with what it recorded, shows only the difference (links to make,
+links to take away, a changed version), and asks once. With nothing to change
+it says so and asks nothing. A link to take away gets the same checks
+`pkg-remove` makes, and a recorded link deleted by hand is put back. The same
+name from a different directory is still refused.
+
+### Changed: `bye` no longer asks after nothing but a `require`
+
+A typed `require` that defines words is captured, so `save` keeps it, and
+that marked the session as having unsaved changes. Loading a library to run
+one word, `require pkg.fs` then `packages`, ended every session on "unsaved
+changes — save first?". In a session with no current file, a line that is
+nothing but `require <file>` is now captured without counting as unsaved
+work: `save <name>` still writes it, and `bye`, `new` and `load` do not ask
+about it alone. A definition typed as well, or anything else on the line,
+and they ask as before. With a current file nothing changes: a `require`
+typed there is a change to that module.
+
+### Added: `make gates` — the pre-merge checks as one command
+
+`make gates` runs the four suites for this machine's architecture (unit,
+integration, PTY, lessons) with `BASICFORTH_PATH` and `BASICFORTH_DOCS`
+cleared, so the result does not depend on the shell it was run from.
+`make gates-all` adds the ARM64 suites under qemu.
+
 ## v0.18.0 — 2026-12-12
 
 **One word to install a package.** `pkg-install` links a package checkout into

@@ -68,32 +68,34 @@ and project phases.
 
 ## Status
 
-**v0.18.0** — **One word to install a package.** `pkg-install` takes the path
-to a package checkout, shows every link it is about to make, asks, and links
-the package into `~/.basicforth`: its `src/` as `lib/<name>`, its pages and
-lessons into `help` and `tutorials` under a `<name>::` prefix, and its
-`bin/<name>` as a command in `~/.local/bin`. Nothing is copied, so the checkout
-you edit is the installed package.
+**v0.19.0** — **See what is installed, and keep it current.** `packages`
+lists the packages `pkg-install` has put in place, each with its description,
+and `packages <name>` shows one: its version, home page, where its checkout
+is, and what to type for each thing it installed.
 
     require pkg.fs
     pkg-install ~/Dev/dark-star
+    packages
+    packages dark-star
 
-**`pkg-remove`** takes it out again. It deletes only the links install recorded
-making, and only while each is still a link pointing where it was left, so a
-hand-edited record cannot aim it at anything else.
+**`pkg-install` on an installed package refreshes it.** An install is links
+into the checkout, so a `git pull` there is the update. Running `pkg-install`
+on it again links a page, lesson or command the pull added, unlinks one it
+dropped, and with nothing to change says so and asks nothing.
 
-This is the local half of the package system: the package has to be on your
-machine already. Listing what is available, adding a source and installing by
-name are designed (`docs/Package_Install.md`) and come next.
+**`bye` no longer asks about unsaved changes** when all a session with no file
+did was `require` a library, which is what running one packaging word looks
+like.
 
-**`deps` agrees with `require`** about a package's own files. It looks beside
-the requiring file first, so the report that ends every install holds from any
-directory. **`+to` works on a local**, where it had been storing the increment
-instead of adding it. And **`s,`** and **`nl,`** compile a string and a newline
-into the dictionary, beside `,` and `c,`.
+This is still the local half of the package system: the package has to be on
+your machine already. Adding a source and installing by name are designed
+(`docs/Package_Install.md`) and come next.
 
-This README now opens with a Quick Install. Builds on v0.17.0.
-123 unit tests + 1287 integration tests + 36 PTY tests + 32 lesson replays.
+**`make gates`** runs the pre-merge suites as one command, and `make
+gates-all` adds the ARM64 runs under qemu.
+
+Builds on v0.18.0, which brought `pkg-install` and `pkg-remove`.
+123 unit tests + 1303 integration tests + 39 PTY tests + 32 lesson replays.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:
@@ -197,7 +199,8 @@ What works today:
   installed BasicForth needs no environment
 - Packages: `~/.basicforth/lib/<name>/` is a package's own directory, loaded as
   `require <name>/<file>.fs` from anywhere; a file finds its siblings beside
-  itself first. `PKG-INSTALL` and `PKG-REMOVE` link a checkout in and out
+  itself first. `PKG-INSTALL` and `PKG-REMOVE` link a checkout in and out,
+  and `PACKAGES` lists what is installed
 - `WHERE <word>` prints the file a word came from, and `WORD-DEPS <word>`
   reports what that file requires
 - Integer literals (decimal, `$hex`, `%binary`, `#decimal`)

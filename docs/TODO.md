@@ -20,54 +20,37 @@ here blocks a release; an unfinished item just stays in the bucket. See
 Each item carries a **Done when** line, because release day's only real question
 is *in or out* and that needs an observable answer rather than a judgment call.
 
-**Before taking an item, check who already has it:**
+**Who does the work is in `CLAUDE.md`, under Conductor:** one session plans
+with Brandon, does or delegates each item, checks it and merges it. An item in
+flight is a branch named for it, so the branch list shows what is live now,
+which this file cannot:
 
 ```
 git branch --format='%(refname:short)  %(worktreepath)'
 ```
 
-Branches and worktree paths are shared between all worktrees of the repo, so
-that command sees work in progress *now*. This file cannot: a claim written
-here lives on a branch, and no other worktree sees it until that branch merges
-— by which point the work is done. So name a branch after the item you're
-taking, and let the branch list be the claim.
-
-**Put your worktree number in the branch name: `<n>-<item>`** —
-`2-files-lesson`, `3-make-install`. Worktrees are numbered by their directory
-(`BasicForth` is 1, the main checkout and the one holding every worktree's
-objects; `BasicForth-2`, `BasicForth-3` after that), so the number is read off
-`git worktree list` rather than recorded anywhere that can go stale.
-
-The number is not for ownership — it is so the branch list answers *which
-session* at a glance, without matching long paths by eye. Marking the same thing
-in this file was tried and dropped: a `[2 working]` beside an item is invisible
-to the other worktrees until it merges, needs a second merge to say `done`, and
-costs a conflict on the one file all three edit.
-
 ### `[ENGINE]` — one at a time
 
 An item tagged **`[ENGINE]`** touches `src/arch/*/*.s` or `src/arch/*/core.fs`
-— the hand-mirrored pair. That is the same criterion that already decides
-whether a branch needs a full suite run before merge, so it is one rule under
-one name, not a new judgment call.
+— the hand-mirrored pair. That is the same criterion that decides whether a
+branch needs `make gates-all` and a run on the Pi before merge, so it is one
+rule under one name, not a new judgment call.
 
 **Take at most one `[ENGINE]` item at a time.** Not because the files
-necessarily collide — two emitters can sit far apart — but because two
-unreviewed engine changes landing in the same Sunday sweep cannot be told
-apart when something breaks, and each costs a five-suite two-arch run. Sequence
-them instead; there is always non-engine work to run alongside.
+necessarily collide — two emitters can sit far apart — but because two engine
+changes landing together cannot be told apart when something breaks, and each
+costs a full two-arch run. Sequence them instead; there is always non-engine
+work to run alongside.
 
-**Name the branch `engine/<n>-<item>`** — `engine/2-evaluate-propagation`. The
-tag in this file is documentation and arrives only at merge time; the branch
-prefix is the part that enforces anything, because refs are shared the moment
-they exist:
+**Name the branch `engine/<item>`** — `engine/evaluate-propagation` — so the
+slot shows in the branch list:
 
 ```
 git branch --list 'engine/*'
 ```
 
-Anything listed means an engine item is live — take a different one. Docs,
-lessons, tests and tooling carry no such limit and run in parallel freely.
+Anything listed means an engine item is live. Docs, lessons, tests and tooling
+carry no such limit and run in parallel freely.
 
 ### Queued
 
@@ -207,12 +190,18 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       manifest, the doubly-bounded delete, adoption of hand-made links, and
       name validation on read — `help pkg-install`. The REPL verbs are
       `pkg-install`/`pkg-remove`; bare `install`/`remove` are `chip`'s.
-      Remaining, in order: (2) `packages` — the listing and detail view;
+      **Slice 2 shipped 2026-12-12** (branch `packages`): `packages` lists
+      what the manifest holds under its source, with each description read
+      from the package's own `package.info`, and `packages <name>` is the
+      detail view. Installed packages only, since there are no sources yet;
+      `needs` / `wants` are not shown. Text from `package.info` is printed
+      with control characters replaced.
+      Remaining, in order:
       (3) `add-source` and install-by-name — git, and the source manifest,
       which needs a description column; (4) `chip`, with `--yes`. Three of
       the open questions below were settled for slice 1: hand-made layouts
       are adopted; `needs` is reported by running `deps` at the end of
-      install, not gated; nothing shows a version yet.
+      install, not gated; the version is shown by `packages <name>` only.
       **Slice 1's done-when is met (2026-12-12):** `dark-star` and `greeting`
       were adopted with `pkg-install` on this machine, and both repos dropped
       their `install-package.sh`.
@@ -325,6 +314,38 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       through it instead of their own scripts.
       Detail: `docs/Package_Install.md` is the full story with the rejected
       alternatives; `docs/Package_Registry.md` §Sources and §Local Layout.
+
+- [x] **`pkg-install` on a package already installed refreshes its links —
+      DONE 2026-12-13** (branch `pkg-refresh`). It also records a changed
+      `Version:` and puts back a recorded link deleted by hand.
+      Found 2026-12-12, first day of using v0.18.0. A local install is links
+      into the checkout, so a `git pull` there is live at once for anything
+      under `src/`, which is linked as one directory. Pages, lessons and the
+      command are linked a file at a time, so one ADDED by the pull is not
+      picked up, and `pkg-install` answers "is already installed" and stops;
+      the way through today is `pkg-remove` then `pkg-install`. `pkg.fs`
+      only.
+      Done when: `pkg-install <path>` on an installed package lists what it
+      would add and what it would unlink (an entry the checkout no longer
+      has), asks once, and leaves the manifest matching the checkout; with
+      nothing to change it says so and asks nothing. A path that is not the
+      one recorded for that name is still refused.
+
+- [x] **`bye` asks "unsaved changes" after nothing but `require pkg.fs` —
+      DONE 2026-12-13** (branch `bye-require`), by the candidate below,
+      narrowed to a session with NO current file: with one, a typed `require`
+      is a change to that module, and not counting it would have let `:e`
+      reload the file without it.
+      Found 2026-12-12. A typed `require` that defines words is captured, so
+      `save` keeps it, and that sets the dirty flag. Loading `pkg.fs` to run
+      one verb then ends every session on a question whose answer is always
+      `n`. `chip` sidesteps it for packaging, but the same holds for any
+      library loaded only to use it once. Not designed. One candidate: a log
+      holding only `require` lines does not count as unsaved. The cost to
+      weigh is a session someone set up with several `require`s and meant to
+      `save`. Touches the capture log in `core.fs`.
+      Done when: `require pkg.fs`, a `pkg-` verb, `bye` leaves without
+      asking, and a session with a typed definition still asks.
 
 - [x] **`deps` reports a file beside the requiring one as MISSING — DONE
       2026-12-12** (branch `1-deps-beside`). Found

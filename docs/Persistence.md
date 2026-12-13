@@ -103,6 +103,25 @@ unsaved changes — save first? (y/n)
 The flag clears on `save` and whenever the log is rebuilt to match a file
 (`load`, `reload`, `new`, startup).
 
+One kind of line is captured without setting it. In a session with **no
+current file**, a line that is nothing but `require <file>` goes into the log,
+so a later `save <name>` writes it, but it is not counted as unsaved work:
+
+```
+> require pkg.fs
+ ok
+> packages
+...
+> bye
+Goodbye!
+```
+
+A library loaded to be used once would otherwise end every such session on a
+question, with no file to save into. Anything else on the line, or a
+definition typed afterwards, and the guard asks as usual. With a current file
+a typed `require` counts like any other line: there it is a change to that
+module.
+
 Two words skip the prompt on purpose:
 
 - **`reload`** always proceeds: answering "save first" there would overwrite the

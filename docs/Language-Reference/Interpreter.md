@@ -201,7 +201,8 @@ work at the top of a file:
 
 ## bye ( -- )
 Leave BasicForth, restoring the terminal. If the session has unsaved work,
-the dirty-guard asks first. (Scripts that need an exit *status* use
+the dirty-guard asks first. A session with no file, in which all you typed
+that would be saved is `require <file>` lines, is not unsaved work. (Scripts that need an exit *status* use
 `bye-code` — `help scripting`.)
 
     bye               \ Goodbye!

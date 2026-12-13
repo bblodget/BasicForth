@@ -1,6 +1,7 @@
-# Pkg — Installing and Removing Packages
+# Pkg — Installing, Listing and Removing Packages
 
-Installing a package from a checkout on this machine, and removing it again.
+Installing a package from a checkout on this machine, seeing what is
+installed, and removing it again.
 These words live in `pkg.fs`:
 
     require pkg.fs
@@ -9,6 +10,7 @@ At a glance:
 
     pkg-install <path> ( "path" -- )      link a checkout into the package root
     pkg-remove <name>  ( "name" -- )      unlink what pkg-install recorded
+    packages [<name>]  ( ["name"] -- )    what is installed, or one package
     pkg-yes            ( -- flag )        true: never ask (y/n)
     pkg-root           ( -- c-addr u )    the package root
     pkg-bin            ( -- c-addr u )    where commands go
@@ -16,7 +18,7 @@ At a glance:
 A package is a directory holding a `package.info` and a `src/`, with optional
 `docs/Packages/*.md`, `docs/Tutorials/*.md` and `bin/<name>`. What each of
 those becomes once installed, and why the package root is laid out the way it
-is, is in the installing guide: `help install`, under *packages*.
+is, is in the installing guide: `help package-root`.
 
 Neither word copies anything. **The checkout is the installed copy**, reached
 through links — edit it and the installed package changes with it.
@@ -54,9 +56,27 @@ The name must be lowercase letters, digits and internal dashes, because it is
 spliced into every path above — a name shaped like a path would land outside
 the root, so one is refused. The same rule applies to a page's filename.
 
+Run it again on a package that is already installed and it **refreshes**
+the install. `src/` is one link to a directory, so a `git pull` in the
+checkout is live at once; pages, lessons and the command are linked a file at
+a time, and one the checkout has gained or lost since is what a refresh
+catches:
+
+    > pkg-install ~/Dev/dark-star
+    Refreshing dark-star from /home/you/Dev/dark-star:
+      page    -> help dark-star::levels
+      unlink   /home/you/.basicforth/docs/Packages/dark-star::old-notes.md
+    Refresh? (y/n)
+
+It shows only the difference, asks once, and with nothing to change says so
+and asks nothing. A link to take away is checked the way `pkg-remove` checks
+it, and a recorded link deleted by hand is put back. A changed `Version:` is
+recorded too.
+
 It refuses, changing nothing, when:
 
-- the package is already installed — `pkg-remove` it first
+- the name is already installed from a **different** directory —
+  `pkg-remove` it first
 - something else stands at a path it needs: a file, a directory, or a link to
   somewhere else. A link that **already leads to the same place** is adopted
   and recorded instead, which is how a layout made by hand before `pkg.fs`
@@ -95,6 +115,38 @@ is how an interrupted install is cleaned up.
 A package the manifest does not know cannot be removed — `pkg-remove` says it
 did not install it. Links made by hand are adopted by installing over them
 (see `pkg-install`), after which `pkg-remove` owns them too.
+
+## packages ( ["name"] -- )
+List the installed packages, or show one of them.
+
+    > packages
+    local:
+      greeting   installed  say hello -- a worked example of a BasicForth package
+      dark-star  installed  A sliding-robot puzzle game: 25 decks of power cells
+
+`local` is where they came from: a checkout on this machine. With a name, the
+one package, and what to type to use each thing it installed:
+
+    > packages dark-star
+    dark-star           local
+      A sliding-robot puzzle game: 25 decks of power cells
+      version  0.1
+      home     https://github.com/you/dark-star
+      from     /home/you/Dev/dark-star
+      use      require dark-star/dark-star.fs
+      page     help dark-star::instructions
+      run      dark-star
+      installed
+
+Which packages are installed, and their links, come from the record
+`pkg-install` keeps. The description, version and home page are read from the
+package's own `package.info` each time, so they follow the checkout: edit that
+file and the listing changes with it. If the file is gone the package is still
+listed, with a note where its description would be.
+
+A description is printed with any control characters replaced by `?`.
+
+How the package root is laid out: `help package-root`.
 
 ## pkg-yes ( -- flag )
 A value. `true to pkg-yes` makes both words proceed without asking — for a

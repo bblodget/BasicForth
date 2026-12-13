@@ -4,8 +4,10 @@
 2026-12-12 `pkg.fs` shipped `pkg-install <path>` and `pkg-remove <name>` —
 installing from a checkout on this machine, the plan-and-ask, the `installed`
 manifest, and the doubly-bounded delete described under "What `remove` is
-allowed to delete". Sources, `packages`, install-by-name and `chip` are still
-the design below. Reference for what exists: `help pkg-install`.
+allowed to delete". `packages` lists what is installed and shows one package
+in detail. Sources, install-by-name, the `outdated` state and `chip` are still
+the design below, as is everything the listing says about a package that is
+not installed. Reference for what exists: `help pkg-install`, `help packages`.
 
 **The REPL verbs are `pkg-install` / `pkg-remove`**, not the bare `install` /
 `remove` this story was written with. `remove` is a name any list library
@@ -126,7 +128,9 @@ branch, no pull. Only `upgrade` moves a pin, and it shows what it is moving:
 
 This is the supply-chain surface, so it is never silent. `upgrade` with no
 argument does every outdated package, listing them first and skipping held
-ones. `pkg-install` on something already installed refuses and points at `upgrade`.
+ones. `pkg-install` on something already installed from a source refuses and
+points at `upgrade`. A local install has no pin to move: it is links into a
+checkout, so `pkg-install` on it again refreshes those links instead.
 
 **A version number is for reading; the SHA is what is enforced.** A manifest
 carries both. Versions are not selectable — `pkg-install sprites@1.1` does not

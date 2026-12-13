@@ -7684,6 +7684,50 @@ if [[ "$dg_out" == *"0  ok"*"-1  ok"*"saved to"*"0  ok"*"0  ok"*"2  ok"* ]]; the
 else
     printf "  ${RED}FAIL${NC}  (dirty) bookkeeping\n    Expected 0, -1, saved, 0, 0, 2\n    Got: %q\n" "$dg_out"; ((failed++))
 fi
+# A typed `require` on a line of its own, in a session with no current file,
+# is logged but is not unsaved work: a library loaded to be used once should
+# not end the session on a question. Anything else on the line, or a current
+# file, and it counts as before.
+dgr_dir="$(mktemp -d)"
+dgr() { ( cd "$dgr_dir" && printf '%s\n' "$1" \
+    | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 10 $sv_forth $2 2>&1 | tr '\n' ' ' ); }
+dgr_out=$(dgr 'require shellutil.fs
+(dirty) @ .
+  REQUIRE   shellutil.fs
+(dirty) @ .
+save dgr.fs
+bye')
+if [[ "$dgr_out" == *"0  ok"*"0  ok"*"saved to"* ]] && [ "$(head -1 "$dgr_dir/dgr.fs")" = "require shellutil.fs" ]; then
+    printf "  ${GREEN}PASS${NC}  a bare require in a scratch session is logged but not dirty\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  bare require bookkeeping\n    Got: %q\n" "$dgr_out"; ((failed++))
+fi
+dgr_ok=1
+for dgr_line in 'require shellutil.fs \ a note' 'require shellutil.fs : dgq ;' 'create dgt 5 ,'; do
+    [[ "$(dgr "$dgr_line
+(dirty) @ .
+bye")" == *"-1  ok"* ]] || { dgr_ok=0; dgr_bad="$dgr_line"; }
+done
+[[ "$(dgr 'require shellutil.fs
+: dgq ;
+(dirty) @ .
+bye')" == *"-1  ok"* ]] || { dgr_ok=0; dgr_bad="require then a definition"; }
+if [ "$dgr_ok" = 1 ]; then
+    printf "  ${GREEN}PASS${NC}  a require with anything beside or after it is still unsaved work\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  require plus more should be dirty\n    Line: %q\n" "$dgr_bad"; ((failed++))
+fi
+printf ': dgm 1 ;\n' > "$dgr_dir/mod.fs"
+dgr_out=$(dgr '(dirty) @ .
+require shellutil.fs
+(dirty) @ .
+bye' mod.fs)
+if [[ "$dgr_out" == *"0  ok"*"-1  ok"* ]]; then
+    printf "  ${GREEN}PASS${NC}  with a current file a typed require is a change to the module\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  require in a module session\n    Got: %q\n" "$dgr_out"; ((failed++))
+fi
+rm -rf "$dgr_dir"
 # In a pipe the guard never prompts: a dirty new/bye proceeds silently (no
 # prompt text, no byte of input consumed as an answer).
 dg2_out=$( printf ': dgx 1 ;\nnew\n.module\nbye\n' \
@@ -9268,12 +9312,90 @@ case "$FORTH" in
             pkgi_pass "its page answers help <word>"
         else pkgi_fail "help for an installed word" "$pkgi_help"; fi ;;
 esac
-# install twice: refused by the manifest, before the links are looked at
+# --- refresh ---------------------------------------------------------------
+# pkg-install on an installed package, from the same checkout, brings the
+# links up to date. src/ is one link, so only pages, lessons and the command
+# can fall behind a checkout that gained or lost a file.
 pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
 pkg-install fixpkg")
-if [[ "$pkgi_out" == *"fixpkg is already installed"* ]]; then
-    pkgi_pass "installing an installed package is refused"
-else pkgi_fail "double install" "$pkgi_out"; fi
+if [[ "$pkgi_out" == *"fixpkg is already installed; nothing to change."* \
+   && "$pkgi_out" != *"(y/n)"* && "$pkgi_out" != *"Refreshing"* ]]; then
+    pkgi_pass "installing an installed, unchanged package says so and asks nothing"
+else pkgi_fail "refresh with nothing to do" "$pkgi_out"; fi
+# the checkout gains a page, loses its lesson, and moves its version
+printf '# Extra\n\n## fix-extra ( -- )\nAdded later.\n' > "$pkgi_pkg/docs/Packages/extra.md"
+mv "$pkgi_pkg/docs/Tutorials/lesson.md" "$pkgi_src/lesson.kept"
+sed -i 's/0\.3/0.4/' "$pkgi_pkg/package.info"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"Refreshing fixpkg from $pkgi_pkg:"* \
+   && "$pkgi_out" == *"page    -> help fixpkg::extra"* \
+   && "$pkgi_out" == *"version  0.3 -> 0.4"* \
+   && "$pkgi_out" == *"unlink   $pkgi_root/docs/Tutorials/fixpkg::lesson.md"* \
+   && "$pkgi_out" != *"fixpkg::words"* && "$pkgi_out" != *"lib "* \
+   && "$pkgi_out" == *"fixpkg refreshed."* ]]; then
+    pkgi_pass "a refresh plans only the difference: one page in, one lesson out, the version"
+else pkgi_fail "refresh plan" "$pkgi_out"; fi
+pkgi_man=$(cat "$pkgi_root/installed")
+if [ "$(readlink "$pkgi_root/docs/Packages/fixpkg::extra.md")" = "$pkgi_pkg/docs/Packages/extra.md" ] \
+   && [ ! -L "$pkgi_root/docs/Tutorials/fixpkg::lesson.md" ] \
+   && [ -L "$pkgi_root/lib/fixpkg" ] && [ -L "$pkgi_bin/fixpkg" ] \
+   && [ "$(printf '%s\n' "$pkgi_man" | grep -c '^fixpkg	')" = "5" ] \
+   && [[ "$pkgi_man" == *"fixpkg	package	$pkgi_pkg	local	0.4"* ]] \
+   && [[ "$pkgi_man" == *"fixpkg	page	$pkgi_root/docs/Packages/fixpkg::extra.md	$pkgi_pkg/docs/Packages/extra.md"* ]] \
+   && [[ "$pkgi_man" != *"lesson"* ]]; then
+    pkgi_pass "after a refresh the links and the manifest match the checkout"
+else pkgi_fail "state after refresh" "$pkgi_man $(find "$pkgi_root" "$pkgi_bin" -type l -printf '%p -> %l\n')"; fi
+# A recorded link the checkout no longer backs is only unlinked if it still
+# looks like ours. Drop the new page, and point its link somewhere else first.
+pkgi_decoy="$(mktemp)"
+rm "$pkgi_pkg/docs/Packages/extra.md"
+ln -sfn "$pkgi_decoy" "$pkgi_root/docs/Packages/fixpkg::extra.md"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"pkg-install: $pkgi_root/docs/Packages/fixpkg::extra.md no longer points where it did"* ]] \
+   && [ "$(readlink "$pkgi_root/docs/Packages/fixpkg::extra.md")" = "$pkgi_decoy" ] \
+   && grep -q 'fixpkg::extra' "$pkgi_root/installed"; then
+    pkgi_pass "a refresh refuses to unlink a recorded link that was repointed"
+else pkgi_fail "refresh over a repointed link" "$pkgi_out"; fi
+ln -sfn "$pkgi_pkg/docs/Packages/extra.md" "$pkgi_root/docs/Packages/fixpkg::extra.md"
+rm -f "$pkgi_decoy"
+# back to the checkout as first installed; a link deleted by hand comes back too
+mv "$pkgi_src/lesson.kept" "$pkgi_pkg/docs/Tutorials/lesson.md"
+sed -i 's/0\.4/0.3/' "$pkgi_pkg/package.info"
+rm "$pkgi_bin/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+pkgi_man=$(cat "$pkgi_root/installed")
+if [[ "$pkgi_out" == *"lesson  -> tutorial fixpkg::lesson"* \
+   && "$pkgi_out" == *"command -> $pkgi_bin/fixpkg"* \
+   && "$pkgi_out" == *"unlink   $pkgi_root/docs/Packages/fixpkg::extra.md"* ]] \
+   && [ "$(readlink "$pkgi_bin/fixpkg")" = "$pkgi_pkg/bin/fixpkg" ] \
+   && [ "$(readlink "$pkgi_root/docs/Tutorials/fixpkg::lesson.md")" = "$pkgi_pkg/docs/Tutorials/lesson.md" ] \
+   && [ ! -e "$pkgi_root/docs/Packages/fixpkg::extra.md" ] && [ ! -L "$pkgi_root/docs/Packages/fixpkg::extra.md" ] \
+   && [ "$(printf '%s\n' "$pkgi_man" | grep -c '^fixpkg	')" = "5" ] \
+   && [[ "$pkgi_man" == *"fixpkg	package	$pkgi_pkg	local	0.3"* ]]; then
+    pkgi_pass "a refresh restores a recorded link deleted by hand, and undoes the rest"
+else pkgi_fail "refresh back" "$pkgi_out $pkgi_man"; fi
+# answering n changes nothing
+rm "$pkgi_bin/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_src" "require pkg.fs
+pkg-install fixpkg
+n")
+if [[ "$pkgi_out" == *"Refresh? (y/n)"* && "$pkgi_out" == *"Nothing done."* ]] && [ ! -L "$pkgi_bin/fixpkg" ]; then
+    pkgi_pass "a refresh declined changes nothing"
+else pkgi_fail "refresh declined" "$pkgi_out"; fi
+pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg" >/dev/null
+# the same name from a DIFFERENT checkout is not a refresh
+cp -r "$pkgi_pkg" "$pkgi_src/fixcopy"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixcopy")
+if [[ "$pkgi_out" == *"fixpkg is already installed, from $pkgi_pkg"* && "$pkgi_out" == *"pkg-remove it first"* ]] \
+   && [ "$(readlink "$pkgi_root/lib/fixpkg")" = "$pkgi_pkg/src" ]; then
+    pkgi_pass "the same name from another checkout is refused, not refreshed"
+else pkgi_fail "install over another checkout's package" "$pkgi_out"; fi
+rm -rf "$pkgi_src/fixcopy"
 
 # --- remove ----------------------------------------------------------------
 # A manifest line moved outside the package root: the SHAPE check. The link it
@@ -9407,6 +9529,91 @@ pkgi_out=$( cd "$pkgi_cwd" && printf '%s\npkg-install ~/fixpkg\n' "$pkgi_yes" \
 if [[ "$pkgi_out" == *"fixpkg installed."* ]] && [ -L "$pkgi_root/lib/fixpkg" ]; then
     pkgi_pass "a ~/ path is expanded"
 else pkgi_fail "tilde" "$pkgi_out"; fi
+
+# --- packages --------------------------------------------------------------
+# The listing takes WHAT is installed from the manifest and what each package
+# says about itself from its own package.info, read at the moment of asking.
+# Its own roots, so the order and the column width below do not depend on
+# what the checks above left installed.
+pkgl_root="$(mktemp -d)"; pkgl_bin="$(mktemp -d)"; pkgl_src="$(mktemp -d)"
+pkgl_mk() {                         # name  description (a printf format)
+    mkdir -p "$pkgl_src/$1/src"
+    { printf 'Package: %s\nVersion: 1.4\nEntry: src/%s.fs\n' "$1" "$1"
+      printf 'Homepage: https://example.invalid/%s\nDescription: ' "$1"
+      printf "$2"; printf '\n'; } > "$pkgl_src/$1/package.info"
+    printf ': %s-word ;\n' "$1" > "$pkgl_src/$1/src/$1.fs"
+}
+pkgl_run() {
+    ( cd "$pkgl_src" && printf '%s\n' "$1" \
+      | BASICFORTH_PACKAGES="$pkgl_root" BASICFORTH_BIN="$pkgl_bin" \
+        BASICFORTH_PATH="$FORTH_LIB" \
+        timeout 30 $pkgi_forth 2>&1 | sed '/^> /d; /^>$/d' )
+}
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages')
+if [[ "$pkgl_out" == *"No packages installed."* ]]; then
+    pkgi_pass "packages on an empty root says nothing is installed"
+else pkgi_fail "packages, nothing installed" "$pkgl_out"; fi
+# Two packages. The first carries a page, a lesson and a command; the second
+# has a longer name, which sets the column, and a description holding a
+# terminal escape sequence.
+pkgl_mk ab 'first: the short one'
+mkdir -p "$pkgl_src/ab/docs/Packages" "$pkgl_src/ab/docs/Tutorials" "$pkgl_src/ab/bin"
+printf '# Ab\n\n## ab-word ( -- )\nNothing.\n' > "$pkgl_src/ab/docs/Packages/words.md"
+printf '# Ablesson\n\n## Step 1\nType ab-word.\n' > "$pkgl_src/ab/docs/Tutorials/lesson.md"
+printf '#!/usr/bin/env basicforth\nbye\n' > "$pkgl_src/ab/bin/ab"; chmod +x "$pkgl_src/ab/bin/ab"
+pkgl_mk longer-name 'red \033[31malert'
+pkgl_run "$pkgi_yes
+pkg-install ab
+pkg-install longer-name" > /dev/null
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages')
+if [[ "$pkgl_out" == *"local:"$'\n'"  ab           installed  first: the short one"$'\n'"  longer-name  installed  red ?[31malert"* ]] \
+   && [ "$(printf '%s\n' "$pkgl_out" | grep -c '^local:$')" = "1" ]; then
+    pkgi_pass "packages lists each one under its source, names in one column"
+else pkgi_fail "packages listing" "$pkgl_out"; fi
+# A description is someone else's text. It does not get to drive the terminal.
+if [[ "$pkgl_out" != *$'\033'* ]]; then
+    pkgi_pass "an escape sequence in a description is not sent to the terminal"
+else pkgi_fail "escape sequence reached the output" "$pkgl_out"; fi
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages ab')
+if [[ "$pkgl_out" == *"ab                  local"$'\n'"  first: the short one"$'\n'"  version  1.4"$'\n'"  home     https://example.invalid/ab"$'\n'"  from     $pkgl_src/ab"$'\n'"  use      require ab/ab.fs"* \
+   && "$pkgl_out" == *"  page     help ab::words"* \
+   && "$pkgl_out" == *"  lesson   tutorial ab::lesson"* \
+   && "$pkgl_out" == *"  run      ab"$'\n'* \
+   && "$pkgl_out" == *"  installed"* ]]; then
+    pkgi_pass "packages <name> shows one package, its links as what you would type"
+else pkgi_fail "packages detail" "$pkgl_out"; fi
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages nosuch
+packages ../x')
+if [[ "$pkgl_out" == *"packages: nosuch is not installed"* \
+   && "$pkgl_out" == *"packages: not a package name: ../x"* ]]; then
+    pkgi_pass "packages <name> says so for an unknown name and for a malformed one"
+else pkgi_fail "packages, unknown and malformed names" "$pkgl_out"; fi
+# A checkout edited since it was installed. pkg-install would refuse this
+# package.info (a version too long to store); the listing must not stop on
+# it, must go on to the package after it, and must keep the name the manifest
+# has -- that is the name pkg-remove will take.
+printf 'Package: zzz\nVersion: %s\nEntry: src/ab.fs\nDescription: edited since\n' \
+    "$(printf 'v%.0s' $(seq 1 100))" > "$pkgl_src/ab/package.info"
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages')
+if [[ "$pkgl_out" == *"  ab           installed  edited since"$'\n'"  longer-name  installed  "* \
+   && "$pkgl_out" != *"zzz"* && "$pkgl_out" != *"too long"* ]]; then
+    pkgi_pass "a package.info install would refuse does not stop the listing"
+else pkgi_fail "packages over an edited package.info" "$pkgl_out"; fi
+# The checkout's package.info gone altogether: said, not fatal.
+rm "$pkgl_src/ab/package.info"
+pkgl_out=$(pkgl_run 'require pkg.fs
+packages
+packages ab')
+if [[ "$pkgl_out" == *"  ab           installed  (no package.info in $pkgl_src/ab)"$'\n'"  longer-name  installed  "* \
+   && "$pkgl_out" == *"ab                  local"$'\n'"  (no package.info in $pkgl_src/ab)"$'\n'"  from     $pkgl_src/ab"$'\n'"  page     help ab::words"* ]]; then
+    pkgi_pass "a missing package.info is reported in place, in both views"
+else pkgi_fail "packages with package.info gone" "$pkgl_out"; fi
+rm -rf "$pkgl_root" "$pkgl_bin" "$pkgl_src"
 
 rm -rf "$pkgi_root" "$pkgi_bin" "$pkgi_src" "$pkgi_cwd"
 
