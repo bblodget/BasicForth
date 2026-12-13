@@ -9836,6 +9836,45 @@ if [[ "$pks_out" == *"test:"$'\n'"  unrelated  "*"no longer offered by a source:
    && [ ! -e "$pks_root/packages/gx" ]; then
     pkgi_pass "a package its source has dropped stays in the listing, and can still be removed"
 else pkgi_fail "installed but no longer offered" "$pks_out"; fi
+# remove-source: the list loses the line and the fetched manifest goes; a
+# package installed from it stays, and is named before the question.
+pks_manifest "$pks_sha1"
+pks_run "$pkgi_yes
+add-source test $pks_w/src
+pkg-install gx" >/dev/null
+pks_out=$(pks_run "require pkg.fs
+remove-source nosuch
+remove-source Bad/Name
+remove-source test
+n")
+if [[ "$pks_out" == *"nosuch is not a source"*"not a source name: Bad/Name"* \
+   && "$pks_out" == *"Removing source test:"$'\n'"  address  $pks_w/src"$'\n'"  delete   $pks_root/index/test"$'\n'"  installed from it, and staying installed:"$'\n'"    gx"$'\n'"Remove? (y/n) n"*"Nothing done."* ]] \
+   && [ "$(cat "$pks_root/sources")" = "test	$pks_w/src" ] && [ -e "$pks_root/index/test/packages" ]; then
+    pkgi_pass "remove-source shows its plan, names what stays installed, and n changes nothing"
+else pkgi_fail "remove-source declined" "$pks_out"; fi
+# the fetched manifest is deleted recursively, so index/ must really be ours
+pks_victim="$(mktemp -d)"; mkdir -p "$pks_victim/test"; : > "$pks_victim/test/keep"
+mv "$pks_root/index" "$pks_root/index.real"; ln -s "$pks_victim" "$pks_root/index"
+pks_out=$(pks_run "$pkgi_yes
+remove-source test")
+if [[ "$pks_out" == *"remove-source: $pks_root/index/test is not inside the package root where it should be"* ]] \
+   && [ -e "$pks_victim/test/keep" ] && [ "$(cat "$pks_root/sources")" = "test	$pks_w/src" ]; then
+    pkgi_pass "remove-source refuses to delete through a linked index/, and keeps the source listed"
+else pkgi_fail "remove-source through a linked index/" "$pks_out"; fi
+rm "$pks_root/index"; mv "$pks_root/index.real" "$pks_root/index"; rm -rf "$pks_victim"
+printf 'handmade line\n' >> "$pks_root/sources"
+pks_out=$(pks_run "$pkgi_yes
+remove-source test
+sources
+packages
+pkg-remove gx
+packages")
+if [[ "$pks_out" == *"test is no longer a source."*"No sources."* \
+   && "$pks_out" == *"no longer offered by a source:"$'\n'"  gx  installed  from package.info"*"gx removed."*"No packages installed."* ]] \
+   && [ "$(cat "$pks_root/sources")" = "handmade line" ] && [ ! -e "$pks_root/index/test" ] \
+   && [ ! -e "$pks_root/packages/gx" ]; then
+    pkgi_pass "remove-source drops only its own line; what was installed from it stays, and can be removed"
+else pkgi_fail "remove-source" "$pks_out $(cat "$pks_root/sources")"; fi
 rm -rf "$pks_root" "$pks_bin" "$pks_w" "$pks_cwd"
 fi
 

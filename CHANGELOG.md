@@ -15,7 +15,9 @@ the full commit id the source's keeper read.
 
 - `add-source <name> <address>` is the trust decision: it says what trusting
   a source means, asks, and fetches the manifest. Run again on a source you
-  already have, it refetches without asking. `sources` lists them.
+  already have, it refetches without asking. `sources` lists them, and
+  `remove-source <name>` takes one off the list; what you installed from it
+  stays installed.
 - `pkg-install <name>` clones the package **at the pinned commit** into
   `~/.basicforth/packages/<name>/<commit>/`, checks the clone is at that
   commit, and links it the way a checkout is linked. The fetch comes before
@@ -35,9 +37,8 @@ offered. Addresses are limited to `https://`, `ssh://`, `git@host:path` and
 absolute paths, because git accepts address forms that run a command.
 
 Not in this release: moving an installed package to a newer commit
-(`pkg-remove` it and install again), choosing between two sources that offer
-the same name (it refuses and names both), and removing a source other than
-by editing the `sources` file.
+(`pkg-remove` it and install again), and choosing between two sources that
+offer the same name (it refuses and names both).
 
 ## v0.19.0 — 2026-12-13
 

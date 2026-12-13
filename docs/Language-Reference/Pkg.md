@@ -15,6 +15,7 @@ At a glance:
     packages [<name>]  ( ["name"] -- )    what is installed and on offer, or one package
     add-source <name> <address>           trust a source, and fetch what it offers
     sources            ( -- )             the sources you have added
+    remove-source <name>                  stop using a source
     pkg-yes            ( -- flag )        true: never ask (y/n)
     pkg-root           ( -- c-addr u )    the package root
     pkg-bin            ( -- c-addr u )    where commands go
@@ -228,7 +229,7 @@ manifest gives for a package.
 
 Run it again with the same name and address to **refetch** what the source
 offers. That does not ask: the source is already trusted. A different
-address for a name you already have is refused.
+address for a name you already have is refused: `remove-source` it first.
 
 A source is a repository with one file at its top, `packages`, holding a
 block of `Key: value` lines per package:
@@ -253,6 +254,22 @@ List the sources you have added, with their addresses.
 The list is the file `sources` in the package root, one line per source: the
 name, a tab, the address. Each source's repository is kept beside it, in
 `index/<name>/`.
+
+## remove-source ( "name" -- )
+Stop using a source: take it off the list and delete its fetched manifest.
+
+    > remove-source brandon
+    Removing source brandon:
+      address  https://github.com/bblodget/basicforth-packages
+      delete   /home/you/.basicforth/index/brandon
+      installed from it, and staying installed:
+        greeting
+    Remove? (y/n) y
+    brandon is no longer a source.
+
+Packages you installed from it are not touched. Each is a copy at one commit
+and goes on working; `packages` lists them under "no longer offered by a
+source", and `pkg-remove` takes them out as usual.
 
 ## pkg-yes ( -- flag )
 A value. `true to pkg-yes` makes these words proceed without asking — for a
