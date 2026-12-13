@@ -7684,6 +7684,50 @@ if [[ "$dg_out" == *"0  ok"*"-1  ok"*"saved to"*"0  ok"*"0  ok"*"2  ok"* ]]; the
 else
     printf "  ${RED}FAIL${NC}  (dirty) bookkeeping\n    Expected 0, -1, saved, 0, 0, 2\n    Got: %q\n" "$dg_out"; ((failed++))
 fi
+# A typed `require` on a line of its own, in a session with no current file,
+# is logged but is not unsaved work: a library loaded to be used once should
+# not end the session on a question. Anything else on the line, or a current
+# file, and it counts as before.
+dgr_dir="$(mktemp -d)"
+dgr() { ( cd "$dgr_dir" && printf '%s\n' "$1" \
+    | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 10 $sv_forth $2 2>&1 | tr '\n' ' ' ); }
+dgr_out=$(dgr 'require shellutil.fs
+(dirty) @ .
+  REQUIRE   shellutil.fs
+(dirty) @ .
+save dgr.fs
+bye')
+if [[ "$dgr_out" == *"0  ok"*"0  ok"*"saved to"* ]] && [ "$(head -1 "$dgr_dir/dgr.fs")" = "require shellutil.fs" ]; then
+    printf "  ${GREEN}PASS${NC}  a bare require in a scratch session is logged but not dirty\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  bare require bookkeeping\n    Got: %q\n" "$dgr_out"; ((failed++))
+fi
+dgr_ok=1
+for dgr_line in 'require shellutil.fs \ a note' 'require shellutil.fs : dgq ;' 'create dgt 5 ,'; do
+    [[ "$(dgr "$dgr_line
+(dirty) @ .
+bye")" == *"-1  ok"* ]] || { dgr_ok=0; dgr_bad="$dgr_line"; }
+done
+[[ "$(dgr 'require shellutil.fs
+: dgq ;
+(dirty) @ .
+bye')" == *"-1  ok"* ]] || { dgr_ok=0; dgr_bad="require then a definition"; }
+if [ "$dgr_ok" = 1 ]; then
+    printf "  ${GREEN}PASS${NC}  a require with anything beside or after it is still unsaved work\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  require plus more should be dirty\n    Line: %q\n" "$dgr_bad"; ((failed++))
+fi
+printf ': dgm 1 ;\n' > "$dgr_dir/mod.fs"
+dgr_out=$(dgr '(dirty) @ .
+require shellutil.fs
+(dirty) @ .
+bye' mod.fs)
+if [[ "$dgr_out" == *"0  ok"*"-1  ok"* ]]; then
+    printf "  ${GREEN}PASS${NC}  with a current file a typed require is a change to the module\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  require in a module session\n    Got: %q\n" "$dgr_out"; ((failed++))
+fi
+rm -rf "$dgr_dir"
 # In a pipe the guard never prompts: a dirty new/bye proceeds silently (no
 # prompt text, no byte of input consumed as an answer).
 dg2_out=$( printf ': dgx 1 ;\nnew\n.module\nbye\n' \

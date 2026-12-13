@@ -33,6 +33,18 @@ it says so and asks nothing. A link to take away gets the same checks
 `pkg-remove` makes, and a recorded link deleted by hand is put back. The same
 name from a different directory is still refused.
 
+### Changed: `bye` no longer asks after nothing but a `require`
+
+A typed `require` that defines words is captured, so `save` keeps it, and
+that marked the session as having unsaved changes. Loading a library to run
+one word, `require pkg.fs` then `packages`, ended every session on "unsaved
+changes — save first?". In a session with no current file, a line that is
+nothing but `require <file>` is now captured without counting as unsaved
+work: `save <name>` still writes it, and `bye`, `new` and `load` do not ask
+about it alone. A definition typed as well, or anything else on the line,
+and they ask as before. With a current file nothing changes: a `require`
+typed there is a change to that module.
+
 ### Added: `make gates` — the pre-merge checks as one command
 
 `make gates` runs the four suites for this machine's architecture (unit,

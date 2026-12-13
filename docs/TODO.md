@@ -331,7 +331,11 @@ carry no such limit and run in parallel freely.
       nothing to change it says so and asks nothing. A path that is not the
       one recorded for that name is still refused.
 
-- [ ] **`bye` asks "unsaved changes" after nothing but `require pkg.fs`.**
+- [x] **`bye` asks "unsaved changes" after nothing but `require pkg.fs` —
+      DONE 2026-12-13** (branch `bye-require`), by the candidate below,
+      narrowed to a session with NO current file: with one, a typed `require`
+      is a change to that module, and not counting it would have let `:e`
+      reload the file without it.
       Found 2026-12-12. A typed `require` that defines words is captured, so
       `save` keeps it, and that sets the dirty flag. Loading `pkg.fs` to run
       one verb then ends every session on a question whose answer is always
