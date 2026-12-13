@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added: `packages` — what is installed
+
+`packages` lists the installed packages with their descriptions, and
+`packages <name>` shows one: its version, home page, where its checkout is,
+and what to type for each thing it installed (`require`, `help`, `tutorial`,
+the command). In `pkg.fs` with `pkg-install` and `pkg-remove`; `help packages`.
+
+Which packages are installed comes from the record `pkg-install` keeps. What a
+package says about itself is read from its `package.info` each time, so it
+follows the checkout, and it is printed with control characters replaced: a
+description cannot send escape sequences to the terminal. A `package.info`
+that has since been edited into something `pkg-install` would refuse, or
+deleted, is noted beside that package and does not stop the listing.
+
+Only installed packages are listed. Packages that could be installed from a
+source are still the design in `docs/Package_Install.md`.
+
+`help packages` now answers with this word. The installing guide's section on
+the package directory, which had that name, is `help package-root`.
+
 ### Added: `make gates` — the pre-merge checks as one command
 
 `make gates` runs the four suites for this machine's architecture (unit,
