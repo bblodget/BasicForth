@@ -9959,11 +9959,39 @@ if [[ "$pks_out" == *"gx upgraded."* && "$pks_out" != *"Fetching"* && "$pks_out"
    && [ "$(grep -c '	kept	' "$pks_root/installed")" = "1" ]; then
     pkgi_pass "upgrade back onto the kept clone fetches nothing, and an upgrade past it deletes the older one"
 else pkgi_fail "upgrade twice" "$pks_out $pks_out2 $pks_man"; fi
-rm -rf "$pks_c3"
+# a move that starts from links an interrupted one left on the kept clone,
+# and then fails itself partway: the links must still be ones the record
+# accepts, or nothing could clear it up. Here the live clone is c2, c3 is
+# kept, and the command still leads into c3; the upgrade to c1 deletes c3.
+if [ "$(id -u)" != 0 ]; then
+ln -sfn "$pks_c3/bin/gx" "$pks_bin/gx"
+pks_manifest "$pks_sha1"
+chmod a-w "$pks_root/docs/Packages"
+pks_out=$(pks_run "$pkgi_yes
+refresh
+upgrade gx")
+chmod u+w "$pks_root/docs/Packages"
+pks_out2=$(pks_run "$pkgi_yes
+rollback gx")
+pks_man=$(cat "$pks_root/installed")
+if [[ "$pks_out" == *"upgrade: could not link"* && "$pks_out2" == *"gx rolled back to ${pks_sha2:0:8}."* ]] \
+   && [ ! -e "$pks_c3" ] && [ "$(readlink "$pks_bin/gx")" = "$pks_c2/bin/gx" ] \
+   && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c2/src" ] \
+   && [ "$(readlink "$pks_root/docs/Packages/gx::words.md")" = "$pks_c2/docs/Packages/words.md" ] \
+   && [[ "$pks_man" == *"gx	package	$pks_c2	test	1.0"*"gx	kept	$pks_c1	$pks_w/gx"* ]]; then
+    pkgi_pass "an upgrade that fails partway, begun from stale links, still leaves a package rollback can put right"
+else pkgi_fail "upgrade failing partway from stale links" "$pks_out $pks_out2 $pks_man"; fi
+else
+pks_run "$pkgi_yes
+upgrade gx
+rollback gx" >/dev/null; pks_manifest "$pks_sha1"
+pkgi_pass "an upgrade that fails partway (skipped as root: needs an unwritable directory)"
+fi
+rm -rf "$pks_c1"
 pks_out=$(pks_run "$pkgi_yes
 rollback gx
 rollback gx")
-if [[ "$pks_out" == *"the earlier version is no longer on disk: $pks_c3"*"the record of it is dropped"*"gx has no earlier version kept"* ]] \
+if [[ "$pks_out" == *"the earlier version is no longer on disk: $pks_c1"*"the record of it is dropped"*"gx has no earlier version kept"* ]] \
    && ! grep -q '	kept	' "$pks_root/installed" && [ "$(readlink "$pks_root/lib/gx")" = "$pks_c2/src" ] \
    && [ "$(grep -c '^gx	' "$pks_root/installed")" = "5" ]; then
     pkgi_pass "rollback with the kept clone gone says so, and drops only that record"
