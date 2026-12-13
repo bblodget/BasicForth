@@ -247,6 +247,10 @@ takes it away again (`help pkg-install`):
     pkg-install ~/Dev/dark-star
     packages                        \ what is installed
 
+The install is links into the checkout, so a `git pull` there is the update.
+Run `pkg-install` on it again afterwards to pick up a page or lesson the pull
+added.
+
 `make install` deliberately does not create the directory, since it may run as
 root and this directory is yours; the first `pkg-install` does, or make it
 yourself:

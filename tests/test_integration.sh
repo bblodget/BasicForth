@@ -9268,12 +9268,90 @@ case "$FORTH" in
             pkgi_pass "its page answers help <word>"
         else pkgi_fail "help for an installed word" "$pkgi_help"; fi ;;
 esac
-# install twice: refused by the manifest, before the links are looked at
+# --- refresh ---------------------------------------------------------------
+# pkg-install on an installed package, from the same checkout, brings the
+# links up to date. src/ is one link, so only pages, lessons and the command
+# can fall behind a checkout that gained or lost a file.
 pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
 pkg-install fixpkg")
-if [[ "$pkgi_out" == *"fixpkg is already installed"* ]]; then
-    pkgi_pass "installing an installed package is refused"
-else pkgi_fail "double install" "$pkgi_out"; fi
+if [[ "$pkgi_out" == *"fixpkg is already installed; nothing to change."* \
+   && "$pkgi_out" != *"(y/n)"* && "$pkgi_out" != *"Refreshing"* ]]; then
+    pkgi_pass "installing an installed, unchanged package says so and asks nothing"
+else pkgi_fail "refresh with nothing to do" "$pkgi_out"; fi
+# the checkout gains a page, loses its lesson, and moves its version
+printf '# Extra\n\n## fix-extra ( -- )\nAdded later.\n' > "$pkgi_pkg/docs/Packages/extra.md"
+mv "$pkgi_pkg/docs/Tutorials/lesson.md" "$pkgi_src/lesson.kept"
+sed -i 's/0\.3/0.4/' "$pkgi_pkg/package.info"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"Refreshing fixpkg from $pkgi_pkg:"* \
+   && "$pkgi_out" == *"page    -> help fixpkg::extra"* \
+   && "$pkgi_out" == *"version  0.3 -> 0.4"* \
+   && "$pkgi_out" == *"unlink   $pkgi_root/docs/Tutorials/fixpkg::lesson.md"* \
+   && "$pkgi_out" != *"fixpkg::words"* && "$pkgi_out" != *"lib "* \
+   && "$pkgi_out" == *"fixpkg refreshed."* ]]; then
+    pkgi_pass "a refresh plans only the difference: one page in, one lesson out, the version"
+else pkgi_fail "refresh plan" "$pkgi_out"; fi
+pkgi_man=$(cat "$pkgi_root/installed")
+if [ "$(readlink "$pkgi_root/docs/Packages/fixpkg::extra.md")" = "$pkgi_pkg/docs/Packages/extra.md" ] \
+   && [ ! -L "$pkgi_root/docs/Tutorials/fixpkg::lesson.md" ] \
+   && [ -L "$pkgi_root/lib/fixpkg" ] && [ -L "$pkgi_bin/fixpkg" ] \
+   && [ "$(printf '%s\n' "$pkgi_man" | grep -c '^fixpkg	')" = "5" ] \
+   && [[ "$pkgi_man" == *"fixpkg	package	$pkgi_pkg	local	0.4"* ]] \
+   && [[ "$pkgi_man" == *"fixpkg	page	$pkgi_root/docs/Packages/fixpkg::extra.md	$pkgi_pkg/docs/Packages/extra.md"* ]] \
+   && [[ "$pkgi_man" != *"lesson"* ]]; then
+    pkgi_pass "after a refresh the links and the manifest match the checkout"
+else pkgi_fail "state after refresh" "$pkgi_man $(find "$pkgi_root" "$pkgi_bin" -type l -printf '%p -> %l\n')"; fi
+# A recorded link the checkout no longer backs is only unlinked if it still
+# looks like ours. Drop the new page, and point its link somewhere else first.
+pkgi_decoy="$(mktemp)"
+rm "$pkgi_pkg/docs/Packages/extra.md"
+ln -sfn "$pkgi_decoy" "$pkgi_root/docs/Packages/fixpkg::extra.md"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+if [[ "$pkgi_out" == *"pkg-install: $pkgi_root/docs/Packages/fixpkg::extra.md no longer points where it did"* ]] \
+   && [ "$(readlink "$pkgi_root/docs/Packages/fixpkg::extra.md")" = "$pkgi_decoy" ] \
+   && grep -q 'fixpkg::extra' "$pkgi_root/installed"; then
+    pkgi_pass "a refresh refuses to unlink a recorded link that was repointed"
+else pkgi_fail "refresh over a repointed link" "$pkgi_out"; fi
+ln -sfn "$pkgi_pkg/docs/Packages/extra.md" "$pkgi_root/docs/Packages/fixpkg::extra.md"
+rm -f "$pkgi_decoy"
+# back to the checkout as first installed; a link deleted by hand comes back too
+mv "$pkgi_src/lesson.kept" "$pkgi_pkg/docs/Tutorials/lesson.md"
+sed -i 's/0\.4/0.3/' "$pkgi_pkg/package.info"
+rm "$pkgi_bin/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg")
+pkgi_man=$(cat "$pkgi_root/installed")
+if [[ "$pkgi_out" == *"lesson  -> tutorial fixpkg::lesson"* \
+   && "$pkgi_out" == *"command -> $pkgi_bin/fixpkg"* \
+   && "$pkgi_out" == *"unlink   $pkgi_root/docs/Packages/fixpkg::extra.md"* ]] \
+   && [ "$(readlink "$pkgi_bin/fixpkg")" = "$pkgi_pkg/bin/fixpkg" ] \
+   && [ "$(readlink "$pkgi_root/docs/Tutorials/fixpkg::lesson.md")" = "$pkgi_pkg/docs/Tutorials/lesson.md" ] \
+   && [ ! -e "$pkgi_root/docs/Packages/fixpkg::extra.md" ] && [ ! -L "$pkgi_root/docs/Packages/fixpkg::extra.md" ] \
+   && [ "$(printf '%s\n' "$pkgi_man" | grep -c '^fixpkg	')" = "5" ] \
+   && [[ "$pkgi_man" == *"fixpkg	package	$pkgi_pkg	local	0.3"* ]]; then
+    pkgi_pass "a refresh restores a recorded link deleted by hand, and undoes the rest"
+else pkgi_fail "refresh back" "$pkgi_out $pkgi_man"; fi
+# answering n changes nothing
+rm "$pkgi_bin/fixpkg"
+pkgi_out=$(pkgi_run "$pkgi_src" "require pkg.fs
+pkg-install fixpkg
+n")
+if [[ "$pkgi_out" == *"Refresh? (y/n)"* && "$pkgi_out" == *"Nothing done."* ]] && [ ! -L "$pkgi_bin/fixpkg" ]; then
+    pkgi_pass "a refresh declined changes nothing"
+else pkgi_fail "refresh declined" "$pkgi_out"; fi
+pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixpkg" >/dev/null
+# the same name from a DIFFERENT checkout is not a refresh
+cp -r "$pkgi_pkg" "$pkgi_src/fixcopy"
+pkgi_out=$(pkgi_run "$pkgi_src" "$pkgi_yes
+pkg-install fixcopy")
+if [[ "$pkgi_out" == *"fixpkg is already installed, from $pkgi_pkg"* && "$pkgi_out" == *"pkg-remove it first"* ]] \
+   && [ "$(readlink "$pkgi_root/lib/fixpkg")" = "$pkgi_pkg/src" ]; then
+    pkgi_pass "the same name from another checkout is refused, not refreshed"
+else pkgi_fail "install over another checkout's package" "$pkgi_out"; fi
+rm -rf "$pkgi_src/fixcopy"
 
 # --- remove ----------------------------------------------------------------
 # A manifest line moved outside the package root: the SHAPE check. The link it

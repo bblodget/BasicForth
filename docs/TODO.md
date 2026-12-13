@@ -315,7 +315,9 @@ carry no such limit and run in parallel freely.
       Detail: `docs/Package_Install.md` is the full story with the rejected
       alternatives; `docs/Package_Registry.md` §Sources and §Local Layout.
 
-- [ ] **`pkg-install` on a package already installed refreshes its links.**
+- [x] **`pkg-install` on a package already installed refreshes its links —
+      DONE 2026-12-13** (branch `pkg-refresh`). It also records a changed
+      `Version:` and puts back a recorded link deleted by hand.
       Found 2026-12-12, first day of using v0.18.0. A local install is links
       into the checkout, so a `git pull` there is live at once for anything
       under `src/`, which is linked as one directory. Pages, lessons and the
