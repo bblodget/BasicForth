@@ -200,8 +200,9 @@ What works today:
   `require <name>/<file>.fs` from anywhere; a file finds its siblings beside
   itself first. `PKG-INSTALL` and `PKG-REMOVE` link a checkout in and out,
   `ADD-SOURCE` trusts a git repository that lists packages, `PKG-INSTALL
-  <name>` fetches one at the commit that source pins, and `PACKAGES` lists
-  what is installed and on offer
+  <name>` fetches one at the commit that source pins, `REFRESH` and `UPGRADE`
+  move it to a newer one, `ROLLBACK` goes back, and `PACKAGES` lists what is
+  installed and on offer
 - `WHERE <word>` prints the file a word came from, and `WORD-DEPS <word>`
   reports what that file requires
 - Integer literals (decimal, `$hex`, `%binary`, `#decimal`)

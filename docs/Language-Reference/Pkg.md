@@ -1,8 +1,9 @@
 # Pkg — Installing, Listing and Removing Packages
 
 Installing a package, from a checkout on this machine or by name from a
-source you have added; seeing what is installed and what is on offer; and
-removing a package again.
+source you have added; seeing what is installed and what is on offer;
+moving an installed package to a newer commit and back; and removing a
+package again.
 These words live in `pkg.fs`:
 
     require pkg.fs
@@ -16,6 +17,9 @@ At a glance:
     add-source <name> <address>           trust a source, and fetch what it offers
     sources            ( -- )             the sources you have added
     remove-source <name>                  stop using a source
+    refresh            ( -- )             fetch every source's list again
+    upgrade [<name>]   ( ["name"] -- )    move to the commit a source now pins
+    rollback <name>    ( "name" -- )      back to the commit before the upgrade
     pkg-yes            ( -- flag )        true: never ask (y/n)
     pkg-root           ( -- c-addr u )    the package root
     pkg-bin            ( -- c-addr u )    where commands go
@@ -120,8 +124,8 @@ or the package is refused.
 By name it refuses when:
 
 - no source offers the name, or more than one does (it names them)
-- the package is already installed. Moving an installed package to a newer
-  commit is not built yet: `pkg-remove` it, then install it again
+- the package is already installed. `upgrade` is what moves an installed
+  package to a newer commit
 - the repository, at that commit, calls itself something else in its
   `package.info`
 
@@ -180,8 +184,12 @@ List the installed packages and what your sources offer, or show one package.
 Each group is where its packages come from. `local` is checkouts on this
 machine. A source's group is everything that source offers, marked
 `installed` when you have it from there, and `outdated` when the source now
-pins a different commit from the one you installed. A package installed from
-a source that has since dropped it is listed last, under its own heading.
+pins a different commit from the one you installed (`upgrade` moves it). A
+package installed from a source that has since dropped it is listed last,
+under its own heading.
+
+The listing reads each source's list as it is on this machine. `refresh`
+fetches the lists again.
 
 With a name, the one package, and what to type to use each thing it
 installed:
@@ -204,7 +212,7 @@ file and the listing changes with it. If the file is gone the package is still
 listed, with a note where its description would be.
 
 A package installed by name also shows the `repo` it was cloned from and the
-`commit` it is at. One that is only on offer shows what the source says about
+`commit` it is at, and after an upgrade the commit that was `kept`. One that is only on offer shows what the source says about
 it, and `not installed`; if two sources offer the name, both are shown.
 
 A description is printed with any control characters replaced by `?`.
@@ -271,6 +279,78 @@ Packages you installed from it are not touched. Each is a copy at one commit
 and goes on working; `packages` lists them under "no longer offered by a
 source", and `pkg-remove` takes them out as usual.
 
+## refresh ( -- )
+Fetch every source's list again.
+
+    > refresh
+    Refetching brandon...
+    brandon: 2 packages.
+
+Nothing installed changes. A package whose source now pins a different
+commit shows as `outdated` in `packages`, and stays where it is until you
+`upgrade` it. A source that cannot be fetched keeps the list it had, and the
+others are still fetched.
+
+`add-source` on a source you already have refetches that one source.
+
+## upgrade ( ["name"] -- )
+Move an installed package to the commit its source now pins.
+
+    > upgrade dark-star
+    Fetching https://github.com/bblodget/basicforth-dark-star ...
+    Upgrading dark-star:
+      commit   af941498 -> 7c2e91d0
+      version  0.1 -> 0.2
+      clone   -> /home/you/.basicforth/packages/dark-star/7c2e91d0...
+      page    -> help dark-star::levels
+      kept     /home/you/.basicforth/packages/dark-star/af941498...
+    Upgrade? (y/n) y
+    dark-star upgraded.
+      rollback dark-star                  to go back to af941498
+
+The plan shows only what moves: the commit, the version if it changed, and
+any page, lesson or command the new commit adds or drops. Answer `n` and the
+fetched clone is removed.
+
+**`upgrade` does not fetch the lists.** It acts on what `packages` shows, so
+what you read is what you are asked about. Run `refresh` first to learn of
+newer commits; with nothing outdated, `upgrade` says so.
+
+With no name it goes through every outdated package, asking about each.
+
+**The clone it moves away from is kept**, so `rollback` works without the
+network. One earlier commit is kept: the next upgrade deletes the older one,
+and the plan says so with a `delete` line.
+
+A package installed from a directory has no pin to move. A `git pull` in that
+directory is its upgrade, and `pkg-install` on it again links any new page.
+
+Before fetching anything, `upgrade` checks the package's links and clone
+against its record, as `pkg-remove` does, and stops if they disagree.
+
+## rollback ( "name" -- )
+Return a package to the commit it was at before its last upgrade.
+
+    > rollback dark-star
+    Rolling back dark-star:
+      commit   7c2e91d0 -> af941498
+      version  0.2 -> 0.1
+      unlink   /home/you/.basicforth/docs/Packages/dark-star::levels.md
+      kept     /home/you/.basicforth/packages/dark-star/7c2e91d0...
+    Roll back? (y/n) y
+    dark-star rolled back to af941498.
+      rollback dark-star                  to return to 7c2e91d0
+
+It uses the clone the upgrade kept, so it fetches nothing. The commit it
+leaves is kept in turn: a second `rollback` goes forward again, and so does
+`upgrade`, also without fetching.
+
+After a rollback the package shows as `outdated`, because its source still
+pins the newer commit.
+
+If the kept clone has been deleted there is nothing to go back to;
+`rollback` says so and drops its record of it.
+
 ## pkg-yes ( -- flag )
 A value. `true to pkg-yes` makes these words proceed without asking — for a
 script, or for a suite. The prompt reads a key, so with a pipe on standard
@@ -300,6 +380,9 @@ line, for the clone and the repository it came from:
 
     greeting  package  /home/you/.basicforth/packages/greeting/3a490f5c...  brandon  0.1
     greeting  clone    /home/you/.basicforth/packages/greeting/3a490f5c...  https://github.com/bblodget/basicforth-greeting
+
+After an upgrade there is a `kept` line as well, in the same shape as the
+`clone` line, for the clone `rollback` returns to.
 
 It is rewritten whole — to a temporary file, then renamed into place — so an
 interruption leaves it entirely old or entirely new.
