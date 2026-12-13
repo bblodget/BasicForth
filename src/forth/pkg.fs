@@ -1342,11 +1342,18 @@ variable (pk-rf-n)   variable (pk-rf-bad)
 \ keeps the one it leaves in turn, so a second rollback goes forward again.
 \ One step of history: an upgrade past it deletes the older clone.
 \
-\ The order when applying is the one a refresh uses: what is being dropped
-\ goes first, then the record is replaced whole, then the links are repointed
-\ from it. Interrupted, the record is entirely old or entirely new; a kept
-\ clone it names may be missing (only rollback is lost) and a link may be
-\ stale (pkg-remove still knows the path), but nothing is left unrecorded.
+\ The order when applying: SETTLE the links onto the record as it stands,
+\ then drop what is going (the older kept clone, links the new tree lacks),
+\ then replace the record whole, then repoint the links from it. The record
+\ allows a link to lead to its live clone or its kept one and nowhere else,
+\ so every step has to leave every link on one of those two. Settling first
+\ is what makes that hold when this move starts from an interrupted one:
+\ links still leading into the kept clone are brought onto the live one
+\ BEFORE the kept clone is deleted and the record moves on, or a failure
+\ after that would strand them on a tree the record no longer names, where
+\ neither rollback nor pkg-remove would accept them. Interrupted anywhere,
+\ the record is entirely old or entirely new, a kept clone it names may be
+\ missing (only rollback is lost), and every link is still one it accepts.
 2variable (pk-okept)                        \ the record's kept clone; 0 0 for none
 2variable (pk-okept-url)                    \ and the repository that came from
 2variable (pk-ourl)                         \ the repository the live clone came from
@@ -1410,7 +1417,14 @@ variable (pk-fetched)                       \ this run cloned (pk-clonedir)
     ['] (pk-mv-old) (pk-old-each)
     (pk-keep?) @ if  ."   kept     " (pk-odir) 2@ type cr  then
     (pk-kept-goes?) if  ."   delete   " (pk-okept) 2@ type cr  then ;
+: (pk-mv-settle) ( la lu -- )                \ a recorded link, onto its recorded target
+    2dup (pk-link-line?) 0= if  2drop exit  then
+    2dup (pk-line-path) (pk-readlink) 0= if  2drop exit  then      ( la lu ta tu )
+    2over (pk-line-tgt) compare 0= if  2drop exit  then
+    2dup (pk-line-tgt) 2swap (pk-line-path) (pk-ln) 0= if
+        (pk-who.) true abort" could not repoint a link to where the record says"  then ;
 : (pk-mv-apply) ( -- )
+    ['] (pk-mv-settle) (pk-old-each)
     (pk-kept-goes?) if  (pk-okept) 2@ (pk-rm-clone)  then
     ['] (pk-mv-drop) (pk-old-each)
     (pk-keep?) @ if
