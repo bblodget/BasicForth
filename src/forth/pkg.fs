@@ -47,7 +47,7 @@
 \ REFRESHES it: links for pages the checkout has gained, and the same checked
 \ removal for ones it has lost.
 \
-\ A SOURCE is a git repository holding one file, packages.info: a block of
+\ A SOURCE is a git repository holding one file, `packages`: a block of
 \ Key: value lines per package, naming the package's own repository and the
 \ full commit id the source's keeper read. add-source is the decision to
 \ trust one, and it asks. pkg-install <name> then clones that repository AT
@@ -590,8 +590,8 @@ variable (pk-strict)  true (pk-strict) !
 
 \ --- sources ---------------------------------------------------------------
 \ <root>/sources is the list: one `<name> TAB <address>` line per source.
-\ <root>/index/<name>/ is that source's repository, cloned, and packages.info
-\ inside it is what the source offers:
+\ <root>/index/<name>/ is that source's repository, cloned, and the file
+\ `packages` inside it is what the source offers:
 \
 \   Package:     greeting
 \   Description: say hello -- a worked example of a BasicForth package
@@ -631,7 +631,7 @@ variable (pk-strict)  true (pk-strict) !
     (pk-su?) @ if  (pk-su) 2@ true  else  false  then ;
 
 : (pk-cat-load) ( src-a src-u -- f )        \ that source's manifest -> (pk-cat)
-    (pk-indexdir) s" packages.info" path-join (pk-cat) (pk-catmax) (pk-slurp)
+    (pk-indexdir) s" packages" path-join (pk-cat) (pk-catmax) (pk-slurp)
     swap (pk-cat#) !  0= ;
 variable (pk-c-open)                        \ an entry is being gathered
 variable (pk-c-xt)                          \ what to do with each good one
@@ -1009,9 +1009,9 @@ variable (pk-chg)
     (pk-s-url$) (pk-newdir) (pk-git-src) 0= if
         (pk-newdir) s" index" (pk-rm-tree)
         ." add-source: could not fetch " (pk-s-url$) (pk-type) cr  abort  then
-    (pk-newdir) s" packages.info" path-join (pk-file?) 0= if
+    (pk-newdir) s" packages" path-join (pk-file?) 0= if
         (pk-newdir) s" index" (pk-rm-tree)
-        true abort" add-source: that repository has no packages.info -- is it a source?"  then
+        true abort" add-source: that repository has no `packages` file -- is it a source?"  then
     (pk-s-nm$) (pk-indexdir) s" index" (pk-rm-tree)
     (cmd0) s" mv -- " (cmd+)  (pk-newdir) (cmd+q)  bl (cmd+c)  (pk-s-nm$) (pk-indexdir) (cmd+q)
     (pk-ok?) 0= abort" add-source: could not put the fetched manifest in place" ;

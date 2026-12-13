@@ -4,7 +4,7 @@
 
 ### Added: sources — `add-source`, `sources`, and `pkg-install <name>`
 
-A **source** is a git repository holding one file, `packages.info`, that
+A **source** is a git repository holding one file, `packages`, that
 lists packages: for each, a description, the package's own repository, and
 the full commit id the source's keeper read.
 

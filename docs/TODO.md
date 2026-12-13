@@ -200,7 +200,7 @@ carry no such limit and run in parallel freely.
       `sources`, `pkg-install <name>` (clone at the pinned full SHA into
       `packages/<name>/<sha>/`, verified, then linked), `pkg-remove` deleting
       that clone, and `packages` listing what each source offers with
-      `installed` / `outdated`. The source's manifest is `packages.info`,
+      `installed` / `outdated`. The source's manifest is the file `packages`,
       `Key: value` blocks, and it carries the description. Decided on the
       way: a package directory of the typed name in the current directory
       wins over a source, with a note naming the source it hides; the fetch

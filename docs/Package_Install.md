@@ -13,7 +13,7 @@ Reference for what exists: `help pkg-install`, `help packages`,
 `help add-source`.
 
 **Where the build departs from the story.** The source's manifest is
-`packages.info`, blocks of `Key: value` lines, and it carries the
+the file `packages`, blocks of `Key: value` lines, and it carries the
 description (open question 1). `pkg-install <name>` fetches BEFORE it shows
 the plan, since the plan is read off the tree, and removes the clone on `n`.
 `add-source` on a source you already have refetches it. And a bare name that
