@@ -171,7 +171,9 @@ failing.
 
 ## installing
 
-Everything above runs BasicForth out of the checkout. To install it properly:
+Everything above runs BasicForth out of the checkout. To install it properly,
+having built it as yourself first (`make install` would build too, but under
+`sudo` that leaves root-owned files in the checkout):
 
     sudo make install                 # to /usr/local
     make install PREFIX=~/.local      # or somewhere that needs no root
@@ -238,8 +240,15 @@ directory, without editing an environment variable:
       docs/Packages/      a .md page here answers `help`
       docs/Tutorials/     a lesson here is listed by `tutorials`
 
-Nothing creates this for you — `make install` deliberately does not, since it
-may run as root and this directory is yours. Make it when you want it:
+`pkg-install` makes all of this for you from a checkout, and `pkg-remove`
+takes it away again (`help pkg-install`):
+
+    require pkg.fs
+    pkg-install ~/Dev/dark-star
+
+`make install` deliberately does not create the directory, since it may run as
+root and this directory is yours; the first `pkg-install` does, or make it
+yourself:
 
     mkdir -p ~/.basicforth/lib ~/.basicforth/docs/Packages ~/.basicforth/docs/Tutorials
 

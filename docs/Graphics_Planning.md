@@ -331,6 +331,75 @@ BASIC rather than a toolchain.
 - **Raw Vulkan stays possible.** SDL_GPU is the chosen 3D backend, but the same
   FFI can reach raw Vulkan if SDL_GPU ever proves limiting (Planning.md).
 
+## Architecture lessons from olcPixelGameEngine3
+
+Notes from a tour of the PGE3 beta (September 2026, in `~/Dev/PGE3`). PGE3
+talks to the GPU through raw OpenGL 3.3 with hand-loaded function pointers,
+because it must be a single header across five platforms. **We do not copy
+that backend**: raw GL takes scalar floats in registers (`glUniform1f`,
+`glClearColor`), which is exactly Problem A. SDL_GPU stays our target. Three
+things *above* the backend are worth taking wholesale.
+
+### 1. Record, then flush
+
+PGE3's draw calls never touch the GPU. Each one appends a `GPUTask` (a small
+vertex buffer, a texture id, a 4x4 matrix, blend/depth flags, a tint) to a
+vector, and one `ProcessGPUTasks` at frame end submits them in order. A
+"batch" is just a task with a bigger vertex buffer: one upload, one draw call.
+
+This maps onto Forth better than onto C++. `line`, `fill-rect`, `sprite`
+become pure memory writes into a vertex buffer: integer stores, no `ccall`.
+Only `present` (flush + submit) crosses the FFI. Consequences:
+
+- Batching is the default, not the escape hatch. The per-call FFI cost in
+  "Honest boundaries" applies once per frame, not once per sprite.
+- Draw words are testable without a GPU: assert on the bytes in the buffer.
+- Order is preserved, so the mental model stays "draw things in sequence".
+
+### 2. Image = CPU pixels + GPU texture + a dirty flag
+
+PGE3's `olc::Image` holds a pixel vector and a texture id, and tracks which
+side is current (`BoundToCPU` / `BoundToGPU`). A GPU draw that needs the image
+uploads it if the CPU copy is newer; a CPU pixel read/write flushes pending
+tasks and reads the texture back if the GPU copy is newer. The engine counts
+those transfers per frame as a built-in profiler.
+
+Our surface (base, width, height, stride) is already the CPU half. Add a
+texture handle and a flag and **every existing software word keeps working**,
+uploaded on demand when a GPU draw touches the surface. This answers the open
+question below about coexistence: same object, both paths, software remains
+the fallback and the test path. The cost to watch is the same as in PGE3:
+mixing `pixel` with GPU draws on one surface each frame forces round trips.
+
+### 3. The screen is just an image
+
+PGE3 renders into a 256x240 texture and blits it to the window scaled by the
+pixel size. Any image can be the draw target (`SetTarget`), so render-to-
+texture costs nothing, and the retro pixel scale is a single uniform. Keep
+this shape: the "screen" surface is an ordinary surface that `present` blits.
+
+### A win specific to us: integer vertices
+
+With a static orthographic matrix baked as 16 float literals in a uniform,
+2D vertex buffers can hold **integer pixel coordinates** (SDL_GPU supports
+integer vertex formats). The entire accelerated-2D path then needs no float
+infrastructure: no FP stack, no typed `ccall`. Floats arrive with rotation
+and 3D, exactly where the staged roadmap already puts them. This is a
+stronger version of step 1 ("first triangle, integer FFI only"): not just the
+first triangle, but all of 2D.
+
+### What not to copy
+
+- PGE3 applies its 2D world transform per vertex on the CPU, in floats. We
+  put transforms in the matrix uniform and let the GPU do it; the uniform is
+  64 bytes computed rarely.
+- PGE3's draw API is wide (four image verbs times batch/non-batch overloads,
+  implicit `ImageRegion` conversions). A Forth vocabulary wants about ten
+  words: `set-surface present sprite sprite-rect line fill-rect tint
+  set-target set-camera batch`.
+- PGE3 loads GL entry points itself. SDL_GPU is already a loaded library
+  behind `dlsym`; nothing to add.
+
 ## Open questions
 
 - Float-literal syntax and the recognizer: adopt Forth-2012 (`1.0e0`, `1e9`)

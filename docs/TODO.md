@@ -71,9 +71,39 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
 
 ### Queued
 
-- [ ] **Run the ARM64 hardware suites against v0.17.0.** Deliberate exception,
-      taken 2026-08-22: the release is cut Sunday 2026-08-23 and the Pi 400 is
-      not to hand until **Friday 2026-08-28**.
+- [x] **Run the ARM64 hardware suites against v0.17.0 — DONE 2026-08-29.**
+      **At the tag, the criterion FAILED: integration 1255/2** on the Pi in a
+      bare shell (`HEAD == v0.17.0`, banner `v0.17.0`, not dirty). Unit 123/0,
+      lessons 32/0, PTY 36/0.
+
+      A bare shell is the required context, not a strict reading of it:
+      `docs/Guides/Install.md` states "the suites set their own environment, so
+      they pass in a bare shell without `setup.sh` having been sourced". The
+      same run after `. ./setup.sh` is 1257/0 — that number is **contaminated
+      and satisfies nothing**. It is recorded only because it is how the defect
+      stayed invisible through the release.
+
+      **The release is sound.** The two integration failures are not an ARM64
+      fault — they fail identically on x86, and the unverified assembly that
+      prompted this entry behaved correctly. The deliberate exception taken on
+      2026-08-22 was justified after the fact.
+
+      **What the hardware run actually caught was the suite.** Three `help`
+      assertions added by `2-where-word` inherited `BASICFORTH_DOCS` from the
+      surrounding shell: green after `. ./setup.sh`, `(BASICFORTH_DOCS not
+      set)` in a clean environment. The Pi exposed them because it has no
+      `~/.basicforth` to supply a docs path by accident, where this laptop
+      does. One of the three was **vacuous** — it asserted `no help for` was
+      absent, which it also is from `(BASICFORTH_DOCS not set)`, so it passed
+      hardest when help was most broken. Fixed in `1-help-env-dep`.
+
+      Worth keeping: the run's value was not the arch. It was a machine
+      without the developer's convenience state, which is the same thing
+      `env -u` is supposed to simulate and evidently did not, since these
+      assertions predate this run and the suite is checked that way.
+
+      Original entry follows.
+      The Pi 400 was not to hand until 2026-08-28.
 
       Everything up to `ba8c236` ran on the Pi on 2026-08-21, all four suites.
       Recomputed at release time, the commits merged after it are:
@@ -91,9 +121,40 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       instructions, no barriers, nothing writing memory it then executes. That
       is not the shape qemu mispredicts; see `docs/Versioning.md` §Before the
       tag.
-      Done when: `make run-test run-integration run-lessons run-pty` are green
-      on the Pi at the v0.17.0 tag. A failure is a `v0.17.1`, not a retraction.
+      **Done when — REDEFINED 2026-08-29.** The original gate was:
 
+          all four suites green on the Pi at the v0.17.0 tag;
+          a failure is a v0.17.1, not a retraction.
+
+      It **cannot be met, now or ever**: `1-help-env-dep` showed the fault is
+      in the tag's own test file, so a bare-shell run at the tag is 1255/2 on
+      every machine and no change to BasicForth can alter that — the files are
+      frozen by the tag. Left as written, this item stays open permanently
+      while describing a release that is actually fine.
+
+      The gate is therefore, naming the tree rather than "the binary":
+
+          all four suites green on the Pi, in a bare shell, on a checkout at
+          v0.17.0 with EXACTLY ONE file replaced -- tests/test_integration.sh,
+          carrying the 1-help-env-dep fix.
+
+      **MET** — unit 123/0, integration 1257/0, lessons 32/0, PTY 36/0.
+
+      "The release binary" was the wrong phrase and is dropped. The suites do
+      not all run one artefact:
+
+      - `run-test` builds a **separate** binary — `test_basicforth.c` plus
+        `test_helper_arm64.s` linked against `core.o`. It never runs
+        `basicforth` at all; what it shares with the release is `core.o`.
+      - `run-integration`, `run-pty`, `run-lessons` run the built `basicforth`,
+        but also read the checkout's `src/forth/core.fs`, `docs/` and lesson
+        files — all at the tag here.
+
+      So what is verified is **the v0.17.0 tree on real ARM64, minus one test
+      file**, not a single shipped artefact. That is narrower than the original
+      gate, which would have proven the tag good as shipped, tests included.
+      It is the most that can be shown once the tag's own tests are the fault,
+      and it is the part that decides whether the release is sound.
 - [ ] **CI on GitHub Actions, including native ARM64.** There is no CI at all
       today: nothing checks a push except remembering to run four suites twice.
       Scoped 2026-08-22, not started.
@@ -136,10 +197,186 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       a deliberately broken commit is shown to FAIL the run, and the skip lines
       are checked to still name what they skipped.
 
+- [ ] **`pkg.fs`: the packaging slice — `add-source`, `packages`, `install`,
+      `remove`.** Designed 2026-08-22 as a user story; the walkthrough below is
+      most of the specification. This is the thing that replaces the hand-rolled
+      `install-package.sh` in each package repo.
+
+      **Slice 1 shipped 2026-12-12** (branch `3-pkg-install`): `pkg-install
+      <path>` and `pkg-remove <name>` from a local checkout, the `installed`
+      manifest, the doubly-bounded delete, adoption of hand-made links, and
+      name validation on read — `help pkg-install`. The REPL verbs are
+      `pkg-install`/`pkg-remove`; bare `install`/`remove` are `chip`'s.
+      Remaining, in order: (2) `packages` — the listing and detail view;
+      (3) `add-source` and install-by-name — git, and the source manifest,
+      which needs a description column; (4) `chip`, with `--yes`. Three of
+      the open questions below were settled for slice 1: hand-made layouts
+      are adopted; `needs` is reported by running `deps` at the end of
+      install, not gated; nothing shows a version yet.
+      **Slice 1's done-when is met (2026-12-12):** `dark-star` and `greeting`
+      were adopted with `pkg-install` on this machine, and both repos dropped
+      their `install-package.sh`.
+      Known gap: adoption compares an existing link's RESOLVED target against
+      the unresolved `<dir>/src`, so a hand-made `lib/<name>` link is refused
+      as "points elsewhere" when the package's `src` is itself a symlink. It
+      refuses rather than replaces, so nothing is lost; resolve both sides.
+
+      **No `[ENGINE]` work needed** — checked, and the prerequisite invented
+      while scoping turns out to already exist. `argc` / `argv` / `arg` are
+      shipped and documented (`help arg`, `Scripting.md`), and BasicForth
+      already shifts the script path out so a script's own arguments start at
+      index 1. So this is pure Forth plus a `#!` front door, and it does not
+      contend for the engine slot.
+
+      **Two front doors, one implementation.** The verbs are ordinary words in
+      a bundled `pkg.fs`, so the REPL gets them with `require pkg.fs`; the CLI
+      reads argv and calls the same words. Same shape settled for `run` and a
+      package's launcher script.
+
+      **The CLI is `chip`** — *CHIP Handles Installing Packages* — a SEPARATE
+      executable, `pip` to BasicForth's `python`. NOT `basicforth pkg`: that
+      was the first choice and it collides, because **`argv[1]` is already a
+      script name** (measured — `basicforth pkg` runs `./pkg` if it exists). A
+      subcommand would have to be a reserved word checked ahead of script
+      dispatch, and the ambiguity has no good resolution in either direction.
+      The `cargo install` analogy misleads: those are subcommands of a BUILD
+      tool, and the analogue of `basicforth` is `python`, which kept packaging
+      in a separate `pip`.
+
+      The story, with the whole flow from an empty configuration:
+
+          > add-source brandon https://github.com/brandonblodget/basicforth-packages
+          Adding a source is a decision to trust it. ... Add brandon? (y/n) y
+          brandon: 12 packages.
+          > packages                 \ what each source carries, installed marked
+          > packages dark-star       \ the detail view: repo, pinned SHA, needs, run
+          > install dark-star
+          From brandon, pinned at 4f1c9a2b.
+            clone   -> ~/.basicforth/packages/dark-star
+            link    -> ~/.basicforth/lib/dark-star
+            page    -> help dark-star::instructions
+            lesson  -> tutorial dark-star::tutorial
+            command -> ~/.local/bin/dark-star
+          Install? (y/n) y
+
+      **`install` shows its plan and asks.** Every line is something it will
+      create, and it is the only moment the user sees a write OUTSIDE
+      `~/.basicforth` — the command in `~/.local/bin`, where a name can collide
+      with something unrelated to BasicForth, so `install` refuses rather than
+      overwrites. `link` is the package's DIRECTORY, never its files; see Open
+      Question 8 for the decoy measurement behind that.
+
+      **Deletion is bounded TWICE, and a path must satisfy both.** (1) The
+      `installed` manifest authorises it — `install` recorded creating it and
+      it still looks like what was recorded. (2) Its SHAPE permits it — one of
+      the five forms `install` can ever produce for that package name. Neither
+      is sufficient alone, and each looks adequate in isolation: the manifest
+      is a plain text file anything can edit, so trusting it alone obeys
+      whatever it says; the shape rule alone is a path heuristic, and this
+      machine's `~/.basicforth` is entirely HAND-made links from each package's
+      own `install-package.sh` — "under the root" calls those ours.
+      `BASICFORTH_PACKAGES` moves the root too. A package absent from the
+      manifest is refused, not guessed at, which leaves an open migration
+      question for the hand-made layout that exists today.
+
+      **A package name must be a validated identifier**, because the five
+      shapes are patterns with a hole in them: `<root>/lib/<name>` with a
+      `<name>` of `../../.ssh` matches perfectly and lands outside the root.
+      The name is remote data — it comes from a manifest in a source repo — so
+      validate on READ, not just at the prompt: lowercase, digits, internal
+      `-`, bounded, no `/` `.` `..` `::` or whitespace. Same for the `<page>`
+      half of `<name>::<page>.md`. §Naming rules says "no paths" but as a
+      usability rule about names vs filenames; it defines no charset and is
+      enforced nowhere.
+
+      **The shape test compares CANONICAL paths** — resolve the PARENT and
+      require it to equal the expected directory, with the last component the
+      validated name. Not the entry itself: all but the clone are symlinks into
+      the user's source tree, so resolving them would reject what should pass.
+
+      **`remove` never follows a link** — every path but the clone is a symlink
+      into the user's own source tree, so it unlinks rather than recursing. The
+      clone is the one recursive delete, and its parent components have to be
+      verified as real directories so a redirected `packages/` cannot aim it
+      elsewhere.
+
+      **The `(y/n)` needs a non-interactive path** for the CLI: an explicit
+      `--yes`, plus the non-terminal-stdin test the session and line editor
+      already do.
+
+      **Three things the story exposed that the design has not decided:**
+
+      - **Where does a package's one-line description come from?** The manifest
+        sketch is `name repo commit run` with no description column. Either it
+        grows one, or `packages` clones every package to read its
+        `package.info` — far too eager for a listing.
+      - **What happens when `needs` is unsatisfied?** `needs-lib libSDL3.so.0`
+        fails at LOAD today. Warn at install, or install and let the failure
+        arrive later? Warning is friendlier; a check at install can go stale.
+      - **Nothing shows a version**, per §Versioning "resist it" — so
+        reinstalling is the upgrade path, and `packages <name>` on an installed
+        package has to say whether your pin still matches the source's.
+
+      Prerequisites are all shipped: `shellutil.fs` for the git calls,
+      beside-first resolution, `lib/<pkg>/`, `pkg::page`, `path-join`.
+      Done when: `add-source`, `packages`, `install` and `remove` work from
+      both the REPL and the CLI against a real source repo; `remove` refuses a
+      `~/.local/bin` entry it does not own; and Dark Star and Greeting install
+      through it instead of their own scripts.
+      Detail: `docs/Package_Install.md` is the full story with the rejected
+      alternatives; `docs/Package_Registry.md` §Sources and §Local Layout.
+
+- [x] **`deps` reports a file beside the requiring one as MISSING — DONE
+      2026-12-12** (branch `1-deps-beside`). Found
+      2026-12-12 adopting `dark-star`: `deps dark-star/dark-star.fs` ends
+      "will not load: 1 requirement missing" over `require art.fs`, and
+      `require dark-star/dark-star.fs` then loads without complaint. `require`
+      looks beside the requiring file before anywhere else; `(dp-require)`
+      asks `(dp-search)`, which looks in `.` and on `BASICFORTH_PATH` only.
+      `pkg-install` ends with this report, so every multi-file package
+      installed to a verdict that was wrong. `core.fs` only, no assembly.
+      Fixed by recording, beside each queued name, which queued file asked for
+      it, and resolving from that file's directory first. Three suite cases
+      run from an unrelated directory against a package reached through
+      `lib/<name>`: a sibling, a three-deep chain with the miss at the bottom,
+      and a decoy of the sibling's name in the working directory. The miss
+      text now reads "not beside it, in . or on BASICFORTH_PATH".
+
+- [x] **`+to` silently did the wrong thing on a local — DONE 2026-09-03**
+      (branch `2-plus-to-locals`). Found 2026-08-29 while writing a game loop:
+      `1 +to n` in a loop gave `1 1 1 1 1` where a `value` gave `1 2 3 4 5`.
+      The fetch was compiled by looking the name up with `find`, and a local is
+      not in the dictionary — so nothing was fetched, nothing was added, and
+      `to` stored the bare increment. Fixed in `core.fs` alone: the fetch now
+      goes through `evaluate`, which is the interpreter, and the interpreter
+      resolves a local before it consults `find`. That also fixes the case the
+      report missed — a local shadowing a `value` of the same name, where `find`
+      found the *global* and `to` stored into the local. Every error path is
+      still `to`'s verbatim, checked against the old build's suite text.
+      Filed as `[ENGINE]`, but no `.s` changed and no slot was used: the
+      interpreter already had the lookup, `+to` just was not asking it. Three
+      suite cases added, each verified to FAIL against the v0.17.0 `core.fs`.
+
+- [x] **Put `s,` and `nl,` in `core.fs` — DONE 2026-09-03** (branch
+      `2-string-comma`). Exactly the two definitions written for Dark Star's
+      instruction pages, next to `.(` under core extension words; documented
+      on the Memory page after `c,`, with a round-trip case in the suite.
+      Bytes only — no count, no align — so a page of prose is one blob and
+      one `text` call. The capture idiom is still `HERE TO <value>`, not
+      `here constant <name>`: `constant` builds its header **at** `HERE`.
+
 - [ ] **Finish the Dark Star port.** Nearly done — needs polish. A good stress
       test of the engine, and historically our best bug-finder: the `CASE`
       miscompile and the bare `unresolved control flow` message both came out
-      of it. Lives in a private repo outside this tree for now.
+      of it — and, 2026-08-29, `+to` on a local (filed above), found while
+      writing its intro-screen loop. Lives in a private repo outside this tree
+      for now.
+
+      Current state 2026-08-31: entry word and idempotent `on-start` done, the
+      intro screens are in progress (page 1 slides in and renders). It also
+      turned up two things worth having here — `s,`/`nl,` (filed above) and the
+      fact that `set-surface` is a general off-screen draw target, not just
+      something the SDL backend calls.
 
 - [x] **Word the voice-engine skip so it names its remedy — DONE 2026-08-16**
       (branch `2-suite-skip-wording`). Both fixes taken: the suite now derives

@@ -295,8 +295,11 @@ a line of the file.
     sdl3.fs will not load: 1 requirement missing.
 
 `.fs` is added if you leave it off, and the file is looked for in the current
-directory first and then on `BASICFORTH_PATH` — the same order `require` uses,
-so `deps` answers for the same file the load would pick.
+directory first and then on `BASICFORTH_PATH`, as `require` typed at the prompt
+would. A file named *inside* a dep block is looked for beside the file naming
+it before either of those, which is where `require` looks from a file being
+loaded. So `deps` answers for the same file the load would pick, from whatever
+directory you run it in.
 
 Going the other way — you have a *word* and want the file it came from — is
 `help where`; and `help word-deps` does this whole report for a word's file in
