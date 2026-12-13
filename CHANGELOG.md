@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added: `make gates` — the pre-merge checks as one command
+
+`make gates` runs the four suites for this machine's architecture (unit,
+integration, PTY, lessons) with `BASICFORTH_PATH` and `BASICFORTH_DOCS`
+cleared, so the result does not depend on the shell it was run from.
+`make gates-all` adds the ARM64 suites under qemu.
+
 ## v0.18.0 — 2026-12-12
 
 **One word to install a package.** `pkg-install` links a package checkout into

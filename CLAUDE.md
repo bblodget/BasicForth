@@ -7,6 +7,44 @@ with minimal library dependencies, targeting video games and robotics.
 The way we like to work is: first we make a plan together, once we agree on the
 plan and the go-ahead is given, then we execute the plan step by step.
 
+## Conductor
+
+One session leads, and Brandon talks only to it. That session, the
+conductor, plans with him, splits agreed work into tasks, does or delegates
+each, checks the result and merges it. Brandon's part is user testing and
+feedback; he spot-checks, and does not review every diff.
+
+**Workers are the exception.** A task that fits in one session the conductor
+does itself. A worker (a subagent) is for a sizeable task that can run
+alongside another: at most three at once, and at most one `[ENGINE]` task.
+
+- **Isolation.** A worker that edits gets its own worktree and branch,
+  removed once merged. Workers leave `docs/TODO.md` and `CHANGELOG.md`
+  alone; the conductor writes those at merge.
+- **Model.** Opus for a task that needs thought, Sonnet for one that is
+  clear and decided, Haiku for searching and reading logs.
+- **Brief.** Says what done means as something checkable (the item's "Done
+  when" and the gates), what is already decided, and which files matter.
+- **Trust the diff, not the report.** The conductor reads the diff and runs
+  the gates itself before merging.
+
+**Gates.** `make gates` before every merge, except one that changes only
+notes the suites never read (`docs/TODO.md`, `CHANGELOG.md`, the design
+docs). `make gates-all`, which adds the ARM64 qemu suites, and a run on the
+Pi when a `.s` file or `core.fs` changed.
+
+**Without asking:** edit, commit, make and remove worktrees and branches,
+merge a reviewed branch into `staging`, push `staging` and work branches.
+
+**Ask first:** anything on `main`; a tag or release; deleting unmerged
+work; rewriting pushed history; and any decision that is Brandon's (what a
+feature does, a new dependency, a change of design intent) before work
+starts on it.
+
+**Report** when a job ends, for someone who did not watch: what changed and
+whether it works; the gate results as run; what was left undone or decided
+along the way.
+
 ## Documentation
 
 Reference docs live in docs/. Each covers one topic and is kept up to date
