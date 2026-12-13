@@ -326,6 +326,32 @@ lessons, tests and tooling carry no such limit and run in parallel freely.
       Detail: `docs/Package_Install.md` is the full story with the rejected
       alternatives; `docs/Package_Registry.md` §Sources and §Local Layout.
 
+- [ ] **`pkg-install` on a package already installed refreshes its links.**
+      Found 2026-12-12, first day of using v0.18.0. A local install is links
+      into the checkout, so a `git pull` there is live at once for anything
+      under `src/`, which is linked as one directory. Pages, lessons and the
+      command are linked a file at a time, so one ADDED by the pull is not
+      picked up, and `pkg-install` answers "is already installed" and stops;
+      the way through today is `pkg-remove` then `pkg-install`. `pkg.fs`
+      only.
+      Done when: `pkg-install <path>` on an installed package lists what it
+      would add and what it would unlink (an entry the checkout no longer
+      has), asks once, and leaves the manifest matching the checkout; with
+      nothing to change it says so and asks nothing. A path that is not the
+      one recorded for that name is still refused.
+
+- [ ] **`bye` asks "unsaved changes" after nothing but `require pkg.fs`.**
+      Found 2026-12-12. A typed `require` that defines words is captured, so
+      `save` keeps it, and that sets the dirty flag. Loading `pkg.fs` to run
+      one verb then ends every session on a question whose answer is always
+      `n`. `chip` sidesteps it for packaging, but the same holds for any
+      library loaded only to use it once. Not designed. One candidate: a log
+      holding only `require` lines does not count as unsaved. The cost to
+      weigh is a session someone set up with several `require`s and meant to
+      `save`. Touches the capture log in `core.fs`.
+      Done when: `require pkg.fs`, a `pkg-` verb, `bye` leaves without
+      asking, and a session with a typed definition still asks.
+
 - [x] **`deps` reports a file beside the requiring one as MISSING — DONE
       2026-12-12** (branch `1-deps-beside`). Found
       2026-12-12 adopting `dark-star`: `deps dark-star/dark-star.fs` ends
