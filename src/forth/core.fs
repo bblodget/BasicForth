@@ -686,6 +686,32 @@ variable (dg-off)  variable (dg-len)  variable (dg-stop)
         @                                      \ follow link to the previous header
     repeat  drop ;
 
+\ (cap-dirty): the group just logged is work SAVE has not written -- with one
+\ exception. In a scratch session (no current file) a line that is nothing but
+\ `require <file>` is logged, so a later `save <name>` still writes it, but it
+\ is not counted as unsaved work: loading a library to use it once should not
+\ end the session on "unsaved changes -- save first?", a question with no file
+\ to save into. With a current file the line counts like any other: there it
+\ is a change to the module, and `:e` must save it before it reloads.
+variable (cur-file-len)                 \ length of (cur-file), below; 0 = no file
+: (skip-ws)  ( c-addr u -- c-addr' u' )
+    begin  dup if  over c@ bl 1+ <  else  false  then  while  1 /string  repeat ;
+: (skip-tok) ( c-addr u -- c-addr' u' )
+    begin  dup if  over c@ bl >  else  false  then  while  1 /string  repeat ;
+: (bare-require?) ( c-addr u -- f )     \ exactly two tokens, the first REQUIRE
+    (skip-ws)  2dup (skip-tok)          ( a u a' u' )
+    2swap 2 pick - 7 <> if  drop 2drop false exit  then     ( a' u' a )
+    s" require"  0 do                   ( a' u' a ra )
+        over i + c@ 32 or  over i + c@ <> if  2drop 2drop false unloop exit  then
+    loop  2drop
+    (skip-ws)  dup 0= if  2drop false exit  then            \ no file named
+    (skip-tok) (skip-ws)  nip 0= ;                          \ and nothing after it
+: (cap-dirty) ( -- )
+    (cur-file-len) @ 0= if
+        (pend) @ (pend) cell+ @ (bare-require?) if  exit  then
+    then
+    true (dirty) ! ;
+
 \ (capture-line): the asm REPL calls this after each successfully interpreted
 \ line, passing the current LATEST. Accumulate the line in (pend); when STATE
 \ returns to interpret, decide whether the group defined a word — flush it to the
@@ -731,13 +757,13 @@ variable (dg-off)  variable (dg-len)  variable (dg-stop)
         (log) cell+ @  (pend) cell+ @    \ log-off (pre-flush) and group length
         (pend) (log) (buf-append-buf)    \ flush the group into the log FIRST, so an OOM
         (cap-latest) @  r@  (dir-add-group)  \ here aborts before any SEE record is
-        true (dirty) !
+        (cap-dirty)
     else
         (cap-assign) @                  \ a direct TO/IS, or KEEP, ran; or...
         here (cap-here) @ u> or         \ ...the line filled/reserved dict space
     if                                  \ (a CREATE'd table's data rows)
         (pend) (log) (buf-append-buf)    \ persist the line (no SEE record)
-        true (dirty) !
+        (cap-dirty)
     then then                           \ otherwise discard (transient line)
     (pend) (buf-reset)                  \ clear pending
     r> drop                             \ done with the latest param
@@ -781,7 +807,8 @@ variable (dg-off)  variable (dg-len)  variable (dg-stop)
 \ explicit and cwd-relative — there is no magic session.fs.
 1024 constant (cf-max)
 create (cur-file) (cf-max) allot         \ ABSOLUTE path of the current file (0 len = none)
-variable (cur-file-len)
+                                         \ (its length, (cur-file-len), is declared
+                                         \ with the capture bookkeeping above)
 : (cur-file@) ( -- c-addr u )  (cur-file) (cur-file-len) @ ;
 
 \ Generic "append at a write pointer" buffer builder (also used by the ~ expansion

@@ -198,6 +198,37 @@ except OSError:
     pass
 os.close(fd)
 
+# 7b) A library loaded only to be used: in a scratch session a typed `require`
+#     on a line of its own is not unsaved work, so `bye` leaves without asking.
+fd = spawn()
+send(fd, b"require shellutil.fs\r", 0.7)
+out = send(fd, b"bye\r", 0.7).decode(errors="replace")
+report("bye after only a require does not ask",
+       "Goodbye" in out and "save first" not in out, out)
+os.close(fd)
+
+# 7c) ...but a definition typed after it is, and the guard is back.
+fd = spawn()
+send(fd, b"require shellutil.fs\r", 0.7)
+send(fd, b": gw4 4 ;\r")
+out = send(fd, b"bye\r").decode(errors="replace")
+report("a require then a definition still asks", "save first? (y/n)" in out, out)
+send(fd, b"n"); os.close(fd)
+
+# 7d) With a current file the require is a change to that module: it asks.
+gfd, gpath = tempfile.mkstemp(suffix=".fs", prefix="bf-guard-")
+os.close(gfd)
+fd = spawn()
+send(fd, ("save %s\r" % gpath).encode())     # sets the current file (log still empty)
+send(fd, b"require shellutil.fs\r", 0.7)
+out = send(fd, b"bye\r").decode(errors="replace")
+report("a require typed into a module still asks", "save first? (y/n)" in out, out)
+send(fd, b"n"); os.close(fd)
+try:
+    os.remove(gpath)
+except OSError:
+    pass
+
 # 8) `new` is guarded the same way: cancel keeps the module, n discards it.
 fd = spawn()
 send(fd, b": gw4 4 ;\r")
