@@ -128,7 +128,9 @@ branch, no pull. Only `upgrade` moves a pin, and it shows what it is moving:
 
 This is the supply-chain surface, so it is never silent. `upgrade` with no
 argument does every outdated package, listing them first and skipping held
-ones. `pkg-install` on something already installed refuses and points at `upgrade`.
+ones. `pkg-install` on something already installed from a source refuses and
+points at `upgrade`. A local install has no pin to move: it is links into a
+checkout, so `pkg-install` on it again refreshes those links instead.
 
 **A version number is for reading; the SHA is what is enforced.** A manifest
 carries both. Versions are not selectable — `pkg-install sprites@1.1` does not

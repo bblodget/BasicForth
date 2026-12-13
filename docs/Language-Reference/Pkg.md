@@ -56,9 +56,27 @@ The name must be lowercase letters, digits and internal dashes, because it is
 spliced into every path above — a name shaped like a path would land outside
 the root, so one is refused. The same rule applies to a page's filename.
 
+Run it again on a package that is already installed and it **refreshes**
+the install. `src/` is one link to a directory, so a `git pull` in the
+checkout is live at once; pages, lessons and the command are linked a file at
+a time, and one the checkout has gained or lost since is what a refresh
+catches:
+
+    > pkg-install ~/Dev/dark-star
+    Refreshing dark-star from /home/you/Dev/dark-star:
+      page    -> help dark-star::levels
+      unlink   /home/you/.basicforth/docs/Packages/dark-star::old-notes.md
+    Refresh? (y/n)
+
+It shows only the difference, asks once, and with nothing to change says so
+and asks nothing. A link to take away is checked the way `pkg-remove` checks
+it, and a recorded link deleted by hand is put back. A changed `Version:` is
+recorded too.
+
 It refuses, changing nothing, when:
 
-- the package is already installed — `pkg-remove` it first
+- the name is already installed from a **different** directory —
+  `pkg-remove` it first
 - something else stands at a path it needs: a file, a directory, or a link to
   somewhere else. A link that **already leads to the same place** is adopted
   and recorded instead, which is how a layout made by hand before `pkg.fs`

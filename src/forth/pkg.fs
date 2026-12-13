@@ -39,6 +39,10 @@
 \ Both verbs show their plan and ask before touching anything. `true to
 \ pkg-yes` skips the question, for scripts and for the suite.
 \
+\ pkg-install on a package that is already installed, from the same checkout,
+\ REFRESHES it: links for pages the checkout has gained, and the same checked
+\ removal for ones it has lost.
+\
 \ Every step that touches the filesystem shells out (ln, mkdir, readlink,
 \ rm, test), through shellutil.fs so each path is quoted data. There are no
 \ link or directory primitives, and this is not the place to grow them.
@@ -73,6 +77,9 @@ false value pkg-yes                         \ true: never ask (y/n)
 \ user approved is what gets made and what gets remembered.
 16384 constant (pk-plmax)
 (pk-plmax)   (pk-alloc) constant (pk-plan)  variable (pk-plan#)
+\ A package's lines as the manifest has them now, for a refresh to compare
+\ the plan against.
+(pk-plmax)   (pk-alloc) constant (pk-old)   variable (pk-old#)
 2048         (pk-alloc) constant (pk-line)                       \ a line read from a file
 4096 constant (pk-lsmax)                    \ filenames listed from one docs dir
 (pk-lsmax)   (pk-alloc) constant (pk-ls)    variable (pk-ls#)
@@ -129,6 +136,13 @@ variable (pk-fresh)                         \ did install have to create lib/?
 : (pk-ends?) ( a u sa su -- f )
     {: sa su :}  dup su < if  2drop false exit  then
     dup su - /string  sa su compare 0= ;
+
+\ Text out of a package.info is somebody else's. Today it is a file on this
+\ machine; once sources exist it will be a manifest fetched from one. So it
+\ is printed with control characters replaced -- a description does not get
+\ to move the cursor or recolour the terminal.
+: (pk-type) ( a u -- )
+    0 ?do  dup i + c@  dup bl < over 127 = or if  drop [char] ?  then  emit  loop  drop ;
 
 \ A NAME IS VALIDATED, NOT TRUSTED. It comes from package.info, and later from
 \ a source's manifest -- remote data either way -- and it is spliced into every
@@ -285,12 +299,13 @@ variable (pk-wfid)
     (pk-dir$) (sp-add)  9 (sp-c)  s" local" (sp-add)  9 (sp-c)
     (pk-ver$) (sp-add)  10 (sp-c)
     (pk-plan-end) ;
-: (pk-plan-each) ( xt -- )                  \ xt ( la lu -- ), one line at a time
+: (pk-lines-each) ( a u xt -- )              \ xt ( la lu -- ), one line at a time
     {: xt :}
-    (pk-plan) (pk-plan#) @
     begin  dup  while
         10 (pk-split) 2swap xt execute
     repeat  2drop ;
+: (pk-plan-each) ( xt -- )  >r  (pk-plan) (pk-plan#) @  r> (pk-lines-each) ;
+: (pk-old-each)  ( xt -- )  >r  (pk-old)  (pk-old#)  @  r> (pk-lines-each) ;
 
 \ Does the path this entry wants already have something at it? A symlink that
 \ ALREADY leads to our target is adopted -- that is how a layout made by hand
@@ -457,32 +472,14 @@ variable (pk-strict)  true (pk-strict) !
         ."  startup, so restart basicforth before either)" cr
     else  (pk-req-name) deps-path  then ;
 
-: pkg-install ( "path" -- )
-    parse-word dup 0= if  2drop ." usage: pkg-install <path-to-package>" cr exit  then
-    (pk-begin)  (pk-untilde)
-    2dup (pk-canon) 0= if  ." pkg-install: no such directory: " type cr abort  then
-    (pk-dir) (pk-pmax) (pk-dir#) (pk-!)  2drop
-    (pk-dir$) (pk-dir?) 0= abort" pkg-install: that is not a directory"
-    (pk-read-info)
-    (pk-nm$) (pk-name?) 0= abort" pkg-install: package.info needs a Package: name of lowercase letters, digits and dashes"
-    (pk-ent#) @ 0= abort" pkg-install: package.info has no Entry: line"
-    (pk-ent$) s" src/" (pk-starts?) 0= abort" pkg-install: Entry: must be a file under src/"
-    (pk-dir$) (pk-ent$) path-join (pk-file?) 0= abort" pkg-install: the Entry: file is not there"
-    (pk-installed?) if
-        ." pkg-install: " (pk-nm$) type ."  is already installed" cr
-        true abort" pkg-remove it first"  then
-    (pk-plan-build)
-    ." Installing " (pk-nm$) type ."  from " (pk-dir$) type ." :" cr
-    (pk-plan-print)
-    s" Install?" (pk-ask) 0= if  ." Nothing done." cr exit  then
-    (pk-plan-apply)
-    (pk-nm$) type ."  installed." cr
-    (pk-hints) ;
-
 \ pkg-remove checks every recorded entry BEFORE deleting any, so a manifest
 \ that has drifted from the disk stops the whole operation with the entry
 \ named, and nothing is half-removed.
 variable (pk-gone)                          \ entries no longer on disk
+\ The checks below serve pkg-remove and a refreshing pkg-install; a refusal
+\ is signed with the verb that was typed.
+2variable (pk-who)
+: (pk-who.) ( -- )  (pk-who) 2@ type ." : " ;
 : (pk-kind-dir) ( kind-a kind-u -- )        \ where install puts that kind -> (pk-t$)
     (pk-t0)
     2dup s" command" compare 0= if  2drop (pk-bin$) (sp-add) (pk-t!) exit  then
@@ -490,7 +487,7 @@ variable (pk-gone)                          \ entries no longer on disk
     2dup s" lib"    compare 0= if  2drop s" lib"            (sp-add) (pk-t!) exit  then
     2dup s" page"   compare 0= if  2drop s" docs/Packages"  (sp-add) (pk-t!) exit  then
          s" lesson" compare 0= if        s" docs/Tutorials" (sp-add) (pk-t!) exit  then
-    true abort" pkg-remove: the manifest names a kind of entry this version does not know" ;
+    true abort" pkg: the manifest names a kind of entry this version does not know" ;
 : (pk-last-ok?) ( la lu -- f )              \ the link's last component has the right shape
     2dup (pk-line-kind) s" page" compare 0=
     >r 2dup (pk-line-kind) s" lesson" compare 0= r> or if
@@ -509,22 +506,22 @@ variable (pk-gone)                          \ entries no longer on disk
     \ shape: the parent, resolved, must be the directory install uses for
     \ this kind, also resolved; and the last component must be the name
     2dup (pk-line-kind) (pk-kind-dir)
-    (pk-t$) (pk-canon) 0= abort" pkg-remove: cannot resolve a package directory"
+    (pk-t$) (pk-canon) 0= abort" pkg: cannot resolve a package directory"
     (pk-p) (pk-pmax) 2* (pk-p#) (pk-!)
-    2dup (pk-line-path) (pk-parent) (pk-canon) 0= abort" pkg-remove: cannot resolve a link's directory"
+    2dup (pk-line-path) (pk-parent) (pk-canon) 0= abort" pkg: cannot resolve a link's directory"
     (pk-p$) compare if
-        ." pkg-remove: " 2dup (pk-line-path) type ."  is not in the directory install uses" cr
+        (pk-who.) 2dup (pk-line-path) type ."  is not in the directory install uses" cr
         true abort" refusing -- the manifest does not match the disk"  then
     2dup (pk-last-ok?) 0= if
-        ." pkg-remove: " 2dup (pk-line-path) type ."  is not a name install would have made" cr
+        (pk-who.) 2dup (pk-line-path) type ."  is not a name install would have made" cr
         true abort" refusing -- the manifest does not match the disk"  then
     \ identity: a symlink, pointing where the record says
     2dup (pk-line-path) (pk-link?) 0= if
-        ." pkg-remove: " 2dup (pk-line-path) type ."  is not a symlink" cr
+        (pk-who.) 2dup (pk-line-path) type ."  is not a symlink" cr
         true abort" refusing -- something else is standing where a link was recorded"  then
-    2dup (pk-line-path) (pk-readlink) 0= abort" pkg-remove: cannot read a recorded link"
+    2dup (pk-line-path) (pk-readlink) 0= abort" pkg: cannot read a recorded link"
     2over (pk-line-tgt) compare if
-        ." pkg-remove: " 2dup (pk-line-path) type ."  no longer points where it did" cr
+        (pk-who.) 2dup (pk-line-path) type ."  no longer points where it did" cr
         true abort" refusing -- the manifest does not match the disk"  then
     2drop ;
 : (pk-remove-print) ( la lu -- )
@@ -533,7 +530,7 @@ variable (pk-gone)                          \ entries no longer on disk
 : (pk-remove-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
     (pk-line-path) 2dup (pk-there?) 0= if  2drop exit  then
-    2dup (pk-rm) 0= if  ." pkg-remove: could not remove " type cr abort  then  2drop ;
+    2dup (pk-rm) 0= if  (pk-who.) ." could not remove " type cr abort  then  2drop ;
 \ Gather this package's lines into the plan buffer, so they can be checked,
 \ shown and applied from one place -- and so the manifest is not being read
 \ while the shell words below overwrite the line buffer.
@@ -542,11 +539,97 @@ variable (pk-gone)                          \ entries no longer on disk
     dup 1+ (pk-plan-room)
     (pk-plan-begin)  (sp-add)  10 (sp-c)  (pk-plan-end) ;
 
+\ --- refreshing an installed package ---------------------------------------
+\ pkg-install on a package already installed, from the same checkout, brings
+\ its links up to date. src/ is one link to a directory, so whatever changes
+\ under it is live already; pages, lessons and the command are linked a file
+\ at a time, and one the checkout has gained or lost since is what this
+\ catches. The record and the new plan are compared line for line: a line
+\ only in the plan is a link to make, a line only in the record is one to
+\ take away -- after the same checks pkg-remove makes, and before the
+\ manifest is rewritten, so an interruption leaves nothing unrecorded.
+: (pk-old<man) ( -- )                       \ this package's recorded lines -> (pk-old)
+    (pk-plan0)  ['] (pk-gather-line) (pk-man-each)
+    (pk-plan) (pk-old) (pk-plan#) @ cmove  (pk-plan#) @ (pk-old#) ! ;
+2variable (pk-want)   variable (pk-hit)
+: (pk-same-line) ( la lu -- )  (pk-want) 2@ compare 0= if  true (pk-hit) !  then ;
+: (pk-in-old?)  ( la lu -- f )
+    (pk-want) 2!  false (pk-hit) !  ['] (pk-same-line) (pk-old-each)   (pk-hit) @ ;
+: (pk-in-plan?) ( la lu -- f )
+    (pk-want) 2!  false (pk-hit) !  ['] (pk-same-line) (pk-plan-each)  (pk-hit) @ ;
+: (pk-pkg-line?) ( la lu -- f )  (pk-line-kind) s" package" compare 0= ;
+2variable (pk-odir)                         \ the checkout the record names
+: (pk-odir-line) ( la lu -- )
+    2dup (pk-pkg-line?) if  (pk-line-path) (pk-odir) 2!  else  2drop  then ;
+\ A planned link is NEW when the record lacks it -- or has it, and the link
+\ is gone from the disk, so a refresh also puts back one deleted by hand.
+: (pk-new?) ( la lu -- f )
+    2dup (pk-pkg-line?) if  2drop false exit  then
+    2dup (pk-in-old?) 0= if  2drop true exit  then
+    (pk-line-path) (pk-there?) 0= ;
+\ A recorded line is STALE when the plan no longer has it. For a link that
+\ means the checkout dropped the file; for the package line, that the
+\ version changed.
+: (pk-stale?) ( la lu -- f )  (pk-in-plan?) 0= ;
+variable (pk-chg)
+: (pk-count-new) ( la lu -- )  (pk-new?)   if  1 (pk-chg) +!  then ;
+: (pk-count-old) ( la lu -- )  (pk-stale?) if  1 (pk-chg) +!  then ;
+: (pk-verify-old) ( la lu -- )
+    2dup (pk-stale?) if  (pk-verify-line)  else  2drop  then ;
+: (pk-show-new) ( la lu -- )
+    2dup (pk-new?) if  (pk-print-line)  else  2drop  then ;
+: (pk-show-old) ( la lu -- )
+    2dup (pk-stale?) 0= if  2drop exit  then
+    2dup (pk-pkg-line?) if
+        ."   version  " 4 (pk-field) (pk-type) ."  -> " (pk-ver$) (pk-type) cr exit  then
+    (pk-remove-print) ;
+: (pk-drop-old) ( la lu -- )
+    2dup (pk-stale?) if  (pk-remove-line)  else  2drop  then ;
+: (pk-refresh) ( -- )
+    (pk-old<man)
+    0 0 (pk-odir) 2!  ['] (pk-odir-line) (pk-old-each)
+    (pk-odir) 2@ (pk-dir$) compare if
+        ." pkg-install: " (pk-nm$) type ."  is already installed, from "
+        (pk-odir) 2@ (pk-type) cr
+        true abort" pkg-remove it first"  then
+    (pk-plan-build)
+    0 (pk-chg) !  ['] (pk-count-new) (pk-plan-each)  ['] (pk-count-old) (pk-old-each)
+    (pk-chg) @ 0= if
+        (pk-nm$) type ."  is already installed; nothing to change." cr exit  then
+    s" pkg-install" (pk-who) 2!
+    0 (pk-gone) !  ['] (pk-verify-old) (pk-old-each)
+    ." Refreshing " (pk-nm$) type ."  from " (pk-dir$) type ." :" cr
+    ['] (pk-show-new) (pk-plan-each)  ['] (pk-show-old) (pk-old-each)
+    s" Refresh?" (pk-ask) 0= if  ." Nothing done." cr exit  then
+    ['] (pk-drop-old) (pk-old-each)         \ unlink first: a recorded link that
+    (pk-plan-apply)                         \ is gone is harmless, the reverse is not
+    (pk-nm$) type ."  refreshed." cr ;
+
+: pkg-install ( "path" -- )
+    parse-word dup 0= if  2drop ." usage: pkg-install <path-to-package>" cr exit  then
+    (pk-begin)  (pk-untilde)
+    2dup (pk-canon) 0= if  ." pkg-install: no such directory: " type cr abort  then
+    (pk-dir) (pk-pmax) (pk-dir#) (pk-!)  2drop
+    (pk-dir$) (pk-dir?) 0= abort" pkg-install: that is not a directory"
+    (pk-read-info)
+    (pk-nm$) (pk-name?) 0= abort" pkg-install: package.info needs a Package: name of lowercase letters, digits and dashes"
+    (pk-ent#) @ 0= abort" pkg-install: package.info has no Entry: line"
+    (pk-ent$) s" src/" (pk-starts?) 0= abort" pkg-install: Entry: must be a file under src/"
+    (pk-dir$) (pk-ent$) path-join (pk-file?) 0= abort" pkg-install: the Entry: file is not there"
+    (pk-installed?) if  (pk-refresh) exit  then
+    (pk-plan-build)
+    ." Installing " (pk-nm$) type ."  from " (pk-dir$) type ." :" cr
+    (pk-plan-print)
+    s" Install?" (pk-ask) 0= if  ." Nothing done." cr exit  then
+    (pk-plan-apply)
+    (pk-nm$) type ."  installed." cr
+    (pk-hints) ;
+
 : pkg-remove ( "name" -- )
     parse-word dup 0= if  2drop ." usage: pkg-remove <name>" cr exit  then
     2dup (pk-name?) 0= if  ." pkg-remove: not a package name: " type cr abort  then
     (pk-nm) 64 (pk-nm#) (pk-!)
-    (pk-begin)
+    (pk-begin)  s" pkg-remove" (pk-who) 2!
     (pk-installed?) 0= if
         ." pkg-remove: " (pk-nm$) type ."  is not installed (nothing recorded in "
         (pk-man$) type ." )" cr exit  then
@@ -565,13 +648,6 @@ variable (pk-gone)                          \ entries no longer on disk
 \ and homepage come from each package's own package.info at the moment of
 \ asking: the checkout is the installed copy, so that file is the truth, and
 \ the version the manifest holds is only what was true on the day.
-\
-\ That text is somebody else's. Today it is a file on this machine; once
-\ sources exist it will be a manifest fetched from one. So it is printed with
-\ control characters replaced -- a description does not get to move the
-\ cursor or recolour the terminal.
-: (pk-type) ( a u -- )
-    0 ?do  dup i + c@  dup bl < over 127 = or if  drop [char] ?  then  emit  loop  drop ;
 
 variable (pk-w)                             \ the widest name in the listing
 variable (pk-info-rc)                       \ what (pk-info) answered for this package

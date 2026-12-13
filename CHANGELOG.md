@@ -22,6 +22,17 @@ source are still the design in `docs/Package_Install.md`.
 `help packages` now answers with this word. The installing guide's section on
 the package directory, which had that name, is `help package-root`.
 
+### Changed: `pkg-install` on an installed package refreshes it
+
+A local install is links into the checkout, so a `git pull` there was already
+live for everything under `src/`. A page, lesson or command the pull ADDED was
+not, and `pkg-install` answered "is already installed". It now compares the
+checkout with what it recorded, shows only the difference (links to make,
+links to take away, a changed version), and asks once. With nothing to change
+it says so and asks nothing. A link to take away gets the same checks
+`pkg-remove` makes, and a recorded link deleted by hand is put back. The same
+name from a different directory is still refused.
+
 ### Added: `make gates` — the pre-merge checks as one command
 
 `make gates` runs the four suites for this machine's architecture (unit,
