@@ -1,7 +1,8 @@
 # Pkg — Installing, Listing and Removing Packages
 
-Installing a package from a checkout on this machine, seeing what is
-installed, and removing it again.
+Installing a package, from a checkout on this machine or by name from a
+source you have added; seeing what is installed and what is on offer; and
+removing a package again.
 These words live in `pkg.fs`:
 
     require pkg.fs
@@ -9,8 +10,11 @@ These words live in `pkg.fs`:
 At a glance:
 
     pkg-install <path> ( "path" -- )      link a checkout into the package root
+    pkg-install <name> ( "name" -- )      fetch a package a source offers, and link it
     pkg-remove <name>  ( "name" -- )      unlink what pkg-install recorded
-    packages [<name>]  ( ["name"] -- )    what is installed, or one package
+    packages [<name>]  ( ["name"] -- )    what is installed and on offer, or one package
+    add-source <name> <address>           trust a source, and fetch what it offers
+    sources            ( -- )             the sources you have added
     pkg-yes            ( -- flag )        true: never ask (y/n)
     pkg-root           ( -- c-addr u )    the package root
     pkg-bin            ( -- c-addr u )    where commands go
@@ -20,12 +24,14 @@ A package is a directory holding a `package.info` and a `src/`, with optional
 those becomes once installed, and why the package root is laid out the way it
 is, is in the installing guide: `help package-root`.
 
-Neither word copies anything. **The checkout is the installed copy**, reached
-through links — edit it and the installed package changes with it.
+Installing from a checkout copies nothing. **The checkout is the installed
+copy**, reached through links — edit it and the installed package changes
+with it. Installing by name fetches a copy of its own, at one exact commit.
 
-## pkg-install ( "path" -- )
-Install the package at `path`, a directory on this machine. Relative paths
-are taken from the current directory, and a leading `~/` is expanded.
+## pkg-install ( "path-or-name" -- )
+Install a package: the one at a path on this machine, or one a source offers
+by name (below). Relative paths are taken from the current directory, and a
+leading `~/` is expanded.
 
     > pkg-install ~/Dev/dark-star
     Installing dark-star from /home/you/Dev/dark-star:
@@ -88,6 +94,44 @@ If the package root did not exist yet it is created — and since the search
 paths are set at startup, the new package is found by `require` and `help`
 from the next session on. `pkg-install` says so when that is the case.
 
+**By name.** A word with no `/` in it that is shaped like a package name is
+looked up in your sources (`help add-source`):
+
+    > pkg-install greeting
+    From brandon, pinned at 3a490f5c.
+    Fetching https://github.com/bblodget/basicforth-greeting ...
+    Installing greeting:
+      clone   -> /home/you/.basicforth/packages/greeting/3a490f5c...
+      lib     -> /home/you/.basicforth/lib/greeting
+      page    -> help greeting::lang-ref
+      lesson  -> tutorial greeting::tutorial
+    Install? (y/n) y
+    greeting installed.
+
+The package's repository is cloned **at the commit the source pins**, a full
+40-digit commit id, into `packages/<name>/<commit>/` under the package root,
+and the clone is checked to be at that commit before anything reads it. It is
+then linked exactly as a checkout is. The fetch comes before the question,
+because the plan is read off the tree; it writes only inside
+`packages/<name>/`, runs nothing, and is taken away again if you answer `n`
+or the package is refused.
+
+By name it refuses when:
+
+- no source offers the name, or more than one does (it names them)
+- the package is already installed. Moving an installed package to a newer
+  commit is not built yet: `pkg-remove` it, then install it again
+- the repository, at that commit, calls itself something else in its
+  `package.info`
+
+**A package directory right here wins.** If the word you typed is also a
+directory in the current directory holding a `package.info`, that checkout is
+what gets installed, and the plan says which source it is hiding:
+
+    > pkg-install dark-star
+    Installing dark-star from /home/you/Dev/dark-star:
+      (the local directory here, not the dark-star that source brandon offers)
+
 ## pkg-remove ( "name" -- )
 Undo a `pkg-install`: unlink everything it recorded for `name` and drop the
 record.
@@ -100,8 +144,14 @@ record.
     Remove? (y/n) y
     dark-star removed.
 
-Only links are removed, never what they point at, and nothing is deleted
-recursively — the checkout is untouched.
+For a package installed from a checkout only links are removed, never what
+they point at — the checkout is untouched.
+
+A package installed by name also has its clone deleted, shown as a `delete`
+line in the plan. That is the one recursive delete, so it is checked harder:
+the clone must not be a link, its name must be a commit id, and its parent
+must be `packages/<name>/` inside the real package root with no link
+standing in for any directory on the way.
 
 Every recorded path is checked **before** anything is deleted, and each has to
 pass two tests: the manifest names it, and it still looks like what install
@@ -117,15 +167,23 @@ did not install it. Links made by hand are adopted by installing over them
 (see `pkg-install`), after which `pkg-remove` owns them too.
 
 ## packages ( ["name"] -- )
-List the installed packages, or show one of them.
+List the installed packages and what your sources offer, or show one package.
 
     > packages
     local:
-      greeting   installed  say hello -- a worked example of a BasicForth package
       dark-star  installed  A sliding-robot puzzle game: 25 decks of power cells
+    brandon:
+      dark-star             A sliding-robot puzzle game: 25 decks of power cells
+      greeting   installed  say hello -- a worked example of a BasicForth package
 
-`local` is where they came from: a checkout on this machine. With a name, the
-one package, and what to type to use each thing it installed:
+Each group is where its packages come from. `local` is checkouts on this
+machine. A source's group is everything that source offers, marked
+`installed` when you have it from there, and `outdated` when the source now
+pins a different commit from the one you installed. A package installed from
+a source that has since dropped it is listed last, under its own heading.
+
+With a name, the one package, and what to type to use each thing it
+installed:
 
     > packages dark-star
     dark-star           local
@@ -144,12 +202,60 @@ package's own `package.info` each time, so they follow the checkout: edit that
 file and the listing changes with it. If the file is gone the package is still
 listed, with a note where its description would be.
 
+A package installed by name also shows the `repo` it was cloned from and the
+`commit` it is at. One that is only on offer shows what the source says about
+it, and `not installed`; if two sources offer the name, both are shown.
+
 A description is printed with any control characters replaced by `?`.
 
 How the package root is laid out: `help package-root`.
 
+## add-source ( "name" "address" -- )
+Add a source: a git repository that lists packages. This is the trust
+decision, so it says so and asks.
+
+    > add-source brandon https://github.com/bblodget/basicforth-packages
+    Adding a source is a decision to trust it. Packages from here run with
+    your permissions, and a source can change what it offers at any time.
+    Add brandon? (y/n) y
+    brandon: 2 packages.
+
+`name` is yours to choose, under the same rule as a package name. The
+address may be `https://`, `ssh://`, `git@host:path` or an absolute path on
+this machine. git also accepts address forms that run a command, so anything
+else is refused — and the same check is applied to every address a source's
+manifest gives for a package.
+
+Run it again with the same name and address to **refetch** what the source
+offers. That does not ask: the source is already trusted. A different
+address for a name you already have is refused.
+
+A source is a repository with one file at its top, `packages.info`, holding a
+block of `Key: value` lines per package:
+
+    Package:     greeting
+    Description: say hello -- a worked example of a BasicForth package
+    Version:     0.1
+    Repo:        https://github.com/bblodget/basicforth-greeting
+    Commit:      3a490f5be36327392d3625b0c795bcf8877de69e
+
+`Commit:` must be all 40 digits of a commit id. A tag can be moved by its
+owner and a short id is only a prefix, so neither says which tree you get.
+An entry whose name, address or commit id fails its check is not offered,
+and `add-source` reports how many were passed over.
+
+## sources ( -- )
+List the sources you have added, with their addresses.
+
+    > sources
+      brandon  https://github.com/bblodget/basicforth-packages
+
+The list is the file `sources` in the package root, one line per source: the
+name, a tab, the address. Each source's repository is kept beside it, in
+`index/<name>/`.
+
 ## pkg-yes ( -- flag )
-A value. `true to pkg-yes` makes both words proceed without asking — for a
+A value. `true to pkg-yes` makes these words proceed without asking — for a
 script, or for a suite. The prompt reads a key, so with a pipe on standard
 input the answer can also just be the next line.
 
@@ -171,6 +277,12 @@ yours does not find an installed command, `help path` covers it.
     dark-star  package  /home/you/Dev/dark-star  local  0.1
     dark-star  lib      /home/you/.basicforth/lib/dark-star  /home/you/Dev/dark-star/src
     dark-star  command  /home/you/.local/bin/dark-star       /home/you/Dev/dark-star/bin/dark-star
+
+A package installed by name has its source in place of `local`, and one more
+line, for the clone and the repository it came from:
+
+    greeting  package  /home/you/.basicforth/packages/greeting/3a490f5c...  brandon  0.1
+    greeting  clone    /home/you/.basicforth/packages/greeting/3a490f5c...  https://github.com/bblodget/basicforth-greeting
 
 It is rewritten whole — to a temporary file, then renamed into place — so an
 interruption leaves it entirely old or entirely new.

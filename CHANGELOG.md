@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+### Added: sources — `add-source`, `sources`, and `pkg-install <name>`
+
+A **source** is a git repository holding one file, `packages.info`, that
+lists packages: for each, a description, the package's own repository, and
+the full commit id the source's keeper read.
+
+    require pkg.fs
+    add-source brandon https://github.com/bblodget/basicforth-packages
+    packages
+    pkg-install greeting
+
+- `add-source <name> <address>` is the trust decision: it says what trusting
+  a source means, asks, and fetches the manifest. Run again on a source you
+  already have, it refetches without asking. `sources` lists them.
+- `pkg-install <name>` clones the package **at the pinned commit** into
+  `~/.basicforth/packages/<name>/<commit>/`, checks the clone is at that
+  commit, and links it the way a checkout is linked. The fetch comes before
+  the plan, because the plan is read off the tree; answer `n` and the clone
+  is removed.
+- `packages` now also lists what each source offers, marked `installed`, or
+  `outdated` when the source's pin has moved on from yours. `packages <name>`
+  works for a package that is only on offer.
+- `pkg-remove` deletes the clone of a package installed by name, after
+  checking it is a real directory inside the real package root.
+- A bare name that is also a package directory in the current directory
+  means the directory, and the plan names the source it is hiding.
+
+What a source says is treated as remote data. A package name, an address and
+a commit id are each checked when read, and an entry that fails is not
+offered. Addresses are limited to `https://`, `ssh://`, `git@host:path` and
+absolute paths, because git accepts address forms that run a command.
+
+Not in this release: moving an installed package to a newer commit
+(`pkg-remove` it and install again), choosing between two sources that offer
+the same name (it refuses and names both), and removing a source other than
+by editing the `sources` file.
+
 ## v0.19.0 — 2026-12-13
 
 **See what is installed, and keep it current.** `packages` lists what
