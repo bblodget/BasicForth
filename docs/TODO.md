@@ -743,8 +743,8 @@ carry no such limit and run in parallel freely.
 
       So lookups are close to 90% of a load on both machines. Misses (a
       number is looked up as a word before it is tried as a number, and so is
-      every new name) are about a fifth of library load time and a third of a
-      font load; hits are the rest, and nearly all of boot.
+      every new name) are about a fifth of library load time and nearly half
+      of a font load, boot excluded; hits are the rest, and nearly all of boot.
       Two sizes of fix:
       **A name filter** (a bit table of hashed names, consulted before the
       walk) removes the misses only: about 115 ms of 517 on the Pi counting
