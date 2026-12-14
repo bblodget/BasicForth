@@ -29,7 +29,7 @@ At a glance:
     pads         ( -- n )          controllers currently connected
     pad-open     ( n -- ior )      open the nth connected one; 0 = opened
     pad-why      ( -- c-addr u )   why the last pad-open failed
-    pad          ( n -- )          select which open slot queries act on
+    pad-use      ( n -- )          select which open slot queries act on
     pad?         ( -- flag )       is a controller attached to this slot
     pad-name     ( -- c-addr u )   its name ("" if none)
     pad-close    ( -- )            close the selected one
@@ -143,7 +143,7 @@ answers that, and can be larger.
 Slots run 0 to `#pads`-1, so this is the bound to loop to when you want to
 touch every open pad:
 
-    #pads 0 ?do  i pad  pad? if pad-name type cr then  loop
+    #pads 0 ?do  i pad-use  pad? if pad-name type cr then  loop
 
 ## pad-why ( -- c-addr u )
 Why the last `pad-open` failed — "no controller at that index", SDL's own
@@ -158,14 +158,14 @@ SDL's error string is only good until the next SDL call.
 
     \ 0 pad-open if  ." cannot use a pad: " pad-why type cr  then
 
-## pad ( n -- )
+## pad-use ( n -- )
 Choose which open slot the queries act on. Slots are numbered 0 to `#pads`-1.
 This is what makes two players work:
 
     0 pad-open drop  1 pad-open drop    \ two controllers
 
-    0 pad  pad-dx p1-walk
-    1 pad  pad-dx p2-walk
+    0 pad-use  pad-dx p1-walk
+    1 pad-use  pad-dx p2-walk
 
 Selecting an empty slot is not an error; the queries simply answer 0.
 

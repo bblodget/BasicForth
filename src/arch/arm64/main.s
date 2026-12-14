@@ -221,7 +221,12 @@ _start:
     STR X9, [X19, #-CELL]!         // push c-addr
     MOV X9, #core_fs_len
     STR X9, [X19, #-CELL]!         // push length
+    MOV X9, #1                     // core.fs redefines assembly words on purpose
+    ADR X10, boot_load
+    STR X9, [X10]
     BL forth_included
+    ADR X10, boot_load
+    STR XZR, [X10]
 
     // Warn (to stderr) if core.fs was not found. forth_included returns 0 for a
     // not-found file (silent skip), so the return value can't tell us — but it

@@ -30,7 +30,7 @@ your score. And `play` itself is a loop — every frame it does the same handful
 of jobs — still just a sketch, so still comments:
 
     \ input     read the keyboard
-    \ erase     blank the old player/monster cells
+    \ wipe      blank the old player/monster cells
     \ update    move everything, check for gold and crashes
     \ render    draw everything at its new spot
     \ wait      hold the frame to a steady speed
@@ -78,10 +78,10 @@ exist yet. But seeing it spelled out tells us precisely what to build next.
 order: note the start time (`ms@`), read the keyboard, erase the old frame,
 update positions, draw the new frame, hold the pace, and stop when we're done:
 
-    \ : play   begin  ms@  input erase update render  frame-wait  done?  until ;
+    \ : play   begin  ms@  input wipe update render  frame-wait  done?  until ;
 
 Two comments, and the entire program is on the page. Reading them off, the
-words that don't exist yet are: `setup`, `finish`, `input`, `erase`, `update`,
+words that don't exist yet are: `setup`, `finish`, `input`, `wipe`, `update`,
 `render`, `frame-wait`, and `done?`. (`ms@` is built in.) That list of gaps is
 exactly what we'll `defer` next. Type `next`.
 
@@ -91,13 +91,13 @@ We discovered the missing words by writing the high-level words first. Now name
 them all with `defer` — *then* the real `chase` and `play` will compile:
 
     defer setup  defer finish
-    defer input  defer erase  defer update  defer render
+    defer input  defer wipe  defer update  defer render
     defer frame-wait  defer done?
 
 With every gap named, un-comment the two structural words and define them for
 real:
 
-    : play   begin  ms@  input erase update render  frame-wait  done?  until ;
+    : play   begin  ms@  input wipe update render  frame-wait  done?  until ;
     : chase  setup play finish ;
 
 Read `chase` as the design, verbatim: set up, play, finish. Now run it:
@@ -115,7 +115,7 @@ just a `:noname` that does the least possible thing:
 
     :noname  page ;                       is setup
     :noname ;                             is input
-    :noname ;                             is erase
+    :noname ;                             is wipe
     :noname ;                             is update
     :noname  10 5 at-xy [char] @ emit ;   is render    \ draw @ at a fixed spot
     :noname  drop ;                       is frame-wait \ ignore the time
@@ -204,7 +204,7 @@ that's stepping, next. Type `next`.
 wrinkle first: terminal cells are about **twice as tall as they are wide**, so
 a one-row step *looks* twice as long as a one-column step. The fix (Snake uses
 the same trick): x moves in **2-column strides**, and every x stays on the
-even grid. The real `erase` and `render` are a pair: erase blanks the player's
+even grid. The real `wipe` and `render` are a pair: wipe blanks the player's
 *old* cell, render draws the *new* one — that split is why the player leaves
 no trail:
 
@@ -212,7 +212,7 @@ no trail:
         px @ pdx @ 2 * +  2 max W min  px !    \ 2-column stride
         py @ pdy @ +      1 max H min  py ! ;
 
-    :noname  px @ py @ bl draw ;               is erase
+    :noname  px @ py @ bl draw ;               is wipe
     :noname  px @ py @ [char] @ draw ;         is render
 
 Last, give `frame-wait` its real body so the game runs at a steady speed: `ms@`
@@ -393,7 +393,7 @@ collisions, next. Type `next`.
 ## Finishing the loop — collisions
 
 A monster catching you ends the game. `collide?` checks the player against every
-monster; `erase` and `render` grow to cover the monsters; `update` now steps
+monster; `wipe` and `render` grow to cover the monsters; `update` now steps
 them; `finish` shows your score:
 
     : collide?
@@ -403,7 +403,7 @@ them; `finish` shows your score:
         loop ;
 
     :noname  px @ py @ bl draw
-             mcount @ 0 ?do  i mx@ i my@ bl draw  loop ;   is erase
+             mcount @ 0 ?do  i mx@ i my@ bl draw  loop ;   is wipe
     :noname  gx @ gy @ [char] $ draw
              px @ py @ [char] @ draw  draw-monsters ;       is render
     :noname  step-player  step-monsters  eat?  collide? ;   is update
