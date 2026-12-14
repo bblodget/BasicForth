@@ -68,33 +68,32 @@ and project phases.
 
 ## Status
 
-**v0.20.0** — **Install a package by name.** A *source* is a git repository
-that lists packages, each pinned to one commit. Add a source once, and
-`pkg-install` fetches from it by name.
+**v0.21.0** — **Move an installed package to a newer commit, and back.** A
+package installed by name stays at the commit it was installed at until you
+move it.
 
     require pkg.fs
-    add-source brandon https://github.com/bblodget/basicforth-packages
+    refresh
     packages
-    pkg-install greeting
+    upgrade greeting
+    rollback greeting
 
-**`add-source` is the trust decision.** It says what trusting a source means
-and asks before fetching anything. `sources` lists the ones you have, and
-`remove-source` takes one off the list, leaving what you installed from it in
-place.
+**`refresh` fetches each source's list again** and changes nothing installed.
+`packages` then marks what has moved on as `outdated`.
 
-**`pkg-install <name>` installs exactly the pinned commit.** It clones the
-package into `~/.basicforth/packages/`, checks the clone is at that commit,
-shows the plan and asks. Answer `n` and the clone is removed.
+**`upgrade` moves a package to the commit its source now pins.** It shows the
+old and new commit, the version, and any page, lesson or command added or
+dropped, and asks. It reads the lists as they are on your machine, so what
+`packages` showed you is what you are asked about. With no name it goes
+through every outdated package.
 
-**`packages` lists what each source offers** beside what is installed, and
-marks a package `outdated` when its source has moved the pin on.
+**`rollback` goes back, with no network.** An upgrade keeps the clone it moved
+away from, and `rollback` returns to it. The commit it leaves is kept in turn,
+so a second `rollback` goes forward again.
 
-A package directory on your own machine still installs by path, as before.
-Moving an installed package to a newer commit is `pkg-remove` and
-`pkg-install` again for now; `upgrade` and `rollback` come next.
-
-Builds on v0.19.0, which brought `packages` and the `pkg-install` refresh.
-123 unit tests + 1322 integration tests + 39 PTY tests + 32 lesson replays.
+Builds on v0.20.0, which brought sources: `add-source`, and `pkg-install` by
+name at a pinned commit.
+123 unit tests + 1334 integration tests + 39 PTY tests + 32 lesson replays.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:

@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.21.0 — 2026-12-13
+
+**Move an installed package to a newer commit, and back.** `refresh` fetches
+the sources' lists, `upgrade` moves a package to the commit its source now
+pins, and `rollback` returns to the one before. No assembly changed since
+v0.20.0; the suites ran at `ea1f894` on x86-64 and under qemu, and on the
+Pi 400 at `e03cb97`, which is the same tree.
 
 ### Added: `refresh`, `upgrade` and `rollback`
 
@@ -25,6 +31,9 @@ A package installed by name stays at its commit until you move it.
   again. One earlier commit is kept; the next upgrade deletes the older one.
 - Both check the package's links and clones against the record before
   changing anything, as `pkg-remove` does.
+- Both first repoint every link to where the record says, so a move that
+  starts from an interrupted one, or fails partway itself, leaves a package
+  `rollback` and `pkg-remove` still accept.
 - `pkg-remove` deletes the kept clone along with the live one, and
   `packages <name>` shows the kept commit.
 - The record of installed packages gains a `kept` line. A BasicForth older
