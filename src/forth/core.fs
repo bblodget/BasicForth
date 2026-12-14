@@ -3787,8 +3787,8 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
 \ a local named `i` should not nag on every load.
 \
 \ The gate is `(loading?)`, which reads the same cur_source_id the `redefined`
-\ warning uses. Two plausible alternatives are both wrong: SOURCE-ID answers 0
-\ inside an INCLUDED file as well as at the prompt (docs/TODO.md), and (ldg-n)
+\ warning uses. Two plausible alternatives are both wrong: SOURCE-ID is -1 for
+\ a string a file EVALUATEs, though a file is loading, and (ldg-n)
 \ is pushed by the Forth `included` wrapper only -- so a script named on the
 \ command line bypasses it and looks exactly like someone typing.
 : (loc-warn) ( c-addr u -- c-addr u )

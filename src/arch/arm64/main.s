@@ -761,6 +761,8 @@ dict_full:
     STR XZR, [X9]                   // the names die with the definition
     ADR X9, in_load
     STR XZR, [X9]                   // and any abandoned loader frame
+    ADR X9, source_id
+    STR XZR, [X9]                   // and its SOURCE-ID, or EVALUATE's
 
     // Roll back an open definition. STATE alone cannot decide -- `[` interprets
     // INSIDE an open definition -- so also check LATEST's hidden bit, the same

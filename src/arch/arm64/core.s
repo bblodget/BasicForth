@@ -3144,10 +3144,14 @@ forth_included:
     LDR X11, [X9]
     STP X10, X11, [SP, #-16]!
     // "A file is loading", saved and restored the same way so nesting works.
-    // A whole pair, since SP must stay 16-byte aligned.
+    // SOURCE-ID is the other half of the pair: what it answered before this
+    // file (0, -1 inside EVALUATE, or the file that included this one) comes
+    // back at the shared epilogue, on every exit.
+    ADR X9, source_id
+    LDR X11, [X9]
     ADR X9, in_load
     LDR X10, [X9]
-    STP X10, XZR, [SP, #-16]!
+    STP X10, X11, [SP, #-16]!
     MOV X10, #1
     STR X10, [X9]
     // And what was already open before this load began, for the
@@ -3234,6 +3238,17 @@ forth_included:
     // Close fd (no longer needed)
     MOV X0, X23
     BL platform_close_file
+
+    // SOURCE-ID inside this file: Forth 2012 asks for a file id, non-zero and
+    // not -1. There is no open file to name -- the fd was closed just above,
+    // the text is read from the mapping -- so the id is the mapping's address.
+    // NOT the fd (closed, and its number is reused by the next open), and NOT
+    // cur_source_id: that is 1, 2, 3..., which are also stdout and stderr, so
+    // `source-id close-file` would close one of them; and it answers 0 once its
+    // table is full. An address is never a descriptor: handed to a file word it
+    // fails with EBADF and harms nothing.
+    ADR X9, source_id
+    STR X25, [X9]
 
     // Save the outer interpreter's source pointers. The line loop overwrites
     // source_addr/source_len/to_in; the caller must keep parsing its own line
@@ -3408,9 +3423,11 @@ forth_included:
     STR X10, [X9]
     ADR X9, incl_entry_state
     STR X11, [X9]
-    LDP X10, X11, [SP], #16         // in_load (+ its padding)
+    LDP X10, X11, [SP], #16         // in_load, and SOURCE-ID before this file
     ADR X9, in_load
     STR X10, [X9]
+    ADR X9, source_id
+    STR X11, [X9]
     LDP X10, X11, [SP], #16         // restore source context saved at entry
     ADR X9, cur_source_id
     STR X10, [X9]
@@ -6102,8 +6119,9 @@ forth_loc_add:
 // (loading?) ( -- flag )  Is a file being loaded right now?
 //
 // in_load, a flag the loader sets. Three plausible alternatives are all wrong:
-// source-id answers 0 inside an included file as well as at the prompt (see
-// docs/TODO.md); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
+// source-id is -1 for a string a file EVALUATEs, though a file is loading
+// (and answered 0 inside a file until it was fixed, so it has been wrong both
+// ways); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
 // script named on the command line bypasses it; and cur_source_id is SEE
 // metadata from a 64-entry table, so src_register answers 0 once it is full
 // and the 65th file loads with the flag clear.
@@ -6486,6 +6504,8 @@ forth_throw:
     STR XZR, [X9]                   // ...and the names it declared
     ADR X9, in_load
     STR XZR, [X9]                   // ...and any abandoned loader frame
+    ADR X9, source_id
+    STR XZR, [X9]                   // ...and its SOURCE-ID, or EVALUATE's
     TLS_ADDR X9, handler
     STR XZR, [X9]                   // no live frames on a reset stack
     B repl_loop
@@ -6514,6 +6534,8 @@ forth_quit:
     STR XZR, [X9]                  // ...and the names it declared
     ADR X9, in_load
     STR XZR, [X9]                  // ...and any abandoned loader frame
+    ADR X9, source_id
+    STR XZR, [X9]                  // ...and its SOURCE-ID, or EVALUATE's
     TLS_ADDR X9, handler
     STR XZR, [X9]                  // frames died with the return stack
     B repl_loop

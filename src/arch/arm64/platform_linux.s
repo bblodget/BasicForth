@@ -677,6 +677,8 @@ sigsegv_handler:
     STR XZR, [X3]                      // the names die with the definition
     ADR X3, in_load
     STR XZR, [X3]                      // and any abandoned loader frame
+    ADR X3, source_id
+    STR XZR, [X3]                      // and its SOURCE-ID, or EVALUATE's
 
     // Always restore LATEST and HERE — a fault during forth_colon may
     // have partially modified X21/X22 before STATE was set to compiling.

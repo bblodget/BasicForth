@@ -2873,9 +2873,83 @@ assert_result "parse space takes nothing (PARSE keeps leading delimiters)" \
 assert_result "parse no delim"       '41 parse hello
 type'                 "hello"
 
-# SOURCE-ID
-assert_contains "source-id keyboard"   'source-id .'                        "0"
-assert_contains "source-id evaluate"   ': t s" source-id ." evaluate ; t'  "-1"
+# SOURCE-ID: 0 at the prompt, -1 inside EVALUATE, and a file id -- neither of
+# those -- inside a file. It answered 0 inside a file until 2026-12-14, so it
+# could not tell a load from typing, which is most of what the word is for.
+# assert_result throughout: each expected text is something only the
+# interpreter prints, never part of the echoed input.
+assert_result "source-id is 0 at the prompt" \
+    'source-id . ." sid-prompt"'                           "0 sid-prompt"
+assert_result "source-id is -1 inside evaluate" \
+    ': t s" source-id ." evaluate ." sid-eval" ; t'        "-1 sid-eval"
+
+sid_dir="$(mktemp -d)"
+# "a file id": not 0 and not -1. The flag is what is printed, so the test does
+# not depend on what the id happens to be.
+printf 'source-id dup 0<> swap -1 <> and . ." in-file" cr\n' > "$sid_dir/one.fs"
+printf 'source-id outer <> . ." differs-from-parent" cr\n'   > "$sid_dir/child.fs"
+# Every way the answer changes inside one file, and comes back: a nested file,
+# then an evaluate, each followed by "am I this file again?".
+printf '%s\n' \
+    'source-id value outer' \
+    "include $sid_dir/child.fs" \
+    'source-id outer = . ." back-after-include" cr' \
+    's" source-id ." evaluate ." in-eval" cr' \
+    'source-id outer = . ." back-after-eval" cr' > "$sid_dir/two.fs"
+printf 'source-id drop\nnosuchword\n'  > "$sid_dir/bad.fs"
+printf 'source-id drop\n-1 throw\n'    > "$sid_dir/throws.fs"
+
+assert_result "source-id is a file id inside an included file" \
+    "include $sid_dir/one.fs"                              "-1 in-file"
+assert_result "source-id is 0 again after the file" \
+    "include $sid_dir/one.fs
+source-id . .\" sid-after\""                               "0 sid-after"
+sid_two=$(run_forth "include $sid_dir/two.fs" | sed '/^> /d')
+if printf '%s' "$sid_two" | grep -q -- '^-1 differs-from-parent' \
+   && printf '%s' "$sid_two" | grep -q -- '^-1 back-after-include' \
+   && printf '%s' "$sid_two" | grep -q -- '^-1 in-eval' \
+   && printf '%s' "$sid_two" | grep -q -- '^-1 back-after-eval'; then
+    printf "  ${GREEN}PASS${NC}  source-id nests: a file in a file, an evaluate in a file, and back each time\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  source-id nesting\n    Got: %q\n" "$sid_two"; ((failed++))
+fi
+assert_result "source-id is a file id in a file included from evaluate" \
+    ": t s\" include $sid_dir/one.fs\" evaluate ; t"       "-1 in-file"
+# A file named on the command line never passes through the Forth `included`
+# wrapper: the path that fooled two earlier "am I loading?" gates.
+sid_cli=$(BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$sid_dir/one.fs" </dev/null 2>&1)
+if printf '%s' "$sid_cli" | grep -q -- '^-1 in-file'; then
+    printf "  ${GREEN}PASS${NC}  source-id is a file id in a file named on the command line\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  source-id in a command-line file\n    Got: %q\n" "$sid_cli"; ((failed++))
+fi
+
+# Back at the prompt it is 0 however the evaluate or the load ended. Each of
+# these left it wrong: an uncaught throw inside evaluate left -1 for the rest
+# of the session, and on x86 a failed evaluate left whatever the last call put
+# in a scratch register (it read 10). `keep` tests source-id for 0, so either
+# one silently switched `keep` off until the session ended.
+assert_result "source-id is 0 after a throw inside evaluate" \
+    ': t s" -1 throw" evaluate ; t
+source-id . ." sid-thrown"'                                "0 sid-thrown"
+# The trailing `bye` is load-bearing in the next one: what the register held
+# was left over from reading input, and it read 0, hiding the bug, when the
+# source-id line was the last thing on stdin.
+assert_result "source-id is 0 after an evaluate that failed" \
+    ': t s" nosuchword" evaluate ; t
+source-id . ." sid-failed"
+bye'                                                       "0 sid-failed"
+assert_result "source-id is 0 after a caught evaluate" \
+    ': t s" nosuchword" evaluate ; '"'"' t catch drop
+source-id . ." sid-caught"
+bye'                                                       "0 sid-caught"
+assert_result "source-id is 0 after a file that failed" \
+    "include $sid_dir/bad.fs
+source-id . .\" sid-badfile\""                             "0 sid-badfile"
+assert_result "source-id is 0 after a file that threw" \
+    "include $sid_dir/throws.fs
+source-id . .\" sid-threwfile\""                           "0 sid-threwfile"
+rm -rf "$sid_dir"
 
 # VALUE / TO
 assert_result "value"                '10 value x x .'                     "10"

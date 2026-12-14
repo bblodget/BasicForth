@@ -497,16 +497,23 @@ carry no such limit and run in parallel freely.
       it an empty-stack `drop` would walk DSP into the guard page silently and
       fault later inside an unrelated word.
 
-- [ ] **`[ENGINE]` ARM64: diagnose `to <local>` at 6.5 ns against x86's 0.54.**
-      Done when: the two hypotheses in the entry are separated by re-measuring
-      with a `drop` in the loop on the Pi, and the result is either a fix or a
-      written explanation. Not a bug until that distinction is made.
+- [x] **`[ENGINE]` ARM64: diagnose `to <local>` at 6.5 ns against x86's 0.54
+      — DIAGNOSED 2026-12-14, nothing to fix.** Neither hypothesis held. The
+      emitter is sound and the number is real: the row measures a dependency
+      chain through memory, which the Pi's core pays for and the laptop's
+      mostly does not. No code changed.
       Detail: §Performance / Optimizer.
 
-- [ ] **`[ENGINE]` `SOURCE-ID` conformance.**
-      Done when: `source-id` answers a file id inside an `included` file and -1
-      inside `evaluate`, with a suite case for each. `(loading?)` already covers
-      every internal caller, so this is a conformance gap, not a live bug.
+- [x] **`[ENGINE]` `SOURCE-ID` conformance — DONE 2026-12-14** (branch
+      `engine/source-id`). Inside a file `source-id` is now a file id: the
+      address the file is mapped at, never 0 or -1, different for two files
+      loading at once. Twelve suite cases, five of which fail on the old
+      engine.
+      **It was a live bug after all, twice.** An uncaught throw inside
+      `evaluate` left `source-id` at -1 at the prompt for the rest of the
+      session. On x86 an `evaluate` that failed left it holding whatever a
+      scratch register had (it read 10). `keep` tests `source-id 0=`, so
+      either one switched `keep` off, silently, until the session ended.
       Detail: §Future / Hardening.
 
 - [x] **`[ENGINE]` Include-relative resolution, and a word for the loading
@@ -3855,7 +3862,51 @@ spread, so nothing below needs revisiting.
   Do this AFTER the frame fix, which proves the inlining machinery on a smaller
   blast radius.
 
-- [ ] **ARM64: `to <local>` looks disproportionately expensive.** Ten
+- [x] **ARM64: `to <local>` looks disproportionately expensive — EXPLAINED
+  2026-12-14.** Measured on the Pi 400 (idle, pinned to one core, 10M
+  iterations, empty loop subtracted) and the laptop; the Forth rows were run
+  twice more afterwards and matched.
+
+  **`a to a` is a chain, and the other rows are not.** Each pair reads the
+  local the pair before it wrote, so the loop is one dependency chain through
+  memory with two store-to-load steps per pair: local, to the data-stack
+  slot, to the local. Every other row in the benchmark can overlap its
+  iterations. This one cannot.
+
+  | ns per pair | Pi 400 | laptop |
+  |---|---|---|
+  | `a to a` x10 | 6.58 | 0.49 |
+  | `a to a` x5, x20 | 6.52, 6.48 | 0.47, 1.98 |
+  | `a to b` x10 (same instructions, no chain) | 4.00 | 0.45 |
+  | `a to a  b to b` (two chains interleaved) | 4.09 | 0.47 |
+  | `a to a 7 drop` | 7.82 | 1.9 |
+  | `7 drop` alone | 1.93 | 0.81 |
+  | `a 1+ to a` | 11.3 | 0.94 |
+
+  - **Not the emitter.** `a to a` and `a to b` compile to the same six
+    instructions twice over, differing in one offset, and cost 6.6 against
+    4.0. With the sequences written by hand in C and the TLS walk removed
+    altogether, `a to a` stayed at about 7 ns while `a to b` fell to 1.6.
+    Each half reads TLS once; nothing is read twice.
+  - **Not the missing `drop`.** With a `drop` in every pair the chained row
+    still costs 5.9 ns over the drop, against 3.1 unchained.
+  - **The Pi's number is two forwarding steps.** One store-then-load of the
+    same slot measured 3.3 to 3.8 ns there, about six cycles at 1.8 GHz. Two
+    of them is the 6.6.
+  - **The laptop's 0.49 is the odd one.** A store-then-load step costs it
+    about one cycle, less than ordinary forwarding, and it does not last:
+    unrolled twenty times the same row is 1.98 ns, and with a `drop` it
+    doubles. Why it stops there was not found, and the mechanism is inferred
+    from the timings, not read from counters.
+
+  What it means for code: an accumulator in a local, `a 1+ to a`, is bound
+  by this chain on the Pi (11.3 ns, three steps) and keeping LP in a register
+  would not help it. Only not routing the value through memory would: a
+  top-of-stack register, or fusing a fetch with the store that follows. Both
+  are design changes, not filed.
+  Where there is no chain the TLS walk is most of the cost, 4.2 ns against
+  1.6 for `a to b`; that is the cost measured in August and left alone.
+  Original entry follows. Ten
   `a to a` pairs — a reference and a store, both open-coded, no call in either —
   cost **6.5 ns per pair on ARM64 against 0.54 ns on x86**, a 12x gap where the
   reference alone shows only 6x. Either the ARM64 store emitter has a
@@ -3972,7 +4023,20 @@ spread, so nothing below needs revisiting.
   reached. It now uses `(included?)`, which bypasses that guard, and says in
   its comment exactly how far its coverage goes.
 
-- [ ] **`SOURCE-ID` answers 0 inside an INCLUDED file.** Found 2026-08-12 while
+- [x] **`SOURCE-ID` answers 0 inside an INCLUDED file — FIXED 2026-12-14**
+  (branch `engine/source-id`). `forth_included` saves `source_id` beside
+  `in_load` at entry, sets it to the mapping's address once the file is
+  mapped, and restores it at the shared epilogue; the four routes back to the
+  REPL that clear `in_load` clear it too. The id is the mapping's address and
+  not `cur_source_id`, because that table's ids are 1, 2, 3, which are also
+  open descriptors: `source-id close-file` would have closed stdout. An
+  address handed to a file word fails with EBADF. The fd itself is closed
+  before the first line runs, so it was never a candidate.
+  x86 only: `forth_evaluate` kept the saved id in `%r8` across
+  `forth_interpret_line`, which does not preserve it. It is pushed now.
+  `(loading?)` stays the gate for "is a file loading": `source-id` is -1 for
+  a string a file evaluates, though a file is loading.
+  Original entry follows. Found 2026-08-12 while
   gating the locals shadow warning: it returns 0 at the prompt *and* during a
   file load, so it cannot distinguish the two, which is most of what the word
   is for. Forth 2012 says SOURCE-ID is 0 for the user input device, -1 for

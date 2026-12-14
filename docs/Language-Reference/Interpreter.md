@@ -101,6 +101,13 @@ or a file id when loading a file.
 
     source-id .       \ 0   (at the terminal)
 
+The file id is some number that is neither `0` nor `-1`, and differs between
+two files that are loading at once. Test it; do not hand it to the file words.
+A file is read whole before any of it runs, so there is no open file behind
+the id, and `read-line` or `close-file` given one fails.
+
+    : typed? ( -- flag )  source-id 0= ;     \ true only at the terminal
+
 ## >in ( -- a-addr )
 A variable holding the parse position — the offset into `source` where the
 interpreter will read next. Parsing words advance it; storing into it makes
