@@ -692,6 +692,7 @@ dict_full:
     # "a file is loading" set for the rest of the session.
     movq $0, locals_count(%rip)     # the names die with the definition
     movq $0, in_load(%rip)          # and any abandoned loader frame
+    movq $0, source_id(%rip)        # and its SOURCE-ID, or EVALUATE's
 
     # Roll back an open definition. STATE alone cannot decide -- `[` interprets
     # INSIDE an open definition -- so also check LATEST's hidden bit, the same

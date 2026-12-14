@@ -2806,8 +2806,16 @@ forth_evaluate:
     movq $0, to_in(%rip)
     movq $-1, source_id(%rip)       # EVALUATE = -1
 
-    # Interpret the string
+    # Interpret the string. %r8, the saved source_id, is caller-saved under
+    # SysV and forth_interpret_line does not keep it: restoring from the bare
+    # register put whatever the string's last call left there into source_id
+    # (`s" nosuchword" evaluate`, then `source-id .` at the prompt, said 10).
+    # Two slots, so the stack's parity is what it was.
+    push %r8
+    sub $8, %rsp
     call forth_interpret_line
+    add $8, %rsp
+    pop %r8
     push %rax                       # save result
 
     # Report HERE, before the restore below puts the outer token's wording back.
@@ -2875,8 +2883,13 @@ forth_included:
     push %r14
     push %r8                        # for line_start scratch
     pushq in_load(%rip)             # "a file is loading" -- saved/restored like
-    pushq $0                        #   the source context, so nesting works.
-                                    #   PAIRED with a pad: the line loop below
+    pushq source_id(%rip)           #   the source context, so nesting works.
+                                    #   SOURCE-ID is the other half of the
+                                    #   pair: what it answered before this file
+                                    #   (0, -1 inside EVALUATE, or the file that
+                                    #   included this one) comes back at the
+                                    #   shared epilogue, on every exit.
+                                    #   A PAIR on purpose: the line loop below
                                     #   counts its own alignment from here ("3
                                     #   pushes + an 8-byte pad"), so an odd
                                     #   number of entry pushes silently flips
@@ -2951,6 +2964,16 @@ forth_included:
     call platform_close_file
 
     pop %rbx                        # RBX = mmap base address
+
+    # SOURCE-ID inside this file: Forth 2012 asks for a file id, non-zero and
+    # not -1. There is no open file to name -- the fd was closed just above,
+    # the text is read from the mapping -- so the id is the mapping's address.
+    # NOT the fd (closed, and its number is reused by the next open), and NOT
+    # cur_source_id: that is 1, 2, 3..., which are also stdout and stderr, so
+    # `source-id close-file` would close one of them; and it answers 0 once its
+    # table is full. An address is never a descriptor: handed to a file word it
+    # fails with EBADF and harms nothing.
+    mov %rbx, source_id(%rip)
 
     # Save the outer interpreter's source pointers. The line loop below
     # overwrites source_addr/source_len/to_in to point at this file's lines;
@@ -3093,7 +3116,7 @@ forth_included:
     popq incl_entry_latest(%rip)
     popq cur_line_off(%rip)         # restore source context saved at entry
     popq cur_source_id(%rip)
-    add $8, %rsp                    # the pad pushed with in_load at entry
+    popq source_id(%rip)            # what SOURCE-ID answered before this file
     popq in_load(%rip)
     pop %r8
     pop %r14
@@ -5547,8 +5570,9 @@ forth_cf_open:
 # (loading?) ( -- flag )  Is a file being loaded right now?
 #
 # in_load, a flag the loader sets. Three plausible alternatives are all wrong:
-# source-id answers 0 inside an included file as well as at the prompt (see
-# docs/TODO.md); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
+# source-id is -1 for a string a file EVALUATEs, though a file is loading
+# (and answered 0 inside a file until it was fixed, so it has been wrong both
+# ways); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
 # script named on the command line bypasses it; and cur_source_id is SEE
 # metadata from a 64-entry table, so src_register answers 0 once it is full and
 # the 65th file would load with the flag clear. `redefined` gates on the same
@@ -5871,6 +5895,8 @@ forth_throw:
     movq $0, locals_count(%rip)     # ...and the names it declared
     movq $0, in_load(%rip)          # ...and the loader's frame went with it, so
                                     #   its saved flag will never be restored
+    movq $0, source_id(%rip)        # ...nor will EVALUATE's or the loader's
+                                    #   saved SOURCE-ID: the prompt is next
     movq $0, %fs:handler@tpoff          # no live frames on a reset stack
     jmp repl_loop
 
@@ -5911,6 +5937,7 @@ forth_quit:
     movq $0, state(%rip)            # reset compile state
     movq $0, locals_count(%rip)     # ...and the names it declared
     movq $0, in_load(%rip)          # ...and any abandoned loader frame
+    movq $0, source_id(%rip)        # ...and its SOURCE-ID, or EVALUATE's
     movq $0, %fs:handler@tpoff          # frames died with the return stack
     jmp repl_loop
 

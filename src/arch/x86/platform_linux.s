@@ -617,6 +617,7 @@ sigsegv_handler:
     movq $0, state(%rip)
     movq $0, locals_count(%rip)         # the names die with the definition
     movq $0, in_load(%rip)              # and any abandoned loader frame
+    movq $0, source_id(%rip)            # and its SOURCE-ID, or EVALUATE's
     mov saved_latest(%rip), %rax
     mov %rax, GREGS_R12(%rbx)           # R12 = saved LATEST
     mov saved_here(%rip), %rax
