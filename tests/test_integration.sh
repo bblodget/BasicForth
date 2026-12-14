@@ -1544,12 +1544,12 @@ else
 
     # A bad slot and a missing controller are different errors, and neither may
     # crash: the interpreter has to come back and keep working afterwards.
-    pad_er=$(printf 'require pad.fs\n9 pad-open\n99 pad\n1000 pad-open\n." alive" depth .\nbye\n' \
+    pad_er=$(printf 'require pad.fs\n9 pad-open\n99 pad-use\n1000 pad-open\n." alive" depth .\nbye\n' \
         | SDL_VIDEODRIVER=dummy BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
     if printf '%s' "$pad_er" | grep -q 'pad-open: slot out of range' \
-       && printf '%s' "$pad_er" | grep -q 'pad: slot out of range' \
+       && printf '%s' "$pad_er" | grep -q 'pad-use: slot out of range' \
        && printf '%s' "$pad_er" | grep -q 'alive0'; then
-        printf "  ${GREEN}PASS${NC}  pad-open/pad reject bad slots and the session survives\n"; ((passed++))
+        printf "  ${GREEN}PASS${NC}  pad-open/pad-use reject bad slots and the session survives\n"; ((passed++))
     else
         printf "  ${RED}FAIL${NC}  pad slot error handling\n    Got: %q\n" "$pad_er"; ((failed++))
     fi
@@ -2950,6 +2950,120 @@ assert_result "source-id is 0 after a file that threw" \
     "include $sid_dir/throws.fs
 source-id . .\" sid-threwfile\""                           "0 sid-threwfile"
 rm -rf "$sid_dir"
+
+# A file that redefines a word from somewhere else says so, on stderr:
+#     dice.fs:3: redefined seed (was built in)
+#     other.fs:1: redefined helper (was in dice.fs)
+# Until 2026-12-14 the `redefined` note was prompt-only, so a library could
+# shadow a core word in silence: `: seed` in a dice library replaced the
+# built-in for everything loaded after it.
+# Each run keeps stdout and stderr apart. The expected stderr is compared
+# WHOLE, so a second, unwanted line fails as surely as a missing one; and each
+# "stays silent" case also checks stdout for something only a completed load
+# prints, because a load that never happened is silent too.
+rd_dir="$(mktemp -d)"
+rd_forth="${FORTH/.\//$PWD/}"
+rd_run() {   # rd_run <input> [args...]  ->  rd_out, rd_err
+    rd_out=$( cd "$rd_dir" && printf '%s\n' "$1" \
+        | BASICFORTH_SESSION="${rd_session:-0}" BASICFORTH_PATH="$FORTH_LIB" \
+          timeout 10 $rd_forth "${@:2}" 2>"$rd_dir/err" )
+    rd_err=$(cat "$rd_dir/err")
+}
+rd_expect() {   # rd_expect <name> <expected stderr> [<text stdout must hold>]
+    if [ "$rd_err" = "$2" ] && { [ -z "${3:-}" ] || printf '%s' "$rd_out" | grep -qF -- "$3"; }; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    stderr: %q\n    stdout: %q\n" "$1" "$rd_err" "$rd_out"; ((failed++))
+    fi
+}
+printf '%s\n' '\ a library' ': helper 1 ;' ': seed 7 ;' ': helper 2 ;'  > "$rd_dir/dice.fs"
+printf '%s\n' ': helper 3 ;'                                          > "$rd_dir/other.fs"
+printf '%s\n' ': q1 1 ;' ': q1 2 ;' 'q1 . .( quiet-loaded) cr'        > "$rd_dir/quiet.fs"
+printf '%s\n' '' '' ': pad 1 ;'                                       > "$rd_dir/inner.fs"
+printf '%s\n' 'include inner.fs' ': seed 1 ;'                         > "$rd_dir/outer.fs"
+printf '%s\n' '1 (redef-quiet) !' ': seed 1 ;' '.( meant-loaded) cr'  > "$rd_dir/meant.fs"
+
+rd_run 'include dice.fs
+seed . ." rd-after"'
+rd_expect "a file redefining a built-in word says so, with its line" \
+    'dice.fs:3: redefined seed (was built in)'                 '7 rd-after'
+if printf '%s' "$rd_out" | grep -q 'redefined'; then
+    printf "  ${RED}FAIL${NC}  the load-time note stays off stdout\n    Got: %q\n" "$rd_out"; ((failed++))
+else
+    printf "  ${GREEN}PASS${NC}  the load-time note stays off stdout\n"; ((passed++))
+fi
+rd_run 'include dice.fs
+include other.fs
+helper . ." rd-after"'
+rd_expect "a file redefining another file's word names that file" \
+    'dice.fs:3: redefined seed (was built in)
+other.fs:1: redefined helper (was in dice.fs)'                 '3 rd-after'
+rd_run 'include outer.fs
+.( rd-nested)'
+# The inner file's name comes out as a full path, as it does in a load error:
+# an `include` inside a file is resolved beside that file before it is opened.
+rd_expect "nested loads: each note names its own file and line" \
+    "$rd_dir/inner.fs:3: redefined pad (was built in)
+outer.fs:2: redefined seed (was built in)"                     'rd-nested'
+rd_run '' dice.fs
+rd_expect "a file named on the command line is checked too" \
+    'dice.fs:3: redefined seed (was built in)'
+
+# What stays silent.
+rd_run '.( rd-booted)'
+rd_expect "core.fs at boot redefines built-in words without a note" ''  'rd-booted'
+rd_run 'include quiet.fs
+include quiet.fs'
+rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2  quiet-loaded'
+rd_run ': q1 9 ;
+include quiet.fs'
+rd_expect "a file redefining a word typed at the prompt stays silent" '' '2  quiet-loaded'
+rd_run 'include meant.fs'
+rd_expect "(redef-quiet) is honoured inside a file"                 ''  'meant-loaded'
+# Saving typed work to a module and loading it back: every word in the file
+# already exists, and none of it is news.
+rd_session=1
+rd_run ': dbl dup + ;
+: tri dup dup * * ;
+save mod.fs
+include mod.fs
+3 dbl . ." rd-module"'
+rd_expect "a module saved from typed words loads back silently"     ''  '6 rd-module'
+unset rd_session
+
+# Stock code loads without a note, in either order: a library that shadows a
+# core word, or two that share a private helper name, fails here. (Found on
+# the day the note was added: pad.fs's `pad`, disasm.fs's `(xt>nt)`, and four
+# SDL bindings sound.fs and sdl3.fs both declared.)
+rd_libs=$(cd "$FORTH_LIB" && ls *.fs | grep -v '^core\.fs$')
+for rd_order in forward reverse; do
+    [ "$rd_order" = reverse ] && rd_libs=$(printf '%s\n' $rd_libs | tac)
+    rd_in=$(printf 'require %s\n' $rd_libs; printf '.( rd-libs-done)\n')
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy rd_run "$rd_in"
+    rd_err=$(printf '%s\n' "$rd_err" | grep 'redefined')
+    rd_expect "the stock libraries redefine nothing of each other's ($rd_order)" '' 'rd-libs-done'
+done
+# The examples too. cat.fs is the one exception, and says why in its source:
+# it is an example of writing `cat`, which BasicForth already has.
+rd_ex=""
+for rd_f in "$REPO_ROOT"/examples/*.fs; do
+    [ "$(basename "$rd_f")" = cat.fs ] && continue
+    rd_ex+=$( cd "$REPO_ROOT/examples" && printf 'include %s\nbye\n' "$(basename "$rd_f")" \
+        | SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" \
+          timeout 2 $rd_forth 2>&1 >/dev/null | grep -a 'redefined' )
+done
+if [ -z "$rd_ex" ]; then
+    printf "  ${GREEN}PASS${NC}  the examples redefine no stock word\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  the examples redefine no stock word\n    Got: %q\n" "$rd_ex"; ((failed++))
+fi
+rd_cat=$( BASICFORTH_PATH="$FORTH_LIB" timeout 5 $rd_forth "$REPO_ROOT/examples/cat.fs" "$rd_dir/other.fs" 2>&1 >/dev/null </dev/null )
+if printf '%s' "$rd_cat" | grep -q 'cat\.fs:[0-9]*: redefined cat (was in core\.fs)$'; then
+    printf "  ${GREEN}PASS${NC}  examples/cat.fs gets the note its comment promises\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  examples/cat.fs and its note\n    Got: %q\n" "$rd_cat"; ((failed++))
+fi
+rm -rf "$rd_dir"
 
 # VALUE / TO
 assert_result "value"                '10 value x x .'                     "10"

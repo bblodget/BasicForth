@@ -293,8 +293,8 @@ opt-in: most v2s just replace v1.
 
 **Installed together is fine; `require`d together is not.** A program uses one
 or the other. Nothing enforces that — `require` cannot tell they are related,
-so both loaded means the flat dictionary silently takes whichever came second.
-The queued redefinition warning in `TODO.md` would at least make it audible.
+so both loaded means the flat dictionary takes whichever came second. The
+load says so, one `redefined` line per word the second replaces.
 
 ---
 

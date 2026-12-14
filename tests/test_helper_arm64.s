@@ -86,6 +86,10 @@ platform_random:
 platform_write_fd:
     RET
 
+.global platform_write_err
+platform_write_err:
+    RET
+
 .global platform_bye
 platform_bye:
     RET

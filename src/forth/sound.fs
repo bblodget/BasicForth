@@ -57,11 +57,12 @@ require ffi.fs
 needs-lib libSDL3.so.0    see help install
 
 \ --- library ---
-\ sdl3.fs binds some of these names too; the rebindings are identical, so
-\ the shadowing is harmless whichever loads second.
+\ sdl3.fs binds SDL_Init, SDL_QuitSubSystem and SDL_GetError too, and neither
+\ file needs the other. These three carry a snd- prefix so that whichever
+\ loads second redefines nothing of the first's.
 0 value (snd3)
-0 value (SDL_Init)                   0 value (SDL_QuitSubSystem)
-0 value (SDL_GetError)
+0 value (snd-SDL_Init)               0 value (snd-SDL_QuitSubSystem)
+0 value (snd-SDL_GetError)
 0 value (SDL_OpenAudioDevice)        0 value (SDL_CloseAudioDevice)
 0 value (SDL_ResumeAudioDevice)
 0 value (SDL_PutAudioStreamData)     0 value (SDL_GetAudioStreamQueued)
@@ -73,9 +74,9 @@ needs-lib libSDL3.so.0    see help install
 
 : (snd-bind) ( -- )
     s" libSDL3.so.0" dlopen to (snd3)
-    (snd3) s" SDL_Init"                    dlsym to (SDL_Init)
-    (snd3) s" SDL_QuitSubSystem"           dlsym to (SDL_QuitSubSystem)
-    (snd3) s" SDL_GetError"                dlsym to (SDL_GetError)
+    (snd3) s" SDL_Init"                    dlsym to (snd-SDL_Init)
+    (snd3) s" SDL_QuitSubSystem"           dlsym to (snd-SDL_QuitSubSystem)
+    (snd3) s" SDL_GetError"                dlsym to (snd-SDL_GetError)
     (snd3) s" SDL_OpenAudioDevice"         dlsym to (SDL_OpenAudioDevice)
     (snd3) s" SDL_CloseAudioDevice"        dlsym to (SDL_CloseAudioDevice)
     (snd3) s" SDL_ResumeAudioDevice"       dlsym to (SDL_ResumeAudioDevice)
@@ -138,9 +139,9 @@ create (snd-spec) 12 allot             \ SDL_AudioSpec: format l, channels l, fr
 
 \ C bool comes back in the low 8 bits of the return register; the rest is
 \ undefined, so mask before testing.
-: (c-bool) ( raw -- flag )  $FF and 0<> ;
+: (snd-bool) ( raw -- flag )  $FF and 0<> ;
 
-: (snd-error) ( -- )  ." snd: " 0 (SDL_GetError) (ccall) ztype cr abort ;
+: (snd-error) ( -- )  ." snd: " 0 (snd-SDL_GetError) (ccall) ztype cr abort ;
 
 \ --- why the last open failed ---
 \ SDL_GetError's string is only good until the next SDL call, and every open
@@ -152,7 +153,7 @@ create (snd-why-buf) (snd-why-max) allot
 variable (snd-why-len)
 : (snd-why!) ( -- )                    \ snapshot SDL's error, truncating
     0 (snd-why-len) !
-    0 (SDL_GetError) (ccall) ?dup 0= if exit then      ( zaddr )
+    0 (snd-SDL_GetError) (ccall) ?dup 0= if exit then      ( zaddr )
     (snd-why-max) 0 ?do
         dup c@ 0= if unloop drop exit then             \ NUL ends it
         dup c@ (snd-why-buf) i + c!                    ( zaddr )
@@ -271,13 +272,13 @@ create (ch-spec) 12 allot              \ scratch SDL_AudioSpec for ch-format!
     (ch-spec) 4 + l!                   \ channels
     (ch-spec) l!                       \ format
     r> (ch-spec) 0 3 (SDL_SetAudioStreamFormat) (ccall)
-    (c-bool) 0= if (snd-error) then ;
+    (snd-bool) 0= if (snd-error) then ;
 
 \ Read back what a channel is expecting -- the direct way to check that a
 \ format actually took, rather than inferring it from how things sound.
 : ch-format@ ( ch -- format channels rate )
     (ch-stream) ?dup 0= if 0 0 0 exit then
-    (ch-spec) 0 3 (SDL_GetAudioStreamFormat) (ccall) (c-bool) 0= if
+    (ch-spec) 0 3 (SDL_GetAudioStreamFormat) (ccall) (snd-bool) 0= if
         0 0 0 exit
     then
     (ch-spec) l@  (ch-spec) 4 + l@  (ch-spec) 8 + l@ ;
@@ -335,7 +336,7 @@ create (ch-spec) 12 allot              \ scratch SDL_AudioSpec for ch-format!
     tone-ch 0 >= if  tone-ch ch-release  -1 to tone-ch  then
     (snd-dev) ?dup if 1 (SDL_CloseAudioDevice) (ccall) drop then
     0 to (snd-dev)
-    (SDL_INIT_AUDIO) 1 (SDL_QuitSubSystem) (ccall) drop ;
+    (SDL_INIT_AUDIO) 1 (snd-SDL_QuitSubSystem) (ccall) drop ;
 
 \ Create every channel's stream and bind it to the device.
 \ dst_spec is NULL -- binding to a device sets the output format for us.
@@ -343,7 +344,7 @@ create (ch-spec) 12 allot              \ scratch SDL_AudioSpec for ch-format!
     snd-channels 0 ?do
         (snd-spec) 0 2 (SDL_CreateAudioStream) (ccall)
         dup 0= if drop false unloop exit then          ( stream )
-        dup (snd-dev) swap 2 (SDL_BindAudioStream) (ccall) (c-bool) 0= if
+        dup (snd-dev) swap 2 (SDL_BindAudioStream) (ccall) (snd-bool) 0= if
             1 (SDL_DestroyAudioStream) (ccall) drop  false unloop exit
         then
         i cells (ch-streams) + !
@@ -374,7 +375,7 @@ create (ch-spec) 12 allot              \ scratch SDL_AudioSpec for ch-format!
     (ch-reset)
     \ Init failing is the one exit that must NOT run (snd-failed): there is no
     \ subsystem to quit, and nothing was built. Every later failure has both.
-    (SDL_INIT_AUDIO) 1 (SDL_Init) (ccall) (c-bool) 0= if (snd-why!) 1 exit then
+    (SDL_INIT_AUDIO) 1 (snd-SDL_Init) (ccall) (snd-bool) 0= if (snd-why!) 1 exit then
     AUDIO_S16LE (snd-spec) l!            \ format: signed 16-bit LE
     1           (snd-spec) 4 + l!        \ channels: mono
     snd-rate    (snd-spec) 8 + l!        \ freq
@@ -395,7 +396,7 @@ create (ch-spec) 12 allot              \ scratch SDL_AudioSpec for ch-format!
     then
     \ Resume unconditionally: whether a freshly opened device starts paused is
     \ not documented, and resuming an already-playing device is harmless.
-    (snd-dev) 1 (SDL_ResumeAudioDevice) (ccall) (c-bool) 0= if (snd-failed) exit then
+    (snd-dev) 1 (SDL_ResumeAudioDevice) (ccall) (snd-bool) 0= if (snd-failed) exit then
     0 (snd-why-len) !                      \ success leaves no stale reason
     0 ;
 
@@ -484,7 +485,7 @@ create (ch-spec) 12 allot              \ scratch SDL_AudioSpec for ch-format!
 \ --- queueing ---
 : (ch-put-raw) ( c-addr u ch -- )
     (ch-stream) ?dup 0= if 2drop exit then
-    -rot 3 (SDL_PutAudioStreamData) (ccall) (c-bool) 0= if (snd-error) then ;
+    -rot 3 (SDL_PutAudioStreamData) (ccall) (snd-bool) 0= if (snd-error) then ;
 
 \ Queue raw samples on a channel, in whatever format the channel was told to
 \ expect (ch-format!). Sounds queued on the SAME channel play in sequence;

@@ -11,6 +11,41 @@ in `tests/ci-skips.txt`, so a package missing from the runner cannot quietly
 switch a section off. CI reports and does not gate; the Pi is still the run
 that decides a release. `docs/Versioning.md` §On every push has the details.
 
+### Added: a file that redefines a word says so
+
+Loading a file that redefines a word from somewhere else now prints one line
+and carries on:
+
+    dice.fs:14: redefined seed (was built in)
+    mylib.fs:52: redefined sq (was in math.fs)
+
+Until now the `redefined` note appeared only at the prompt, so a library could
+replace a core word for everything loaded after it without a sound. The note
+goes to stderr, so a script's output is unchanged. A file's own words, a
+reload of the same file, a module loaded back, and words typed at the prompt
+get no note; `core.fs` at startup is exempt. `help include` describes it.
+
+### Changed: `pad` in `pad.fs` is now `pad-use`
+
+`pad.fs` named its "choose a controller slot" word `pad`, which replaced the
+standard `pad` scratch buffer in any program that loaded the library. The
+slot word is now `pad-use`, and `pad` is the buffer again everywhere:
+
+    0 pad-use  pad-dx p1-walk
+    1 pad-use  pad-dx p2-walk
+
+A program that calls `<n> pad` to choose a slot must change to `<n> pad-use`.
+Left alone it will not fail to load: `pad` now ignores the number and leaves
+an address on the stack.
+
+The new note found five more collisions in the stock tree, all renamed:
+`disasm.fs`'s private `(xt>nt)`, which had a different stack effect from the
+one in `core.fs`; three SDL bindings and `(c-bool)` that `sound.fs` and
+`sdl3.fs` each declared; the Chase lesson's and `game-template.fs`'s `erase`
+seam, now `wipe`, which had replaced the standard `erase`; and `step` in
+`examples/cam.fs`, now `evolve`. `examples/cat.fs` still defines `cat` and
+gets the note, since writing `cat` is its point.
+
 ### Fixed: `source-id` inside a file, and after an error
 
 `source-id` answered 0 inside a file being loaded, the same as at the

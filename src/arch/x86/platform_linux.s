@@ -338,6 +338,17 @@ platform_write:
     mov $STDOUT, %rdi
     jmp platform_write_fd
 
+# platform_write_err ( RSI=buffer, RDX=length ) — write to stderr.
+# Pays the newline owed to stdout first: on a terminal the two are one screen,
+# and a warning must not land on the command line the user just typed.
+.global platform_write_err
+platform_write_err:
+    call pay_pending_nl
+    mov $STDERR, %rdi
+    mov $SYS_write, %rax
+    syscall
+    ret
+
 # ---------- BYE ----------
 # Restore terminal and exit.
 # platform_exit ( RDI=status -- ) — restore terminal and exit with status.

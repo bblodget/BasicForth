@@ -66,6 +66,7 @@
 # id 0 = REPL/no file.
 .equ SRC_TABLE_MAX,  64             # max distinct source files per run
 .equ SRC_PATH_MAX,   1024           # max bytes per stored (absolutized) path
+.equ REDEF_FILE_MAX, 200            # file-name bytes shown in a "redefined" line
 .equ ABS_PATH_MAX,   1024           # getcwd + path build buffer size
 
 
@@ -1656,6 +1657,12 @@ msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
 msg_redefined: .ascii "redefined "
 .equ msg_redefined_len, . - msg_redefined
+msg_redef_load: .ascii ": redefined "
+.equ msg_redef_load_len, . - msg_redef_load
+msg_redef_builtin: .ascii " (was built in)"
+.equ msg_redef_builtin_len, . - msg_redef_builtin
+msg_redef_wasin: .ascii " (was in "
+.equ msg_redef_wasin_len, . - msg_redef_wasin
 msg_one_space: .ascii " "
 sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
@@ -2154,17 +2161,47 @@ build_header:
     test %rcx, %rcx
     jz .Lbh_err                     # empty name — bail
 
-    # Interactive redefinition warning ("redefined foo", gforth's text).
-    # Gated OFF inside included (cur_source_id != 0): core.fs redefines
-    # words on purpose at startup, module reloads replay whole files, and
-    # skipping the gate first means file loads never pay for the scan.
-    cmpq $0, in_load(%rip)
+    # Redefinition warning. Two forms, one question: does this name already
+    # mean something the reader of this definition may not know about?
+    #   at the prompt:  "redefined foo " inline (gforth's text), for any hit;
+    #   inside a file:  "lib.fs:12: redefined foo (was in other.fs)" on stderr,
+    #                   only when the earlier definition came from ELSEWHERE.
+    # core.fs at boot is exempt outright (boot_load): it redefines assembly
+    # words on purpose, and skipping the scan keeps startup free of it.
+    cmpq $0, boot_load(%rip)
     jne .Lbh_build
     cmpq $0, redef_quiet(%rip)      # :e armed a one-shot skip?
     je .Lbh_dowarn
     movq $0, redef_quiet(%rip)      # consume it
     jmp .Lbh_build
 .Lbh_dowarn:
+    cmpq $0, in_load(%rip)
+    je .Lbh_prompt
+    # A file is loading. Quiet when the earlier definition is this file's own
+    # (a reload, a module replay, a second definition further down), and when
+    # it has no file at all: srcid 0 is a word typed at the prompt -- saving
+    # typed work to a module and loading it back must stay silent -- or a word
+    # from past the 64-file source table, which cannot be told from one.
+    push %rsi                       # keep the name across the lookup
+    push %rcx
+    sub $2*CELL, %r15               # push ( c-addr u )
+    mov %rsi, CELL(%r15)
+    mov %rcx, (%r15)
+    call forth_find_meta            # ( xt off len srcid flag )
+    mov (%r15), %rax                # flag
+    mov CELL(%r15), %rdx            # srcid
+    add $5*CELL, %r15
+    test %rax, %rax
+    jz .Lbh_checked                 # a new name
+    test %rdx, %rdx
+    jz .Lbh_checked                 # typed, or unnameable
+    cmp cur_source_id(%rip), %rdx
+    je .Lbh_checked                 # this file's own
+    mov CELL(%rsp), %rsi            # the name, as the file spells it
+    mov (%rsp), %rcx
+    call redef_load_warn            # RDX = where the earlier one came from
+    jmp .Lbh_checked
+.Lbh_prompt:
     push %rsi                       # keep the name across find/write
     push %rcx
     sub $2*CELL, %r15               # push ( c-addr u ) for find
@@ -2191,6 +2228,107 @@ build_header:
     pop %rcx
     pop %rsi
     jmp .Lbh_build
+
+# redef_load_warn: a file being loaded redefines a word that came from
+# somewhere else. One line, on stderr so a script's own output stays clean:
+#     <file>:<line>: redefined <name> (was built in)
+#     <file>:<line>: redefined <name> (was in <other file>)
+# <file>:<line>: is the prefix load errors use. The line is assembled first and
+# written once, so it cannot interleave with anything else on the terminal.
+# In: RSI = name, RCX = its length, RDX = the earlier definition's srcid
+#     (65535 = an assembly primitive, otherwise a source-table id >= 1).
+# Clobbers RAX, RCX, RDX, RSI, RDI, R8.
+redef_load_warn:
+    push %rbx
+    push %rbp
+    push %r14
+    mov %rsi, %rbx                  # RBX = name
+    mov %rcx, %rbp                  # RBP = name length
+    mov %rdx, %r14                  # R14 = earlier srcid
+    lea redef_buf(%rip), %rdi       # RDI = write cursor, throughout
+    mov file_name_addr(%rip), %rsi
+    mov file_name_len(%rip), %rcx
+    cmp $REDEF_FILE_MAX, %rcx
+    jbe .Lrw_file
+    mov $REDEF_FILE_MAX, %rcx
+.Lrw_file:
+    rep movsb
+    movb $':', (%rdi)
+    inc %rdi
+    mov file_line_num(%rip), %rax   # decimal, most significant digit first
+    xor %ecx, %ecx
+    mov $10, %r8
+.Lrw_digit:
+    xor %edx, %edx
+    div %r8
+    add $'0', %edx
+    push %rdx
+    inc %ecx
+    test %rax, %rax
+    jnz .Lrw_digit
+.Lrw_emit:
+    pop %rax
+    stosb
+    dec %ecx
+    jnz .Lrw_emit
+    lea msg_redef_load(%rip), %rsi
+    mov $msg_redef_load_len, %ecx
+    rep movsb
+    mov %rbx, %rsi
+    mov %rbp, %rcx
+    cmp $F_LENMASK, %rcx            # the header keeps no more of it than this
+    jbe .Lrw_name
+    mov $F_LENMASK, %rcx
+.Lrw_name:
+    rep movsb
+    cmp $65535, %r14
+    je .Lrw_builtin
+    cmp src_table_count(%rip), %r14
+    ja .Lrw_builtin                 # not a registered id: claim no file
+    lea msg_redef_wasin(%rip), %rsi
+    mov $msg_redef_wasin_len, %ecx
+    rep movsb
+    lea -1(%r14), %rax              # slot = id - 1
+    lea src_table_lens(%rip), %rdx
+    mov (%rdx,%rax,8), %rcx         # RCX = path length
+    imul $SRC_PATH_MAX, %rax, %rax
+    lea src_table_paths(%rip), %rsi
+    add %rax, %rsi                  # RSI = absolute path
+    lea (%rsi,%rcx), %rdx           # RDX = one past its end
+.Lrw_base:                          # back up to the last '/': the base name
+    cmp %rsi, %rdx
+    je .Lrw_base_done
+    cmpb $'/', -1(%rdx)
+    je .Lrw_base_done
+    dec %rdx
+    jmp .Lrw_base
+.Lrw_base_done:
+    lea (%rsi,%rcx), %rcx
+    sub %rdx, %rcx                  # RCX = base name length
+    mov %rdx, %rsi
+    cmp $REDEF_FILE_MAX, %rcx
+    jbe .Lrw_other
+    mov $REDEF_FILE_MAX, %rcx
+.Lrw_other:
+    rep movsb
+    movb $')', (%rdi)
+    inc %rdi
+    jmp .Lrw_send
+.Lrw_builtin:
+    lea msg_redef_builtin(%rip), %rsi
+    mov $msg_redef_builtin_len, %ecx
+    rep movsb
+.Lrw_send:
+    movb $'\n', (%rdi)
+    inc %rdi
+    lea redef_buf(%rip), %rsi
+    mov %rdi, %rdx
+    sub %rsi, %rdx
+    call platform_write_err
+    pop %r14
+    pop %rbp
+    pop %rbx
+    ret
 
 # build_header_anon: build_header with an EMPTY name (for :NONAME). A zero-
 # length name is unfindable — find/(nt-by-name) compare lengths first and
@@ -6963,6 +7101,11 @@ err_pfx_len:
 .global il_rsp
 il_rsp:                             # RSP at interpret_line entry (for cf longjmp)
     .quad 0
+.global boot_load
+boot_load:                          # 1 while main.s loads core.fs at startup:
+    .space 8                        #   no redefinition warning, and no scan.
+redef_buf:                          # one load-time "redefined" line: two clamped
+    .space 2*REDEF_FILE_MAX + 128   #   file names, a name, a number, the wording
 .global in_load
 in_load:                            # 1 while forth_included is running a file.
     .space 8                        #   NOT cur_source_id: that is SEE metadata

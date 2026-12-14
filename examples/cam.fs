@@ -129,7 +129,7 @@ variable (config)
         next-gen @ i cells + !
     loop ;
 
-: step ( -- )
+: evolve ( -- )
     .gen
     update-gen
     swap-gen
@@ -137,7 +137,7 @@ variable (config)
 
 : steps ( n -- )
     0 do
-        step
+        evolve
     loop ;
 
 : go ( -- )

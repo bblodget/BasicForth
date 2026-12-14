@@ -23,8 +23,8 @@
 \ slots as shipped). Queries act on the SELECTED slot, so a two-player loop
 \ reads:
 \
-\   0 pad  pad-dx p1-move
-\   1 pad  pad-dx p2-move
+\   0 pad-use  pad-dx p1-move
+\   1 pad-use  pad-dx p2-move
 \
 \ With no pad open every query answers 0 or false rather than failing, so a
 \ game runs keyboard-only on a machine with no controller attached. pad-open
@@ -305,8 +305,8 @@ variable (pad-why-len)
     0 (pad-why-len) !                   \ success leaves no stale reason
     0 ;
 
-: pad ( n -- )
-    dup 0 #pads within 0= abort" pad: slot out of range"
+: pad-use ( n -- )
+    dup 0 #pads within 0= abort" pad-use: slot out of range"
     to (pad-cur) ;
 
 \ Is a controller really there? A handle stays open after its controller is

@@ -178,7 +178,9 @@ _start:
     mov %rax, (%r15)                # push c-addr
     sub $CELL, %r15
     movq $core_fs_len, (%r15)       # push length
+    movq $1, boot_load(%rip)        # core.fs redefines assembly words on purpose
     call forth_included
+    movq $0, boot_load(%rip)
 
     # Warn (to stderr) if core.fs was not found. forth_included returns 0 for a
     # not-found file (silent skip), so the return value can't tell us — but it

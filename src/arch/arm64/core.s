@@ -99,6 +99,7 @@
 // Lives in .bss (out of the dict). id k -> slot k-1. id 0 = REPL/no file.
 .equ SRC_TABLE_MAX,  64             // max distinct source files per run
 .equ SRC_PATH_MAX,   1024           // max bytes per stored (absolutized) path
+.equ REDEF_FILE_MAX, 200            // file-name bytes shown in a "redefined" line
 .equ ABS_PATH_MAX,   1024           // getcwd + path build buffer size
 
 
@@ -1742,6 +1743,12 @@ msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
 msg_redefined: .ascii "redefined "
 .equ msg_redefined_len, . - msg_redefined
+msg_redef_load: .ascii ": redefined "
+.equ msg_redef_load_len, . - msg_redef_load
+msg_redef_builtin: .ascii " (was built in)"
+.equ msg_redef_builtin_len, . - msg_redef_builtin
+msg_redef_wasin: .ascii " (was in "
+.equ msg_redef_wasin_len, . - msg_redef_wasin
 msg_one_space: .ascii " "
 sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
@@ -2330,12 +2337,14 @@ build_header:
 
     CBZ X24, .Lbh_err
 
-    // Interactive redefinition warning ("redefined foo", gforth's text).
-    // Gated OFF inside included: core.fs redefines words on purpose at
-    // startup, module reloads replay whole files, and skipping the gate first
-    // means file loads never pay for the scan. in_load, not cur_source_id --
-    // that is SEE metadata from a 64-entry table, and answers 0 once full.
-    ADR X9, in_load
+    // Redefinition warning. Two forms, one question: does this name already
+    // mean something the reader of this definition may not know about?
+    //   at the prompt:  "redefined foo " inline (gforth's text), for any hit;
+    //   inside a file:  "lib.fs:12: redefined foo (was in other.fs)" on stderr,
+    //                   only when the earlier definition came from ELSEWHERE.
+    // core.fs at boot is exempt outright (boot_load): it redefines assembly
+    // words on purpose, and skipping the scan keeps startup free of it.
+    ADR X9, boot_load
     LDR X9, [X9]
     CBNZ X9, .Lbh_build
     ADR X9, redef_quiet             // :e armed a one-shot skip?
@@ -2345,6 +2354,32 @@ build_header:
     B .Lbh_build
 .Lbh_dowarn:
     STP X23, X24, [SP, #-16]!       // keep the name across find/write
+    // "A file is loading" is in_load, not cur_source_id -- that is SEE metadata
+    // from a 64-entry table, and answers 0 once full.
+    ADR X9, in_load
+    LDR X9, [X9]
+    CBZ X9, .Lbh_prompt
+    // A file is loading. Quiet when the earlier definition is this file's own
+    // (a reload, a module replay, a second definition further down), and when
+    // it has no file at all: srcid 0 is a word typed at the prompt -- saving
+    // typed work to a module and loading it back must stay silent -- or a word
+    // from past the 64-file source table, which cannot be told from one.
+    STR X23, [X19, #-CELL]!         // push c-addr
+    STR X24, [X19, #-CELL]!         // push u
+    BL forth_find_meta              // ( xt off len srcid flag )
+    LDR X9, [X19]                   // flag
+    LDR X2, [X19, #CELL]            // srcid
+    ADD X19, X19, #5*CELL
+    CBZ X9, .Lbh_checked            // a new name
+    CBZ X2, .Lbh_checked            // typed, or unnameable
+    ADR X9, cur_source_id
+    LDR X9, [X9]
+    CMP X2, X9
+    B.EQ .Lbh_checked               // this file's own
+    LDP X0, X1, [SP]                // the name, as the file spells it
+    BL redef_load_warn              // X2 = where the earlier one came from
+    B .Lbh_checked
+.Lbh_prompt:
     STR X23, [X19, #-CELL]!         // push c-addr for find
     STR X24, [X19, #-CELL]!         // push u
     BL forth_find                   // hit: ( xt flag )  miss: ( c-addr u 0 )
@@ -2367,6 +2402,119 @@ build_header:
 .Lbh_checked:
     LDP X23, X24, [SP], #16
     B .Lbh_build
+
+// redef_load_warn: a file being loaded redefines a word that came from
+// somewhere else. One line, on stderr so a script's own output stays clean:
+//     <file>:<line>: redefined <name> (was built in)
+//     <file>:<line>: redefined <name> (was in <other file>)
+// <file>:<line>: is the prefix load errors use. The line is assembled first and
+// written once, so it cannot interleave with anything else on the terminal.
+// In: X0 = name, X1 = its length, X2 = the earlier definition's srcid
+//     (65535 = an assembly primitive, otherwise a source-table id >= 1).
+// Clobbers X0-X3, X8-X15.
+redef_load_warn:
+    STP X29, X30, [SP, #-16]!
+    MOV X14, X0                     // X14 = name
+    MOV X15, X1                     // X15 = name length
+    MOV X3, X2                      // X3 = earlier srcid
+    ADR X9, redef_buf               // X9 = write cursor, throughout
+    ADR X10, file_name_addr
+    LDR X10, [X10]
+    ADR X11, file_name_len
+    LDR X11, [X11]
+    CMP X11, #REDEF_FILE_MAX
+    B.LS .Lrw_file
+    MOV X11, #REDEF_FILE_MAX
+.Lrw_file:
+    BL .Lrw_copy
+    MOV W12, #':'
+    STRB W12, [X9], #1
+    ADR X10, file_line_num          // decimal, most significant digit first
+    LDR X10, [X10]
+    MOV X13, #10
+    MOV X11, #0                     // digits pushed
+.Lrw_digit:
+    UDIV X12, X10, X13
+    MSUB X8, X12, X13, X10          // X8 = X10 mod 10
+    ADD X8, X8, #'0'
+    STR X8, [SP, #-16]!
+    ADD X11, X11, #1
+    MOV X10, X12
+    CBNZ X10, .Lrw_digit
+.Lrw_emit:
+    LDR X8, [SP], #16
+    STRB W8, [X9], #1
+    SUBS X11, X11, #1
+    B.NE .Lrw_emit
+    ADR X10, msg_redef_load
+    MOV X11, #msg_redef_load_len
+    BL .Lrw_copy
+    MOV X10, X14
+    MOV X11, X15
+    CMP X11, #F_LENMASK             // the header keeps no more of it than this
+    B.LS .Lrw_name
+    MOV X11, #F_LENMASK
+.Lrw_name:
+    BL .Lrw_copy
+    MOV X8, #65535
+    CMP X3, X8
+    B.EQ .Lrw_builtin
+    ADR X8, src_table_count
+    LDR X8, [X8]
+    CMP X3, X8
+    B.HI .Lrw_builtin               // not a registered id: claim no file
+    ADR X10, msg_redef_wasin
+    MOV X11, #msg_redef_wasin_len
+    BL .Lrw_copy
+    SUB X3, X3, #1                  // slot = id - 1
+    ADR X8, src_table_lens
+    LDR X11, [X8, X3, LSL #3]       // X11 = path length
+    MOV X8, #SRC_PATH_MAX
+    MUL X8, X3, X8
+    ADR X10, src_table_paths
+    ADD X10, X10, X8                // X10 = absolute path
+    ADD X12, X10, X11               // X12 = one past its end
+    MOV X13, X12
+.Lrw_base:                          // back up to the last '/': the base name
+    CMP X13, X10
+    B.EQ .Lrw_base_done
+    LDRB W8, [X13, #-1]
+    CMP W8, #'/'
+    B.EQ .Lrw_base_done
+    SUB X13, X13, #1
+    B .Lrw_base
+.Lrw_base_done:
+    SUB X11, X12, X13               // X11 = base name length
+    MOV X10, X13
+    CMP X11, #REDEF_FILE_MAX
+    B.LS .Lrw_other
+    MOV X11, #REDEF_FILE_MAX
+.Lrw_other:
+    BL .Lrw_copy
+    MOV W12, #')'
+    STRB W12, [X9], #1
+    B .Lrw_send
+.Lrw_builtin:
+    ADR X10, msg_redef_builtin
+    MOV X11, #msg_redef_builtin_len
+    BL .Lrw_copy
+.Lrw_send:
+    MOV W12, #'\n'
+    STRB W12, [X9], #1
+    ADR X0, redef_buf
+    SUB X1, X9, X0
+    BL platform_write_err
+    LDP X29, X30, [SP], #16
+    RET
+// Append X11 bytes from X10 at the cursor X9. Clobbers X10-X12.
+.Lrw_copy:
+    CBZ X11, .Lrw_copied
+    LDRB W12, [X10], #1
+    STRB W12, [X9], #1
+    SUB X11, X11, #1
+    B .Lrw_copy
+.Lrw_copied:
+    RET
 
 // build_header_anon: build_header with an EMPTY name (for :NONAME). A zero-
 // length name is unfindable — find/(nt-by-name) compare lengths first and
@@ -7614,6 +7762,11 @@ il_sp:                              // SP at interpret_line entry (for cf longjm
 .global in_load
 in_load:                            // 1 while forth_included is running a file
     .space 8
+.global boot_load
+boot_load:                          // 1 while main.s loads core.fs at startup:
+    .space 8                        //   no redefinition warning, and no scan.
+redef_buf:                          // one load-time "redefined" line: two clamped
+    .space 2*REDEF_FILE_MAX + 128   //   file names, a name, a number, the wording
 err_name_buf:                       // A name copied out of a header that is
     .space 32                       //   about to be reclaimed (F_LENMASK = 31)
 .global err_token_addr

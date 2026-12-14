@@ -699,21 +699,35 @@ carry no such limit and run in parallel freely.
       suite case covers a word documented on two pages where the live one is
       NOT the first entry printed.
 
-- [ ] **Warn when a loaded file redefines a word that came from a different
-      file.** The `redefined` warning is deliberately off during file loads —
-      `core.fs` redefines on purpose, module reloads replay whole files, and
-      skipping the scan keeps loads cheap. But that also makes a library
-      silently shadow a core word, which `dice.fs` did to `seed` for months.
-      Narrower rule: warn only when the *previous* definition came from a
-      **different source file**, which leaves all three of those cases quiet.
-      This is the **probe** for the namespaces question: it measures how often
-      collisions actually happen before anyone designs a mechanism for them.
-      Right now that judgement rests on one anecdote.
-      Watch the cost — the gate currently skips a `find` per definition during
-      loads, and this reinstates it.
-      Done when: a library redefining a word from another file says so at load
-      time, `core.fs` and a module reload stay silent, and the load-time cost is
-      measured rather than assumed.
+- [x] **Warn when a loaded file redefines a word that came from a different
+      file.** DONE 2026-12-14, both arches. `build_header` now looks the name
+      up during a load and prints one line on stderr,
+      `lib.fs:12: redefined foo (was in other.fs)` or `(was built in)`, when
+      the earlier definition's `SrcId` is neither this file's nor 0 (typed at
+      the prompt). `core.fs` at boot is exempt through a `boot_load` flag
+      `main.s` sets, so startup does no lookups. Mechanism in
+      `docs/Defining_Words.md`; user text under `help include`.
+      **What the probe found, first run over the stock tree:** six collisions
+      in libraries (`pad.fs` `pad` over the standard buffer; `disasm.fs`
+      `(xt>nt)` with a different stack effect from core's; `(SDL_Init)`,
+      `(SDL_QuitSubSystem)`, `(SDL_GetError)` and `(c-bool)` declared by both
+      `sound.fs` and `sdl3.fs`) and three in examples (`erase`, `step`, `cat`).
+      All renamed except `cat.fs`, which is an example of writing `cat`. The
+      `erase` one was also in the Chase lesson, which told the reader `erase`
+      did not exist yet and then shadowed it for the rest of the session.
+      That is nine in about 45 files nobody thought collided, which is the
+      number the namespaces question was waiting for.
+      **Cost, measured:** loading all sixteen stock libraries in one run.
+      Laptop 84.0 -> 87.8 ms (min of 100, three rounds); Pi 400 499.8 ->
+      518.5 ms (median of 40, three rounds). That is about 5% of the library
+      part on the laptop and 4.4% on the Pi; boot alone is unchanged on both.
+      The cost is one full dictionary walk per definition, a few microseconds
+      each. A hash filter over defined names would remove nearly all of it,
+      and is not built.
+      **Known gaps:** a word from the 65th file onward is stamped `SrcId` 0
+      and looks typed, so redefining it is quiet. Loading two copies of one
+      library from different paths gives a line per word. Private
+      `(parenthesised)` names are not exempt, on purpose.
 
 - [x] **`[ENGINE]` Propagate errors out of `EVALUATE`.** DONE 2026-08-16,
       both arches, all eight suite runs green. Mechanism: a `THROW` of `-260`,
