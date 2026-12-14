@@ -11,6 +11,21 @@ in `tests/ci-skips.txt`, so a package missing from the runner cannot quietly
 switch a section off. CI reports and does not gate; the Pi is still the run
 that decides a release. `docs/Versioning.md` §On every push has the details.
 
+### Fixed: `source-id` inside a file, and after an error
+
+`source-id` answered 0 inside a file being loaded, the same as at the
+terminal. It now answers a file id there: a number that is neither 0 nor -1,
+and differs between two files loading at once. It is a value to test, not a
+handle: a file is read whole before it runs, so the file words refuse it.
+
+Two errors left it wrong at the prompt for the rest of the session, and
+`keep`, which tests it for 0, then did nothing without saying so:
+
+- A throw inside `evaluate` that nothing caught left it at -1.
+- On x86-64, an `evaluate` that failed could leave it at an arbitrary number.
+
+Both are fixed, on both architectures.
+
 ### Fixed: a sound test that raced the audio thread
 
 "tone sequencing on tone-ch" asked for the tone channel to grow by exactly
