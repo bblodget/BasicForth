@@ -723,12 +723,38 @@ carry no such limit and run in parallel freely.
       518.5 ms (median of 40, three rounds). That is about 5% of the library
       part on the laptop and 4.4% on the Pi; boot alone is unchanged on both.
       The cost is one full dictionary walk per definition, a few microseconds
-      each. A hash filter over defined names would remove nearly all of it,
-      and is not built.
+      each. See the next item for what would remove it.
       **Known gaps:** a word from the 65th file onward is stamped `SrcId` 0
       and looks typed, so redefining it is quiet. Loading two copies of one
       library from different paths gives a line per word. Private
       `(parenthesised)` names are not exempt, on purpose.
+
+- [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Not scheduled;
+      measured 2026-12-14 to answer whether a name filter was worth building.
+      Method: two scratch engines, one repeating every `find` walk that misses
+      and one repeating every walk that hits, so the added time is what those
+      walks cost. Min wall time, ms:
+
+      | Run                         | Laptop base | misses | hits  | Pi base | misses | hits   |
+      |-----------------------------|-------------|--------|-------|---------|--------|--------|
+      | boot                        | 16.6        | +0.4   | +12.7 | 72.1    | +2.0   | +61.5  |
+      | boot + all 16 libraries     | 91.4        | +18.3  | +61.4 | 517.4   | +98.3  | +364.4 |
+      | boot + the two font files   | 47.5        | +14.7  | +28.7 | 245.9   | +86.0  | +161.7 |
+
+      So lookups are close to 90% of a load on both machines. Misses (a
+      number is looked up as a word before it is tried as a number, and so is
+      every new name) are about a fifth of library load time and a third of a
+      font load; hits are the rest, and nearly all of boot.
+      Two sizes of fix:
+      **A name filter** (a bit table of hashed names, consulted before the
+      walk) removes the misses only: about 115 ms of 517 on the Pi counting
+      the redefinition check above, nothing at boot. About 50 lines an arch.
+      **A hashed dictionary** (chains per bucket instead of one list) removes
+      most of both, boot included, and makes the filter unnecessary. It
+      touches the header or adds a side table, and `marker`, hidden entries,
+      `words` order and newest-first shadowing all have to survive it.
+      Done when (either): the table above is re-measured and the gain is
+      stated, on both machines.
 
 - [x] **`[ENGINE]` Propagate errors out of `EVALUATE`.** DONE 2026-08-16,
       both arches, all eight suite runs green. Mechanism: a `THROW` of `-260`,
