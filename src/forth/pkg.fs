@@ -15,6 +15,9 @@
 \   sources                           \ the sources you have added
 \   remove-source brandon             \ stop trusting one
 \   pkg-install greeting              \ by name, from a source
+\   refresh                           \ fetch every source's list again
+\   upgrade greeting                  \ move to the commit its source now pins
+\   rollback greeting                 \ and back to the one before
 \
 \ A package is a directory with a package.info and a src/ (help pkg-install).
 \ Installing it does not copy anything. It LINKS: src/ becomes lib/<name>
@@ -53,7 +56,10 @@
 \ full commit id the source's keeper read. add-source is the decision to
 \ trust one, and it asks. pkg-install <name> then clones that repository AT
 \ THAT COMMIT into <root>/packages/<name>/<commit>/ and links it exactly as
-\ a local checkout is linked. Everything a source says is remote data: a
+\ a local checkout is linked. refresh fetches the lists again and touches
+\ nothing installed; upgrade is the only thing that moves an installed
+\ package to a newer commit, it reads the lists as they are on this machine,
+\ and it keeps the clone it moved away from so that rollback needs no network. Everything a source says is remote data: a
 \ name, an address and a commit id are each validated when read, and an
 \ entry that fails is not offered.
 \
@@ -274,6 +280,9 @@ variable (pk-cloned)                        \ true: (pk-dir$) is a clone we made
 \ is signed with the verb that was typed.
 2variable (pk-who)
 : (pk-who.) ( -- )  (pk-who) 2@ type ." : " ;
+: (pk-fail) ( f -- f )  dup if  (pk-who.)  then ;   \ sign the abort" that follows
+variable (pk-moving)                        \ true: an upgrade or rollback (see (pk-claimable))
+2variable (pk-vkept)                        \ the kept clone of the record being checked
 
 \ git. Never asked to prompt (a REPL is no place for a password dialogue),
 \ never allowed the ext:: transport, and every address and path quoted.
@@ -334,7 +343,7 @@ variable (pk-ls-err)                        \ 0 fine, 1 a name too long, 2 too m
 : pkg-root ( -- c-addr u )  (pk-root!) (pk-root$) ;
 : pkg-bin  ( -- c-addr u )  (pk-bin!)  (pk-bin$) ;
 : (pk-begin) ( -- )
-    (pk-root!) (pk-bin!)
+    (pk-root!) (pk-bin!)  false (pk-moving) !  0 0 (pk-vkept) 2!
     (pk-root$) s" installed"     path-join (pk-man) (pk-pmax) (pk-man#) (pk-!)
     (pk-root$) s" installed.tmp" path-join (pk-tmp) (pk-pmax) (pk-tmp#) (pk-!) ;
 
@@ -376,8 +385,10 @@ variable (pk-ls-err)                        \ 0 fine, 1 a name too long, 2 too m
 \   <name>  page     <link>         <target>
 \   <name>  lesson   <link>         <target>
 \   <name>  command  <link>         <target>
+\   <name>  kept     <a clone>      <the repository it came from>
 \ A clone line is there only for a package installed from a source; its last
-\ path component is the commit.
+\ path component is the commit. A kept line is the clone an upgrade moved
+\ away from, held so that rollback can return to it.
 \ Tabs, because a home directory can contain a space. Recording the target,
 \ not just the link, is what lets remove check that a link still points where
 \ it did -- and what a later version needs when a package moves its files.
@@ -385,6 +396,7 @@ variable (pk-ls-err)                        \ 0 fine, 1 a name too long, 2 too m
 : (pk-line-kind) ( la lu -- a u )  1 (pk-field) ;
 : (pk-line-path) ( la lu -- a u )  2 (pk-field) ;
 : (pk-line-tgt)  ( la lu -- a u )  3 (pk-field) ;
+: (pk-pkg-line?) ( la lu -- f )  (pk-line-kind) s" package" compare 0= ;
 
 \ Call xt for every line of the manifest. Lines are read into (pk-line); the xt
 \ must not call anything that reads a file into it.
@@ -444,6 +456,24 @@ variable (pk-wfid)
 : (pk-plan-each) ( xt -- )  >r  (pk-plan) (pk-plan#) @  r> (pk-lines-each) ;
 : (pk-old-each)  ( xt -- )  >r  (pk-old)  (pk-old#)  @  r> (pk-lines-each) ;
 
+\ A package installed from a source MOVES between commits (upgrade, rollback):
+\ its links are repointed, not claimed afresh. While one is moving, a path its
+\ own record holds is its own -- the record has been checked against the disk
+\ by then, as pkg-remove checks it.
+: (pk-link-line?) ( la lu -- f )            \ a link's line, not the package's or a tree's
+    (pk-line-kind)
+    2dup s" package" compare 0= if  2drop false exit  then
+    2dup s" clone"   compare 0= if  2drop false exit  then
+         s" kept"    compare 0= 0= ;
+2variable (pk-pwant)   variable (pk-phit)
+: (pk-same-path) ( la lu -- )
+    2dup (pk-link-line?) 0= if  2drop exit  then
+    (pk-line-path) (pk-pwant) 2@ compare 0= if  true (pk-phit) !  then ;
+: (pk-path-in-old?)  ( a u -- f )
+    (pk-pwant) 2!  false (pk-phit) !  ['] (pk-same-path) (pk-old-each)   (pk-phit) @ ;
+: (pk-path-in-plan?) ( a u -- f )
+    (pk-pwant) 2!  false (pk-phit) !  ['] (pk-same-path) (pk-plan-each)  (pk-phit) @ ;
+
 \ Does the path this entry wants already have something at it? A symlink that
 \ ALREADY leads to our target is adopted -- that is how a layout made by hand
 \ before pkg.fs existed becomes a recorded one, by installing over it. Anything
@@ -454,13 +484,14 @@ variable (pk-wfid)
 \ place through a symlinked parent; apply then re-links it in canonical form,
 \ so what the manifest records is the text the link actually carries.
 : (pk-claimable) ( -- )                     \ (pk-p$) is free, or already ours
+    (pk-moving) @ if  (pk-p$) (pk-path-in-old?) if  exit  then  then
     (pk-p$) (pk-link?) if
         (pk-p$) (pk-canon) if  (pk-t$) compare 0= if  exit  then  then
-        ." pkg-install: " (pk-p$) type ."  already exists and points elsewhere" cr
+        (pk-who.) (pk-p$) type ."  already exists and points elsewhere" cr
         true abort" refusing to replace it -- move it aside, or pkg-remove what owns it"
     then
     (pk-p$) (pk-there?) if
-        ." pkg-install: " (pk-p$) type ."  already exists and is not a link" cr
+        (pk-who.) (pk-p$) type ."  already exists and is not a link" cr
         true abort" refusing to replace it"
     then ;
 
@@ -469,13 +500,13 @@ variable (pk-wfid)
 : (pk-plan-page) ( f-a f-u -- )             \ one *.md name from the listing
     2dup s" .md" (pk-ends?) 0= if  2drop exit  then
     2dup 3 - (pk-name?) 0= if
-        ." pkg-install: " (pk-sub) 2@ type ." /" type
+        (pk-who.) (pk-sub) 2@ type ." /" type
         cr true abort" a page name must be lowercase letters, digits and dashes (before .md)"
     then
     (pk-t0)  (pk-dir$) (sp-add) [char] / (sp-c) (pk-sub) 2@ (sp-add) [char] / (sp-c)
     2dup (sp-add)  (pk-t!)
     (pk-t$) (pk-file?) 0= if
-        ." pkg-install: skipping " (pk-t$) type ."  -- not a file" cr  2drop exit  then
+        (pk-who.) ." skipping " (pk-t$) type ."  -- not a file" cr  2drop exit  then
     (pk-p0)  (pk-root$) (sp-add) [char] / (sp-c) (pk-sub) 2@ (sp-add) [char] / (sp-c)
     (pk-nm$) (sp-add)  s" ::" (sp-add)  (sp-add)  (pk-p!)
     (pk-claimable)
@@ -495,7 +526,7 @@ variable (pk-wfid)
     then
     \ lib/<name> -> <dir>/src
     (pk-t0)  (pk-dir$) (sp-add)  s" /src" (sp-add)  (pk-t!)
-    (pk-t$) (pk-dir?) 0= abort" pkg-install: the package has no src/ directory"
+    (pk-t$) (pk-dir?) 0= (pk-fail) abort" the package has no src/ directory"
     (pk-p0)  (pk-root$) (sp-add)  s" /lib/" (sp-add)  (pk-nm$) (sp-add)  (pk-p!)
     (pk-claimable)  s" lib" (pk-plan+)
     \ the pages and the lessons
@@ -533,14 +564,15 @@ variable (pk-wfid)
 : (pk-apply-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
     2dup (pk-line-kind) s" clone"   compare 0= if  2drop exit  then   \ made already
+    2dup (pk-line-kind) s" kept"    compare 0= if  2drop exit  then   \ a tree, not a link
     2dup (pk-line-tgt) 2swap (pk-line-path) 2over 2over (pk-ln) 0= if
-        ." pkg-install: could not link " type ."  -> " type cr
-        true abort" the install is recorded; pkg-remove it, fix the cause, and try again"
+        (pk-who.) ." could not link " type ."  -> " type cr
+        true abort" what was to be made is recorded; pkg-remove it, fix the cause, and try again"
     then  2drop 2drop ;
 : (pk-mkdirs) ( -- )
     (pk-p0) (pk-root$) (sp-add) s" /lib" (sp-add) (pk-p!)
     (pk-p$) (pk-dir?) 0= (pk-fresh) !
-    (pk-p$) (pk-mkdir) 0= abort" pkg-install: cannot create the package root"
+    (pk-p$) (pk-mkdir) 0= (pk-fail) abort" cannot create the package root"
     (pk-p0) (pk-root$) (sp-add) s" /docs/Packages" (sp-add) (pk-p!)
     (pk-p$) (pk-mkdir) drop
     (pk-p0) (pk-root$) (sp-add) s" /docs/Tutorials" (sp-add) (pk-p!)
@@ -586,8 +618,8 @@ variable (pk-strict)  true (pk-strict) !
     drop close-file drop  0 ;
 : (pk-read-info) ( -- )                    \ install's reader: strict, whatever came before
     true (pk-strict) !  (pk-info)
-    dup 1 = abort" pkg-install: no package.info there -- is that a package?"
-    2 = abort" pkg-install: cannot read package.info" ;
+    dup 1 = (pk-fail) abort" no package.info there -- is that a package?"
+    2 = (pk-fail) abort" cannot read package.info" ;
 
 \ --- sources ---------------------------------------------------------------
 \ <root>/sources is the list: one `<name> TAB <address>` line per source.
@@ -750,9 +782,24 @@ variable (pk-gone)                          \ entries no longer on disk
     2dup (pk-clone-ours?) if  2drop exit  then
     (pk-who.) (pk-line-path) type ."  is not a clone install would have made" cr
     true abort" refusing -- the manifest does not match the disk" ;
+\ Where a recorded link may point: where the record says -- or into the
+\ package's own kept clone. An upgrade replaces the record whole and THEN
+\ repoints the links, so one interrupted between the two leaves links that
+\ still lead into the clone it was moving from. That clone is in the record,
+\ as kept, and is checked like any other; a link into it is still ours, and
+\ accepting it is what lets rollback or pkg-remove clear the interruption up.
+: (pk-tgt-ok?) ( la lu ta tu -- f )         \ ta tu: what the link says
+    {: la lu ta tu | ku :}
+    ta tu la lu (pk-line-tgt) compare 0= if  true exit  then
+    (pk-vkept) 2@ nip to ku
+    ku 0= if  false exit  then
+    tu ku > 0= if  false exit  then
+    ta ku (pk-vkept) 2@ compare if  false exit  then
+    ta ku + c@ [char] / = ;
 : (pk-verify-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
     2dup (pk-line-kind) s" clone"   compare 0= if  (pk-verify-clone) exit  then
+    2dup (pk-line-kind) s" kept"    compare 0= if  (pk-verify-clone) exit  then
     2dup (pk-line-path) (pk-there?) 0= if  1 (pk-gone) +!  2drop exit  then
     \ shape: the parent, resolved, must be the directory install uses for
     \ this kind, also resolved; and the last component must be the name
@@ -770,24 +817,27 @@ variable (pk-gone)                          \ entries no longer on disk
     2dup (pk-line-path) (pk-link?) 0= if
         (pk-who.) 2dup (pk-line-path) type ."  is not a symlink" cr
         true abort" refusing -- something else is standing where a link was recorded"  then
-    2dup (pk-line-path) (pk-readlink) 0= abort" pkg: cannot read a recorded link"
-    2over (pk-line-tgt) compare if
+    2dup 2dup (pk-line-path) (pk-readlink) 0= abort" pkg: cannot read a recorded link"
+    (pk-tgt-ok?) 0= if
         (pk-who.) 2dup (pk-line-path) type ."  no longer points where it did" cr
         true abort" refusing -- the manifest does not match the disk"  then
     2drop ;
 : (pk-remove-print) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
-    2dup (pk-line-kind) s" clone" compare 0= if  ."   delete   "  else  ."   unlink   "  then
+    2dup (pk-link-line?) if  ."   unlink   "  else  ."   delete   "  then
     (pk-line-path) 2dup type (pk-there?) 0= if  ."   (already gone)" then  cr ;
 : (pk-remove-clone) ( la lu -- )            \ the one recursive delete; checked again here
-    2dup (pk-line-kind) s" clone" compare if  2drop exit  then
+    2dup (pk-pkg-line?) if  2drop exit  then
+    2dup (pk-link-line?) if  2drop exit  then   \ a clone, or a kept one
     (pk-line-path)  2dup (pk-nm$) (pk-sub-pkg) (pk-rm-tree)
     (pk-parent)  (cmd0) s" rmdir -- " (cmd+) (cmd+q) s"  2>/dev/null" (cmd+)  (cmd-run) drop ;
 : (pk-remove-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then
-    2dup (pk-line-kind) s" clone"   compare 0= if  2drop exit  then   \ (pk-remove-clone)'s
+    2dup (pk-link-line?) 0= if  2drop exit  then                     \ (pk-remove-clone)'s
     (pk-line-path) 2dup (pk-there?) 0= if  2drop exit  then
     2dup (pk-rm) 0= if  (pk-who.) ." could not remove " type cr abort  then  2drop ;
+: (pk-vkept-line) ( la lu -- )
+    2dup (pk-line-kind) s" kept" compare 0= if  (pk-line-path) (pk-vkept) 2!  else  2drop  then ;
 \ Gather this package's lines into the plan buffer, so they can be checked,
 \ shown and applied from one place -- and so the manifest is not being read
 \ while the shell words below overwrite the line buffer.
@@ -814,7 +864,6 @@ variable (pk-gone)                          \ entries no longer on disk
     (pk-want) 2!  false (pk-hit) !  ['] (pk-same-line) (pk-old-each)   (pk-hit) @ ;
 : (pk-in-plan?) ( la lu -- f )
     (pk-want) 2!  false (pk-hit) !  ['] (pk-same-line) (pk-plan-each)  (pk-hit) @ ;
-: (pk-pkg-line?) ( la lu -- f )  (pk-line-kind) s" package" compare 0= ;
 2variable (pk-odir)                         \ the checkout the record names
 2variable (pk-osrc)                         \ and where it says that came from
 : (pk-odir-line) ( la lu -- )
@@ -877,10 +926,10 @@ variable (pk-chg)
     (pk-nm$) type ."  refreshed." cr ;
 
 : (pk-check-info) ( -- )
-    (pk-nm$) (pk-name?) 0= abort" pkg-install: package.info needs a Package: name of lowercase letters, digits and dashes"
-    (pk-ent#) @ 0= abort" pkg-install: package.info has no Entry: line"
-    (pk-ent$) s" src/" (pk-starts?) 0= abort" pkg-install: Entry: must be a file under src/"
-    (pk-dir$) (pk-ent$) path-join (pk-file?) 0= abort" pkg-install: the Entry: file is not there" ;
+    (pk-nm$) (pk-name?) 0= (pk-fail) abort" package.info needs a Package: name of lowercase letters, digits and dashes"
+    (pk-ent#) @ 0= (pk-fail) abort" package.info has no Entry: line"
+    (pk-ent$) s" src/" (pk-starts?) 0= (pk-fail) abort" Entry: must be a file under src/"
+    (pk-dir$) (pk-ent$) path-join (pk-file?) 0= (pk-fail) abort" the Entry: file is not there" ;
 : (pk-install-path) ( a u -- )              \ from a checkout on this machine
     s" local" (pk-from) 64 (pk-from#) (pk-!)  false (pk-cloned) !
     (pk-untilde)
@@ -912,7 +961,7 @@ variable (pk-chg)
 : (pk-src-prepare) ( -- )                   \ the clone is in place: read it, plan from it
     (pk-read-info)
     (pk-nm$) (pk-arg$) compare if
-        ." pkg-install: at that commit the repository calls itself "
+        (pk-who.) ." at that commit the repository calls itself "
         (pk-nm$) (pk-type) ." , not " (pk-arg$) type cr
         true abort" refusing -- the source and the package disagree"  then
     (pk-check-info)
@@ -924,7 +973,7 @@ variable (pk-chg)
         ." pkg-install: " (pk-nm$) type ."  is already installed, from "
         (pk-osrc) 2@ s" local" compare if
             ." source " (pk-osrc) 2@ (pk-type) cr
-            true abort" moving to a newer commit is not built yet -- pkg-remove it first"  then
+            true abort" upgrade moves it to a newer commit; pkg-remove takes it out"  then
         (pk-odir) 2@ (pk-type) cr
         true abort" pkg-install that directory to refresh it, or pkg-remove it first"  then
     (pk-offer-load)  true (pk-cloned) !
@@ -986,7 +1035,7 @@ variable (pk-chg)
         ." pkg-remove: " (pk-nm$) type ."  is not installed (nothing recorded in "
         (pk-man$) type ." )" cr exit  then
     (pk-plan0)  ['] (pk-gather-line) (pk-man-each)
-    0 (pk-gone) !
+    0 (pk-gone) !  ['] (pk-vkept-line) (pk-plan-each)
     ['] (pk-verify-line) (pk-plan-each)
     ." Removing " (pk-nm$) type ." :" cr
     ['] (pk-remove-print) (pk-plan-each)
@@ -1005,17 +1054,17 @@ variable (pk-chg)
     (pk-q0)  (pk-root$) (sp-add)  s" /index/" (sp-add)  (pk-s-nm$) (sp-add)
     s" .new" (sp-add)  (pk-q!)  (pk-q$) ;
 : (pk-fetch-src) ( -- )                     \ (pk-s-nm$) from (pk-s-url$)
-    (pk-root$) s" index" path-join (pk-mkdir) 0= abort" add-source: cannot create the package root"
+    (pk-root$) s" index" path-join (pk-mkdir) 0= (pk-fail) abort" cannot create the package root"
     (pk-newdir) s" index" (pk-rm-tree)
     (pk-s-url$) (pk-newdir) (pk-git-src) 0= if
         (pk-newdir) s" index" (pk-rm-tree)
-        ." add-source: could not fetch " (pk-s-url$) (pk-type) cr  abort  then
+        (pk-who.) ." could not fetch " (pk-s-url$) (pk-type) cr  abort  then
     (pk-newdir) s" packages" path-join (pk-file?) 0= if
         (pk-newdir) s" index" (pk-rm-tree)
-        true abort" add-source: that repository has no `packages` file -- is it a source?"  then
+        (pk-who.) true abort" that repository has no `packages` file -- is it a source?"  then
     (pk-s-nm$) (pk-indexdir) s" index" (pk-rm-tree)
     (cmd0) s" mv -- " (cmd+)  (pk-newdir) (cmd+q)  bl (cmd+c)  (pk-s-nm$) (pk-indexdir) (cmd+q)
-    (pk-ok?) 0= abort" add-source: could not put the fetched manifest in place" ;
+    (pk-ok?) 0= (pk-fail) abort" could not put the fetched manifest in place" ;
 create (pk-tab) 9 c,
 : (pk-srcs-add) ( -- )                      \ the list, plus this source; whole or not at all
     (pk-p0)  (pk-root$) (sp-add)  s" /sources.tmp" (sp-add)  (pk-p!)
@@ -1130,7 +1179,7 @@ variable (pk-st)
     (pk-line-name)  2dup (pk-src) 64 (pk-src#) (pk-!cut)
     2dup (pk-heading)
     (pk-cat-load) 0= if
-        (pk-pass) @ if  ."   (its manifest is not here -- add-source it again to fetch it)" cr  then
+        (pk-pass) @ if  ."   (its list is not here -- refresh fetches it)" cr  then
         exit  then
     ['] (pk-row-cat) (pk-cat-each) ;
 variable (pk-orph)                          \ the last group's heading is out
@@ -1183,6 +1232,8 @@ variable (pk-orph)                          \ the last group's heading is out
     2dup (pk-line-kind) s" clone"   compare 0= if
         ."   repo     " 2dup (pk-line-tgt) (pk-type) cr
         ."   commit   " (pk-line-path) (basename) (pk-type) cr exit  then
+    2dup (pk-line-kind) s" kept"    compare 0= if
+        ."   kept     " (pk-line-path) (basename) (pk-type) ."   (rollback returns to it)" cr exit  then
     2drop ;
 : (pk-offer-show) ( la lu -- )              \ a source: show (pk-arg$) if it is offered there
     (pk-line-name)  2dup (pk-cat-load) 0= if  2drop exit  then
@@ -1259,3 +1310,222 @@ variable (pk-orph)                          \ the last group's heading is out
     (pk-newdir) s" index" (pk-rm-tree)
     (pk-srcs-drop)
     (pk-s-nm$) type ."  is no longer a source." cr ;
+
+\ --- refresh ---------------------------------------------------------------
+\ Every source's list, fetched again. Nothing installed changes: a package
+\ whose pin has moved shows as `outdated`, and stays where it is until
+\ upgrade is asked for. One source failing does not stop the others, and a
+\ failed fetch leaves the list that was there (see add-source).
+variable (pk-rf-n)   variable (pk-rf-bad)
+: (pk-refresh-one) ( -- )                   \ (pk-s-nm$), at (pk-s-url$)
+    ." Refetching " (pk-s-nm$) type ." ..." cr
+    (pk-fetch-src)  (pk-src-report) ;
+: (pk-refresh-line) ( la lu -- )
+    2dup (pk-line-name) (pk-s-nm) 64 (pk-s-nm#) (pk-!)
+    1 (pk-field) (pk-s-url) 512 (pk-s-url#) (pk-!)
+    1 (pk-rf-n) +!
+    ['] (pk-refresh-one) catch if  1 (pk-rf-bad) +!  then ;
+: refresh ( -- )
+    (pk-begin)  s" refresh" (pk-who) 2!
+    (pk-srcs-load)  0 (pk-rf-n) !  0 (pk-rf-bad) !
+    ['] (pk-refresh-line) (pk-srcs-each)
+    (pk-rf-n) @ 0= if  ." No sources.  add-source <name> <address> adds one." cr exit  then
+    (pk-rf-bad) @ ?dup if
+        ." refresh: " . ." not refetched; the list you had from each is unchanged." cr  then ;
+
+\ --- upgrade, rollback -----------------------------------------------------
+\ Clones are stored by commit and never move, so moving a package between
+\ commits is: have the other tree on disk, rewrite the record, repoint the
+\ links. upgrade fetches the commit the source's list pins NOW -- the list as
+\ it is on this machine; refresh is what brings a newer one -- and keeps the
+\ clone it leaves. rollback returns to that kept clone, with no network, and
+\ keeps the one it leaves in turn, so a second rollback goes forward again.
+\ One step of history: an upgrade past it deletes the older clone.
+\
+\ The order when applying: SETTLE the links onto the record as it stands,
+\ then drop what is going (the older kept clone, links the new tree lacks),
+\ then replace the record whole, then repoint the links from it. The record
+\ allows a link to lead to its live clone or its kept one and nowhere else,
+\ so every step has to leave every link on one of those two. Settling first
+\ is what makes that hold when this move starts from an interrupted one:
+\ links still leading into the kept clone are brought onto the live one
+\ BEFORE the kept clone is deleted and the record moves on, or a failure
+\ after that would strand them on a tree the record no longer names, where
+\ neither rollback nor pkg-remove would accept them. Interrupted anywhere,
+\ the record is entirely old or entirely new, a kept clone it names may be
+\ missing (only rollback is lost), and every link is still one it accepts.
+2variable (pk-okept)                        \ the record's kept clone; 0 0 for none
+2variable (pk-okept-url)                    \ and the repository that came from
+2variable (pk-ourl)                         \ the repository the live clone came from
+2variable (pk-over)                         \ the version the record names
+variable (pk-keep?)                         \ the live clone is there to be kept
+variable (pk-fetched)                       \ this run cloned (pk-clonedir)
+: (pk-mv-line) ( la lu -- )
+    2dup (pk-line-kind) s" kept" compare 0= if
+        2dup (pk-line-tgt) (pk-okept-url) 2!  (pk-line-path) (pk-okept) 2! exit  then
+    2dup (pk-line-kind) s" clone" compare 0= if  (pk-line-tgt) (pk-ourl) 2! exit  then
+    2dup (pk-pkg-line?) if  4 (pk-field) (pk-over) 2! exit  then
+    2drop ;
+: (pk-mv-origin) ( -- )                     \ (pk-nm$)'s record, taken apart
+    (pk-old-origin)
+    0 0 (pk-okept) 2!  0 0 (pk-okept-url) 2!  0 0 (pk-ourl) 2!  0 0 (pk-over) 2!
+    ['] (pk-mv-line) (pk-old-each) ;
+: (pk-rm-clone) ( a u -- )  (pk-arg$) (pk-sub-pkg) (pk-rm-tree) ;   \ one tree of (pk-arg$)'s
+: (pk-mv-undo) ( -- )  (pk-fetched) @ if  (pk-clonedir) (pk-rm-clone)  then ;
+\ The tree to move to is <root>/packages/<name>/<commit>. It may be here
+\ already, as the kept clone. Anything else standing at that path is what an
+\ interrupted run left, and is fetched again.
+: (pk-mv-fetch) ( -- )
+    false (pk-fetched) !
+    (pk-clonedir) (pk-there?) if
+        (pk-clonedir) (pk-canon) if  (pk-okept) 2@ compare 0= if  exit  then  then
+        (pk-clonedir) (pk-rm-clone)
+    then
+    ." Fetching " (pk-c-repo$) (pk-type) ."  ..." cr
+    true (pk-fetched) !
+    (pk-c-repo$) (pk-clonedir) (pk-c-sha$) (pk-git-at) 0= if
+        (pk-mv-undo)
+        (pk-who.) ." could not fetch " (pk-c-repo$) (pk-type) ."  at " (pk-c-sha$) type cr
+        abort  then ;
+: (pk-mv-check) ( -- )                      \ at the commit it is named for -> (pk-dir$)
+    (pk-clonedir) (pk-git-head) 0= if  0 0  then  (pk-c-sha$) compare if
+        (pk-mv-undo)  (pk-who.) true abort" the clone is not at the commit it is named for"  then
+    (pk-clonedir) (pk-canon) 0= if
+        (pk-mv-undo)  (pk-who.) true abort" the package root's path is too long"  then
+    (pk-dir) (pk-pmax) (pk-dir#) (pk-!) ;
+: (pk-mv-prepare) ( -- )  true (pk-cloned) !  true (pk-moving) !  (pk-src-prepare) ;
+
+: (pk-sha8.) ( path-a path-u -- )  (basename) 8 min (pk-type) ;
+: (pk-kept-goes?) ( -- f )                  \ a kept clone this move leaves behind
+    (pk-okept) 2@ nip 0= if  false exit  then
+    (pk-okept) 2@ (pk-dir$) compare 0= 0= ;
+: (pk-mv-new) ( la lu -- )                  \ a link the new tree adds
+    2dup (pk-link-line?) 0= if  2drop exit  then
+    2dup (pk-line-path) (pk-path-in-old?) if  2drop exit  then
+    (pk-print-line) ;
+: (pk-mv-gone?) ( la lu -- f )              \ a recorded link the new tree lacks
+    2dup (pk-link-line?) 0= if  2drop false exit  then
+    (pk-line-path) (pk-path-in-plan?) 0= ;
+: (pk-mv-old)  ( la lu -- )  2dup (pk-mv-gone?) if  (pk-remove-print)  else  2drop  then ;
+: (pk-mv-drop) ( la lu -- )  2dup (pk-mv-gone?) if  (pk-remove-line)   else  2drop  then ;
+: (pk-mv-show) ( -- )
+    ."   commit   " (pk-odir) 2@ (pk-sha8.) ."  -> " (pk-dir$) (pk-sha8.) cr
+    (pk-over) 2@ (pk-ver$) compare if
+        ."   version  " (pk-over) 2@ (pk-type) ."  -> " (pk-ver$) (pk-type) cr  then
+    (pk-fetched) @ if  ."   clone   -> " (pk-dir$) type cr  then
+    ['] (pk-mv-new) (pk-plan-each)
+    ['] (pk-mv-old) (pk-old-each)
+    (pk-keep?) @ if  ."   kept     " (pk-odir) 2@ type cr  then
+    (pk-kept-goes?) if  ."   delete   " (pk-okept) 2@ type cr  then ;
+: (pk-mv-settle) ( la lu -- )                \ a recorded link, onto its recorded target
+    2dup (pk-link-line?) 0= if  2drop exit  then
+    2dup (pk-line-path) (pk-readlink) 0= if  2drop exit  then      ( la lu ta tu )
+    2over (pk-line-tgt) compare 0= if  2drop exit  then
+    2dup (pk-line-tgt) 2swap (pk-line-path) (pk-ln) 0= if
+        (pk-who.) true abort" could not repoint a link to where the record says"  then ;
+: (pk-mv-apply) ( -- )
+    ['] (pk-mv-settle) (pk-old-each)
+    (pk-kept-goes?) if  (pk-okept) 2@ (pk-rm-clone)  then
+    ['] (pk-mv-drop) (pk-old-each)
+    (pk-keep?) @ if
+        (pk-p0)  (pk-odir) 2@ (sp-add)  (pk-p!)
+        (pk-t0)  (pk-ourl) 2@ (sp-add)  (pk-t!)
+        s" kept" (pk-plan+)
+    then
+    (pk-plan-apply) ;
+: (pk-mv-hint) ( a u -- )                   \ "  rollback <name>      <a u> <the kept commit>"
+    (pk-keep?) @ 0= if  2drop exit  then
+    ."   rollback " (pk-nm$) type  (pk-nm#) @ 9 + (pk-col)  type  (pk-odir) 2@ (pk-sha8.) cr ;
+
+: (pk-up-one) ( -- )                        \ (pk-arg$): upgrade it, or say why not
+    (pk-arg$) (pk-nm) 64 (pk-nm#) (pk-!)  false (pk-moving) !
+    (pk-installed?) 0= if  ." upgrade: " (pk-nm$) type ."  is not installed" cr exit  then
+    (pk-mv-origin)
+    (pk-osrc) 2@ s" local" compare 0= if
+        ." upgrade: " (pk-nm$) type ."  is installed from a directory, " (pk-odir) 2@ (pk-type) cr
+        ."   a git pull there is the upgrade; pkg-install it again to link a new page" cr exit  then
+    (pk-osrc) 2@ (pk-from) 64 (pk-from#) (pk-!cut)
+    (pk-from$) (pk-src-url) 0= if
+        ." upgrade: " (pk-nm$) type ."  came from " (pk-from$) (pk-type)
+        ." , which is no longer one of your sources; it stays as it is" cr exit  then  2drop
+    (pk-from$) (pk-cat-load) if  (pk-cat-find)  else  false  then  0= if
+        ." upgrade: " (pk-from$) (pk-type) ."  no longer offers " (pk-nm$) type
+        ." ; it stays as it is" cr exit  then
+    (pk-odir) 2@ (basename) (pk-c-sha$) compare 0= if
+        (pk-nm$) type ."  is up to date, at " (pk-c-sha$) 8 min type
+        ." .  (refresh fetches the latest lists.)" cr exit  then
+    0 (pk-gone) !  (pk-okept) 2@ (pk-vkept) 2!  ['] (pk-verify-line) (pk-old-each)
+    (pk-odir) 2@ (pk-there?) (pk-keep?) !
+    (pk-mv-fetch)  (pk-mv-check)
+    ['] (pk-mv-prepare) catch ?dup if  (pk-mv-undo)  throw  then
+    ." Upgrading " (pk-nm$) type ." :" cr
+    (pk-mv-show)
+    s" Upgrade?" (pk-ask) 0= if  (pk-mv-undo)  ." Nothing done." cr exit  then
+    (pk-mv-apply)
+    (pk-nm$) type ."  upgraded." cr
+    s" to go back to " (pk-mv-hint)
+    (pk-req-name) deps-path ;
+
+\ With no name: everything whose source has moved its pin. The names are
+\ collected first, because each upgrade rewrites the record being read.
+2048 constant (pk-upmax)
+(pk-upmax)   (pk-alloc) constant (pk-ups)   variable (pk-ups#)   \ counted names
+: (pk-up-want) ( la lu -- )                 \ a package line: note it if it is outdated
+    2dup (pk-local-line?) if  2drop exit  then
+    2dup (pk-offered?) 0= if  2drop exit  then
+    2dup (pk-line-path) (basename) (pk-c-sha$) compare 0= if  2drop exit  then
+    (pk-line-name)  (pk-ups#) @ over + 1+ (pk-upmax) > if  2drop exit  then
+    (pk-ups) (pk-ups#) @ +  2dup c!  1+ swap dup >r cmove  r> 1+ (pk-ups#) +! ;
+: (pk-ups-each) ( xt -- )                   \ xt ( name-a name-u -- )
+    {: xt :}
+    (pk-ups) (pk-ups#) @ +  (pk-ups)
+    begin  2dup >  while  count 2dup + >r  xt execute  r>  repeat  2drop ;
+: (pk-ups-name) ( a u -- )  (pk-n) @ if  ." , "  then  type  (pk-n+) ;
+: (pk-up-name) ( a u -- )                   \ one failing does not stop the rest
+    (pk-arg) 64 (pk-arg#) (pk-!cut)  ['] (pk-up-one) catch drop ;
+: (pk-up-all) ( -- )
+    (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
+    0 (pk-ups#) !  ['] (pk-up-want) (pk-plan-each)
+    (pk-ups#) @ 0= if  ." Nothing to upgrade.  (refresh fetches the latest lists.)" cr exit  then
+    0 (pk-n) !  ['] (pk-n-line) (pk-ups-each)
+    (pk-n) @ dup .  1 = if  ." package"  else  ." packages"  then  ."  to upgrade: "
+    0 (pk-n) !  ['] (pk-ups-name) (pk-ups-each)  cr
+    ['] (pk-up-name) (pk-ups-each) ;
+: upgrade ( ["name"] -- )
+    parse-word  (pk-begin)  s" upgrade" (pk-who) 2!  (pk-srcs-load)
+    dup 0= if  2drop (pk-up-all) exit  then
+    2dup (pk-name?) 0= if  ." upgrade: not a package name: " (pk-type) cr abort  then
+    (pk-arg) 64 (pk-arg#) (pk-!)  (pk-up-one) ;
+
+: (pk-unkept-line) ( la lu -- )             \ the record, without its kept line
+    2dup (pk-line-kind) s" kept" compare 0= if  2drop exit  then
+    dup 1+ (pk-plan-room)
+    (pk-plan-begin)  (sp-add)  10 (sp-c)  (pk-plan-end) ;
+: rollback ( "name" -- )
+    parse-word dup 0= if  2drop ." usage: rollback <name>" cr exit  then
+    2dup (pk-name?) 0= if  ." rollback: not a package name: " (pk-type) cr abort  then
+    2dup (pk-arg) 64 (pk-arg#) (pk-!)  (pk-nm) 64 (pk-nm#) (pk-!)
+    (pk-begin)  s" rollback" (pk-who) 2!
+    (pk-installed?) 0= if  ." rollback: " (pk-nm$) type ."  is not installed" cr exit  then
+    (pk-mv-origin)
+    (pk-okept) 2@ nip 0= if
+        ." rollback: " (pk-nm$) type ."  has no earlier version kept; an upgrade is what keeps one" cr
+        exit  then
+    0 (pk-gone) !  (pk-okept) 2@ (pk-vkept) 2!  ['] (pk-verify-line) (pk-old-each)
+    (pk-okept) 2@ (pk-there?) 0= if
+        ." rollback: the earlier version is no longer on disk: " (pk-okept) 2@ type cr
+        ."   there is nothing to go back to, and the record of it is dropped" cr
+        (pk-plan0)  ['] (pk-unkept-line) (pk-old-each)  (pk-man-rewrite)  exit  then
+    (pk-osrc) 2@ (pk-from) 64 (pk-from#) (pk-!cut)
+    (pk-okept) 2@ (basename) (pk-c-sha) 64 (pk-c-sha#) (pk-!cut)
+    (pk-okept-url) 2@ (pk-c-repo) 512 (pk-c-repo#) (pk-!cut)
+    false (pk-fetched) !  (pk-mv-check)
+    (pk-odir) 2@ (pk-there?) (pk-keep?) !
+    (pk-mv-prepare)
+    ." Rolling back " (pk-nm$) type ." :" cr
+    (pk-mv-show)
+    s" Roll back?" (pk-ask) 0= if  ." Nothing done." cr exit  then
+    (pk-mv-apply)
+    (pk-nm$) type ."  rolled back to " (pk-dir$) (pk-sha8.) ." ." cr
+    s" to return to " (pk-mv-hint)
+    (pk-req-name) deps-path ;

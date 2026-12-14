@@ -211,9 +211,15 @@ carry no such limit and run in parallel freely.
       `rollback`, `hold`, `name@sha`, a manifest refetched by age, choosing
       between two sources that offer one name (refused, both named).
       `remove-source` followed the same day (branch `remove-source`).
-      Remaining, in order:
-      (4) `upgrade` / `rollback`, which need the kept clone; (5) `chip`,
-      with `--yes`. Three of
+      **Slice 4 shipped 2026-12-13** (branch `pkg-upgrade`): `refresh`,
+      `upgrade [<name>]` and `rollback <name>`, with the kept clone recorded
+      as a `kept` line. Decided on the way: the strict apt split, so
+      `upgrade` never refetches the lists and `refresh` is its own word;
+      bare `upgrade` asks per package; `rollback` asks; `upgrade` on a
+      directory install explains that a `git pull` there is the upgrade.
+      NOT built: `hold`, `name@sha`, `packages --outdated`, the upgrade
+      plan's `needs` line.
+      Remaining: (5) `chip`, with `--yes`. Three of
       the open questions below were settled for slice 1: hand-made layouts
       are adopted; `needs` is reported by running `deps` at the end of
       install, not gated; the version is shown by `packages <name>` only.
