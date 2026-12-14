@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added: CI on GitHub Actions
+
+Every push to `staging` and `main`, and every pull request, now runs the four
+suites on GitHub's runners: once on x86-64 and once on ARM64, each built and
+run natively. The run also fails when a test skips that is not on the list
+in `tests/ci-skips.txt`, so a package missing from the runner cannot quietly
+switch a section off. CI reports and does not gate; the Pi is still the run
+that decides a release. `docs/Versioning.md` §On every push has the details.
+
+### Fixed: a sound test that raced the audio thread
+
+"tone sequencing on tone-ch" asked for the tone channel to grow by exactly
+one tone's bytes, while the audio thread was draining it. On a slower machine
+a buffer went in between and the test failed. It now asks that the queue
+grew, and by no more than one tone. Only the test changed.
+
 ## v0.22.0 — 2026-12-13
 
 **`chip`: packages from a shell.** The packaging words now have a command
