@@ -10,6 +10,9 @@
 #
 # Both directions fail. A skip that is not listed is a section that went
 # quiet; a listed skip that did not happen is a line to take off the list.
+#
+# The list describes a runner. A desk with more installed than one, a speech
+# engine say, skips less and so fails the second count: there, `make gates`.
 
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"

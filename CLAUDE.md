@@ -31,7 +31,9 @@ alongside another: at most three at once, and at most one `[ENGINE]` task.
 **Gates.** `make gates` before every merge, except one that changes only
 notes the suites never read (`docs/TODO.md`, `CHANGELOG.md`, the design
 docs). `make gates-all`, which adds the ARM64 qemu suites, and a run on the
-Pi when a `.s` file or `core.fs` changed.
+Pi when a `.s` file or `core.fs` changed. A push to `staging` or `main`
+starts CI on GitHub (`gh run list`); it reports and does not gate, so check
+the run after pushing and say how it ended.
 
 **Without asking:** edit, commit, make and remove worktrees and branches,
 merge a reviewed branch into `staging`, push `staging` and work branches.

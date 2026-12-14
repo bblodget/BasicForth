@@ -1770,12 +1770,20 @@ else
 
     # REGRESSION GUARD for the channel rewrite: bare `tone` must still queue on
     # the dedicated tone channel, so a run of tones plays in SEQUENCE exactly
-    # as it did before channels existed. Two 100 ms tones at 44100 Hz mono
-    # 16-bit = 2*8820 bytes, so the second must ADD to the first rather than
-    # land on some other channel. A game's siren sweep depends on this.
-    ch_seq=$(printf 'include %s/ffi.fs\ninclude %s/sound.fs\n: t snd-open drop 440 100 tone tone-ch ch-queued 440 100 tone tone-ch ch-queued swap - . tone-ch ch-queued 17000 > . .\" seq-ok\" snd-close ; t\nbye\n' "$FORTH_LIB" "$FORTH_LIB" \
+    # as it did before channels existed: the second must ADD to the first
+    # rather than land on some other channel. A game's siren sweep depends on
+    # this.
+    # The audio thread is draining the channel the whole time, a buffer every
+    # few tens of ms, so the growth is NOT exactly one tone: this once asked
+    # for 8820 bytes after two 100 ms tones and read 6772 on a slower machine,
+    # one 2048-byte buffer having gone while the second tone was generated.
+    # What holds however the thread is scheduled: the queue GREW, and by no
+    # more than one tone (500 ms at 44100 Hz mono 16-bit = 44100 bytes). On
+    # any other channel it could only have shrunk. Half-second tones, so it
+    # would take a half-second stall between two words to drain the growth.
+    ch_seq=$(printf 'include %s/ffi.fs\ninclude %s/sound.fs\n: t snd-open drop 440 500 tone tone-ch ch-queued 440 500 tone tone-ch ch-queued swap - dup 0> swap 44100 <= and . .\" seq-ok\" snd-close ; t\nbye\n' "$FORTH_LIB" "$FORTH_LIB" \
         | SDL_AUDIO_DRIVER=dummy BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
-    if printf '%s' "$ch_seq" | grep -q '8820 -1 seq-ok'; then
+    if printf '%s' "$ch_seq" | grep -q '^-1 seq-ok'; then
         printf "  ${GREEN}PASS${NC}  bare tone still sequences on the tone channel\n"; ((passed++))
     else
         printf "  ${RED}FAIL${NC}  tone sequencing on tone-ch\n    Got: %q\n" "$ch_seq"; ((failed++))
