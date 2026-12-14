@@ -35,8 +35,8 @@ slot word is now `pad-use`, and `pad` is the buffer again everywhere:
     1 pad-use  pad-dx p2-walk
 
 A program that calls `<n> pad` to choose a slot must change to `<n> pad-use`.
-Left alone it will not fail to load: `pad` now ignores the number and leaves
-an address on the stack.
+Left alone it still loads, and is wrong: `pad` leaves the number where it was
+and puts the buffer's address on top of it.
 
 The new note found five more collisions in the stock tree, all renamed:
 `disasm.fs`'s private `(xt>nt)`, which had a different stack effect from the

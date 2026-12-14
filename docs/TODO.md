@@ -715,8 +715,9 @@ carry no such limit and run in parallel freely.
       All renamed except `cat.fs`, which is an example of writing `cat`. The
       `erase` one was also in the Chase lesson, which told the reader `erase`
       did not exist yet and then shadowed it for the rest of the session.
-      That is nine in about 45 files nobody thought collided, which is the
-      number the namespaces question was waiting for.
+      That is nine names across the 17 libraries and 18 examples, none of
+      them known about, which is the count the namespaces question was
+      waiting for.
       **Cost, measured:** loading all sixteen stock libraries in one run.
       Laptop 84.0 -> 87.8 ms (min of 100, three rounds); Pi 400 499.8 ->
       518.5 ms (median of 40, three rounds). That is about 5% of the library
