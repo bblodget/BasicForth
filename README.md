@@ -68,32 +68,33 @@ and project phases.
 
 ## Status
 
-**v0.21.0** — **Move an installed package to a newer commit, and back.** A
-package installed by name stays at the commit it was installed at until you
-move it.
+**v0.22.0** — **`chip`: packages from a shell.** *CHIP Handles Installing
+Packages.* The packaging words have a command line of their own, installed
+beside `basicforth`, so a package can be added without opening BasicForth.
 
-    require pkg.fs
-    refresh
-    packages
-    upgrade greeting
-    rollback greeting
+    chip add-source brandon https://github.com/bblodget/basicforth-packages
+    chip packages
+    chip install greeting
+    chip refresh
+    chip upgrade
 
-**`refresh` fetches each source's list again** and changes nothing installed.
-`packages` then marks what has moved on as `outdated`.
+**One implementation, two ways in.** Each `chip` command is the word of the
+same name in `pkg.fs`, with `chip install` and `chip remove` standing for
+`pkg-install` and `pkg-remove`. They show the same plan and ask the same
+question.
 
-**`upgrade` moves a package to the commit its source now pins.** It shows the
-old and new commit, the version, and any page, lesson or command added or
-dropped, and asks. It reads the lists as they are on your machine, so what
-`packages` showed you is what you are asked about. With no name it goes
-through every outdated package.
+**`--yes` answers every question yes, and nothing else does.** With no
+terminal to ask on, a question goes unanswered: `chip` says so, does nothing,
+and exits 1.
 
-**`rollback` goes back, with no network.** An upgrade keeps the clone it moved
-away from, and `rollback` returns to it. The commit it leaves is kept in turn,
-so a second `rollback` goes forward again.
+**The exit status is for scripts:** 0 when what was asked for was done or
+declined, 1 when it was refused or failed, 2 when the command line made no
+sense.
 
-Builds on v0.20.0, which brought sources: `add-source`, and `pkg-install` by
-name at a pinned commit.
-123 unit tests + 1334 integration tests + 39 PTY tests + 32 lesson replays.
+`chip help` lists the commands, and `help chip` in BasicForth describes them.
+
+Builds on v0.21.0, which brought `refresh`, `upgrade` and `rollback`.
+123 unit tests + 1340 integration tests + 41 PTY tests + 32 lesson replays.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:

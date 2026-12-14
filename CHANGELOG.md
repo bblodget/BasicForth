@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.22.0 — 2026-12-13
+
+**`chip`: packages from a shell.** The packaging words now have a command
+line of their own, installed beside `basicforth`. No assembly changed since
+v0.21.0; the suites ran at `8ea87d1` on x86-64, under qemu, and on the
+Pi 400, and `08a51be`, the merge released here, is the same tree.
 
 ### Added: `chip`, the packaging commands from a shell
 
