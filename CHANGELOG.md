@@ -46,6 +46,19 @@ seam, now `wipe`, which had replaced the standard `erase`; `step` in
 `examples/cam.fs`, now `evolve`; and the entry word of `examples/cat.fs`, now
 `main`, which had replaced the built-in `cat`.
 
+### Fixed: `]` with no definition open compiled into nowhere
+
+Typing `]` outside a definition switched to compile mode with nothing to
+compile into. Whatever followed was compiled into dictionary space no word
+could reach, and the only sign was the `...` prompt, with no hint that `[` was
+the way back. `]` now refuses there and the line stops:
+
+    > ]
+    no definition is open: ]
+
+`[ ... ]` inside `:` and `:noname` is unchanged. A stray `]` in a file is now
+a load error on its own line.
+
 ### Fixed: `source-id` inside a file, and after an error
 
 `source-id` answered 0 inside a file being loaded, the same as at the
