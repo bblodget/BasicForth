@@ -8954,8 +8954,15 @@ if [[ "$ins_env" == *"no help for dup"* ]]; then
 else
     printf "  ${RED}FAIL${NC}  installed: the environment did not win\n    Got: %q\n" "$(echo "$ins_env" | head -3)"; ((failed++))
 fi
+# chip is installed beside the binary, and finds pkg.fs the same way.
+ins_chip=$( (cd / && env -i $inst_run "$inst_pfx/bin/chip" help) 2>&1)
+if [ -x "$inst_pfx/bin/chip" ] && [[ "$ins_chip" == *"usage: chip <command>"*"add-source <name> <address>"* ]]; then
+    printf "  ${GREEN}PASS${NC}  installed: chip is beside the binary and loads pkg.fs with no environment\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  installed: chip\n    Got: %q\n" "$(echo "$ins_chip" | head -3)"; ((failed++))
+fi
 if make -C "$REPO_ROOT" uninstall PREFIX="$inst_pfx" >/dev/null 2>&1 \
-   && [ ! -e "$inst_pfx/bin/basicforth" ] && [ ! -e "$inst_pfx/share/basicforth" ]; then
+   && [ ! -e "$inst_pfx/bin/basicforth" ] && [ ! -e "$inst_pfx/bin/chip" ] && [ ! -e "$inst_pfx/share/basicforth" ]; then
     printf "  ${GREEN}PASS${NC}  make uninstall removes what it installed\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  make uninstall left something behind\n"; ((failed++))
@@ -10061,6 +10068,41 @@ if [[ "$pks_out" == *"test is no longer a source."*"No sources."* \
    && [ ! -e "$pks_root/packages/gx" ]; then
     pkgi_pass "remove-source drops only its own line; what was installed from it stays, and can be removed"
 else pkgi_fail "remove-source" "$pks_out $(cat "$pks_root/sources")"; fi
+# chip: the same words from a shell. No terminal here, so a question goes
+# unanswered unless --yes is given; and the exit status says what happened.
+pks_chip() {
+    ( cd "$pks_cwd" && BASICFORTH_PACKAGES="$pks_root" BASICFORTH_BIN="$pks_bin" BASICFORTH_PATH="$FORTH_LIB" \
+        timeout 60 $pkgi_forth "$REPO_ROOT/bin/chip" "$@" </dev/null 2>&1; echo "[rc=$?]" )
+}
+pks_out="$(pks_chip)|$(pks_chip help)|$(pks_chip nosuch)|$(pks_chip install)|$(pks_chip --bogus)|$(pks_chip sources extra)"
+if [[ "$pks_out" == *"usage: chip <command>"*"[rc=0]|usage: chip"*"[rc=0]|chip: no such command: nosuch"*"[rc=2]|chip install: wrong number of arguments"*"[rc=2]|chip: no such option: --bogus"*"[rc=2]|chip sources: wrong number of arguments"*"[rc=2]" ]]; then
+    pkgi_pass "chip prints its commands, and a command line that makes no sense exits 2"
+else pkgi_fail "chip usage" "$pks_out"; fi
+pks_out="$(pks_chip add-source test "$pks_w/src")"
+pks_src_before="$(cat "$pks_root/sources")"
+pks_out2="$(pks_chip add-source test "$pks_w/src" --yes)|$(pks_chip install gx)"
+if [[ "$pks_out" == *"Add test? (y/n) "*"chip: input is not a terminal, so that went unanswered; --yes answers yes"*"Nothing done."*"[rc=1]" \
+   && "$pks_out2" == *"Add test? (y/n) y"*"test: 2 packages."*"[rc=0]|"*"Install? (y/n) "*"went unanswered"*"Nothing done."*"[rc=1]" ]] \
+   && [ "$pks_src_before" = "handmade line" ] && grep -q "^test	$pks_w/src\$" "$pks_root/sources" \
+   && [ ! -e "$pks_root/packages/gx" ] && [ ! -s "$pks_root/installed" ]; then
+    pkgi_pass "chip with no terminal leaves a question unanswered and exits 1; --yes answers it"
+else pkgi_fail "chip without a terminal" "$pks_out $pks_out2"; fi
+pks_out="$(pks_chip install gx --yes)|$(pks_chip -y install gx)|$(pks_chip remove nosuch)|$(pks_chip rollback gx)|$(pks_chip upgrade)|$(pks_chip packages gx)"
+if [[ "$pks_out" == *"gx installed."*"to use it in basicforth"*"[rc=0]|chip install: gx is already installed, from source test"*"chip upgrade moves it to a newer commit; chip remove takes it out"*"[rc=1]|chip remove: nosuch is not installed"*"[rc=1]|chip rollback: gx has no earlier version kept"*"[rc=1]|Nothing to upgrade.  (chip refresh fetches the latest lists.)"*"[rc=0]|gx                  test"*"  installed"*"[rc=0]" ]] \
+   && [ "$(readlink "$pks_root/lib/gx")" = "$pks_root/packages/gx/$pks_sha1/src" ]; then
+    pkgi_pass "chip install and its neighbours: messages name chip commands, and a refusal exits 1"
+else pkgi_fail "chip install" "$pks_out"; fi
+# an argument is data: it reaches the word as a string and is never run
+pks_out="$(pks_chip packages 'gx 6 7 * .')|$(pks_chip install 'gx 6 7 * .' --yes)"
+if [[ "$pks_out" == *"chip packages: not a package name: gx 6 7 * ."*"[rc=1]|"*"[rc=1]" && "$pks_out" != *"42"* ]]; then
+    pkgi_pass "chip passes an argument as data, never as Forth to run"
+else pkgi_fail "chip argument as data" "$pks_out"; fi
+pks_manifest "$pks_sha2"
+pks_out="$(pks_chip refresh)|$(pks_chip upgrade --yes)|$(pks_chip rollback gx -y)|$(pks_chip remove gx --yes)|$(pks_chip remove-source test --yes)|$(pks_chip sources)|$(pks_chip packages)"
+if [[ "$pks_out" == *"Refetching test..."*"[rc=0]|1 package to upgrade: gx"*"gx upgraded."$'\n'"  chip rollback gx"*"to go back to ${pks_sha1:0:8}"*"[rc=0]|"*"gx rolled back to ${pks_sha1:0:8}."*"[rc=0]|"*"gx removed."*"[rc=0]|"*"test is no longer a source."*"[rc=0]|No sources.  chip add-source <name> <address> adds one."*"[rc=0]|No packages installed.  chip install <path> adds one."*"[rc=0]" ]] \
+   && [ ! -e "$pks_root/packages/gx" ] && [ ! -s "$pks_root/installed" ]; then
+    pkgi_pass "chip refresh, upgrade, rollback, remove and remove-source work end to end with --yes"
+else pkgi_fail "chip end to end" "$pks_out"; fi
 rm -rf "$pks_root" "$pks_bin" "$pks_w" "$pks_cwd"
 fi
 

@@ -279,7 +279,19 @@ variable (pk-cloned)                        \ true: (pk-dir$) is a clone we made
 \ Several checks serve more than one verb; a refusal
 \ is signed with the verb that was typed.
 2variable (pk-who)
-: (pk-who.) ( -- )  (pk-who) 2@ type ." : " ;
+\ TWO FRONT DOORS. The same words serve the REPL and the `chip` command, and
+\ a message names a verb as it is typed where the reader is: pkg-install
+\ here, `chip install` there. chip also wants an exit status, so a verb that
+\ could not do what was asked, and says so without aborting, notes it.
+variable (pk-chip)                          \ true: running as the chip command
+variable (pk-rc)                            \ non-zero: something asked for was not done
+: (pk-rc!) ( -- )  1 (pk-rc) ! ;
+: (pk-verb.) ( a u -- )
+    (pk-chip) @ if  ." chip "  2dup s" pkg-" (pk-starts?) if  4 /string  then  then  type ;
+: (pk-in.) ( -- )  s" pkg-install" (pk-verb.) ;
+: (pk-rm.) ( -- )  s" pkg-remove"  (pk-verb.) ;
+: (pk-rf.) ( -- )  s" refresh"     (pk-verb.) ;
+: (pk-who.) ( -- )  (pk-who) 2@ (pk-verb.) ." : " ;
 : (pk-fail) ( f -- f )  dup if  (pk-who.)  then ;   \ sign the abort" that follows
 variable (pk-moving)                        \ true: an upgrade or rollback (see (pk-claimable))
 2variable (pk-vkept)                        \ the kept clone of the record being checked
@@ -488,7 +500,7 @@ variable (pk-wfid)
     (pk-p$) (pk-link?) if
         (pk-p$) (pk-canon) if  (pk-t$) compare 0= if  exit  then  then
         (pk-who.) (pk-p$) type ."  already exists and points elsewhere" cr
-        true abort" refusing to replace it -- move it aside, or pkg-remove what owns it"
+        ." refusing to replace it -- move it aside, or " (pk-rm.) ."  what owns it" cr  abort
     then
     (pk-p$) (pk-there?) if
         (pk-who.) (pk-p$) type ."  already exists and is not a link" cr
@@ -556,6 +568,11 @@ variable (pk-wfid)
 : (pk-ask) ( a u -- f )
     type ."  (y/n) "
     pkg-yes if  ." y" cr true exit  then
+    \ chip with no terminal to ask: that is a no, said out loud and reported
+    \ in the exit status. A pipe or a cron job does not get to say yes.
+    (pk-chip) @ if  (tty?) 0= if
+        cr ." chip: input is not a terminal, so that went unanswered; --yes answers yes" cr
+        (pk-rc!)  false exit  then  then
     key dup emit cr  (lc) [char] y = ;
 
 \ Applying it. The manifest goes FIRST: from then on every link, made or not
@@ -567,7 +584,7 @@ variable (pk-wfid)
     2dup (pk-line-kind) s" kept"    compare 0= if  2drop exit  then   \ a tree, not a link
     2dup (pk-line-tgt) 2swap (pk-line-path) 2over 2over (pk-ln) 0= if
         (pk-who.) ." could not link " type ."  -> " type cr
-        true abort" what was to be made is recorded; pkg-remove it, fix the cause, and try again"
+        ." what was to be made is recorded; " (pk-rm.) ."  it, fix the cause, and try again" cr  abort
     then  2drop 2drop ;
 : (pk-mkdirs) ( -- )
     (pk-p0) (pk-root$) (sp-add) s" /lib" (sp-add) (pk-p!)
@@ -739,13 +756,17 @@ variable (pk-offer-n)
     (pk-p$) ;
 : (pk-col) ( n -- )  36 swap - 1 max spaces ;
 : (pk-hints) ( -- )
-    ."   require " (pk-req-name) 2dup type  nip 8 + (pk-col) ." to use it here" cr
+    ."   require " (pk-req-name) 2dup type  nip 8 + (pk-col)
+    (pk-chip) @ if  ." to use it in basicforth"  else  ." to use it here"  then  cr
     (pk-t0)  (pk-dir$) (sp-add)  s" /bin/" (sp-add)  (pk-nm$) (sp-add)  (pk-t!)
     (pk-t$) (pk-file?) if
         ."   " (pk-nm$) type  (pk-nm#) @ (pk-col) ." to run it from a shell" cr  then
+    \ A root made just now is not on this process's search paths. In the REPL
+    \ that needs saying; chip is about to exit, and the next start has it.
     (pk-fresh) @ if
-        ." (the package root was just created; it joins the search paths at"
-        ."  startup, so restart basicforth before either)" cr
+        (pk-chip) @ 0= if
+            ." (the package root was just created; it joins the search paths at"
+            ."  startup, so restart basicforth before either)" cr  then
     else  (pk-req-name) deps-path  then ;
 
 \ pkg-remove checks every recorded entry BEFORE deleting any, so a manifest
@@ -904,18 +925,17 @@ variable (pk-chg)
 : (pk-refresh) ( -- )
     (pk-old-origin)
     (pk-osrc) 2@ s" local" compare if       \ a clone is not a checkout to refresh from
-        ." pkg-install: " (pk-nm$) type ."  is already installed, from source "
+        (pk-who.) (pk-nm$) type ."  is already installed, from source "
         (pk-osrc) 2@ (pk-type) cr
-        true abort" pkg-remove it first"  then
+        (pk-rm.) ."  it first" cr  abort  then
     (pk-odir) 2@ (pk-dir$) compare if
-        ." pkg-install: " (pk-nm$) type ."  is already installed, from "
+        (pk-who.) (pk-nm$) type ."  is already installed, from "
         (pk-odir) 2@ (pk-type) cr
-        true abort" pkg-remove it first"  then
+        (pk-rm.) ."  it first" cr  abort  then
     (pk-plan-build)
     0 (pk-chg) !  ['] (pk-count-new) (pk-plan-each)  ['] (pk-count-old) (pk-old-each)
     (pk-chg) @ 0= if
         (pk-nm$) type ."  is already installed; nothing to change." cr exit  then
-    s" pkg-install" (pk-who) 2!
     0 (pk-gone) !  ['] (pk-verify-old) (pk-old-each)
     ." Refreshing " (pk-nm$) type ."  from " (pk-dir$) type ." :" cr
     (pk-shadow-note)
@@ -933,9 +953,9 @@ variable (pk-chg)
 : (pk-install-path) ( a u -- )              \ from a checkout on this machine
     s" local" (pk-from) 64 (pk-from#) (pk-!)  false (pk-cloned) !
     (pk-untilde)
-    2dup (pk-canon) 0= if  ." pkg-install: no such directory: " type cr abort  then
+    2dup (pk-canon) 0= if  (pk-who.) ." no such directory: " type cr abort  then
     (pk-dir) (pk-pmax) (pk-dir#) (pk-!)  2drop
-    (pk-dir$) (pk-dir?) 0= abort" pkg-install: that is not a directory"
+    (pk-dir$) (pk-dir?) 0= (pk-fail) abort" that is not a directory"
     (pk-read-info)  (pk-check-info)
     (pk-installed?) if  (pk-refresh) exit  then
     (pk-plan-build)
@@ -970,26 +990,26 @@ variable (pk-chg)
     (pk-arg$) (pk-nm) 64 (pk-nm#) (pk-!)
     (pk-installed?) if
         (pk-old-origin)
-        ." pkg-install: " (pk-nm$) type ."  is already installed, from "
+        (pk-who.) (pk-nm$) type ."  is already installed, from "
         (pk-osrc) 2@ s" local" compare if
             ." source " (pk-osrc) 2@ (pk-type) cr
-            true abort" upgrade moves it to a newer commit; pkg-remove takes it out"  then
+            s" upgrade" (pk-verb.) ."  moves it to a newer commit; " (pk-rm.) ."  takes it out" cr  abort  then
         (pk-odir) 2@ (pk-type) cr
-        true abort" pkg-install that directory to refresh it, or pkg-remove it first"  then
+        (pk-in.) ."  that directory to refresh it, or " (pk-rm.) ."  it first" cr  abort  then
     (pk-offer-load)  true (pk-cloned) !
     ." From " (pk-from$) type ." , pinned at " (pk-c-sha$) 8 min type ." ." cr
-    (pk-root$) s" packages" path-join (pk-mkdir) 0= abort" pkg-install: cannot create the package root"
+    (pk-root$) s" packages" path-join (pk-mkdir) 0= (pk-fail) abort" cannot create the package root"
     (pk-unclone)
-    (pk-arg$) (pk-pkgdir) (pk-mkdir) 0= abort" pkg-install: cannot create the package's directory"
+    (pk-arg$) (pk-pkgdir) (pk-mkdir) 0= (pk-fail) abort" cannot create the package's directory"
     ." Fetching " (pk-c-repo$) (pk-type) ."  ..." cr
     (pk-c-repo$) (pk-clonedir) (pk-c-sha$) (pk-git-at) 0= if
         (pk-unclone)
-        ." pkg-install: could not fetch " (pk-c-repo$) (pk-type) ."  at " (pk-c-sha$) type cr
+        (pk-who.) ." could not fetch " (pk-c-repo$) (pk-type) ."  at " (pk-c-sha$) type cr
         abort  then
     (pk-clonedir) (pk-git-head) 0= if  0 0  then  (pk-c-sha$) compare if
-        (pk-unclone)  true abort" pkg-install: the clone is not at the pinned commit"  then
+        (pk-unclone)  (pk-who.) true abort" the clone is not at the pinned commit"  then
     (pk-clonedir) (pk-canon) 0= if
-        (pk-unclone)  true abort" pkg-install: the package root's path is too long"  then
+        (pk-unclone)  (pk-who.) true abort" the package root's path is too long"  then
     (pk-dir) (pk-pmax) (pk-dir#) (pk-!)
     ['] (pk-src-prepare) catch ?dup if  (pk-unclone)  throw  then
     ." Installing " (pk-nm$) type ." :" cr
@@ -1005,8 +1025,7 @@ variable (pk-chg)
 \ is the one you mean -- and the plan then says which source it is hiding.
 \ Otherwise it is looked up in the sources.
 : (pk-local-pkg?) ( a u -- f )  s" package.info" path-join (pk-file?) ;
-: pkg-install ( "path-or-name" -- )
-    parse-word dup 0= if  2drop ." usage: pkg-install <path-to-package>, or <name> from a source" cr exit  then
+: (pk-install) ( a u -- )
     (pk-begin)  s" pkg-install" (pk-who) 2!  0 (pk-shadow#) !
     2dup (pk-name?) 0= if  (pk-install-path) exit  then
     2dup (pk-arg) 64 (pk-arg#) (pk-!)
@@ -1017,23 +1036,25 @@ variable (pk-chg)
     (pk-offer-scan)                         ( a u n )
     dup 1 > if
         drop 2drop
-        ." pkg-install: " (pk-arg$) type ."  is offered by more than one source: "
+        (pk-who.) (pk-arg$) type ."  is offered by more than one source: "
         (pk-offers) (pk-offers#) @ type cr
         true abort" choosing between sources is not built yet"  then
     if  2drop (pk-install-name) exit  then
     2dup (pk-there?) if  (pk-install-path) exit  then
     2drop
-    ." pkg-install: there is no directory " (pk-arg$) type
+    (pk-who.) ." there is no directory " (pk-arg$) type
     ."  here, and no source offers a package by that name" cr  abort ;
+: pkg-install ( "path-or-name" -- )
+    parse-word dup 0= if  2drop ." usage: pkg-install <path-to-package>, or <name> from a source" cr exit  then
+    (pk-install) ;
 
-: pkg-remove ( "name" -- )
-    parse-word dup 0= if  2drop ." usage: pkg-remove <name>" cr exit  then
-    2dup (pk-name?) 0= if  ." pkg-remove: not a package name: " type cr abort  then
-    (pk-nm) 64 (pk-nm#) (pk-!)
+: (pk-remove) ( a u -- )
     (pk-begin)  s" pkg-remove" (pk-who) 2!
+    2dup (pk-name?) 0= if  (pk-who.) ." not a package name: " (pk-type) cr abort  then
+    (pk-nm) 64 (pk-nm#) (pk-!)
     (pk-installed?) 0= if
-        ." pkg-remove: " (pk-nm$) type ."  is not installed (nothing recorded in "
-        (pk-man$) type ." )" cr exit  then
+        (pk-who.) (pk-nm$) type ."  is not installed (nothing recorded in "
+        (pk-man$) type ." )" cr  (pk-rc!) exit  then
     (pk-plan0)  ['] (pk-gather-line) (pk-man-each)
     0 (pk-gone) !  ['] (pk-vkept-line) (pk-plan-each)
     ['] (pk-verify-line) (pk-plan-each)
@@ -1044,6 +1065,9 @@ variable (pk-chg)
     ['] (pk-remove-clone) (pk-plan-each)    \ links first, then the tree they led into
     (pk-plan0)  (pk-man-rewrite)
     (pk-nm$) type ."  removed." cr ;
+: pkg-remove ( "name" -- )
+    parse-word dup 0= if  2drop ." usage: pkg-remove <name>" cr exit  then
+    (pk-remove) ;
 
 \ --- add-source, sources ---------------------------------------------------
 \ Adding a source is the trust decision, so it is the one that asks. The
@@ -1069,35 +1093,33 @@ create (pk-tab) 9 c,
 : (pk-srcs-add) ( -- )                      \ the list, plus this source; whole or not at all
     (pk-p0)  (pk-root$) (sp-add)  s" /sources.tmp" (sp-add)  (pk-p!)
     (pk-t0)  (pk-root$) (sp-add)  s" /sources" (sp-add)  (pk-t!)
-    (pk-p$) w/o create-file abort" add-source: cannot write the source list"  (pk-wfid) !
-    (pk-srcs) (pk-srcs#) @ (pk-wfid) @ write-file abort" add-source: cannot write the source list"
+    (pk-p$) w/o create-file (pk-fail) abort" cannot write the source list"  (pk-wfid) !
+    (pk-srcs) (pk-srcs#) @ (pk-wfid) @ write-file (pk-fail) abort" cannot write the source list"
     (pk-srcs#) @ if  (pk-srcs) (pk-srcs#) @ + 1- c@ 10 <> if
         s" " (pk-wfid) @ write-line drop  then  then
     (pk-s-nm$) (pk-wfid) @ write-file drop  (pk-tab) 1 (pk-wfid) @ write-file drop
-    (pk-s-url$) (pk-wfid) @ write-line abort" add-source: cannot write the source list"
+    (pk-s-url$) (pk-wfid) @ write-line (pk-fail) abort" cannot write the source list"
     (pk-wfid) @ close-file drop
-    (pk-p$) (pk-t$) rename-file abort" add-source: cannot replace the source list" ;
+    (pk-p$) (pk-t$) rename-file (pk-fail) abort" cannot replace the source list" ;
 : (pk-src-report) ( -- )                    \ "<name>: 12 packages."
     (pk-s-nm$) (pk-cat-load) drop  (pk-cat-count)
     (pk-s-nm$) type ." : " dup .  1 = if  ." package."  else  ." packages."  then  cr
     (pk-c-bad) @ ?dup if
         ."   (" . ." more passed over: a name, address or commit id this does not accept)" cr  then ;
-: add-source ( "name" "address" -- )
-    parse-word parse-word                   ( na nu ua uu )
-    dup 0= if  2drop 2drop ." usage: add-source <name> <address>" cr exit  then
+: (pk-add-source) ( name-a name-u addr-a addr-u -- )
     (pk-begin)  s" add-source" (pk-who) 2!
     2dup (pk-url?) 0= if
-        ." add-source: not an address this accepts: " (pk-type) cr  2drop
+        (pk-who.) ." not an address this accepts: " (pk-type) cr  2drop
         ."   (https://, ssh://, git@host:path, or an absolute path)" cr  abort  then
     (pk-s-url) 512 (pk-s-url#) (pk-!)
-    2dup (pk-name?) 0= if  ." add-source: not a source name: " (pk-type) cr abort  then
-    2dup s" local" compare 0= abort" add-source: `local` already means this machine; pick another name"
+    2dup (pk-name?) 0= if  (pk-who.) ." not a source name: " (pk-type) cr abort  then
+    2dup s" local" compare 0= (pk-fail) abort" `local` already means this machine; pick another name"
     (pk-s-nm) 64 (pk-s-nm#) (pk-!)
     (pk-srcs-load)
     (pk-s-nm$) (pk-src-url) if              ( url-a url-u )
         (pk-s-url$) compare if
-            ." add-source: " (pk-s-nm$) type ."  is already a source, at another address" cr
-            true abort" remove-source it first, then add it at the new address"  then
+            (pk-who.) (pk-s-nm$) type ."  is already a source, at another address" cr
+            s" remove-source" (pk-verb.) ."  it first, then add it at the new address" cr  abort  then
         ." Refetching " (pk-s-nm$) type ." ..." cr
         (pk-fetch-src)
     else
@@ -1107,6 +1129,10 @@ create (pk-tab) 9 c,
         (pk-fetch-src)  (pk-srcs-add)
     then
     (pk-src-report) ;
+: add-source ( "name" "address" -- )
+    parse-word parse-word                   ( na nu ua uu )
+    dup 0= if  2drop 2drop ." usage: add-source <name> <address>" cr exit  then
+    (pk-add-source) ;
 
 : (pk-n-line) ( la lu -- )  2drop (pk-n+) ;
 : (pk-src-w) ( la lu -- )  (pk-line-name) nip  (pk-w) @ max  (pk-w) ! ;
@@ -1116,7 +1142,7 @@ create (pk-tab) 9 c,
 : sources ( -- )
     (pk-begin)  (pk-srcs-load)
     0 (pk-n) !  ['] (pk-n-line) (pk-srcs-each)
-    (pk-n) @ 0= if  ." No sources.  add-source <name> <address> adds one." cr exit  then
+    (pk-n) @ 0= if  ." No sources.  " s" add-source" (pk-verb.) ."  <name> <address> adds one." cr exit  then
     0 (pk-w) !  ['] (pk-src-w) (pk-srcs-each)
     ['] (pk-src-print) (pk-srcs-each) ;
 
@@ -1179,7 +1205,7 @@ variable (pk-st)
     (pk-line-name)  2dup (pk-src) 64 (pk-src#) (pk-!cut)
     2dup (pk-heading)
     (pk-cat-load) 0= if
-        (pk-pass) @ if  ."   (its list is not here -- refresh fetches it)" cr  then
+        (pk-pass) @ if  ."   (its list is not here -- " (pk-rf.) ."  fetches it)" cr  then
         exit  then
     ['] (pk-row-cat) (pk-cat-each) ;
 variable (pk-orph)                          \ the last group's heading is out
@@ -1202,7 +1228,7 @@ variable (pk-orph)                          \ the last group's heading is out
     (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
     (pk-srcs-load)  0 (pk-n) !  ['] (pk-n-line) (pk-srcs-each)
     (pk-plan#) @ 0=  (pk-n) @ 0=  and if
-        ." No packages installed.  pkg-install <path> adds one." cr exit  then
+        ." No packages installed.  " (pk-in.) ."  <path> adds one." cr exit  then
     0 (pk-w) !  0 (pk-pass) !  (pk-walk)
     1 (pk-pass) !  (pk-walk) ;
 
@@ -1246,22 +1272,23 @@ variable (pk-orph)                          \ the last group's heading is out
     ."   commit   " (pk-c-sha$) type cr
     ."   not installed" cr ;
 : (pk-detail) ( a u -- )
-    2dup (pk-name?) 0= if  ." packages: not a package name: " (pk-type) cr exit  then
+    2dup (pk-name?) 0= if  (pk-who.) ." not a package name: " (pk-type) cr  (pk-rc!) exit  then
     2dup (pk-arg) 64 (pk-arg#) (pk-!)
     (pk-nm) 64 (pk-nm#) (pk-!)
     (pk-installed?) 0= if
         (pk-srcs-load)  0 (pk-n) !  ['] (pk-offer-show) (pk-srcs-each)
         (pk-n) @ 0= if
-            ." packages: " (pk-nm$) type ."  is not installed, and no source offers it" cr  then
+            (pk-who.) (pk-nm$) type ."  is not installed, and no source offers it" cr  (pk-rc!)  then
         exit  then
     (pk-plan0)  ['] (pk-gather-line) (pk-man-each)
     ['] (pk-detail-head) (pk-plan-each)
     ['] (pk-detail-line) (pk-plan-each)
     ."   installed" cr ;
 
-: packages ( ["name"] -- )
-    parse-word  (pk-begin)
+: (pk-packages) ( a u -- )                  \ nothing: the listing
+    (pk-begin)  s" packages" (pk-who) 2!
     dup 0= if  2drop (pk-list) exit  then  (pk-detail) ;
+: packages ( ["name"] -- )  parse-word (pk-packages) ;
 
 \ --- remove-source ---------------------------------------------------------
 \ The reverse of add-source: the source's line leaves the list and its
@@ -1277,26 +1304,25 @@ variable (pk-orph)                          \ the last group's heading is out
     false (pk-su?) !  (pk-srcs) (pk-srcs#) @ ['] (pk-raw-line?) (pk-lines-each)  (pk-su?) @ ;
 : (pk-srcs-keep) ( la lu -- )
     2dup (pk-line-name) (pk-s-nm$) compare 0= if  2drop exit  then
-    (pk-wfid) @ write-line abort" remove-source: cannot write the source list" ;
+    (pk-wfid) @ write-line (pk-fail) abort" cannot write the source list" ;
 : (pk-srcs-drop) ( -- )                     \ the list without (pk-s-nm$); whole or not at all
     (pk-p0)  (pk-root$) (sp-add)  s" /sources.tmp" (sp-add)  (pk-p!)
     (pk-t0)  (pk-root$) (sp-add)  s" /sources" (sp-add)  (pk-t!)
-    (pk-p$) w/o create-file abort" remove-source: cannot write the source list"  (pk-wfid) !
+    (pk-p$) w/o create-file (pk-fail) abort" cannot write the source list"  (pk-wfid) !
     (pk-srcs) (pk-srcs#) @ ['] (pk-srcs-keep) (pk-lines-each)
     (pk-wfid) @ close-file drop
-    (pk-p$) (pk-t$) rename-file abort" remove-source: cannot replace the source list" ;
+    (pk-p$) (pk-t$) rename-file (pk-fail) abort" cannot replace the source list" ;
 : (pk-from-src?) ( la lu -- f )  (pk-line-tgt) (pk-s-nm$) compare 0= ;
 : (pk-count-from) ( la lu -- )  (pk-from-src?) if  (pk-n+)  then ;
 : (pk-print-from) ( la lu -- )
     2dup (pk-from-src?) if  ."     " (pk-line-name) type cr  else  2drop  then ;
-: remove-source ( "name" -- )
-    parse-word dup 0= if  2drop ." usage: remove-source <name>" cr exit  then
-    2dup (pk-name?) 0= if  ." remove-source: not a source name: " (pk-type) cr abort  then
-    (pk-s-nm) 64 (pk-s-nm#) (pk-!)
+: (pk-remove-source) ( a u -- )
     (pk-begin)  s" remove-source" (pk-who) 2!
+    2dup (pk-name?) 0= if  (pk-who.) ." not a source name: " (pk-type) cr abort  then
+    (pk-s-nm) 64 (pk-s-nm#) (pk-!)
     (pk-srcs-load)
     (pk-src-listed?) 0= if
-        ." remove-source: " (pk-s-nm$) type ."  is not a source (`sources` lists them)" cr exit  then
+        (pk-who.) (pk-s-nm$) type ."  is not a source (" s" sources" (pk-verb.) ."  lists them)" cr  (pk-rc!) exit  then
     ." Removing source " (pk-s-nm$) type ." :" cr
     (pk-s-nm$) (pk-src-url) if  ."   address  " (pk-type) cr  then
     ."   delete   " (pk-s-nm$) (pk-indexdir) type cr
@@ -1310,6 +1336,9 @@ variable (pk-orph)                          \ the last group's heading is out
     (pk-newdir) s" index" (pk-rm-tree)
     (pk-srcs-drop)
     (pk-s-nm$) type ."  is no longer a source." cr ;
+: remove-source ( "name" -- )
+    parse-word dup 0= if  2drop ." usage: remove-source <name>" cr exit  then
+    (pk-remove-source) ;
 
 \ --- refresh ---------------------------------------------------------------
 \ Every source's list, fetched again. Nothing installed changes: a package
@@ -1329,9 +1358,9 @@ variable (pk-rf-n)   variable (pk-rf-bad)
     (pk-begin)  s" refresh" (pk-who) 2!
     (pk-srcs-load)  0 (pk-rf-n) !  0 (pk-rf-bad) !
     ['] (pk-refresh-line) (pk-srcs-each)
-    (pk-rf-n) @ 0= if  ." No sources.  add-source <name> <address> adds one." cr exit  then
+    (pk-rf-n) @ 0= if  ." No sources.  " s" add-source" (pk-verb.) ."  <name> <address> adds one." cr exit  then
     (pk-rf-bad) @ ?dup if
-        ." refresh: " . ." not refetched; the list you had from each is unchanged." cr  then ;
+        (pk-who.) . ." not refetched; the list you had from each is unchanged." cr  (pk-rc!)  then ;
 
 \ --- upgrade, rollback -----------------------------------------------------
 \ Clones are stored by commit and never move, so moving a package between
@@ -1435,25 +1464,27 @@ variable (pk-fetched)                       \ this run cloned (pk-clonedir)
     (pk-plan-apply) ;
 : (pk-mv-hint) ( a u -- )                   \ "  rollback <name>      <a u> <the kept commit>"
     (pk-keep?) @ 0= if  2drop exit  then
-    ."   rollback " (pk-nm$) type  (pk-nm#) @ 9 + (pk-col)  type  (pk-odir) 2@ (pk-sha8.) cr ;
+    ."   " s" rollback" (pk-verb.) space (pk-nm$) type
+    (pk-nm#) @ 9 +  (pk-chip) @ if  5 +  then  (pk-col)  type  (pk-odir) 2@ (pk-sha8.) cr ;
 
 : (pk-up-one) ( -- )                        \ (pk-arg$): upgrade it, or say why not
     (pk-arg$) (pk-nm) 64 (pk-nm#) (pk-!)  false (pk-moving) !
-    (pk-installed?) 0= if  ." upgrade: " (pk-nm$) type ."  is not installed" cr exit  then
+    (pk-installed?) 0= if  (pk-who.) (pk-nm$) type ."  is not installed" cr  (pk-rc!) exit  then
     (pk-mv-origin)
     (pk-osrc) 2@ s" local" compare 0= if
-        ." upgrade: " (pk-nm$) type ."  is installed from a directory, " (pk-odir) 2@ (pk-type) cr
-        ."   a git pull there is the upgrade; pkg-install it again to link a new page" cr exit  then
+        (pk-who.) (pk-nm$) type ."  is installed from a directory, " (pk-odir) 2@ (pk-type) cr
+        ."   a git pull there is the upgrade; " (pk-in.) ."  it again to link a new page" cr
+        (pk-rc!) exit  then
     (pk-osrc) 2@ (pk-from) 64 (pk-from#) (pk-!cut)
     (pk-from$) (pk-src-url) 0= if
-        ." upgrade: " (pk-nm$) type ."  came from " (pk-from$) (pk-type)
-        ." , which is no longer one of your sources; it stays as it is" cr exit  then  2drop
+        (pk-who.) (pk-nm$) type ."  came from " (pk-from$) (pk-type)
+        ." , which is no longer one of your sources; it stays as it is" cr  (pk-rc!) exit  then  2drop
     (pk-from$) (pk-cat-load) if  (pk-cat-find)  else  false  then  0= if
-        ." upgrade: " (pk-from$) (pk-type) ."  no longer offers " (pk-nm$) type
-        ." ; it stays as it is" cr exit  then
+        (pk-who.) (pk-from$) (pk-type) ."  no longer offers " (pk-nm$) type
+        ." ; it stays as it is" cr  (pk-rc!) exit  then
     (pk-odir) 2@ (basename) (pk-c-sha$) compare 0= if
         (pk-nm$) type ."  is up to date, at " (pk-c-sha$) 8 min type
-        ." .  (refresh fetches the latest lists.)" cr exit  then
+        ." .  (" (pk-rf.) ."  fetches the latest lists.)" cr exit  then
     0 (pk-gone) !  (pk-okept) 2@ (pk-vkept) 2!  ['] (pk-verify-line) (pk-old-each)
     (pk-odir) 2@ (pk-there?) (pk-keep?) !
     (pk-mv-fetch)  (pk-mv-check)
@@ -1482,40 +1513,40 @@ variable (pk-fetched)                       \ this run cloned (pk-clonedir)
     begin  2dup >  while  count 2dup + >r  xt execute  r>  repeat  2drop ;
 : (pk-ups-name) ( a u -- )  (pk-n) @ if  ." , "  then  type  (pk-n+) ;
 : (pk-up-name) ( a u -- )                   \ one failing does not stop the rest
-    (pk-arg) 64 (pk-arg#) (pk-!cut)  ['] (pk-up-one) catch drop ;
+    (pk-arg) 64 (pk-arg#) (pk-!cut)  ['] (pk-up-one) catch if  (pk-rc!)  then ;
 : (pk-up-all) ( -- )
     (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
     0 (pk-ups#) !  ['] (pk-up-want) (pk-plan-each)
-    (pk-ups#) @ 0= if  ." Nothing to upgrade.  (refresh fetches the latest lists.)" cr exit  then
+    (pk-ups#) @ 0= if  ." Nothing to upgrade.  (" (pk-rf.) ."  fetches the latest lists.)" cr exit  then
     0 (pk-n) !  ['] (pk-n-line) (pk-ups-each)
     (pk-n) @ dup .  1 = if  ." package"  else  ." packages"  then  ."  to upgrade: "
     0 (pk-n) !  ['] (pk-ups-name) (pk-ups-each)  cr
     ['] (pk-up-name) (pk-ups-each) ;
-: upgrade ( ["name"] -- )
-    parse-word  (pk-begin)  s" upgrade" (pk-who) 2!  (pk-srcs-load)
+: (pk-upgrade) ( a u -- )                   \ nothing: everything outdated
+    (pk-begin)  s" upgrade" (pk-who) 2!  (pk-srcs-load)
     dup 0= if  2drop (pk-up-all) exit  then
-    2dup (pk-name?) 0= if  ." upgrade: not a package name: " (pk-type) cr abort  then
+    2dup (pk-name?) 0= if  (pk-who.) ." not a package name: " (pk-type) cr abort  then
     (pk-arg) 64 (pk-arg#) (pk-!)  (pk-up-one) ;
+: upgrade ( ["name"] -- )  parse-word (pk-upgrade) ;
 
 : (pk-unkept-line) ( la lu -- )             \ the record, without its kept line
     2dup (pk-line-kind) s" kept" compare 0= if  2drop exit  then
     dup 1+ (pk-plan-room)
     (pk-plan-begin)  (sp-add)  10 (sp-c)  (pk-plan-end) ;
-: rollback ( "name" -- )
-    parse-word dup 0= if  2drop ." usage: rollback <name>" cr exit  then
-    2dup (pk-name?) 0= if  ." rollback: not a package name: " (pk-type) cr abort  then
-    2dup (pk-arg) 64 (pk-arg#) (pk-!)  (pk-nm) 64 (pk-nm#) (pk-!)
+: (pk-rollback) ( a u -- )
     (pk-begin)  s" rollback" (pk-who) 2!
-    (pk-installed?) 0= if  ." rollback: " (pk-nm$) type ."  is not installed" cr exit  then
+    2dup (pk-name?) 0= if  (pk-who.) ." not a package name: " (pk-type) cr abort  then
+    2dup (pk-arg) 64 (pk-arg#) (pk-!)  (pk-nm) 64 (pk-nm#) (pk-!)
+    (pk-installed?) 0= if  (pk-who.) (pk-nm$) type ."  is not installed" cr  (pk-rc!) exit  then
     (pk-mv-origin)
     (pk-okept) 2@ nip 0= if
-        ." rollback: " (pk-nm$) type ."  has no earlier version kept; an upgrade is what keeps one" cr
-        exit  then
+        (pk-who.) (pk-nm$) type ."  has no earlier version kept; an upgrade is what keeps one" cr
+        (pk-rc!) exit  then
     0 (pk-gone) !  (pk-okept) 2@ (pk-vkept) 2!  ['] (pk-verify-line) (pk-old-each)
     (pk-okept) 2@ (pk-there?) 0= if
-        ." rollback: the earlier version is no longer on disk: " (pk-okept) 2@ type cr
+        (pk-who.) ." the earlier version is no longer on disk: " (pk-okept) 2@ type cr
         ."   there is nothing to go back to, and the record of it is dropped" cr
-        (pk-plan0)  ['] (pk-unkept-line) (pk-old-each)  (pk-man-rewrite)  exit  then
+        (pk-plan0)  ['] (pk-unkept-line) (pk-old-each)  (pk-man-rewrite)  (pk-rc!) exit  then
     (pk-osrc) 2@ (pk-from) 64 (pk-from#) (pk-!cut)
     (pk-okept) 2@ (basename) (pk-c-sha) 64 (pk-c-sha#) (pk-!cut)
     (pk-okept-url) 2@ (pk-c-repo) 512 (pk-c-repo#) (pk-!cut)
@@ -1529,3 +1560,6 @@ variable (pk-fetched)                       \ this run cloned (pk-clonedir)
     (pk-nm$) type ."  rolled back to " (pk-dir$) (pk-sha8.) ." ." cr
     s" to return to " (pk-mv-hint)
     (pk-req-name) deps-path ;
+: rollback ( "name" -- )
+    parse-word dup 0= if  2drop ." usage: rollback <name>" cr exit  then
+    (pk-rollback) ;

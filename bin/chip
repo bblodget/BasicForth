@@ -1,0 +1,91 @@
+#!/usr/bin/env basicforth
+\ chip -- CHIP Handles Installing Packages
+\ Copyright (C) 2026 Brandon Blodget
+\ SPDX-License-Identifier: GPL-2.0-only
+\
+\ The packaging verbs, from a shell:
+\
+\   chip add-source brandon https://github.com/bblodget/basicforth-packages
+\   chip install greeting
+\   chip packages
+\   chip upgrade --yes
+\
+\ There is nothing of its own here but the command line. Every command is a
+\ word in pkg.fs, the same one `require pkg.fs` gives the REPL, called with
+\ its argument as a string on the stack -- an argument is data, and is never
+\ read as Forth. `chip install` is pkg-install and `chip remove` is
+\ pkg-remove; the rest keep their names.
+\
+\ Exit status: 0 when what was asked for was done, or was declined with `n`;
+\ 1 when it was refused or failed; 2 when the command line made no sense.
+\ With no terminal to ask on, a question goes unanswered and counts as a
+\ failure: --yes is how a script says yes.
+
+require pkg.fs
+
+create (ch-args) 6 cells allot              \ a command and up to two arguments
+variable (ch-n)
+: (ch-arg) ( i -- a u )  2* cells (ch-args) + 2@ ;
+: (ch-help) ( -- )
+    ." usage: chip <command> [--yes]" cr
+    cr
+    ."   install <path-or-name>        a package directory here, or a name a source offers" cr
+    ."   remove <name>                 take a package out again" cr
+    ."   packages [<name>]             what is installed and on offer, or one package" cr
+    ."   upgrade [<name>]              move to the commit a source now pins" cr
+    ."   rollback <name>               back to the commit before the upgrade" cr
+    cr
+    ."   add-source <name> <address>   trust a source, and fetch its list" cr
+    ."   remove-source <name>          stop using a source" cr
+    ."   sources                       the sources you have added" cr
+    ."   refresh                       fetch every source's list again" cr
+    cr
+    ."   --yes, -y                     answer every question yes" cr
+    ."   help                          this" cr
+    cr
+    ." In BasicForth itself: require pkg.fs, then help pkg" cr ;
+: (ch-bad) ( -- )                           \ the command line made no sense
+    cr (ch-help)  2 bye-code ;
+: (ch-option) ( a u -- )
+    2dup s" --yes" compare 0= if  2drop true to pkg-yes exit  then
+    2dup s" -y"    compare 0= if  2drop true to pkg-yes exit  then
+    2dup s" --help" compare 0= if  2drop (ch-help) 0 bye-code  then
+    2dup s" -h"     compare 0= if  2drop (ch-help) 0 bye-code  then
+    ." chip: no such option: " (pk-type) cr  (ch-bad) ;
+: (ch-collect) ( -- )                       \ options anywhere; the rest in order
+    0 (ch-n) !
+    begin  next-arg dup  while
+        over c@ [char] - = if  (ch-option)
+        else
+            (ch-n) @ 3 = if  2drop ." chip: too many arguments" cr (ch-bad)  then
+            (ch-n) @ 2* cells (ch-args) + 2!  1 (ch-n) +!
+        then
+    repeat  2drop ;
+: (ch-is?) ( a u -- f )  0 (ch-arg) compare 0= ;
+: (ch-takes) ( min max -- )                 \ how many arguments this command takes
+    (ch-n) @ 1-  dup rot > >r  swap <  r> or if
+        ." chip " 0 (ch-arg) type ." : wrong number of arguments" cr  (ch-bad)  then ;
+: (ch-opt-arg) ( -- a u )  (ch-n) @ 2 = if  1 (ch-arg)  else  0 0  then ;
+: (ch-run) ( -- )
+    (ch-n) @ 0= if  (ch-help) exit  then
+    s" help"          (ch-is?) if  (ch-help) exit  then
+    s" install"       (ch-is?) if  1 1 (ch-takes)  1 (ch-arg) (pk-install) exit  then
+    s" remove"        (ch-is?) if  1 1 (ch-takes)  1 (ch-arg) (pk-remove) exit  then
+    s" packages"      (ch-is?) if  0 1 (ch-takes)  (ch-opt-arg) (pk-packages) exit  then
+    s" upgrade"       (ch-is?) if  0 1 (ch-takes)  (ch-opt-arg) (pk-upgrade) exit  then
+    s" rollback"      (ch-is?) if  1 1 (ch-takes)  1 (ch-arg) (pk-rollback) exit  then
+    s" add-source"    (ch-is?) if  2 2 (ch-takes)  1 (ch-arg) 2 (ch-arg) (pk-add-source) exit  then
+    s" remove-source" (ch-is?) if  1 1 (ch-takes)  1 (ch-arg) (pk-remove-source) exit  then
+    s" sources"       (ch-is?) if  0 0 (ch-takes)  sources exit  then
+    s" refresh"       (ch-is?) if  0 0 (ch-takes)  refresh exit  then
+    ." chip: no such command: " 0 (ch-arg) (pk-type) cr  (ch-bad) ;
+\ A refusal has printed its reason by the time it is caught here; all that is
+\ left is to turn it into the exit status.
+: (ch-main) ( -- )
+    true (pk-chip) !  0 (pk-rc) !
+    (ch-collect)
+    ['] (ch-run) catch ?dup if
+        dup -1 <> over -2 <> and if  ." chip: stopped on error " dup . cr  then
+        drop  1 bye-code  then
+    (pk-rc) @ bye-code ;
+(ch-main)

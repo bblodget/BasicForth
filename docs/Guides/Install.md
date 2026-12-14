@@ -33,6 +33,7 @@ At a glance — each of these is `help <topic>`:
     verify          the four test suites
     installing      make install, for a permanent copy
     package-root    installing and using add-on packages
+    chip            the packaging commands, from a shell
     path            setup.sh, and what it exports
     first-run       your first prompt
     libraries       SDL3, flite, piper — the optional half
@@ -193,6 +194,7 @@ it keeps working, with no rebuild and nothing to edit.
 What lands where, under `PREFIX`:
 
     bin/basicforth                    the binary
+    bin/chip                          the packaging commands, from a shell
     share/basicforth/forth/           core.fs and the libraries
     share/basicforth/examples/        runnable programs
     share/basicforth/docs/            the pages help and tutorial read
@@ -321,6 +323,42 @@ lessons in one `docs/Tutorials/`, and subdirectories are not searched. So a
 both, and `tutorial Sound` opens the bundled one, leaving yours advertised and
 unreachable. Prefix instead — `mygame.md`, `mygame-levels.md` — and
 nothing collides.
+
+## chip
+
+`chip` runs the packaging words from a shell, without opening BasicForth.
+`make install` puts it beside `basicforth`, and `setup.sh` puts it on your
+path in a checkout.
+
+    chip add-source brandon https://github.com/bblodget/basicforth-packages
+    chip packages
+    chip install greeting
+    chip refresh
+    chip upgrade
+    chip remove greeting
+
+    install <path-or-name>        a package directory here, or a name a source offers
+    remove <name>                 take a package out again
+    packages [<name>]             what is installed and on offer, or one package
+    upgrade [<name>]              move to the commit a source now pins
+    rollback <name>               back to the commit before the upgrade
+    add-source <name> <address>   trust a source, and fetch its list
+    remove-source <name>          stop using a source
+    sources                       the sources you have added
+    refresh                       fetch every source's list again
+
+Each is the word of the same name in `pkg.fs`, except that `chip install` is
+`pkg-install` and `chip remove` is `pkg-remove`. They show the same plan and
+ask the same question, and `help pkg` describes each one.
+
+**`--yes`, or `-y`, answers every question yes.** It can go anywhere on the
+line. When input is not a terminal — a pipe, a script, cron — there is nobody
+to ask, so a question goes unanswered: `chip` says so, does nothing, and
+exits 1. A script says yes with `--yes`.
+
+**The exit status** is 0 when what you asked for was done, or you answered
+`n`; 1 when it was refused or failed; and 2 when the command line made no
+sense. `chip help` lists the commands.
 
 ## path
 
@@ -554,6 +592,7 @@ output. That is how 3.2.10 was cleared.
     src/arch/x86/       the x86-64 binary and its build
     src/arch/arm64/     the ARM64 binary and its build
     src/forth/          core.fs and the libraries `require` loads
+    bin/                `chip`, the packaging commands from a shell
     examples/           runnable programs
     docs/               design documentation
     docs/Guides/        task pages (this one) that `help` reads
