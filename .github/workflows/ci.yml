@@ -1,0 +1,57 @@
+# The four suites on both architectures, each built and run natively.
+#
+# This reports; it does not gate. `make gates` on the machine doing the work
+# decides a merge, and a run on the Pi decides a release (docs/Versioning.md).
+# The ARM64 runner is a server core, not the Cortex-A72 the Pi has.
+#
+# A branch named ci/<anything> runs this too, which is how a change to this
+# file, or to tests/ci-gates.sh, is tried before it reaches staging.
+
+name: CI
+
+on:
+  push:
+    branches: [staging, main, 'ci/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: gates (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            os: ubuntu-26.04
+          - arch: arm64
+            os: ubuntu-26.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # v7.0.1. The whole history and the tags: the version is `git describe`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Install what the suites use
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils gcc make python3 git \
+              libsdl3-dev libflite1 bubblewrap
+
+      - name: Build
+        run: make
+
+      - name: Version
+        run: git describe --tags --dirty
+
+      - name: Gates
+        run: tests/ci-gates.sh

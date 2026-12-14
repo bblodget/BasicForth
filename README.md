@@ -1,5 +1,7 @@
 # BasicForth
 
+[![CI](https://github.com/bblodget/BasicForth/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bblodget/BasicForth/actions/workflows/ci.yml)
+
 A "basic" Forth system written in pure assembly for ARM64 and x86-64 Linux.
 
 Inspired by 1980s BASIC — boot up and start coding. Raw Linux syscalls, no

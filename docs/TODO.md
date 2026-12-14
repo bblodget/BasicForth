@@ -138,9 +138,40 @@ carry no such limit and run in parallel freely.
       gate, which would have proven the tag good as shipped, tests included.
       It is the most that can be shown once the tag's own tests are the fault,
       and it is the part that decides whether the release is sound.
-- [ ] **CI on GitHub Actions, including native ARM64.** There is no CI at all
-      today: nothing checks a push except remembering to run four suites twice.
-      Scoped 2026-08-22, not started.
+- [x] **CI on GitHub Actions, including native ARM64 — DONE 2026-12-14**
+      (branch `ci/actions`). `.github/workflows/ci.yml` runs
+      `tests/ci-gates.sh` on `ubuntu-26.04` and `ubuntu-26.04-arm` for every
+      push to `staging` and `main`, for a pull request, and for a branch
+      named `ci/<anything>`. It reports and does not gate — see
+      `docs/Versioning.md` §On every push.
+
+      How "Done when" was met: both runners green from a clean checkout at
+      `db6eba6`; a broken message on a throwaway branch failed 8 tests on
+      x86-64 and 7 on ARM64; and `libflite1` taken out of the install line
+      failed the run on `speech.fs (libflite not installed)`, a skip that is
+      not on the list in `tests/ci-skips.txt`. The one skip listed is the
+      real-engine render, since no speech engine is on a runner.
+
+      What turned out differently from the notes below:
+
+      - **Ubuntu 26.04 runners exist and carry `libsdl3-dev`**, so the
+        graphics, sound and speech sections all RUN, under SDL's dummy
+        drivers. Nothing skips for want of SDL3.
+      - **`run-pty` stayed in.** Twelve runs in a row on each runner, none
+        failed.
+      - **One test was racing the audio thread**: "tone sequencing on
+        tone-ch" asked for exactly 8820 bytes of growth and failed on the
+        x86-64 runner in two runs of three. Rewritten to ask that the queue
+        grew by no more than one tone. Six integration runs in a row on each
+        runner then passed. Two other tests compare `ch-queued` exactly
+        (`4 ch-queued 8 =` and the `wav-play` byte count); their window is a
+        few words wide and neither has failed, so they are left alone.
+      - **The x86-64 runner's package mirror can be slow**: the install step
+        took 4 minutes once and 20 to 35 seconds otherwise. A whole run is 3
+        to 7 minutes.
+
+      There was no CI before this: nothing checked a push except remembering
+      to run four suites twice. Scoped 2026-08-22.
 
       **`runs-on: ubuntu-24.04-arm`** is a GitHub-hosted VM on real ARM64
       silicon (Ampere/Cobalt class), free for public repos. On it `HOST_ARCH`

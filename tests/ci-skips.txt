@@ -1,0 +1,6 @@
+# What CI is expected to skip, one line each, exactly as the suite prints it
+# after "SKIP". tests/ci-gates.sh fails the run on a skip that is not here,
+# and on a line here that did not skip. Blank lines and # lines are ignored.
+
+# No speech engine is installed on a runner; piper needs a voice downloaded.
+real engine render+decode (no engine: install piper, or export VOICE_ENGINE_CMD -- see help engines)
