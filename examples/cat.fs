@@ -44,10 +44,10 @@ create catbuf 4096 allot
     dup cat-fd
     close-file if 1 to exit-status then ;
 
-\ BasicForth already has a `cat` (at the prompt it prints a file), so loading
-\ this one says so on stderr: "cat.fs:<line>: redefined cat (was in core.fs)".
-\ That is the loader doing its job. This definition is the one that runs.
-: cat ( -- )
+\ Named `main`, not `cat`: BasicForth already has a `cat` (at the prompt it
+\ prints a file), and a script that redefined it would get a "redefined cat"
+\ note on stderr every time it ran.
+: main ( -- )
     next-arg dup 0= if
         2drop  s" usage: cat FILE..." stderr write-line drop  2 bye-code
     then
@@ -58,4 +58,4 @@ create catbuf 4096 allot
     2drop
     exit-status bye-code ;
 
-cat
+main

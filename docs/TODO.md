@@ -712,7 +712,7 @@ carry no such limit and run in parallel freely.
       `(xt>nt)` with a different stack effect from core's; `(SDL_Init)`,
       `(SDL_QuitSubSystem)`, `(SDL_GetError)` and `(c-bool)` declared by both
       `sound.fs` and `sdl3.fs`) and three in examples (`erase`, `step`, `cat`).
-      All renamed except `cat.fs`, which is an example of writing `cat`. The
+      All renamed (`cat.fs`'s entry word became `main`). The
       `erase` one was also in the Chase lesson, which told the reader `erase`
       did not exist yet and then shadowed it for the rest of the session.
       That is nine names across the 17 libraries and 18 examples, none of
