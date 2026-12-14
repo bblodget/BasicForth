@@ -52,7 +52,7 @@ if [ "$(uname -m)" = "aarch64" ]; then
 else
     _bf_arch=x86
 fi
-export PATH="$BASICFORTH_HOME/src/arch/$_bf_arch:$PATH"
+export PATH="$BASICFORTH_HOME/src/arch/$_bf_arch:$BASICFORTH_HOME/bin:$PATH"
 unset _bf_arch
 
 # Library search for INCLUDE / REQUIRE: core.fs and friends, then the examples

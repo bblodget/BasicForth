@@ -201,7 +201,7 @@ What works today:
   `ADD-SOURCE` trusts a git repository that lists packages, `PKG-INSTALL
   <name>` fetches one at the commit that source pins, `REFRESH` and `UPGRADE`
   move it to a newer one, `ROLLBACK` goes back, and `PACKAGES` lists what is
-  installed and on offer
+  installed and on offer. The `chip` command runs the same words from a shell
 - `WHERE <word>` prints the file a word came from, and `WORD-DEPS <word>`
   reports what that file requires
 - Integer literals (decimal, `$hex`, `%binary`, `#decimal`)

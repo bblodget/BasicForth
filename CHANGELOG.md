@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added: `chip`, the packaging commands from a shell
+
+`chip` — *CHIP Handles Installing Packages* — runs the words in `pkg.fs`
+without opening BasicForth. `make install` puts it beside `basicforth`.
+
+    chip add-source brandon https://github.com/bblodget/basicforth-packages
+    chip install greeting
+    chip refresh
+    chip upgrade --yes
+
+- The commands are `install`, `remove`, `packages`, `upgrade`, `rollback`,
+  `add-source`, `remove-source`, `sources` and `refresh`. Each is the word of
+  that name, with `install` and `remove` standing for `pkg-install` and
+  `pkg-remove`. `chip help` lists them, and `help chip` in BasicForth
+  describes them.
+- `--yes` (or `-y`) answers every question yes.
+- With no terminal to ask on, a question goes unanswered: `chip` says so,
+  does nothing, and exits 1. A pipe or a cron job does not get to say yes.
+- The exit status is 0 when what was asked for was done or declined with `n`,
+  1 when it was refused or failed, and 2 for a command line that made no
+  sense.
+- An argument reaches its word as a string and is never read as Forth.
+- Under `chip`, messages name the command as you typed it (`chip install:`),
+  and hints name `chip` commands.
+
 ## v0.21.0 — 2026-12-13
 
 **Move an installed package to a newer commit, and back.** `refresh` fetches

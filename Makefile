@@ -144,6 +144,7 @@ install: $(ARCH)
 	           $(sharedir)/docs/Language-Reference \
 	           $(sharedir)/docs/Tutorials $(sharedir)/docs/Guides
 	install -m 755 src/arch/$(ARCH)/basicforth   $(bindir)/basicforth
+	install -m 755 bin/chip                      $(bindir)/chip
 	install -m 644 src/forth/*.fs                $(sharedir)/forth/
 	install -m 644 examples/*                    $(sharedir)/examples/
 	install -m 644 docs/Language-Reference/*.md  $(sharedir)/docs/Language-Reference/
@@ -152,6 +153,7 @@ install: $(ARCH)
 	@echo
 	@echo "Installed to $(DESTDIR)$(PREFIX):"
 	@echo "  $(bindir)/basicforth"
+	@echo "  $(bindir)/chip"
 	@echo "  $(sharedir)/{forth,examples,docs}"
 	@echo
 	@# Only worth saying when it is actually true. ~/.local/bin is the common
@@ -165,9 +167,9 @@ install: $(ARCH)
 	esac
 
 uninstall:
-	rm -f $(bindir)/basicforth
+	rm -f $(bindir)/basicforth $(bindir)/chip
 	rm -rf $(sharedir)
-	@echo "Removed $(bindir)/basicforth and $(sharedir)"
+	@echo "Removed $(bindir)/basicforth, $(bindir)/chip and $(sharedir)"
 
 clean:
 	@for dir in $(ARCH_DIRS); do $(MAKE) -C $$dir clean; done
