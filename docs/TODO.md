@@ -180,8 +180,13 @@ carry no such limit and run in parallel freely.
       a deliberately broken commit is shown to FAIL the run, and the skip lines
       are checked to still name what they skipped.
 
-- [ ] **`pkg.fs`: the packaging slice — `add-source`, `packages`, `install`,
-      `remove`.** Designed 2026-08-22 as a user story; the walkthrough below is
+- [x] **`pkg.fs`: the packaging slice — `add-source`, `packages`, `install`,
+      `remove` — DONE 2026-12-14**, in five slices over v0.18.0 to v0.22.0.
+      Every part of "Done when" holds: the words work from the REPL and from
+      `chip` against `basicforth-packages`; `remove` refuses a command it did
+      not link; and the Dark Star and Greeting READMEs install by
+      `chip install <name>`, neither repo carrying a script of its own.
+      Designed 2026-08-22 as a user story; the walkthrough below is
       most of the specification. This is the thing that replaces the hand-rolled
       `install-package.sh` in each package repo.
 
