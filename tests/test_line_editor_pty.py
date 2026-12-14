@@ -413,5 +413,54 @@ report("list q quits mid-program", ": a9 9 ;" not in after_q,
 report("prompt is live after quitting the pager", "3  ok" in still_live,
        "got: %r" % still_live)
 
+# 12) chip, the shell front door to pkg.fs: on a terminal a question waits for
+#     a key, where the pipe suite can only show it going unanswered.
+import shutil
+croot = tempfile.mkdtemp(prefix="bf-chip-")
+cpkg = os.path.join(croot, "cp")
+os.makedirs(os.path.join(cpkg, "src"))
+with open(os.path.join(cpkg, "package.info"), "w") as f:
+    f.write("Package: cp\nVersion: 1\nEntry: src/cp.fs\n")
+with open(os.path.join(cpkg, "src", "cp.fs"), "w") as f:
+    f.write(": cp-hi ;\n")
+cenv = dict(os.environ,
+            BASICFORTH_PACKAGES=os.path.join(croot, "root"),
+            BASICFORTH_BIN=os.path.join(croot, "bin"))
+
+def chip(args, key):
+    """Run chip on a pty; send `key` once it asks. Returns (output, status)."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        cmd = CMD + [os.path.join(REPO_ROOT, "bin", "chip")] + args
+        os.execvpe(cmd[0], cmd, cenv); os._exit(1)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 200, 0, 0))
+    out = b""; sent = False; end = time.time() + 60
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.3)
+        if not r:
+            continue
+        try:
+            d = os.read(fd, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        out += d
+        if not sent and b"(y/n)" in out:
+            os.write(fd, key); sent = True
+    _, st = os.waitpid(pid, 0)
+    os.close(fd)
+    return out.decode(errors="replace"), os.waitstatus_to_exitcode(st)
+
+out, rc = chip(["install", cpkg], b"n")
+report("chip on a terminal asks, and n does nothing",
+       "Install? (y/n) n" in out and "Nothing done." in out and rc == 0
+       and not os.path.exists(os.path.join(croot, "root", "lib", "cp")), out)
+out, rc = chip(["install", cpkg], b"y")
+report("chip on a terminal takes y and installs",
+       "Install? (y/n) y" in out and "cp installed." in out and rc == 0
+       and os.path.islink(os.path.join(croot, "root", "lib", "cp")), out)
+shutil.rmtree(croot, ignore_errors=True)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

@@ -8,6 +8,8 @@ These words live in `pkg.fs`:
 
     require pkg.fs
 
+The same words are available from a shell as the `chip` command: `help chip`.
+
 At a glance:
 
     pkg-install <path> ( "path" -- )      link a checkout into the package root

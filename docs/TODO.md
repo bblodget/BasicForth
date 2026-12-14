@@ -219,7 +219,12 @@ carry no such limit and run in parallel freely.
       directory install explains that a `git pull` there is the upgrade.
       NOT built: `hold`, `name@sha`, `packages --outdated`, the upgrade
       plan's `needs` line.
-      Remaining: (5) `chip`, with `--yes`. Three of
+      **Slice 5 shipped 2026-12-13** (branch `chip`): `bin/chip`, a script
+      beside the binary that calls the same words with each argument as a
+      string. Decided on the way: no aliases; with no terminal a question
+      goes unanswered and exits 1 (the design had it mean yes); exit status
+      0 / 1 / 2; messages and hints name `chip` commands. NOT built: telling
+      you a newer BasicForth exists. Three of
       the open questions below were settled for slice 1: hand-made layouts
       are adopted; `needs` is reported by running `deps` at the end of
       install, not gated; the version is shown by `packages <name>` only.
