@@ -21,6 +21,12 @@ definition. Pairs with `]`.
 Resume compiling. Together, `[ … ]` runs code at compile time and is the usual
 way to precompute a value to embed with `literal`.
 
+`]` belongs inside a definition, after a `[`. With no definition open there is
+nothing to compile into, so it is refused and the line stops there:
+
+    \ ]
+    \ no definition is open: ]
+
 ## literal ( x -- )  (compile-only)
 Compile the value `x` so it is pushed when the word runs. Combined with `[ … ]`,
 it bakes a computed constant into a definition.

@@ -1647,6 +1647,8 @@ err_pfx_conly:    .ascii "compile only: "
 .equ err_pfx_conly_len, . - err_pfx_conly
 msg_def_open: .ascii "definition still open: "
 .equ msg_def_open_len, . - msg_def_open
+msg_no_def: .ascii "no definition is open: "
+.equ msg_no_def_len, . - msg_no_def
 msg_unbalanced: .ascii "unresolved control flow: "
 .equ msg_unbalanced_len, . - msg_unbalanced
 msg_is_local: .ascii "is: that name is a local, not a deferred word: "
@@ -3224,8 +3226,9 @@ forth_included:
     # the caller's work. So compare against what was open on entry: a hidden
     # LATEST that is not the one we inherited means this file opened it, and a
     # STATE that differs from the caller's means this file left it that way (a
-    # stray `]`). STATE alone would not do even for our own file, since `[`
-    # interprets inside an open definition.
+    # store to STATE, or a `]` when the load began inside a definition -- with
+    # none open `]` refuses). STATE alone would not do even for our own file,
+    # since `[` interprets inside an open definition.
     testb $F_HIDDEN, 8(%r12)
     jz .Lincl_chk_state
     mov incl_entry_latest(%rip), %rax
@@ -3348,7 +3351,7 @@ forth_included:
     # back to what the caller had, not blindly to 0 — a load that began inside
     # a definition must be handed back still compiling. The dictionary rollback
     # applies only to a definition THIS file opened: a file that merely left
-    # STATE set (a stray `]`) has nothing to roll back, colon_dsp/saved_here
+    # STATE set (see above) has nothing to roll back, colon_dsp/saved_here
     # would be stale from an earlier `:`, and an inherited definition belongs
     # to the caller.
     mov incl_entry_state(%rip), %rax
@@ -6105,11 +6108,24 @@ forth_left_bracket:
     movq $0, state(%rip)
     ret
 
-# ] ( -- )  Switch to compile mode.
+# ] ( -- )  Switch to compile mode -- inside a definition, where `[` left it.
+# With no definition open there is nothing to compile INTO: what followed
+# used to be compiled into dictionary space no word would ever reach, and the
+# only symptom was the `...` prompt. Refused instead, as an interpret-mode
+# error: the dictionary and the data stack are left exactly as they were.
+# "A definition is open" is LATEST's F_HIDDEN, not STATE -- STATE is 0 here
+# by construction, since `[` is how one gets to type `]`.
 .global forth_right_bracket
 forth_right_bracket:
+    testb $F_HIDDEN, 8(%r12)
+    jz .Lrb_no_def
     movq $-1, state(%rip)
     ret
+.Lrb_no_def:
+    lea msg_no_def(%rip), %rax      # "no definition is open: ]"
+    mov %rax, err_pfx_addr(%rip)
+    movq $msg_no_def_len, err_pfx_len(%rip)
+    jmp .Lcf_longjmp
 
 # LITERAL ( x -- )  Compile a literal at compile time.  IMMEDIATE+COMPILE_ONLY.
 # Takes x from the data stack and compiles an immediate push into the current
