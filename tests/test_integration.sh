@@ -3066,6 +3066,46 @@ else
 fi
 rm -rf "$rd_dir"
 
+# `]` with no definition open is refused. It used to set STATE to compile with
+# nothing to compile INTO: what followed went into dictionary space no word
+# would ever reach, and the session sat at the `...` prompt with no hint that
+# `[` was the way out. Each case below reads differently on the old engine:
+# it compiled the rest of the line (so HERE moved and nothing printed), where
+# the new one reports and stays interpreting.
+assert_error  "] with no definition open is refused" \
+    ']'                                                    "no definition is open: ]"
+assert_result "a refused ] compiles nothing" \
+    'here
+] 1 2 + drop [
+here = . ." rb-same"'                                      "-1 rb-same"
+assert_result "a refused ] leaves the session interpreting" \
+    ']
+1 2 + . ." rb-interp"'                                     "3 rb-interp"
+assert_result "a refused ] leaves the data stack alone" \
+    '7 8 ]
+. . ." rb-stack"'                                          "8 7 rb-stack"
+assert_error  "a word that runs ] with nothing open is refused too" \
+    ': go ] ; go'                                          "no definition is open: go"
+assert_result "[ ... ] inside a colon definition still works" \
+    ': t [ 6 7 * ] literal ; t . ." rb-colon"'             "42 rb-colon"
+assert_result "[ ... ] inside :noname still works" \
+    ':noname [ 6 7 * ] literal ; execute . ." rb-noname"'  "42 rb-noname"
+assert_result "[ ... ] across lines still works" \
+    ': t [
+6 7 *
+] literal ; t . ." rb-lines"'                              "42 rb-lines"
+rb_dir="$(mktemp -d)"
+printf '%s\n' ': ok1 1 ;' '] ok1 [' ': ok2 2 ;' > "$rb_dir/stray.fs"
+rb_out=$(run_forth "include $rb_dir/stray.fs
+ok1 . .\" rb-after\"")
+if printf '%s' "$rb_out" | grep -q "stray.fs:2: no definition is open: ]" \
+   && printf '%s' "$rb_out" | grep -q '^1 rb-after'; then
+    printf "  ${GREEN}PASS${NC}  a stray ] in a file is a load error naming the line\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  a stray ] in a file\n    Got: %q\n" "$rb_out"; ((failed++))
+fi
+rm -rf "$rb_dir"
+
 # VALUE / TO
 assert_result "value"                '10 value x x .'                     "10"
 assert_result "to interpret"         '10 value x 20 to x x .'            "20"
@@ -4722,7 +4762,7 @@ printf ': widget 100 ;\n' > "$rl_dir/mod.fs"
 rl_loop=$( cd "$rl_dir" && printf 'widget .\n-session\nwidget\nreload\nwidget .\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth mod.fs 2>/dev/null )
 # The saved file stays PURE definitions (-session / reload / save are never captured).
-( cd "$rl_dir" && printf '-session\nreload\nsave\nbye\n' \
+( cd "$rl_dir" && printf -- '-session\nreload\nsave\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth mod.fs >/dev/null 2>&1 )
 rl_pure=$(cat "$rl_dir/mod.fs" 2>/dev/null)
 # reload picks up an external edit to the module file.
@@ -8386,6 +8426,7 @@ rm -rf "$inc_dir"
 unc_dir="$(mktemp -d)"
 printf ': good 1 ;\n: bad 2 3 +\n' > "$unc_dir/unc.fs"
 printf ': ok1 1 ;\n]\n'            > "$unc_dir/brk.fs"
+printf ': ok1 1 ;\n-1 state !\n'   > "$unc_dir/st.fs"
 printf ': fine 4 ;\n'              > "$unc_dir/fine.fs"
 printf '\\ defines nothing\n1 drop\n' > "$unc_dir/nodef.fs"
 printf ': good 1 ;\n: bad\n  2 3 +\n'  > "$unc_dir/multi.fs"
@@ -8426,16 +8467,26 @@ if [[ "$uni_out" == *"definition not closed"* && "$uni_out" == *"0  ok"* \
 else
     printf "  ${RED}FAIL${NC}  include of an unclosed file\n    Got: %q\n" "$uni_out"; ((failed++))
 fi
-# A file that merely leaves STATE set (a stray `]`) has no definition to name
-# and nothing to roll back — it must still report, and must not restore the
-# dictionary from a stale colon_dsp/saved_here.
+# A file that merely leaves STATE set has no definition to name and nothing to
+# roll back — it must still report, and must not restore the dictionary from a
+# stale colon_dsp/saved_here. A stray `]` was the usual way to get there until
+# `]` began refusing with no definition open (2026-12-14); storing to STATE is
+# what is left, and the stray `]` is now reported on its own line instead.
 unb_out=$(printf 'state @ .\nok1 .\nbye\n' | BASICFORTH_SESSION=1 \
-    BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth "$unc_dir/brk.fs" 2>&1)
+    BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth "$unc_dir/st.fs" 2>&1)
 if [[ "$unb_out" == *"definition not closed (missing ;)"* && "$unb_out" == *"0  ok"* \
       && "$unb_out" == *"1  ok"* ]]; then
-    printf "  ${GREEN}PASS${NC}  a stray ] at end of file reports, with no name and no rollback\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  a file that leaves STATE set reports, with no name and no rollback\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  stray ] at end of file\n    Got: %q\n" "$unb_out"; ((failed++))
+    printf "  ${RED}FAIL${NC}  a file that leaves STATE set\n    Got: %q\n" "$unb_out"; ((failed++))
+fi
+unb_out=$(printf 'state @ .\nok1 .\nbye\n' | BASICFORTH_SESSION=1 \
+    BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth "$unc_dir/brk.fs" 2>&1)
+if [[ "$unb_out" == *"brk.fs:2: no definition is open: ]"* && "$unb_out" != *"definition not closed"* \
+      && "$unb_out" == *"0  ok"* && "$unb_out" == *"1  ok"* ]]; then
+    printf "  ${GREEN}PASS${NC}  a stray ] in a script is reported on its line, and what came before it stays\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  stray ] in a script\n    Got: %q\n" "$unb_out"; ((failed++))
 fi
 # Nested: the inner file reports, and the outer load STOPS — since 2026-08-16,
 # when INCLUDED began propagating. It used to carry on, which meant a file whose

@@ -1098,7 +1098,8 @@ parked here so they stay visible without pretending to be queue items.
 
 ## Known Bugs
 
-- [ ] **`]` at the prompt compiles into nowhere, silently.** Found 2026-08-22
+- [x] **`]` at the prompt compiles into nowhere, silently.** FIXED 2026-12-14
+      (decision: refuse). Found 2026-08-22
       while probing whether `[ where dis ]` was a substitution syntax (it is
       not — `]` is Forth's state bracket). `]` outside a definition sets
       `STATE` to compile with no header open, so what follows is compiled into
@@ -1118,8 +1119,19 @@ parked here so they stay visible without pretending to be queue items.
       exists and other paths gate on it), so a warning when `]` opens compile
       state with no definition would cost little. Deliberately NOT auto-fixed:
       `]` is a standard word and someone may rely on the current behaviour.
-      Done when: a decision is recorded — warn, refuse, or document as intended
-      — and whichever it is, the `...` prompt's escape is discoverable.
+      **Decided 2026-12-14: refuse.** `]` tests LATEST's `F_HIDDEN`, and with
+      no definition open raises an interpret-mode error, `no definition is
+      open: ]`, leaving the dictionary and the data stack as they were. Both
+      arches. What it gives up: compiling headerless code with `here ] ... [`,
+      which `:noname` covers. The `...` prompt can now only mean an open
+      definition, whose way out is `;`.
+      A file can still leave `STATE` set by storing to it, or by a `]` when
+      the load began inside a definition; the loader's end-of-file check for
+      that is unchanged and keeps its test.
+      Found on the way: the suite's "module file stays pure" case had sent no
+      input since it was written (`printf '-session...'` reads `-s` as an
+      option), so it passed on an untouched file. It sends its input now, and
+      still passes.
 
 - [x] **Unbalanced `CASE` arms compile silently; mixing `CASE` parts with
   `IF`/`DO`/`BEGIN` segfaults.** FIXED 2026-07-29 (branch staging-debug).
