@@ -3043,11 +3043,11 @@ for rd_order in forward reverse; do
     rd_err=$(printf '%s\n' "$rd_err" | grep 'redefined')
     rd_expect "the stock libraries redefine nothing of each other's ($rd_order)" '' 'rd-libs-done'
 done
-# The examples too. cat.fs is the one exception, and says why in its source:
-# it is an example of writing `cat`, which BasicForth already has.
+# The examples too. cat.fs is the one that used to: its entry word was named
+# `cat`, which BasicForth already has. It is `main` now, and the last case
+# checks the script's stderr is empty when it runs for real.
 rd_ex=""
 for rd_f in "$REPO_ROOT"/examples/*.fs; do
-    [ "$(basename "$rd_f")" = cat.fs ] && continue
     rd_ex+=$( cd "$REPO_ROOT/examples" && printf 'include %s\nbye\n' "$(basename "$rd_f")" \
         | SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" \
           timeout 2 $rd_forth 2>&1 >/dev/null | grep -a 'redefined' )
@@ -3058,10 +3058,11 @@ else
     printf "  ${RED}FAIL${NC}  the examples redefine no stock word\n    Got: %q\n" "$rd_ex"; ((failed++))
 fi
 rd_cat=$( BASICFORTH_PATH="$FORTH_LIB" timeout 5 $rd_forth "$REPO_ROOT/examples/cat.fs" "$rd_dir/other.fs" 2>&1 >/dev/null </dev/null )
-if printf '%s' "$rd_cat" | grep -q 'cat\.fs:[0-9]*: redefined cat (was in core\.fs)$'; then
-    printf "  ${GREEN}PASS${NC}  examples/cat.fs gets the note its comment promises\n"; ((passed++))
+rd_cat_out=$( BASICFORTH_PATH="$FORTH_LIB" timeout 5 $rd_forth "$REPO_ROOT/examples/cat.fs" "$rd_dir/other.fs" 2>/dev/null </dev/null )
+if [ -z "$rd_cat" ] && [ "$rd_cat_out" = ': helper 3 ;' ]; then
+    printf "  ${GREEN}PASS${NC}  examples/cat.fs copies a file and writes nothing to stderr\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  examples/cat.fs and its note\n    Got: %q\n" "$rd_cat"; ((failed++))
+    printf "  ${RED}FAIL${NC}  examples/cat.fs and its stderr\n    stderr: %q\n    stdout: %q\n" "$rd_cat" "$rd_cat_out"; ((failed++))
 fi
 rm -rf "$rd_dir"
 

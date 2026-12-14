@@ -42,9 +42,9 @@ The new note found five more collisions in the stock tree, all renamed:
 `disasm.fs`'s private `(xt>nt)`, which had a different stack effect from the
 one in `core.fs`; three SDL bindings and `(c-bool)` that `sound.fs` and
 `sdl3.fs` each declared; the Chase lesson's and `game-template.fs`'s `erase`
-seam, now `wipe`, which had replaced the standard `erase`; and `step` in
-`examples/cam.fs`, now `evolve`. `examples/cat.fs` still defines `cat` and
-gets the note, since writing `cat` is its point.
+seam, now `wipe`, which had replaced the standard `erase`; `step` in
+`examples/cam.fs`, now `evolve`; and the entry word of `examples/cat.fs`, now
+`main`, which had replaced the built-in `cat`.
 
 ### Fixed: `source-id` inside a file, and after an error
 
