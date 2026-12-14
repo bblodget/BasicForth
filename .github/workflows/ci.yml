@@ -41,11 +41,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Only what a runner lacks, and the libraries without their -dev trees:
+      # the binary opens libSDL3.so.0 and libflite.so.1 by those names. Naming
+      # the build tools here too, or libsdl3-dev, made this step fetch 118
+      # packages, and on a slow mirror it took nine minutes of a twelve-minute
+      # run. tests/ci-gates.sh fails the run if either library goes missing.
       - name: Install what the suites use
         run: |
+          as --version | head -1; gcc --version | head -1; make --version | head -1
+          python3 --version; git --version
           sudo apt-get update
-          sudo apt-get install -y binutils gcc make python3 git \
-              libsdl3-dev libflite1 bubblewrap
+          sudo apt-get install -y --no-install-recommends \
+              libsdl3-0 libflite1 bubblewrap
 
       - name: Build
         run: make

@@ -166,9 +166,11 @@ carry no such limit and run in parallel freely.
         runner then passed. Two other tests compare `ch-queued` exactly
         (`4 ch-queued 8 =` and the `wav-play` byte count); their window is a
         few words wide and neither has failed, so they are left alone.
-      - **The x86-64 runner's package mirror can be slow**: the install step
-        took 4 minutes once and 20 to 35 seconds otherwise. A whole run is 3
-        to 7 minutes.
+      - **The runners' package mirror can be slow**, and the install step
+        first asked for 118 packages: it took 20 seconds on a good run and 4,
+        5 and 9 minutes on bad ones. It now installs only `libsdl3-0`,
+        `libflite1` and `bubblewrap`, 11 packages in 10 seconds, and a whole
+        run is a little over 3 minutes.
 
       There was no CI before this: nothing checked a push except remembering
       to run four suites twice. Scoped 2026-08-22.
