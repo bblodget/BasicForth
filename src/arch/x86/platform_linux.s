@@ -685,11 +685,13 @@ stat_buf:
 
 .equ SYS_close,   3
 .equ SYS_fstat,   5
+.equ SYS_lseek,   8
 .equ SYS_mmap,    9
 .equ SYS_munmap,  11
 .equ SYS_getcwd,  79
 .equ SYS_chdir,   80
 .equ SYS_openat,  257
+.equ SYS_unlinkat, 263
 .equ SYS_renameat, 264
 .equ SYS_readlinkat, 267
 .equ SYS_faccessat, 269
@@ -824,6 +826,40 @@ platform_rename:
     lea path_scratch(%rip), %rsi
     mov $AT_FDCWD, %rdx
     lea path_scratch2(%rip), %r10
+    syscall
+    ret
+
+# platform_delete ( RDI=path RSI=len -- RAX=0 or -errno )
+# Remove a file's name with unlinkat(). A path too long for the scratch buffer
+# is refused, not clamped as the opens do: a clamped path names another file,
+# and this call would remove it. A directory answers -EISDIR.
+.global platform_delete
+platform_delete:
+    cmp $255, %rsi
+    ja .Ldel_long
+    mov %rsi, %rcx              # count = len
+    mov %rdi, %rsi              # src = path
+    lea path_scratch(%rip), %rdi
+    cld
+    rep movsb
+    movb $0, (%rdi)             # null terminate
+    # unlinkat(AT_FDCWD, path_scratch, 0)
+    mov $SYS_unlinkat, %rax
+    mov $AT_FDCWD, %rdi
+    lea path_scratch(%rip), %rsi
+    xor %edx, %edx
+    syscall
+    ret
+.Ldel_long:
+    mov $-36, %rax              # -ENAMETOOLONG
+    ret
+
+# platform_seek ( RDI=fd RSI=offset -- RAX=new offset or -errno )
+# Set the read/write position, counted in bytes from the start of the file.
+.global platform_seek
+platform_seek:
+    xor %edx, %edx              # whence = SEEK_SET
+    mov $SYS_lseek, %rax
     syscall
     ret
 

@@ -186,6 +186,16 @@ platform_rename:
     MOV X0, #0                      // return 0 (success)
     RET
 
+.global platform_delete
+platform_delete:
+    MOV X0, #0                      // return 0 (success)
+    RET
+
+.global platform_seek
+platform_seek:
+    MOV X0, X1                      // return the offset asked for
+    RET
+
 .global platform_system
 platform_system:
     MOV X0, #0                      // return status 0 (not exercised by unit tests)

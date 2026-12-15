@@ -382,6 +382,30 @@ by `SAVE` to swap a freshly written temp file over `session.fs`.
 | **Output**   | X0 = 0, or negative errno                    | RAX = 0, or negative errno                   |
 | **Syscall**  | renameat(AT_FDCWD, old, AT_FDCWD, new) #38   | renameat(AT_FDCWD, old, AT_FDCWD, new) #264  |
 
+### platform_delete
+
+Remove a file's name with `unlinkat`. Backs `DELETE-FILE`. A path over 255
+bytes is refused with `-ENAMETOOLONG`, not clamped to the scratch buffer as the
+opens clamp it: a clamped path names a different file. A directory answers
+`-EISDIR`.
+
+|              | ARM64                              | x86-64                             |
+|--------------|------------------------------------|-------------------------------------|
+| **Input**    | X0 = path, X1 = len                | RDI = path, RSI = len              |
+| **Output**   | X0 = 0, or negative errno          | RAX = 0, or negative errno         |
+| **Syscall**  | unlinkat(AT_FDCWD, path, 0) #35    | unlinkat(AT_FDCWD, path, 0) #263   |
+
+### platform_seek
+
+Set an open file's read/write position, in bytes from the start. Backs
+`REPOSITION-FILE`.
+
+|              | ARM64                              | x86-64                             |
+|--------------|------------------------------------|-------------------------------------|
+| **Input**    | X0 = fd, X1 = offset               | RDI = fd, RSI = offset             |
+| **Output**   | X0 = new offset, or negative errno | RAX = new offset, or negative errno |
+| **Syscall**  | lseek(fd, offset, SEEK_SET) #62    | lseek(fd, offset, SEEK_SET) #8     |
+
 ### platform_system
 
 Run a shell command (`/bin/sh -c <cmd>`) and wait for it, returning the child's

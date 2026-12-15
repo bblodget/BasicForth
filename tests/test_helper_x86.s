@@ -182,6 +182,16 @@ platform_rename:
     xor %eax, %eax              # return 0 (success)
     ret
 
+.global platform_delete
+platform_delete:
+    xor %eax, %eax              # return 0 (success)
+    ret
+
+.global platform_seek
+platform_seek:
+    mov %rsi, %rax              # return the offset asked for
+    ret
+
 .global platform_system
 platform_system:
     xor %eax, %eax              # return status 0 (not exercised by unit tests)

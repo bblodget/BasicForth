@@ -757,7 +757,9 @@ stat_buf:
 
 .equ SYS_close,   57
 .equ SYS_openat,  56
+.equ SYS_unlinkat, 35
 .equ SYS_fstat,   80
+.equ SYS_lseek,   62
 .equ SYS_mmap,    222
 .equ SYS_munmap,  215
 .equ SYS_getcwd,  17
@@ -916,6 +918,44 @@ platform_rename:
     MOV X2, #AT_FDCWD
     ADR X3, path_scratch2
     MOV X8, #SYS_renameat
+    SVC #0
+    RET
+
+// platform_delete ( X0=path X1=len -- X0=0 or -errno )
+// Remove a file's name with unlinkat(). A path too long for the scratch buffer
+// is refused, not clamped as the opens do: a clamped path names another file,
+// and this call would remove it. A directory answers -EISDIR. Makes no calls,
+// so it needs no frame.
+.global platform_delete
+platform_delete:
+    CMP X1, #255
+    B.HI .Ldel_long
+    ADR X9, path_scratch
+    CBZ X1, .Ldel_copied
+.Ldel_copy:
+    LDRB W11, [X0], #1
+    STRB W11, [X9], #1
+    SUB X1, X1, #1
+    CBNZ X1, .Ldel_copy
+.Ldel_copied:
+    STRB WZR, [X9]                  // null terminate
+    // unlinkat(AT_FDCWD, path_scratch, 0)
+    MOV X0, #AT_FDCWD
+    ADR X1, path_scratch
+    MOV X2, #0
+    MOV X8, #SYS_unlinkat
+    SVC #0
+    RET
+.Ldel_long:
+    MOV X0, #-36                    // -ENAMETOOLONG
+    RET
+
+// platform_seek ( X0=fd X1=offset -- X0=new offset or -errno )
+// Set the read/write position, counted in bytes from the start of the file.
+.global platform_seek
+platform_seek:
+    MOV X2, #0                      // whence = SEEK_SET
+    MOV X8, #SYS_lseek
     SVC #0
     RET
 

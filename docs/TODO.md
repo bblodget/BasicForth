@@ -969,7 +969,14 @@ carry no such limit and run in parallel freely.
       which want the path without the line. `where-path` still returns the
       path alone, and `word-deps <name>` covers `deps`.
 
-- [ ] **A `Files` lesson.** Moved out of the v0.17.0 bucket 2026-08-22 — a
+- [x] **`[ENGINE]` `delete-file` and `reposition-file`. DONE 2026-12-15.** Found
+      missing while outlining the `Files` lesson, which needs both: to add to a
+      file, and to clean up after itself. Still missing from the standard
+      File-Access set: `file-position`, `resize-file`, `include-file`.
+      The libraries that delete through `rm -f` (`shellutil.fs`, `pkg.fs`,
+      `edit`'s temp file) were left as they are.
+
+- [ ] **A `Files` lesson.** Outline agreed 2026-12-15. Moved out of the v0.17.0 bucket 2026-08-22 — a
       lesson is a fresh-context job (step sizing, replay behaviour and prose
       voice held at once) and deferring it beat starting it the day before a
       release. First item for the next one.

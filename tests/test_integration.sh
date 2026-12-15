@@ -4059,6 +4059,57 @@ else
     printf "  ${RED}FAIL${NC}  create-file + write-file roundtrip\n    Expected: WROTE\n    Got:      %s\n" "$fa_disk"; ((failed++))
 fi
 
+# delete-file and reposition-file. Each answer is an ior on a line of its own,
+# compared as a whole, and the directory afterwards says what was really done.
+df_dir="$(mktemp -d)"
+df_a=$(printf 'a%.0s' $(seq 1 255))
+mkdir "$df_dir/sub"; printf 'x' > "$df_dir/gone.txt"; printf 'keep' > "$df_dir/target"
+ln -s target "$df_dir/link"; printf 'x' > "$df_dir/$df_a"; printf '0123456789' > "$df_dir/pos.txt"
+cat > "$df_dir/df.fs" <<'DFEOF'
+create dfbuf 300 allot   dfbuf 300 char a fill
+: ior ( n -- ) . cr ;
+s" gone.txt" delete-file ior            \ there: 0
+s" gone.txt" delete-file ior            \ not there any more: ENOENT
+s" sub" delete-file ior                 \ a directory: EISDIR
+s" link" delete-file ior                \ the link goes, its target stays
+dfbuf 256 delete-file ior               \ too long: refused, never shortened
+0 value fid
+s" pos.txt" r/w open-file ior to fid
+4 0 fid reposition-file ior
+dfbuf 3 fid read-file ior drop  dfbuf 3 type cr
+0 0 fid reposition-file ior
+dfbuf 80 fid read-line ior drop drop  dfbuf 4 type cr
+1 0 fid reposition-file ior
+s" XY" fid write-file ior
+fid file-size ior fid reposition-file ior
+s" end" fid write-file ior
+0 1 fid reposition-file ior             \ past any 64-bit offset: EINVAL
+-1 0 fid reposition-file ior            \ negative to the platform: EINVAL
+fid close-file ior
+0 0 fid reposition-file ior             \ closed: EBADF
+s" echo hi" r/o open-pipe ior to fid
+0 0 fid reposition-file ior             \ a pipe has no position: ESPIPE
+fid close-pipe ior drop
+depth ior
+0 bye-code
+DFEOF
+df_forth="${FORTH/.\//$PWD/}"
+df_got=$(cd "$df_dir" && printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $df_forth df.fs 2>&1 | sed 's/ *$//' | tr '\n' ' ')
+df_want="0 2 21 0 36 0 0 0 456 0 0 0123 0 0 0 0 0 22 22 0 9 0 29 0 0 "
+df_ls=$(ls "$df_dir" | tr '\n' ' ')
+if [ "$df_got" = "$df_want" ] && [ "$df_ls" = "$df_a df.fs pos.txt sub target " ]; then
+    printf "  ${GREEN}PASS${NC}  delete-file and reposition-file answer the right ior\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  delete-file/reposition-file\n    Got: %q\n    ls:  %q\n" "$df_got" "$df_ls"; ((failed++))
+fi
+df_pos=$(cat "$df_dir/pos.txt")
+if [ "$df_pos" = "0XY3456789end" ]; then
+    printf "  ${GREEN}PASS${NC}  reposition-file: writes land where it points, and at the end\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  reposition-file write position\n    Got: %q\n" "$df_pos"; ((failed++))
+fi
+rm -rf "$df_dir"
+
 # INCLUDE error recovery: a compile-time error in an included file (an undefined
 # word inside a :) must recover cleanly — the REPL keeps going (regression: it
 # left source_addr pointing at the freed mmap → wedge/segfault). Also, tokens
