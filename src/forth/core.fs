@@ -1353,11 +1353,11 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
     (see-file)  (see-post) ;
 
 \ WHERE — which file did this word come from?  Same question `see` answers on
-\ the way to printing source, asked on its own: `see` shows you the text, and
-\ that is a lot to read when all you wanted was the filename to hand to `deps`.
-\ The four cases are `see`'s four, and the answer is the FULL path — `deps`
-\ takes one, and since `make install` a checkout and an installed tree both
-\ hold a `disasm.fs`, so a bare name cannot say which one is in force.
+\ the way to printing source, asked on its own: `see` shows you the text, WHERE
+\ the file and line it sits on, to open in `more` or an editor.
+\ The four cases are `see`'s four, and the answer is the FULL path: since
+\ `make install` a checkout and an installed tree both hold a `disasm.fs`, so
+\ a bare name cannot say which one is in force.
 \
 \ srcid 0 is the subtle case. It normally means "typed at the REPL", but
 \ src_register answers 0 once its 64-entry table is full, so a word from the
@@ -1367,10 +1367,7 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
 \ question, not an answer. Saying so beats naming the wrong origin.
 : (src-full?) ( -- flag )  64 (source-path) nip 0<> ;
 
-\ (where-src) is the shared lookup: WHERE reports the srcid, WHERE-PATH turns
-\ it into a filename. Splitting them is what lets a caller COMPOSE -- `deps`
-\ already factors into (dp-run), which takes a string, so a word that wires the
-\ two together needs nothing new from either side.
+\ (where-src) is WHERE-PATH's lookup: a name to the srcid it came from.
 : (where-src) ( c-addr u -- srcid true | false )
     (find-meta)                              ( xt off len srcid flag )
     0= if  2drop 2drop  false exit  then     ( xt off len srcid )
@@ -1390,21 +1387,41 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
     (source-path) dup 0= if  2drop false exit  then
     true ;
 
+\ (src-line): the 1-based line that byte `off` of a source file sits on. A
+\ word's recorded offset is the start of its definition's first line, so this is
+\ where the definition begins. The file is read now, as SEE reads it, so after
+\ an edit on disk the answer is stale until a reload. False when the file cannot
+\ be read or no longer reaches that far; WHERE then prints the path alone.
+: (src-line) ( off srcid -- line true | false )
+    (source-path) r/o open-file if  2drop false exit  then
+    (sf-fid) !  dup (sf-off) !  1+ (sf-need) !
+    (sf-need) @ allocate if
+        drop  (sf-fid) @ close-file drop  false exit  then
+    (sf-buf) !  (sf-read)  (sf-fid) @ close-file drop
+    (sf-got) @ (sf-need) @ < if  (sf-buf) @ free drop  false exit  then
+    1  (sf-off) @ 0 ?do  (sf-buf) @ i + c@ 10 = if  1+  then  loop
+    (sf-buf) @ free drop  true ;
+
+\ Prints path:line, the form load errors and the `redefined` note use.
 : where ( "name" -- )
     s" where" (msg-u) ! (msg-a) !
     parse-word dup 0= if  2drop (msg:) ." needs a word name" cr exit  then
     (see-u) !  (see-a) !
-    (see-a) @ (see-u) @ (where-src) 0= if
+    (see-a) @ (see-u) @ (find-meta) 0= if    ( xt off len srcid )
+        2drop 2drop
         (msg:) (see-a) @ (see-u) @ type ."  not found" cr exit  then
-    dup 65535 = if  drop
+    nip rot drop                             ( off srcid )
+    dup 65535 = if  2drop
         (msg:) (see-a) @ (see-u) @ type ."  is a primitive (assembly)" cr exit  then
-    dup 0= if  drop
+    dup 0= if  2drop
         (msg:) (see-a) @ (see-u) @ type
         (src-full?) if
             ."  came from a file this run cannot name"
             cr (msg:) ." the source table is full (64 files)" cr exit  then
         ."  was typed at the REPL this session" cr exit  then
-    (source-path) type cr ;
+    dup (source-path) type
+    (src-line) if                            ( line )   \ decimal whatever BASE is
+        ." :"  base @ >r  decimal 0 .r  r> base !  then  cr ;
 
 \ (el-pre)/(el-pre-len): a one-line preload the interactive line editor can drop
 \ onto the next prompt. EDIT no longer uses it (it opens an external editor now,

@@ -5790,11 +5790,35 @@ assert_result "where names the file a word came from" \
 # src/arch/x86 against the build-dir copy, and an installed tree is somewhere
 # else again. Assert the shape, never the location.
 wh_abs=$(printf 'where see\nbye\n' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 \
-    | grep -c '^/.*core\.fs$')
+    | grep -cE '^/.*core\.fs:[0-9]+$')
 if [ "$wh_abs" -ge 1 ]; then
     printf "  ${GREEN}PASS${NC}  where answers an absolute path, not a bare name\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  where did not answer an absolute path\n"; ((failed++))
+fi
+# The line is the definition's FIRST line, checked against the file itself, in
+# a nested load, and printed in decimal whatever BASE is. Whole-output compare.
+wh_ldir="$(mktemp -d)"
+{ for wh_i in $(seq 1 9); do echo "\\ filler $wh_i"; done
+  printf ': wl-two ( n -- n2 )\n    dup\n    * ;\n5 constant wl-five\ninclude %s/in.fs\n: wl-last 1 ;' "$wh_ldir"; } > "$wh_ldir/out.fs"
+printf ': wl-first 1 ;\n' > "$wh_ldir/in.fs"
+wh_got=$(printf 'include %s/out.fs\nwhere wl-two\nwhere wl-five\nwhere wl-first\nwhere wl-last\nhex\nwhere wl-two\nbase @ decimal .\nsh : > %s/in.fs\nwhere wl-first\nsh rm %s/out.fs\nwhere wl-two\n.s\nbye\n' \
+    "$wh_ldir" "$wh_ldir" "$wh_ldir" | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 \
+    | grep -E '^(/|16 |<)' | sed "s|^$wh_ldir/||; s| *ok$||")
+wh_want='out.fs:10
+out.fs:13
+in.fs:1
+out.fs:15
+out.fs:10
+16
+in.fs
+out.fs
+<0>'
+rm -rf "$wh_ldir"
+if [ "$wh_got" = "$wh_want" ]; then
+    printf "  ${GREEN}PASS${NC}  where gives the line; a file cut short or gone gives the path alone\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  where's line number\n    Got: %q\n" "$wh_got"; ((failed++))
 fi
 assert_result "where on a word typed this session" \
               ': mine 42 ;
@@ -5829,7 +5853,7 @@ fi
 # Anchored: the input echo carries `> require <dir>/wf1.fs`, so a bare
 # "/wf1.fs" needle is satisfied by this test's OWN input and passes with
 # `where` removed entirely. `where` prints the path on a line of its own.
-if printf '%s' "$wh_out" | grep -q '^/.*wf1\.fs$'; then
+if printf '%s' "$wh_out" | grep -q '^/.*wf1\.fs:1$'; then
     printf "  ${GREEN}PASS${NC}  ...but a word from an early file still names it\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  a word within the first 64 files lost its origin\n    Got: %q\n" \
@@ -5843,7 +5867,7 @@ wh_sdir="$(mktemp -d)"
 wh_save=$(printf ': wsaved 42 . ;\nsave %s/wk.fs\nwhere wsaved\nreload\nwhere wsaved\nbye\n' "$wh_sdir" \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 wh_still=$(printf '%s' "$wh_save" | grep -c "was typed at the REPL this session")
-wh_now=$(printf '%s' "$wh_save" | grep -c "^${wh_sdir}/wk\.fs$")
+wh_now=$(printf '%s' "$wh_save" | grep -c "^${wh_sdir}/wk\.fs:1$")
 rm -rf "$wh_sdir"
 if [ "$wh_still" -ge 1 ] && [ "$wh_now" -ge 1 ]; then
     printf "  ${GREEN}PASS${NC}  save does not change where; reload does\n"; ((passed++))
@@ -5925,15 +5949,16 @@ else
     printf "  ${YELLOW}SKIP${NC}  help lookups for where-path/deps-path (help word-scan is ~3 s under qemu; runs natively)\n"
 fi
 
-# The documented workflow: where's answer is what deps takes.
+# The path in where's answer, without the line, is a filename deps takes.
 wh_path=$(printf 'require disasm.fs\nwhere dis\nbye\n' \
-    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | grep '^/.*disasm\.fs$' | head -1)
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 \
+    | sed -nE 's|^(/.*disasm\.fs):[0-9]+$|\1|p' | head -1)
 wh_deps=$(printf 'deps %s\nbye\n' "$wh_path" \
     | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [ -n "$wh_path" ] && printf '%s' "$wh_deps" | grep -q "requirement"; then
-    printf "  ${GREEN}PASS${NC}  where's answer is accepted by deps\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  the path where prints is accepted by deps\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  deps did not accept where's answer\n    path: %q\n" "$wh_path"; ((failed++))
+    printf "  ${RED}FAIL${NC}  deps did not accept the path where printed\n    path: %q\n" "$wh_path"; ((failed++))
 fi
 
 section "REDO (recompile a captured word from its source)"
