@@ -4087,7 +4087,7 @@ s" end" fid write-file ior
 -1 0 fid reposition-file ior            \ negative to the platform: EINVAL
 fid close-file ior
 0 0 fid reposition-file ior             \ closed: EBADF
-s" echo hi" r/o open-pipe ior to fid
+s" true" r/o open-pipe ior to fid        \ prints nothing: we close it unread
 0 0 fid reposition-file ior             \ a pipe has no position: ESPIPE
 fid close-pipe ior drop
 depth ior
