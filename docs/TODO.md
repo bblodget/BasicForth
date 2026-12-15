@@ -976,13 +976,12 @@ carry no such limit and run in parallel freely.
       The libraries that delete through `rm -f` (`shellutil.fs`, `pkg.fs`,
       `edit`'s temp file) were left as they are.
 
-- [ ] **A `Files` lesson.** Outline agreed 2026-12-15. Moved out of the v0.17.0 bucket 2026-08-22 — a
-      lesson is a fresh-context job (step sizing, replay behaviour and prose
-      voice held at once) and deferring it beat starting it the day before a
-      release. First item for the next one.
-      Done when: `tutorial Files` replays green under `make run-lessons` on both
-      arches and no step pages.
-      Detail: §Module System / Forth-as-Shell, use-testing queue.
+- [x] **A `Files` lesson. DONE 2026-12-15.** `tutorial Files`, 16 steps, from
+      `create-file` to a best score that survives `bye`. The fileid lives in a
+      `variable`, not a `value`: a `to` typed at the prompt is saved with the
+      module, so `drop to fid` ran again on load and underflowed. No step
+      pages at 24 rows. `tests/test_lessons.py` gained an `exact` count, so a
+      file error the lesson did not plan fails the suite.
 
 Real features that need a design conversation before they are task-sized —
 parked here so they stay visible without pretending to be queue items.
