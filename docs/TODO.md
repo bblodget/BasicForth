@@ -957,17 +957,17 @@ carry no such limit and run in parallel freely.
 
 ### Bigger than a week
 
-- [ ] **View a word's source file, not just its definition.** Raised
-      2026-08-22. `see <word>` shows the definition; sometimes you want the
-      whole file it lives in. `where-path` (shipped 2026-08-22) is the
-      substrate — it hands back a filename a file-opening word can take — so
-      this is now a question of the *viewer*, not of finding the file.
-      Open: read-only or the real editor? `edit` already opens `$VISUAL`, but
-      pointing it at `core.fs` invites editing a file you did not mean to
-      change, and the module system has opinions about which file a session
-      owns. A pager (`more` exists) is the cautious first move.
-      Done when: from a word name you can read its whole file, and it is
-      obvious whether what you are looking at can be modified.
+- [x] **View a word's source file, not just its definition. CLOSED 2026-12-15:
+      no viewer, `where` gives the line instead.** Raised 2026-08-22, to read
+      what surrounds a definition. `see` already prints the definition from
+      its file, and `more` pages a whole file, so the missing piece was where
+      in the file to look. `where pad-use` now prints `<path>/pad.fs:308`.
+      Included files stay outside `edit`: an installed library is replaced by
+      the next `make install` or `chip upgrade`, and words compiled against
+      the old version would keep using it until everything was reloaded.
+      Cost: `where`'s answer is no longer pasted whole into `deps` or `more`,
+      which want the path without the line. `where-path` still returns the
+      path alone, and `word-deps <name>` covers `deps`.
 
 - [ ] **A `Files` lesson.** Moved out of the v0.17.0 bucket 2026-08-22 — a
       lesson is a fresh-context job (step sizing, replay behaviour and prose

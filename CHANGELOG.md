@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed: `where` prints the line as well as the file
+
+    > where pad-use
+    /usr/local/share/basicforth/forth/pad.fs:308
+
+The line is where the definition starts, in the same form as a load error. A
+word that takes a filename, such as `more` or `deps`, wants the path without
+the line; `word-deps <name>` runs `deps` on a word's file directly, and
+`where-path` still returns the path alone.
+
 ## v0.23.0 — 2026-12-15
 
 **A file that redefines a word says so.** Assembly changed on both
