@@ -413,6 +413,8 @@ to `stderr` without disturbing redirected output.
 
 ## See Also
 
+- `tutorial Files` — the hands-on version: write lines, read them back, and
+  keep a best score between runs.
 - `help strings` — building the filename and buffer strings these words take.
 - `help memory` — `pad`/`allocate` for read buffers.
 - `help scripting` — `arg`/`argv` and `#!` scripts that read `stdin`.

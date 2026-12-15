@@ -892,6 +892,8 @@ tutorial — one topic, ten minutes; a *project* builds a whole program):
   and the loop/index idiom, in about ten minutes.
 - `tutorial Strings` — text as an address/length pair: `s"`, `type`, slicing,
   comparing, and keeping a copy in your own buffer.
+- `tutorial Files` — write lines to a file, read them back, add to the end, and
+  keep a best score that is still there the next time you start.
 - `tutorial Snake` — learn the language *bottom-up*, one small word at a time,
   until the last word is the whole game. Finished program: `examples/snake-mini.fs`.
 - `tutorial Chase` — learn to *design* a game *top-down*: sketch the whole shape

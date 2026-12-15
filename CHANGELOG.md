@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added: `tutorial Files`
+
+A 16-step lesson on reading and writing files: make one, check that it worked,
+read it a line at a time, add to the end, and keep a best score between runs.
+
 ### Added: `delete-file` and `reposition-file`
 
 Two words from the standard File-Access set. `delete-file` deletes a file by
