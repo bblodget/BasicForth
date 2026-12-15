@@ -42,6 +42,13 @@ word passes through it. One lookup of the new name, in two forms:
   or one from past the 64-file source table, and is quiet; `65535` is an
   assembly primitive; anything else names a file in the source table.
 
+Each distinct file-load note prints once per session. The loader keeps a key
+for every note it has printed (a hash of the name, the earlier definition's
+`SrcId` and the loading file's), 256 of them, and stays quiet on a match. That
+is what keeps a module reload silent: `reload` forgets the session and replays
+the file, so every definition in it meets the same earlier definition again.
+A collision added to the file since has a new key and is reported.
+
 `core.fs` at boot is exempt outright: `main.s` sets `boot_load` around that one
 load, so startup does not pay for the lookups. `(redef-quiet)` is a one-shot
 skip of the next note, armed by `:e`, whose whole job is redefinition.

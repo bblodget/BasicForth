@@ -100,6 +100,7 @@
 .equ SRC_TABLE_MAX,  64             // max distinct source files per run
 .equ SRC_PATH_MAX,   1024           // max bytes per stored (absolutized) path
 .equ REDEF_FILE_MAX, 200            // file-name bytes shown in a "redefined" line
+.equ REDEF_SEEN_MAX, 256            // notes remembered, so each prints once (2^n)
 .equ ABS_PATH_MAX,   1024           // getcwd + path build buffer size
 
 
@@ -2413,12 +2414,64 @@ build_header:
 // written once, so it cannot interleave with anything else on the terminal.
 // In: X0 = name, X1 = its length, X2 = the earlier definition's srcid
 //     (65535 = an assembly primitive, otherwise a source-table id >= 1).
+// Each distinct note prints once per session (see the key below).
 // Clobbers X0-X3, X8-X15.
 redef_load_warn:
     STP X29, X30, [SP, #-16]!
     MOV X14, X0                     // X14 = name
     MOV X15, X1                     // X15 = name length
     MOV X3, X2                      // X3 = earlier srcid
+    // Once per session. A module reload forgets the session and replays its
+    // file, so without this every `reload` -- and `edit` reloads twice --
+    // repeated every note the file had ever earned. The key is what the note
+    // says: this name (folded to lower case), where the earlier definition
+    // came from, and the file now loading. FNV-1a, 64 bits. A collision added
+    // to the file later has a new key, and is reported on the next reload.
+    MOV X9, #0x2325                 // offset basis 0xcbf29ce484222325
+    MOVK X9, #0x8422, LSL #16
+    MOVK X9, #0x9ce4, LSL #32
+    MOVK X9, #0xcbf2, LSL #48
+    MOV X10, #0x1b3                 // prime 0x100000001b3
+    MOVK X10, #0x100, LSL #32
+    MOV X11, X14
+    MOV X12, X15
+.Lrw_hash:
+    CBZ X12, .Lrw_hashed
+    LDRB W13, [X11], #1
+    CMP W13, #'A'
+    B.LO .Lrw_hash_c
+    CMP W13, #'Z'
+    B.HI .Lrw_hash_c
+    ORR W13, W13, #0x20
+.Lrw_hash_c:
+    EOR X9, X9, X13
+    MUL X9, X9, X10
+    SUB X12, X12, #1
+    B .Lrw_hash
+.Lrw_hashed:
+    EOR X9, X9, X3
+    MUL X9, X9, X10
+    ADR X11, cur_source_id
+    LDR X11, [X11]
+    EOR X9, X9, X11
+    MUL X9, X9, X10
+    CMP X9, #0                      // 0 marks an empty slot
+    CINC X9, X9, EQ
+    ADR X11, redef_seen
+    MOV X12, #REDEF_SEEN_MAX
+.Lrw_seen:
+    LDR X13, [X11], #8
+    CMP X13, X9
+    B.EQ .Lrw_out                   // said already
+    SUBS X12, X12, #1
+    B.NE .Lrw_seen
+    ADR X11, redef_seen_n           // remember it; the oldest goes when full
+    LDR X12, [X11]
+    ADR X13, redef_seen
+    STR X9, [X13, X12, LSL #3]
+    ADD X12, X12, #1
+    AND X12, X12, #(REDEF_SEEN_MAX - 1)
+    STR X12, [X11]
     ADR X9, redef_buf               // X9 = write cursor, throughout
     ADR X10, file_name_addr
     LDR X10, [X10]
@@ -2506,6 +2559,7 @@ redef_load_warn:
     ADR X0, redef_buf
     SUB X1, X9, X0
     BL platform_write_err
+.Lrw_out:
     LDP X29, X30, [SP], #16
     RET
 // Append X11 bytes from X10 at the cursor X9. Clobbers X10-X12.
@@ -7787,6 +7841,10 @@ boot_load:                          // 1 while main.s loads core.fs at startup:
     .space 8                        //   no redefinition warning, and no scan.
 redef_buf:                          // one load-time "redefined" line: two clamped
     .space 2*REDEF_FILE_MAX + 128   //   file names, a name, a number, the wording
+redef_seen:                         // keys of the notes already printed this
+    .space 8*REDEF_SEEN_MAX         //   session (0 = empty), a ring once full
+redef_seen_n:
+    .space 8
 err_name_buf:                       // A name copied out of a header that is
     .space 32                       //   about to be reclaimed (F_LENMASK = 31)
 .global err_token_addr

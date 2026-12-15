@@ -130,7 +130,8 @@ where the earlier one came from:
 The new definition is in force from that line on: everything compiled after it
 gets the new one, and words compiled earlier keep the one they had. The note
 goes to stderr, so it never mixes into a script's output. A file's own words,
-a reload of the same file, and words typed at the prompt get no note.
+a reload of the same file, and words typed at the prompt get no note, and each
+note is printed once per session, however many times the file is loaded.
 
 ## included ( c-addr u -- )
 Like `include`, but takes the filename as a string on the stack (so it can be

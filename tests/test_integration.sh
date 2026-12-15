@@ -3031,6 +3031,31 @@ include mod.fs
 rd_expect "a module saved from typed words loads back silently"     ''  '6 rd-module'
 unset rd_session
 
+# Each distinct note is printed once per session. A module reload forgets the
+# session and replays its file, and `edit` reloads twice, so without this a
+# module that includes a library repeated every note on every edit (found in
+# use testing the day the note shipped). Six reloads below; three notes, each
+# once. The third is a collision added to the file on disk between reloads,
+# which is news and must still be reported.
+rd_session=1
+rd_run 'include dice.fs
+save once.fs
+reload
+reload
+: seed 8 ;
+save
+reload
+reload
+sh echo ": pad 1 ;" >> once.fs
+reload
+reload
+seed . pad . ." rd-once"'
+rd_expect "a module reload does not repeat a note, and a new collision still gets one" \
+    "dice.fs:3: redefined seed (was built in)
+$rd_dir/once.fs:2: redefined seed (was in dice.fs)
+$rd_dir/once.fs:3: redefined pad (was built in)"               '8 1 rd-once'
+unset rd_session
+
 # Stock code loads without a note, in either order: a library that shadows a
 # core word, or two that share a private helper name, fails here. (Found on
 # the day the note was added: pad.fs's `pad`, disasm.fs's `(xt>nt)`, and four
