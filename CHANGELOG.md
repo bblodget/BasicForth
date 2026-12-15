@@ -23,7 +23,8 @@ Until now the `redefined` note appeared only at the prompt, so a library could
 replace a core word for everything loaded after it without a sound. The note
 goes to stderr, so a script's output is unchanged. A file's own words, a
 reload of the same file, a module loaded back, and words typed at the prompt
-get no note; `core.fs` at startup is exempt. `help include` describes it.
+get no note; `core.fs` at startup is exempt. Each note is printed once per
+session, so `reload` and `edit` do not repeat it. `help include` describes it.
 
 ### Changed: `pad` in `pad.fs` is now `pad-use`
 

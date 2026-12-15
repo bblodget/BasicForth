@@ -724,6 +724,14 @@ carry no such limit and run in parallel freely.
       part on the laptop and 4.4% on the Pi; boot alone is unchanged on both.
       The cost is one full dictionary walk per definition, a few microseconds
       each. See the next item for what would remove it.
+      **Once per session, added the same day:** use testing found that a
+      module which includes a library repeated every note on each `reload`,
+      and `edit` reloads twice. The reload forgets the session, so the replay
+      meets the same earlier definitions again and "this file's own word" no
+      longer applies. Each distinct note (name, origin, loading file) is now
+      remembered and printed once; a collision added to the file later is new
+      and still reported. The first test of "a module reload is silent" used
+      a module with no `include` in it, which is why it passed.
       **Known gaps:** a word from the 65th file onward is stamped `SrcId` 0
       and looks typed, so redefining it is quiet. Loading two copies of one
       library from different paths gives a line per word. Private

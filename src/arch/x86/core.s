@@ -67,6 +67,7 @@
 .equ SRC_TABLE_MAX,  64             # max distinct source files per run
 .equ SRC_PATH_MAX,   1024           # max bytes per stored (absolutized) path
 .equ REDEF_FILE_MAX, 200            # file-name bytes shown in a "redefined" line
+.equ REDEF_SEEN_MAX, 256            # notes remembered, so each prints once (2^n)
 .equ ABS_PATH_MAX,   1024           # getcwd + path build buffer size
 
 
@@ -2239,6 +2240,7 @@ build_header:
 # written once, so it cannot interleave with anything else on the terminal.
 # In: RSI = name, RCX = its length, RDX = the earlier definition's srcid
 #     (65535 = an assembly primitive, otherwise a source-table id >= 1).
+# Each distinct note prints once per session (see the key below).
 # Clobbers RAX, RCX, RDX, RSI, RDI, R8.
 redef_load_warn:
     push %rbx
@@ -2247,6 +2249,52 @@ redef_load_warn:
     mov %rsi, %rbx                  # RBX = name
     mov %rcx, %rbp                  # RBP = name length
     mov %rdx, %r14                  # R14 = earlier srcid
+    # Once per session. A module reload forgets the session and replays its
+    # file, so without this every `reload` -- and `edit` reloads twice --
+    # repeated every note the file had ever earned. The key is what the note
+    # says: this name (folded to lower case), where the earlier definition
+    # came from, and the file now loading. FNV-1a, 64 bits. A collision added
+    # to the file later has a new key, and is reported on the next reload.
+    mov $0xcbf29ce484222325, %rax
+    mov $0x100000001b3, %r8
+.Lrw_hash:
+    test %rcx, %rcx
+    jz .Lrw_hashed
+    movzbl (%rsi), %edx
+    cmp $'A', %dl
+    jb .Lrw_hash_c
+    cmp $'Z', %dl
+    ja .Lrw_hash_c
+    or $0x20, %dl
+.Lrw_hash_c:
+    xor %rdx, %rax
+    imul %r8, %rax
+    inc %rsi
+    dec %rcx
+    jmp .Lrw_hash
+.Lrw_hashed:
+    xor %r14, %rax
+    imul %r8, %rax
+    xor cur_source_id(%rip), %rax
+    imul %r8, %rax
+    test %rax, %rax                 # 0 marks an empty slot
+    jnz .Lrw_key
+    inc %rax
+.Lrw_key:
+    lea redef_seen(%rip), %rdi
+    mov $REDEF_SEEN_MAX, %ecx
+.Lrw_seen:
+    cmp %rax, (%rdi)
+    je .Lrw_out                     # said already
+    add $8, %rdi
+    dec %ecx
+    jnz .Lrw_seen
+    mov redef_seen_n(%rip), %rcx    # remember it; the oldest goes when full
+    lea redef_seen(%rip), %rdi
+    mov %rax, (%rdi,%rcx,8)
+    inc %rcx
+    and $(REDEF_SEEN_MAX - 1), %rcx
+    mov %rcx, redef_seen_n(%rip)
     lea redef_buf(%rip), %rdi       # RDI = write cursor, throughout
     mov file_name_addr(%rip), %rsi
     mov file_name_len(%rip), %rcx
@@ -2327,6 +2375,7 @@ redef_load_warn:
     mov %rdi, %rdx
     sub %rsi, %rdx
     call platform_write_err
+.Lrw_out:
     pop %r14
     pop %rbp
     pop %rbx
@@ -7122,6 +7171,10 @@ boot_load:                          # 1 while main.s loads core.fs at startup:
     .space 8                        #   no redefinition warning, and no scan.
 redef_buf:                          # one load-time "redefined" line: two clamped
     .space 2*REDEF_FILE_MAX + 128   #   file names, a name, a number, the wording
+redef_seen:                         # keys of the notes already printed this
+    .space 8*REDEF_SEEN_MAX         #   session (0 = empty), a ring once full
+redef_seen_n:
+    .space 8
 .global in_load
 in_load:                            # 1 while forth_included is running a file.
     .space 8                        #   NOT cur_source_id: that is SEE metadata
