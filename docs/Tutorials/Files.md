@@ -208,10 +208,10 @@ save your words, quit, and start again with the file you saved:
     \ bye
     \ $ basicforth hiscore.fs
     \ > load-best  best @ .           (150)
+    \ > tutorial Files 15             (back to this step)
 
-Quitting ends the lesson. Note the step number below first: `tutorial Files`
-followed by that number brings you back here. Or skip this one and type
-`next`.
+Quitting ends the lesson, and the last line picks it up again here. Or skip
+this one and type `next`.
 
 ## Tidy up
 

@@ -203,6 +203,22 @@ def steps(path):
     return [(h, c) for h, c in out if c]
 
 
+def bad_resumes(path, name):
+    """Steps that say `tutorial <this lesson> <n>` with an n not their own.
+
+    A lesson that has the reader quit names its own step to come back to, and
+    adding a step above it would leave the number wrong. The opening text is
+    step 1, so the first heading is step 2.
+    """
+    bad, n = [], 1
+    for line in open(path, encoding="utf-8"):
+        n += line.startswith("## ")
+        for m in re.findall(r"\btutorial %s (\d+)" % re.escape(name), line):
+            if int(m) != n:
+                bad.append((int(m), n))
+    return bad
+
+
 def run(lines, env_extra, cwd):
     env = dict(os.environ)
     env.update({"BASICFORTH_PATH": LIB, "BASICFORTH_SESSION": "1",
@@ -266,10 +282,13 @@ def lesson(md):
                  if out.splitlines().count(want) != n]
     for want, n, got in miscounts:
         detail += "\n        ! %r printed %d times, expected %d" % (want, got, n)
+    resumes = bad_resumes(os.path.join(LESSONS, md), name)
+    for said, n in resumes:
+        detail += "\n        ! step %d says `tutorial %s %d`" % (n, name, said)
     for err, src in hits[:8]:
         detail += "\n        ! %-42s after: %s" % (err[:42], src[:42])
     report("%s (%d steps, %d lines)" % (name, ran, len(lines)),
-           rc == 0 and not hits and not miscounts, detail)
+           rc == 0 and not hits and not miscounts and not resumes, detail)
     for head, why in skips.items():
         print("        skipped: %s — %s" % (head, why))
 
