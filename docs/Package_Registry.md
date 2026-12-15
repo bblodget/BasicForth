@@ -286,11 +286,12 @@ parsing words.
 filename is work:
 
         > where dis
-        disasm.fs
-        > deps disasm.fs
+        /usr/local/share/basicforth/forth/disasm.fs:300
+        > word-deps dis
 
-`where` reads the per-word source metadata `see` already uses, so it answers
-with exactly the argument the file words want. It is also the honest answer to
+`where` reads the per-word source metadata `see` already uses, and prints the
+file and line. `where-path` returns the path alone, which is the argument the
+file words want, and `word-deps` hands it to `deps`. It is also the honest answer to
 *"am I running my working copy or the installed one?"* — the question that
 bites everyone who develops a package they have also installed.
 
