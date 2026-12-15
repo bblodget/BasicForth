@@ -413,7 +413,35 @@ report("list q quits mid-program", ": a9 9 ;" not in after_q,
 report("prompt is live after quitting the pager", "3  ok" in still_live,
        "got: %r" % still_live)
 
-# 12) chip, the shell front door to pkg.fs: on a terminal a question waits for
+# 12) Bare `sh` opens $SHELL on the terminal, and exit comes back with the stack
+#     intact. The directory has a space in it, and the link a name of its own: the
+#     message must show that name, and the shell must be that program.
+import shutil, tempfile
+sroot = tempfile.mkdtemp(prefix="bf sub shell-")
+slink = os.path.join(sroot, "my-shell")
+os.symlink("/bin/sh", slink)
+old_shell = os.environ.get("SHELL")
+for val, want in ((slink, "my-shell"), ("", "sh")):
+    os.environ["SHELL"] = val
+    fd = spawn()
+    send(fd, b"20 3\r")
+    start = send(fd, b"sh\r", 1.0).decode(errors="replace")
+    inside = send(fd, b'echo "[$0]" $((40+2))\r', 0.6).decode(errors="replace")
+    back = send(fd, b"exit\r", 0.6) + send(fd, b"* .\r", 0.4)
+    back = back.decode(errors="replace")
+    send(fd, b"bye\r"); os.close(fd)
+    label = "SHELL=%s" % (want if val else "(empty)")
+    report("bare sh names the shell it starts, " + label,
+           "Starting a %s sub-shell; type exit to return" % want in start, start)
+    report("bare sh runs that shell, " + label,
+           "[%s] 42" % (val or "/bin/sh") in inside, inside)
+    report("exit returns to the prompt with the stack intact, " + label,
+           "60  ok" in back, back)
+if old_shell is None: del os.environ["SHELL"]
+else: os.environ["SHELL"] = old_shell
+shutil.rmtree(sroot, ignore_errors=True)
+
+# 13) chip, the shell front door to pkg.fs: on a terminal a question waits for
 #     a key, where the pipe suite can only show it going unanswered.
 import shutil
 croot = tempfile.mkdtemp(prefix="bf-chip-")

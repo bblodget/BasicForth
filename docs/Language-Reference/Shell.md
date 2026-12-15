@@ -2,8 +2,11 @@
 
 Move around the filesystem and read files without leaving BasicForth. Paths
 are taken as the next whitespace-delimited token (so no spaces in paths); a
-leading `~` expands to `$HOME` (`cd ~/src`). For arbitrary shell commands,
-use `sh` (`help tools`).
+leading `~` expands to `$HOME` (`cd ~/src`).
+
+These words look around; they never change a file. Moving, copying, deleting
+and making directories is the shell's job: `sh mv old.txt new.txt` runs one
+command, and `sh` alone opens a shell until you type `exit` (`help sh`).
 
 At a glance:
 
@@ -62,6 +65,6 @@ most recent first.
 
 ## See Also
 
-- `help tools` — `sh`, arbitrary shell commands.
+- `help tools` — `sh`, one shell command or a whole sub-shell.
 - `help files` — `open-file` / `include`, which follow `cd`.
 - docs/Shell_Words.md — `~` expansion rules, the session-file anchor, details.

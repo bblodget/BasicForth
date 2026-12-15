@@ -3007,12 +3007,28 @@ variable (ev-d0)                            \ stack depth before the re-evaluati
 \ the exit status is discarded (call (system) yourself if you want it). `sh` runs
 \ a transient command, so nothing is captured to the module. See
 \ docs/Shelling_Out.md.
-: sh ( "command<eol>" -- )
+\
+\ Bare `sh` opens an interactive shell instead: the user's $SHELL, or /bin/sh.
+\ The message names the program actually started, so the two fallbacks (here and
+\ in the command string) must agree; both treat an empty $SHELL as unset.
+\ Only at a terminal: with piped input the shell would swallow the lines meant
+\ for us, so there it prints the usage line.
+: (shell-name) ( -- c-addr u )
+    s" SHELL" getenv  dup 0= if  2drop  s" /bin/sh"  then  (basename) ;
+: (sub-shell) ( -- )
+    ." Starting a " (shell-name) type
+    ."  sub-shell; type exit to return to BasicForth." cr
+    \ An empty IFS stands in for quotes, which s" cannot hold: it keeps a
+    \ path with a space in one piece.
+    s" IFS=; exec ${SHELL:-/bin/sh}" (system) drop ;
+: sh ( "[command]<eol>" -- )
     10 parse                                 ( c-addr u )   \ the rest of the input line
     begin  dup 0> if  over c@ bl =  else  false  then  while
         1 /string                            \ trim leading spaces left after "sh"
     repeat
-    dup 0= if  2drop  ." usage: sh <command>" cr exit  then
+    dup 0= if
+        2drop  (tty?) if  (sub-shell)  else  ." usage: sh <command>" cr  then  exit
+    then
     (system) drop ;
 
 \ ===== Pipes: run a command and capture its output (or feed its input) =====

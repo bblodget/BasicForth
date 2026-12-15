@@ -17,6 +17,7 @@ At a glance:
     version        ( -- )             print the build version line
     license        ( -- )             print the copyright and warranty notice
     sh <command>   ( "cmd<eol>" -- )  run a shell command
+    sh             ( -- )             open a shell; exit returns here
     (system)       ( c-addr u -- status )  run a command, return its status
 
     Browsing the docs (BASICFORTH_DOCS):
@@ -194,10 +195,18 @@ The complete text ships as `LICENSE` in the source distribution.
 Run Linux programs from the prompt. See `docs/Shelling_Out.md`, and
 `help shell` for the built-in `ls` / `cat` / `cd` family.
 
-## sh ( "command<eol>" -- )
+## sh ( "[command]<eol>" -- )
 Run the rest of the line as a shell command (`/bin/sh -c`), the way you'd type it
 at a terminal — `sh ls -la`, `sh git status`. Output goes to the terminal; it's
 transient, so nothing is captured to the module.
+
+**Bare `sh` opens a shell** — your `$SHELL`, or `/bin/sh` — for when you have
+several files to move around. Type `exit` to come back; your words and the stack
+are as you left them. A `cd` made in there ends with it: use the built-in `cd`
+to move BasicForth itself.
+
+    sh mv old.txt new.txt     \ one command
+    sh                        \ a whole shell, until you type exit
 
 ## (system) ( c-addr u -- status )
 The primitive `sh` is built on: run a command string via `/bin/sh -c` and return

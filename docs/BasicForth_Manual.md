@@ -950,6 +950,10 @@ shell command:
 > sh git status
 ```
 
+With no command, `sh` opens your own shell; type `exit` to come back to
+BasicForth. The built-in words only look around, so this is also the way to move,
+copy or delete files.
+
 `sh` goes through `/bin/sh -c`, so pipes, globs, and `$VARS` all work, and the
 whole line is the command (no single-word path limit). Output goes to the
 terminal and nothing is captured to your module. The underlying primitive,
