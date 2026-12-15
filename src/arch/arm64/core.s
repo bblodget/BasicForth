@@ -99,6 +99,8 @@
 // Lives in .bss (out of the dict). id k -> slot k-1. id 0 = REPL/no file.
 .equ SRC_TABLE_MAX,  64             // max distinct source files per run
 .equ SRC_PATH_MAX,   1024           // max bytes per stored (absolutized) path
+.equ REDEF_FILE_MAX, 200            // file-name bytes shown in a "redefined" line
+.equ REDEF_SEEN_MAX, 256            // notes remembered, so each prints once (2^n)
 .equ ABS_PATH_MAX,   1024           // getcwd + path build buffer size
 
 
@@ -1732,6 +1734,8 @@ err_pfx_conly:    .ascii "compile only: "
 .equ err_pfx_conly_len, . - err_pfx_conly
 msg_def_open: .ascii "definition still open: "
 .equ msg_def_open_len, . - msg_def_open
+msg_no_def: .ascii "no definition is open: "
+.equ msg_no_def_len, . - msg_no_def
 msg_unbalanced: .ascii "unresolved control flow: "
 .equ msg_unbalanced_len, . - msg_unbalanced
 msg_is_local: .ascii "is: that name is a local, not a deferred word: "
@@ -1742,6 +1746,12 @@ msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
 msg_redefined: .ascii "redefined "
 .equ msg_redefined_len, . - msg_redefined
+msg_redef_load: .ascii ": redefined "
+.equ msg_redef_load_len, . - msg_redef_load
+msg_redef_builtin: .ascii " (was built in)"
+.equ msg_redef_builtin_len, . - msg_redef_builtin
+msg_redef_wasin: .ascii " (was in "
+.equ msg_redef_wasin_len, . - msg_redef_wasin
 msg_one_space: .ascii " "
 sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
@@ -2330,12 +2340,14 @@ build_header:
 
     CBZ X24, .Lbh_err
 
-    // Interactive redefinition warning ("redefined foo", gforth's text).
-    // Gated OFF inside included: core.fs redefines words on purpose at
-    // startup, module reloads replay whole files, and skipping the gate first
-    // means file loads never pay for the scan. in_load, not cur_source_id --
-    // that is SEE metadata from a 64-entry table, and answers 0 once full.
-    ADR X9, in_load
+    // Redefinition warning. Two forms, one question: does this name already
+    // mean something the reader of this definition may not know about?
+    //   at the prompt:  "redefined foo " inline (gforth's text), for any hit;
+    //   inside a file:  "lib.fs:12: redefined foo (was in other.fs)" on stderr,
+    //                   only when the earlier definition came from ELSEWHERE.
+    // core.fs at boot is exempt outright (boot_load): it redefines assembly
+    // words on purpose, and skipping the scan keeps startup free of it.
+    ADR X9, boot_load
     LDR X9, [X9]
     CBNZ X9, .Lbh_build
     ADR X9, redef_quiet             // :e armed a one-shot skip?
@@ -2345,6 +2357,32 @@ build_header:
     B .Lbh_build
 .Lbh_dowarn:
     STP X23, X24, [SP, #-16]!       // keep the name across find/write
+    // "A file is loading" is in_load, not cur_source_id -- that is SEE metadata
+    // from a 64-entry table, and answers 0 once full.
+    ADR X9, in_load
+    LDR X9, [X9]
+    CBZ X9, .Lbh_prompt
+    // A file is loading. Quiet when the earlier definition is this file's own
+    // (a reload, a module replay, a second definition further down), and when
+    // it has no file at all: srcid 0 is a word typed at the prompt -- saving
+    // typed work to a module and loading it back must stay silent -- or a word
+    // from past the 64-file source table, which cannot be told from one.
+    STR X23, [X19, #-CELL]!         // push c-addr
+    STR X24, [X19, #-CELL]!         // push u
+    BL forth_find_meta              // ( xt off len srcid flag )
+    LDR X9, [X19]                   // flag
+    LDR X2, [X19, #CELL]            // srcid
+    ADD X19, X19, #5*CELL
+    CBZ X9, .Lbh_checked            // a new name
+    CBZ X2, .Lbh_checked            // typed, or unnameable
+    ADR X9, cur_source_id
+    LDR X9, [X9]
+    CMP X2, X9
+    B.EQ .Lbh_checked               // this file's own
+    LDP X0, X1, [SP]                // the name, as the file spells it
+    BL redef_load_warn              // X2 = where the earlier one came from
+    B .Lbh_checked
+.Lbh_prompt:
     STR X23, [X19, #-CELL]!         // push c-addr for find
     STR X24, [X19, #-CELL]!         // push u
     BL forth_find                   // hit: ( xt flag )  miss: ( c-addr u 0 )
@@ -2367,6 +2405,172 @@ build_header:
 .Lbh_checked:
     LDP X23, X24, [SP], #16
     B .Lbh_build
+
+// redef_load_warn: a file being loaded redefines a word that came from
+// somewhere else. One line, on stderr so a script's own output stays clean:
+//     <file>:<line>: redefined <name> (was built in)
+//     <file>:<line>: redefined <name> (was in <other file>)
+// <file>:<line>: is the prefix load errors use. The line is assembled first and
+// written once, so it cannot interleave with anything else on the terminal.
+// In: X0 = name, X1 = its length, X2 = the earlier definition's srcid
+//     (65535 = an assembly primitive, otherwise a source-table id >= 1).
+// Each distinct note prints once per session (see the key below).
+// Clobbers X0-X3, X8-X15.
+redef_load_warn:
+    STP X29, X30, [SP, #-16]!
+    MOV X14, X0                     // X14 = name
+    MOV X15, X1                     // X15 = name length
+    MOV X3, X2                      // X3 = earlier srcid
+    // Once per session. A module reload forgets the session and replays its
+    // file, so without this every `reload` -- and `edit` reloads twice --
+    // repeated every note the file had ever earned. The key is what the note
+    // says: this name (folded to lower case), where the earlier definition
+    // came from, and the file now loading. FNV-1a, 64 bits. A collision added
+    // to the file later has a new key, and is reported on the next reload.
+    MOV X9, #0x2325                 // offset basis 0xcbf29ce484222325
+    MOVK X9, #0x8422, LSL #16
+    MOVK X9, #0x9ce4, LSL #32
+    MOVK X9, #0xcbf2, LSL #48
+    MOV X10, #0x1b3                 // prime 0x100000001b3
+    MOVK X10, #0x100, LSL #32
+    MOV X11, X14
+    MOV X12, X15
+.Lrw_hash:
+    CBZ X12, .Lrw_hashed
+    LDRB W13, [X11], #1
+    CMP W13, #'A'
+    B.LO .Lrw_hash_c
+    CMP W13, #'Z'
+    B.HI .Lrw_hash_c
+    ORR W13, W13, #0x20
+.Lrw_hash_c:
+    EOR X9, X9, X13
+    MUL X9, X9, X10
+    SUB X12, X12, #1
+    B .Lrw_hash
+.Lrw_hashed:
+    EOR X9, X9, X3
+    MUL X9, X9, X10
+    ADR X11, cur_source_id
+    LDR X11, [X11]
+    EOR X9, X9, X11
+    MUL X9, X9, X10
+    CMP X9, #0                      // 0 marks an empty slot
+    CINC X9, X9, EQ
+    ADR X11, redef_seen
+    MOV X12, #REDEF_SEEN_MAX
+.Lrw_seen:
+    LDR X13, [X11], #8
+    CMP X13, X9
+    B.EQ .Lrw_out                   // said already
+    SUBS X12, X12, #1
+    B.NE .Lrw_seen
+    ADR X11, redef_seen_n           // remember it; the oldest goes when full
+    LDR X12, [X11]
+    ADR X13, redef_seen
+    STR X9, [X13, X12, LSL #3]
+    ADD X12, X12, #1
+    AND X12, X12, #(REDEF_SEEN_MAX - 1)
+    STR X12, [X11]
+    ADR X9, redef_buf               // X9 = write cursor, throughout
+    ADR X10, file_name_addr
+    LDR X10, [X10]
+    ADR X11, file_name_len
+    LDR X11, [X11]
+    CMP X11, #REDEF_FILE_MAX
+    B.LS .Lrw_file
+    MOV X11, #REDEF_FILE_MAX
+.Lrw_file:
+    BL .Lrw_copy
+    MOV W12, #':'
+    STRB W12, [X9], #1
+    ADR X10, file_line_num          // decimal, most significant digit first
+    LDR X10, [X10]
+    MOV X13, #10
+    MOV X11, #0                     // digits pushed
+.Lrw_digit:
+    UDIV X12, X10, X13
+    MSUB X8, X12, X13, X10          // X8 = X10 mod 10
+    ADD X8, X8, #'0'
+    STR X8, [SP, #-16]!
+    ADD X11, X11, #1
+    MOV X10, X12
+    CBNZ X10, .Lrw_digit
+.Lrw_emit:
+    LDR X8, [SP], #16
+    STRB W8, [X9], #1
+    SUBS X11, X11, #1
+    B.NE .Lrw_emit
+    ADR X10, msg_redef_load
+    MOV X11, #msg_redef_load_len
+    BL .Lrw_copy
+    MOV X10, X14
+    MOV X11, X15
+    CMP X11, #F_LENMASK             // the header keeps no more of it than this
+    B.LS .Lrw_name
+    MOV X11, #F_LENMASK
+.Lrw_name:
+    BL .Lrw_copy
+    MOV X8, #65535
+    CMP X3, X8
+    B.EQ .Lrw_builtin
+    ADR X8, src_table_count
+    LDR X8, [X8]
+    CMP X3, X8
+    B.HI .Lrw_builtin               // not a registered id: claim no file
+    ADR X10, msg_redef_wasin
+    MOV X11, #msg_redef_wasin_len
+    BL .Lrw_copy
+    SUB X3, X3, #1                  // slot = id - 1
+    ADR X8, src_table_lens
+    LDR X11, [X8, X3, LSL #3]       // X11 = path length
+    MOV X8, #SRC_PATH_MAX
+    MUL X8, X3, X8
+    ADR X10, src_table_paths
+    ADD X10, X10, X8                // X10 = absolute path
+    ADD X12, X10, X11               // X12 = one past its end
+    MOV X13, X12
+.Lrw_base:                          // back up to the last '/': the base name
+    CMP X13, X10
+    B.EQ .Lrw_base_done
+    LDRB W8, [X13, #-1]
+    CMP W8, #'/'
+    B.EQ .Lrw_base_done
+    SUB X13, X13, #1
+    B .Lrw_base
+.Lrw_base_done:
+    SUB X11, X12, X13               // X11 = base name length
+    MOV X10, X13
+    CMP X11, #REDEF_FILE_MAX
+    B.LS .Lrw_other
+    MOV X11, #REDEF_FILE_MAX
+.Lrw_other:
+    BL .Lrw_copy
+    MOV W12, #')'
+    STRB W12, [X9], #1
+    B .Lrw_send
+.Lrw_builtin:
+    ADR X10, msg_redef_builtin
+    MOV X11, #msg_redef_builtin_len
+    BL .Lrw_copy
+.Lrw_send:
+    MOV W12, #'\n'
+    STRB W12, [X9], #1
+    ADR X0, redef_buf
+    SUB X1, X9, X0
+    BL platform_write_err
+.Lrw_out:
+    LDP X29, X30, [SP], #16
+    RET
+// Append X11 bytes from X10 at the cursor X9. Clobbers X10-X12.
+.Lrw_copy:
+    CBZ X11, .Lrw_copied
+    LDRB W12, [X10], #1
+    STRB W12, [X9], #1
+    SUB X11, X11, #1
+    B .Lrw_copy
+.Lrw_copied:
+    RET
 
 // build_header_anon: build_header with an EMPTY name (for :NONAME). A zero-
 // length name is unfindable — find/(nt-by-name) compare lengths first and
@@ -3144,10 +3348,14 @@ forth_included:
     LDR X11, [X9]
     STP X10, X11, [SP, #-16]!
     // "A file is loading", saved and restored the same way so nesting works.
-    // A whole pair, since SP must stay 16-byte aligned.
+    // SOURCE-ID is the other half of the pair: what it answered before this
+    // file (0, -1 inside EVALUATE, or the file that included this one) comes
+    // back at the shared epilogue, on every exit.
+    ADR X9, source_id
+    LDR X11, [X9]
     ADR X9, in_load
     LDR X10, [X9]
-    STP X10, XZR, [SP, #-16]!
+    STP X10, X11, [SP, #-16]!
     MOV X10, #1
     STR X10, [X9]
     // And what was already open before this load began, for the
@@ -3234,6 +3442,17 @@ forth_included:
     // Close fd (no longer needed)
     MOV X0, X23
     BL platform_close_file
+
+    // SOURCE-ID inside this file: Forth 2012 asks for a file id, non-zero and
+    // not -1. There is no open file to name -- the fd was closed just above,
+    // the text is read from the mapping -- so the id is the mapping's address.
+    // NOT the fd (closed, and its number is reused by the next open), and NOT
+    // cur_source_id: that is 1, 2, 3..., which are also stdout and stderr, so
+    // `source-id close-file` would close one of them; and it answers 0 once its
+    // table is full. An address is never a descriptor: handed to a file word it
+    // fails with EBADF and harms nothing.
+    ADR X9, source_id
+    STR X25, [X9]
 
     // Save the outer interpreter's source pointers. The line loop overwrites
     // source_addr/source_len/to_in; the caller must keep parsing its own line
@@ -3366,8 +3585,9 @@ forth_included:
     // the caller's work. So compare against what was open on entry: a hidden
     // LATEST that is not the one we inherited means this file opened it, and a
     // STATE that differs from the caller's means this file left it that way (a
-    // stray `]`). STATE alone would not do even for our own file, since `[`
-    // interprets inside an open definition.
+    // store to STATE, or a `]` when the load began inside a definition -- with
+    // none open `]` refuses). STATE alone would not do even for our own file,
+    // since `[` interprets inside an open definition.
     LDRB W10, [X22, #8]
     TST W10, #F_HIDDEN
     B.EQ .Lincl_chk_state
@@ -3408,9 +3628,11 @@ forth_included:
     STR X10, [X9]
     ADR X9, incl_entry_state
     STR X11, [X9]
-    LDP X10, X11, [SP], #16         // in_load (+ its padding)
+    LDP X10, X11, [SP], #16         // in_load, and SOURCE-ID before this file
     ADR X9, in_load
     STR X10, [X9]
+    ADR X9, source_id
+    STR X11, [X9]
     LDP X10, X11, [SP], #16         // restore source context saved at entry
     ADR X9, cur_source_id
     STR X10, [X9]
@@ -3522,7 +3744,7 @@ forth_included:
     // back to what the caller had, not blindly to 0 — a load that began inside
     // a definition must be handed back still compiling. The dictionary rollback
     // applies only to a definition THIS file opened: a file that merely left
-    // STATE set (a stray `]`) has nothing to roll back, colon_dsp/saved_here
+    // STATE set (see above) has nothing to roll back, colon_dsp/saved_here
     // would be stale from an earlier `:`, and an inherited definition belongs
     // to the caller.
     ADR X9, incl_entry_state
@@ -6102,8 +6324,9 @@ forth_loc_add:
 // (loading?) ( -- flag )  Is a file being loaded right now?
 //
 // in_load, a flag the loader sets. Three plausible alternatives are all wrong:
-// source-id answers 0 inside an included file as well as at the prompt (see
-// docs/TODO.md); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
+// source-id is -1 for a string a file EVALUATEs, though a file is loading
+// (and answered 0 inside a file until it was fixed, so it has been wrong both
+// ways); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
 // script named on the command line bypasses it; and cur_source_id is SEE
 // metadata from a 64-entry table, so src_register answers 0 once it is full
 // and the 65th file loads with the flag clear.
@@ -6486,6 +6709,8 @@ forth_throw:
     STR XZR, [X9]                   // ...and the names it declared
     ADR X9, in_load
     STR XZR, [X9]                   // ...and any abandoned loader frame
+    ADR X9, source_id
+    STR XZR, [X9]                   // ...and its SOURCE-ID, or EVALUATE's
     TLS_ADDR X9, handler
     STR XZR, [X9]                   // no live frames on a reset stack
     B repl_loop
@@ -6514,6 +6739,8 @@ forth_quit:
     STR XZR, [X9]                  // ...and the names it declared
     ADR X9, in_load
     STR XZR, [X9]                  // ...and any abandoned loader frame
+    ADR X9, source_id
+    STR XZR, [X9]                  // ...and its SOURCE-ID, or EVALUATE's
     TLS_ADDR X9, handler
     STR XZR, [X9]                  // frames died with the return stack
     B repl_loop
@@ -6543,13 +6770,30 @@ forth_left_bracket:
     STR XZR, [X9]
     RET
 
-// ] ( -- )  Switch to compile mode.
+// ] ( -- )  Switch to compile mode -- inside a definition, where `[` left it.
+// With no definition open there is nothing to compile INTO: what followed
+// used to be compiled into dictionary space no word would ever reach, and the
+// only symptom was the `...` prompt. Refused instead, as an interpret-mode
+// error: the dictionary and the data stack are left exactly as they were.
+// "A definition is open" is LATEST's F_HIDDEN, not STATE -- STATE is 0 here
+// by construction, since `[` is how one gets to type `]`.
 .global forth_right_bracket
 forth_right_bracket:
+    LDRB W9, [X22, #8]
+    TST W9, #F_HIDDEN
+    B.EQ .Lrb_no_def
     ADR X9, state
     MOV X10, #-1
     STR X10, [X9]
     RET
+.Lrb_no_def:
+    ADR X9, msg_no_def              // "no definition is open: ]"
+    ADR X10, err_pfx_addr
+    STR X9, [X10]
+    MOV X9, #msg_no_def_len
+    ADR X10, err_pfx_len
+    STR X9, [X10]
+    B .Lcf_longjmp
 
 // LITERAL ( x -- )  Compile a literal at compile time.  IMMEDIATE+COMPILE_ONLY.
 .global forth_literal
@@ -7591,6 +7835,15 @@ il_sp:                              // SP at interpret_line entry (for cf longjm
     .quad 0
 .global in_load
 in_load:                            // 1 while forth_included is running a file
+    .space 8
+.global boot_load
+boot_load:                          // 1 while main.s loads core.fs at startup:
+    .space 8                        //   no redefinition warning, and no scan.
+redef_buf:                          // one load-time "redefined" line: two clamped
+    .space 2*REDEF_FILE_MAX + 128   //   file names, a name, a number, the wording
+redef_seen:                         // keys of the notes already printed this
+    .space 8*REDEF_SEEN_MAX         //   session (0 = empty), a ring once full
+redef_seen_n:
     .space 8
 err_name_buf:                       // A name copied out of a header that is
     .space 32                       //   about to be reclaimed (F_LENMASK = 31)

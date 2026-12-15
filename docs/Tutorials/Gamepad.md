@@ -252,24 +252,24 @@ opened; a `1` is a slot with nothing in it:
 
     0 pad-open .  1 pad-open .
 
-`pad` chooses which slot every question is about:
+`pad-use` chooses which slot every question is about:
 
-    0 pad  pad-update  pad-dx .
-    1 pad  pad-update  pad-dx .
+    0 pad-use  pad-update  pad-dx .
+    1 pad-use  pad-update  pad-dx .
 
 Select a slot, ask, select the other. One `pad-update` refreshes them all, so
 one call per frame covers every player.
 
 ## Which pad is which player
 
-    0 pad  pad-name type
-    1 pad  pad-name type
+    0 pad-use  pad-name type
+    1 pad-use  pad-name type
 
 Two identical controllers give two identical names — `pad-name` tells you the
 *model*, not which one is which. Slots distinguish players, and the slot a pad
 landed in is decided by the order they were plugged in.
 
-    0 pad
+    0 pad-use
 
 ## Tidy up
 

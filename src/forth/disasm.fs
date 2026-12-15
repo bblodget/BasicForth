@@ -46,7 +46,7 @@ wants-cmd objdump         install binutils
     dup (nt>flags) 31 and  10 + 7 + -8 and  + ;
 : (nt>xt)    ( nt -- xt ) (nt>xtf) @ ;
 : (nt>clen)  ( nt -- u )  (nt>xtf) 8 + l@ ;   \ 0 for assembly primitives
-: (xt>nt)    ( xt -- nt | 0 )   \ reverse lookup: whose code starts here?
+: (dis-xt>nt)    ( xt -- nt | 0 )   \ reverse lookup: whose code starts here?
     (latest@)
     begin dup while
         2dup (nt>xt) = if nip exit then
@@ -187,7 +187,7 @@ create (d-od) 64 allot     variable (d-od#)     \ which objdump to run
     2dup type
     (d-last-0x) if
         (d-hexnum) if
-            dup (xt>nt) ?dup if
+            dup (dis-xt>nt) ?dup if
                 nip ."   \ " (nt>name) type
             else                        \ the string runtime has no entry,
                 (d-sq) = if             \ but the scanner knows its address
@@ -227,7 +227,7 @@ variable (d-xt)                             \ the word's code start (for vma)
     40 > if ." ..." then  drop ;
 : (d-lit-line) ( a -- )     \ a = the 8 inline bytes of a literal
     dup 8 (d-data.)
-    @ dup (xt>nt) ?dup if nip ." \ xt: " (nt>name) type cr exit then
+    @ dup (dis-xt>nt) ?dup if nip ." \ xt: " (nt>name) type cr exit then
     ." \ literal: "
     dup -65536 65536 within if . else ." 0x" (d-h.) then cr ;
 : (d-sq-line) ( a u -- )    \ a = len:8 + chars(+pad), u = total size
@@ -301,7 +301,7 @@ variable (d-in)                             \ inside our symbol's block?
     parse-name dup 0= if 2drop ." usage: dis <word>" cr exit then
     find ?dup 0= if ." ? " type cr exit then drop   ( xt )
     (d-probe) 0= if drop exit then
-    dup (xt>nt) dup 0= if 2drop ." dis: word has no dictionary entry" cr exit then
+    dup (dis-xt>nt) dup 0= if 2drop ." dis: word has no dictionary entry" cr exit then
     (d-banner)
     dup (nt>clen) ?dup if nip (d-dict) else drop (d-prim) then ;
 

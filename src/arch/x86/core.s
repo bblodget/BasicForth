@@ -66,6 +66,8 @@
 # id 0 = REPL/no file.
 .equ SRC_TABLE_MAX,  64             # max distinct source files per run
 .equ SRC_PATH_MAX,   1024           # max bytes per stored (absolutized) path
+.equ REDEF_FILE_MAX, 200            # file-name bytes shown in a "redefined" line
+.equ REDEF_SEEN_MAX, 256            # notes remembered, so each prints once (2^n)
 .equ ABS_PATH_MAX,   1024           # getcwd + path build buffer size
 
 
@@ -1646,6 +1648,8 @@ err_pfx_conly:    .ascii "compile only: "
 .equ err_pfx_conly_len, . - err_pfx_conly
 msg_def_open: .ascii "definition still open: "
 .equ msg_def_open_len, . - msg_def_open
+msg_no_def: .ascii "no definition is open: "
+.equ msg_no_def_len, . - msg_no_def
 msg_unbalanced: .ascii "unresolved control flow: "
 .equ msg_unbalanced_len, . - msg_unbalanced
 msg_is_local: .ascii "is: that name is a local, not a deferred word: "
@@ -1656,6 +1660,12 @@ msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
 msg_redefined: .ascii "redefined "
 .equ msg_redefined_len, . - msg_redefined
+msg_redef_load: .ascii ": redefined "
+.equ msg_redef_load_len, . - msg_redef_load
+msg_redef_builtin: .ascii " (was built in)"
+.equ msg_redef_builtin_len, . - msg_redef_builtin
+msg_redef_wasin: .ascii " (was in "
+.equ msg_redef_wasin_len, . - msg_redef_wasin
 msg_one_space: .ascii " "
 sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
@@ -2154,17 +2164,47 @@ build_header:
     test %rcx, %rcx
     jz .Lbh_err                     # empty name — bail
 
-    # Interactive redefinition warning ("redefined foo", gforth's text).
-    # Gated OFF inside included (cur_source_id != 0): core.fs redefines
-    # words on purpose at startup, module reloads replay whole files, and
-    # skipping the gate first means file loads never pay for the scan.
-    cmpq $0, in_load(%rip)
+    # Redefinition warning. Two forms, one question: does this name already
+    # mean something the reader of this definition may not know about?
+    #   at the prompt:  "redefined foo " inline (gforth's text), for any hit;
+    #   inside a file:  "lib.fs:12: redefined foo (was in other.fs)" on stderr,
+    #                   only when the earlier definition came from ELSEWHERE.
+    # core.fs at boot is exempt outright (boot_load): it redefines assembly
+    # words on purpose, and skipping the scan keeps startup free of it.
+    cmpq $0, boot_load(%rip)
     jne .Lbh_build
     cmpq $0, redef_quiet(%rip)      # :e armed a one-shot skip?
     je .Lbh_dowarn
     movq $0, redef_quiet(%rip)      # consume it
     jmp .Lbh_build
 .Lbh_dowarn:
+    cmpq $0, in_load(%rip)
+    je .Lbh_prompt
+    # A file is loading. Quiet when the earlier definition is this file's own
+    # (a reload, a module replay, a second definition further down), and when
+    # it has no file at all: srcid 0 is a word typed at the prompt -- saving
+    # typed work to a module and loading it back must stay silent -- or a word
+    # from past the 64-file source table, which cannot be told from one.
+    push %rsi                       # keep the name across the lookup
+    push %rcx
+    sub $2*CELL, %r15               # push ( c-addr u )
+    mov %rsi, CELL(%r15)
+    mov %rcx, (%r15)
+    call forth_find_meta            # ( xt off len srcid flag )
+    mov (%r15), %rax                # flag
+    mov CELL(%r15), %rdx            # srcid
+    add $5*CELL, %r15
+    test %rax, %rax
+    jz .Lbh_checked                 # a new name
+    test %rdx, %rdx
+    jz .Lbh_checked                 # typed, or unnameable
+    cmp cur_source_id(%rip), %rdx
+    je .Lbh_checked                 # this file's own
+    mov CELL(%rsp), %rsi            # the name, as the file spells it
+    mov (%rsp), %rcx
+    call redef_load_warn            # RDX = where the earlier one came from
+    jmp .Lbh_checked
+.Lbh_prompt:
     push %rsi                       # keep the name across find/write
     push %rcx
     sub $2*CELL, %r15               # push ( c-addr u ) for find
@@ -2191,6 +2231,155 @@ build_header:
     pop %rcx
     pop %rsi
     jmp .Lbh_build
+
+# redef_load_warn: a file being loaded redefines a word that came from
+# somewhere else. One line, on stderr so a script's own output stays clean:
+#     <file>:<line>: redefined <name> (was built in)
+#     <file>:<line>: redefined <name> (was in <other file>)
+# <file>:<line>: is the prefix load errors use. The line is assembled first and
+# written once, so it cannot interleave with anything else on the terminal.
+# In: RSI = name, RCX = its length, RDX = the earlier definition's srcid
+#     (65535 = an assembly primitive, otherwise a source-table id >= 1).
+# Each distinct note prints once per session (see the key below).
+# Clobbers RAX, RCX, RDX, RSI, RDI, R8.
+redef_load_warn:
+    push %rbx
+    push %rbp
+    push %r14
+    mov %rsi, %rbx                  # RBX = name
+    mov %rcx, %rbp                  # RBP = name length
+    mov %rdx, %r14                  # R14 = earlier srcid
+    # Once per session. A module reload forgets the session and replays its
+    # file, so without this every `reload` -- and `edit` reloads twice --
+    # repeated every note the file had ever earned. The key is what the note
+    # says: this name (folded to lower case), where the earlier definition
+    # came from, and the file now loading. FNV-1a, 64 bits. A collision added
+    # to the file later has a new key, and is reported on the next reload.
+    mov $0xcbf29ce484222325, %rax
+    mov $0x100000001b3, %r8
+.Lrw_hash:
+    test %rcx, %rcx
+    jz .Lrw_hashed
+    movzbl (%rsi), %edx
+    cmp $'A', %dl
+    jb .Lrw_hash_c
+    cmp $'Z', %dl
+    ja .Lrw_hash_c
+    or $0x20, %dl
+.Lrw_hash_c:
+    xor %rdx, %rax
+    imul %r8, %rax
+    inc %rsi
+    dec %rcx
+    jmp .Lrw_hash
+.Lrw_hashed:
+    xor %r14, %rax
+    imul %r8, %rax
+    xor cur_source_id(%rip), %rax
+    imul %r8, %rax
+    test %rax, %rax                 # 0 marks an empty slot
+    jnz .Lrw_key
+    inc %rax
+.Lrw_key:
+    lea redef_seen(%rip), %rdi
+    mov $REDEF_SEEN_MAX, %ecx
+.Lrw_seen:
+    cmp %rax, (%rdi)
+    je .Lrw_out                     # said already
+    add $8, %rdi
+    dec %ecx
+    jnz .Lrw_seen
+    mov redef_seen_n(%rip), %rcx    # remember it; the oldest goes when full
+    lea redef_seen(%rip), %rdi
+    mov %rax, (%rdi,%rcx,8)
+    inc %rcx
+    and $(REDEF_SEEN_MAX - 1), %rcx
+    mov %rcx, redef_seen_n(%rip)
+    lea redef_buf(%rip), %rdi       # RDI = write cursor, throughout
+    mov file_name_addr(%rip), %rsi
+    mov file_name_len(%rip), %rcx
+    cmp $REDEF_FILE_MAX, %rcx
+    jbe .Lrw_file
+    mov $REDEF_FILE_MAX, %rcx
+.Lrw_file:
+    rep movsb
+    movb $':', (%rdi)
+    inc %rdi
+    mov file_line_num(%rip), %rax   # decimal, most significant digit first
+    xor %ecx, %ecx
+    mov $10, %r8
+.Lrw_digit:
+    xor %edx, %edx
+    div %r8
+    add $'0', %edx
+    push %rdx
+    inc %ecx
+    test %rax, %rax
+    jnz .Lrw_digit
+.Lrw_emit:
+    pop %rax
+    stosb
+    dec %ecx
+    jnz .Lrw_emit
+    lea msg_redef_load(%rip), %rsi
+    mov $msg_redef_load_len, %ecx
+    rep movsb
+    mov %rbx, %rsi
+    mov %rbp, %rcx
+    cmp $F_LENMASK, %rcx            # the header keeps no more of it than this
+    jbe .Lrw_name
+    mov $F_LENMASK, %rcx
+.Lrw_name:
+    rep movsb
+    cmp $65535, %r14
+    je .Lrw_builtin
+    cmp src_table_count(%rip), %r14
+    ja .Lrw_builtin                 # not a registered id: claim no file
+    lea msg_redef_wasin(%rip), %rsi
+    mov $msg_redef_wasin_len, %ecx
+    rep movsb
+    lea -1(%r14), %rax              # slot = id - 1
+    lea src_table_lens(%rip), %rdx
+    mov (%rdx,%rax,8), %rcx         # RCX = path length
+    imul $SRC_PATH_MAX, %rax, %rax
+    lea src_table_paths(%rip), %rsi
+    add %rax, %rsi                  # RSI = absolute path
+    lea (%rsi,%rcx), %rdx           # RDX = one past its end
+.Lrw_base:                          # back up to the last '/': the base name
+    cmp %rsi, %rdx
+    je .Lrw_base_done
+    cmpb $'/', -1(%rdx)
+    je .Lrw_base_done
+    dec %rdx
+    jmp .Lrw_base
+.Lrw_base_done:
+    lea (%rsi,%rcx), %rcx
+    sub %rdx, %rcx                  # RCX = base name length
+    mov %rdx, %rsi
+    cmp $REDEF_FILE_MAX, %rcx
+    jbe .Lrw_other
+    mov $REDEF_FILE_MAX, %rcx
+.Lrw_other:
+    rep movsb
+    movb $')', (%rdi)
+    inc %rdi
+    jmp .Lrw_send
+.Lrw_builtin:
+    lea msg_redef_builtin(%rip), %rsi
+    mov $msg_redef_builtin_len, %ecx
+    rep movsb
+.Lrw_send:
+    movb $'\n', (%rdi)
+    inc %rdi
+    lea redef_buf(%rip), %rsi
+    mov %rdi, %rdx
+    sub %rsi, %rdx
+    call platform_write_err
+.Lrw_out:
+    pop %r14
+    pop %rbp
+    pop %rbx
+    ret
 
 # build_header_anon: build_header with an EMPTY name (for :NONAME). A zero-
 # length name is unfindable — find/(nt-by-name) compare lengths first and
@@ -2806,8 +2995,16 @@ forth_evaluate:
     movq $0, to_in(%rip)
     movq $-1, source_id(%rip)       # EVALUATE = -1
 
-    # Interpret the string
+    # Interpret the string. %r8, the saved source_id, is caller-saved under
+    # SysV and forth_interpret_line does not keep it: restoring from the bare
+    # register put whatever the string's last call left there into source_id
+    # (`s" nosuchword" evaluate`, then `source-id .` at the prompt, said 10).
+    # Two slots, so the stack's parity is what it was.
+    push %r8
+    sub $8, %rsp
     call forth_interpret_line
+    add $8, %rsp
+    pop %r8
     push %rax                       # save result
 
     # Report HERE, before the restore below puts the outer token's wording back.
@@ -2875,8 +3072,13 @@ forth_included:
     push %r14
     push %r8                        # for line_start scratch
     pushq in_load(%rip)             # "a file is loading" -- saved/restored like
-    pushq $0                        #   the source context, so nesting works.
-                                    #   PAIRED with a pad: the line loop below
+    pushq source_id(%rip)           #   the source context, so nesting works.
+                                    #   SOURCE-ID is the other half of the
+                                    #   pair: what it answered before this file
+                                    #   (0, -1 inside EVALUATE, or the file that
+                                    #   included this one) comes back at the
+                                    #   shared epilogue, on every exit.
+                                    #   A PAIR on purpose: the line loop below
                                     #   counts its own alignment from here ("3
                                     #   pushes + an 8-byte pad"), so an odd
                                     #   number of entry pushes silently flips
@@ -2951,6 +3153,16 @@ forth_included:
     call platform_close_file
 
     pop %rbx                        # RBX = mmap base address
+
+    # SOURCE-ID inside this file: Forth 2012 asks for a file id, non-zero and
+    # not -1. There is no open file to name -- the fd was closed just above,
+    # the text is read from the mapping -- so the id is the mapping's address.
+    # NOT the fd (closed, and its number is reused by the next open), and NOT
+    # cur_source_id: that is 1, 2, 3..., which are also stdout and stderr, so
+    # `source-id close-file` would close one of them; and it answers 0 once its
+    # table is full. An address is never a descriptor: handed to a file word it
+    # fails with EBADF and harms nothing.
+    mov %rbx, source_id(%rip)
 
     # Save the outer interpreter's source pointers. The line loop below
     # overwrites source_addr/source_len/to_in to point at this file's lines;
@@ -3063,8 +3275,9 @@ forth_included:
     # the caller's work. So compare against what was open on entry: a hidden
     # LATEST that is not the one we inherited means this file opened it, and a
     # STATE that differs from the caller's means this file left it that way (a
-    # stray `]`). STATE alone would not do even for our own file, since `[`
-    # interprets inside an open definition.
+    # store to STATE, or a `]` when the load began inside a definition -- with
+    # none open `]` refuses). STATE alone would not do even for our own file,
+    # since `[` interprets inside an open definition.
     testb $F_HIDDEN, 8(%r12)
     jz .Lincl_chk_state
     mov incl_entry_latest(%rip), %rax
@@ -3093,7 +3306,7 @@ forth_included:
     popq incl_entry_latest(%rip)
     popq cur_line_off(%rip)         # restore source context saved at entry
     popq cur_source_id(%rip)
-    add $8, %rsp                    # the pad pushed with in_load at entry
+    popq source_id(%rip)            # what SOURCE-ID answered before this file
     popq in_load(%rip)
     pop %r8
     pop %r14
@@ -3187,7 +3400,7 @@ forth_included:
     # back to what the caller had, not blindly to 0 — a load that began inside
     # a definition must be handed back still compiling. The dictionary rollback
     # applies only to a definition THIS file opened: a file that merely left
-    # STATE set (a stray `]`) has nothing to roll back, colon_dsp/saved_here
+    # STATE set (see above) has nothing to roll back, colon_dsp/saved_here
     # would be stale from an earlier `:`, and an inherited definition belongs
     # to the caller.
     mov incl_entry_state(%rip), %rax
@@ -5547,8 +5760,9 @@ forth_cf_open:
 # (loading?) ( -- flag )  Is a file being loaded right now?
 #
 # in_load, a flag the loader sets. Three plausible alternatives are all wrong:
-# source-id answers 0 inside an included file as well as at the prompt (see
-# docs/TODO.md); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
+# source-id is -1 for a string a file EVALUATEs, though a file is loading
+# (and answered 0 inside a file until it was fixed, so it has been wrong both
+# ways); (ldg-n) is pushed by the FORTH `included` wrapper only, so a
 # script named on the command line bypasses it; and cur_source_id is SEE
 # metadata from a 64-entry table, so src_register answers 0 once it is full and
 # the 65th file would load with the flag clear. `redefined` gates on the same
@@ -5871,6 +6085,8 @@ forth_throw:
     movq $0, locals_count(%rip)     # ...and the names it declared
     movq $0, in_load(%rip)          # ...and the loader's frame went with it, so
                                     #   its saved flag will never be restored
+    movq $0, source_id(%rip)        # ...nor will EVALUATE's or the loader's
+                                    #   saved SOURCE-ID: the prompt is next
     movq $0, %fs:handler@tpoff          # no live frames on a reset stack
     jmp repl_loop
 
@@ -5911,6 +6127,7 @@ forth_quit:
     movq $0, state(%rip)            # reset compile state
     movq $0, locals_count(%rip)     # ...and the names it declared
     movq $0, in_load(%rip)          # ...and any abandoned loader frame
+    movq $0, source_id(%rip)        # ...and its SOURCE-ID, or EVALUATE's
     movq $0, %fs:handler@tpoff          # frames died with the return stack
     jmp repl_loop
 
@@ -5940,11 +6157,24 @@ forth_left_bracket:
     movq $0, state(%rip)
     ret
 
-# ] ( -- )  Switch to compile mode.
+# ] ( -- )  Switch to compile mode -- inside a definition, where `[` left it.
+# With no definition open there is nothing to compile INTO: what followed
+# used to be compiled into dictionary space no word would ever reach, and the
+# only symptom was the `...` prompt. Refused instead, as an interpret-mode
+# error: the dictionary and the data stack are left exactly as they were.
+# "A definition is open" is LATEST's F_HIDDEN, not STATE -- STATE is 0 here
+# by construction, since `[` is how one gets to type `]`.
 .global forth_right_bracket
 forth_right_bracket:
+    testb $F_HIDDEN, 8(%r12)
+    jz .Lrb_no_def
     movq $-1, state(%rip)
     ret
+.Lrb_no_def:
+    lea msg_no_def(%rip), %rax      # "no definition is open: ]"
+    mov %rax, err_pfx_addr(%rip)
+    movq $msg_no_def_len, err_pfx_len(%rip)
+    jmp .Lcf_longjmp
 
 # LITERAL ( x -- )  Compile a literal at compile time.  IMMEDIATE+COMPILE_ONLY.
 # Takes x from the data stack and compiles an immediate push into the current
@@ -6936,6 +7166,15 @@ err_pfx_len:
 .global il_rsp
 il_rsp:                             # RSP at interpret_line entry (for cf longjmp)
     .quad 0
+.global boot_load
+boot_load:                          # 1 while main.s loads core.fs at startup:
+    .space 8                        #   no redefinition warning, and no scan.
+redef_buf:                          # one load-time "redefined" line: two clamped
+    .space 2*REDEF_FILE_MAX + 128   #   file names, a name, a number, the wording
+redef_seen:                         # keys of the notes already printed this
+    .space 8*REDEF_SEEN_MAX         #   session (0 = empty), a ring once full
+redef_seen_n:
+    .space 8
 .global in_load
 in_load:                            # 1 while forth_included is running a file.
     .space 8                        #   NOT cur_source_id: that is SEE metadata

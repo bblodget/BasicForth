@@ -359,6 +359,21 @@ platform_write:
     MOV X0, #STDOUT
     B platform_write_fd
 
+// platform_write_err ( X0=buffer, X1=length ) — write to stderr.
+// Pays the newline owed to stdout first: on a terminal the two are one screen,
+// and a warning must not land on the command line the user just typed.
+.global platform_write_err
+platform_write_err:
+    STP X29, X30, [SP, #-16]!
+    BL pay_pending_nl           // keeps X0-X2
+    MOV X2, X1                  // count
+    MOV X1, X0                  // buf
+    MOV X0, #STDERR
+    MOV X8, #SYS_write
+    SVC #0
+    LDP X29, X30, [SP], #16
+    RET
+
 // ---------- FLUSH ICACHE ----------
 // Flush instruction cache for a range of addresses.
 // Input: X0 = start address, X1 = end address (exclusive)
@@ -677,6 +692,8 @@ sigsegv_handler:
     STR XZR, [X3]                      // the names die with the definition
     ADR X3, in_load
     STR XZR, [X3]                      // and any abandoned loader frame
+    ADR X3, source_id
+    STR XZR, [X3]                      // and its SOURCE-ID, or EVALUATE's
 
     // Always restore LATEST and HERE — a fault during forth_colon may
     // have partially modified X21/X22 before STATE was set to compiling.

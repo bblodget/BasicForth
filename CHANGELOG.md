@@ -1,5 +1,91 @@
 # Changelog
 
+## v0.23.0 — 2026-12-15
+
+**A file that redefines a word says so.** Assembly changed on both
+architectures; the suites ran at `dd229a8` on x86-64, under qemu, and on the
+Pi 400, and only release notes changed after it.
+
+### Added: CI on GitHub Actions
+
+Every push to `staging` and `main`, and every pull request, now runs the four
+suites on GitHub's runners: once on x86-64 and once on ARM64, each built and
+run natively. The run also fails when a test skips that is not on the list
+in `tests/ci-skips.txt`, so a package missing from the runner cannot quietly
+switch a section off. CI reports and does not gate; the Pi is still the run
+that decides a release. `docs/Versioning.md` §On every push has the details.
+
+### Added: a file that redefines a word says so
+
+Loading a file that redefines a word from somewhere else now prints one line
+and carries on:
+
+    dice.fs:14: redefined seed (was built in)
+    mylib.fs:52: redefined sq (was in math.fs)
+
+Until now the `redefined` note appeared only at the prompt, so a library could
+replace a core word for everything loaded after it without a sound. The note
+goes to stderr, so a script's output is unchanged. A file's own words, a
+reload of the same file, a module loaded back, and words typed at the prompt
+get no note; `core.fs` at startup is exempt. Each note is printed once per
+session, so `reload` and `edit` do not repeat it. `help include` describes it.
+
+### Changed: `pad` in `pad.fs` is now `pad-use`
+
+`pad.fs` named its "choose a controller slot" word `pad`, which replaced the
+standard `pad` scratch buffer in any program that loaded the library. The
+slot word is now `pad-use`, and `pad` is the buffer again everywhere:
+
+    0 pad-use  pad-dx p1-walk
+    1 pad-use  pad-dx p2-walk
+
+A program that calls `<n> pad` to choose a slot must change to `<n> pad-use`.
+Left alone it still loads, and is wrong: `pad` leaves the number where it was
+and puts the buffer's address on top of it.
+
+The new note found five more collisions in the stock tree, all renamed:
+`disasm.fs`'s private `(xt>nt)`, which had a different stack effect from the
+one in `core.fs`; three SDL bindings and `(c-bool)` that `sound.fs` and
+`sdl3.fs` each declared; the Chase lesson's and `game-template.fs`'s `erase`
+seam, now `wipe`, which had replaced the standard `erase`; `step` in
+`examples/cam.fs`, now `evolve`; and the entry word of `examples/cat.fs`, now
+`main`, which had replaced the built-in `cat`.
+
+### Fixed: `]` with no definition open compiled into nowhere
+
+Typing `]` outside a definition switched to compile mode with nothing to
+compile into. Whatever followed was compiled into dictionary space no word
+could reach, and the only sign was the `...` prompt, with no hint that `[` was
+the way back. `]` now refuses there and the line stops:
+
+    > ]
+    no definition is open: ]
+
+`[ ... ]` inside `:` and `:noname` is unchanged. A stray `]` in a file is now
+a load error on its own line.
+
+### Fixed: `source-id` inside a file, and after an error
+
+`source-id` answered 0 inside a file being loaded, the same as at the
+terminal. It now answers a file id there: a number that is neither 0 nor -1,
+and differs between two files loading at once. It is a value to test, not a
+handle: a file is read whole before it runs, so the file words refuse it.
+
+Two errors left it wrong at the prompt for the rest of the session, and
+`keep`, which tests it for 0, then did nothing without saying so:
+
+- A throw inside `evaluate` that nothing caught left it at -1.
+- On x86-64, an `evaluate` that failed could leave it at an arbitrary number.
+
+Both are fixed, on both architectures.
+
+### Fixed: a sound test that raced the audio thread
+
+"tone sequencing on tone-ch" asked for the tone channel to grow by exactly
+one tone's bytes, while the audio thread was draining it. On a slower machine
+a buffer went in between and the test failed. It now asks that the queue
+grew, and by no more than one tone. Only the test changed.
+
 ## v0.22.0 — 2026-12-13
 
 **`chip`: packages from a shell.** The packaging words now have a command

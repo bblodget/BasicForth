@@ -51,6 +51,23 @@ Work happens on `staging` (feature branch → `--no-ff` merge → delete branch)
 A release is `staging` arriving on `main`, and **the tag is what makes it a
 release**, since the banner comes from `git describe`.
 
+### On every push: CI
+
+`.github/workflows/ci.yml` runs the four suites on GitHub's runners for every
+push to `staging` and `main`, and for a pull request: once on x86-64 and once
+on ARM64, each built and run natively. `tests/ci-gates.sh` is what it runs:
+`make gates`, then a check that the only tests that skipped are the ones
+listed in `tests/ci-skips.txt`, so a package missing from the runner fails
+the run instead of quietly switching a section off.
+
+CI reports; it does not decide. `make gates` on the machine doing the work
+decides a merge, and the hardware run below decides a release. The ARM64
+runner is a server core, which reorders memory differently from the Pi's
+Cortex-A72, so a green CI run is not a run on the Pi.
+
+A branch named `ci/<anything>` runs the workflow too. That is the way to try
+a change to the workflow, or to show that a broken commit fails it.
+
 ### Before the tag: run the suites on real ARM64
 
 All four suites (`run-test`, `run-integration`, `run-lessons`, `run-pty`) on

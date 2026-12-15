@@ -1,5 +1,7 @@
 # BasicForth
 
+[![CI](https://github.com/bblodget/BasicForth/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bblodget/BasicForth/actions/workflows/ci.yml)
+
 A "basic" Forth system written in pure assembly for ARM64 and x86-64 Linux.
 
 Inspired by 1980s BASIC — boot up and start coding. Raw Linux syscalls, no
@@ -68,33 +70,28 @@ and project phases.
 
 ## Status
 
-**v0.22.0** — **`chip`: packages from a shell.** *CHIP Handles Installing
-Packages.* The packaging words have a command line of their own, installed
-beside `basicforth`, so a package can be added without opening BasicForth.
+**v0.23.0** — **a file that redefines a word says so.** Loading a file that
+replaces a word from somewhere else prints one line and carries on:
 
-    chip add-source brandon https://github.com/bblodget/basicforth-packages
-    chip packages
-    chip install greeting
-    chip refresh
-    chip upgrade
+    dice.fs:14: redefined seed (was built in)
+    mylib.fs:52: redefined sq (was in math.fs)
 
-**One implementation, two ways in.** Each `chip` command is the word of the
-same name in `pkg.fs`, with `chip install` and `chip remove` standing for
-`pkg-install` and `pkg-remove`. They show the same plan and ask the same
-question.
+The note goes to stderr, once per session for each one. A file's own words, a
+reload and words typed at the prompt are not reported this way.
 
-**`--yes` answers every question yes, and nothing else does.** With no
-terminal to ask on, a question goes unanswered: `chip` says so, does nothing,
-and exits 1.
+**`pad` in `pad.fs` is now `pad-use`.** The old name replaced the standard
+`pad` buffer in any program that loaded the library. A program that calls
+`<n> pad` to choose a controller must change to `<n> pad-use`.
 
-**The exit status is for scripts:** 0 when what was asked for was done or
-declined, 1 when it was refused or failed, 2 when the command line made no
-sense.
+**`]` with no definition open is refused.** It used to switch to compile mode
+with nothing to compile into, and what followed was lost.
 
-`chip help` lists the commands, and `help chip` in BasicForth describes them.
+**`source-id` is right inside a file, and after an error.**
 
-Builds on v0.21.0, which brought `refresh`, `upgrade` and `rollback`.
-123 unit tests + 1340 integration tests + 41 PTY tests + 32 lesson replays.
+**Every push is tested on x86-64 and ARM64** by GitHub Actions.
+
+Builds on v0.22.0, which brought `chip`, the packaging commands from a shell.
+123 unit tests + 1375 integration tests + 41 PTY tests + 32 lesson replays.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:

@@ -338,6 +338,17 @@ platform_write:
     mov $STDOUT, %rdi
     jmp platform_write_fd
 
+# platform_write_err ( RSI=buffer, RDX=length ) — write to stderr.
+# Pays the newline owed to stdout first: on a terminal the two are one screen,
+# and a warning must not land on the command line the user just typed.
+.global platform_write_err
+platform_write_err:
+    call pay_pending_nl
+    mov $STDERR, %rdi
+    mov $SYS_write, %rax
+    syscall
+    ret
+
 # ---------- BYE ----------
 # Restore terminal and exit.
 # platform_exit ( RDI=status -- ) — restore terminal and exit with status.
@@ -617,6 +628,7 @@ sigsegv_handler:
     movq $0, state(%rip)
     movq $0, locals_count(%rip)         # the names die with the definition
     movq $0, in_load(%rip)              # and any abandoned loader frame
+    movq $0, source_id(%rip)            # and its SOURCE-ID, or EVALUATE's
     mov saved_latest(%rip), %rax
     mov %rax, GREGS_R12(%rbx)           # R12 = saved LATEST
     mov saved_here(%rip), %rax

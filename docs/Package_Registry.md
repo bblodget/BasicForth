@@ -727,9 +727,9 @@ environment helps less than it first appears: it protects code that is
         > a .   2
 
 So when `dice.fs` redefined `seed`, nothing already written broke — and every
-word written after it silently got dice's version. Worse, the `redefined`
-warning is gated off during file loads (`in_load` in `build_header`), so a
-library shadow is silent by construction.
+word written after it silently got dice's version. At the time the
+`redefined` warning was off during file loads, so a library shadow was silent
+by construction; a load now names each word it takes from another file.
 
 **The lifecycle hooks are ordinary global names.** `(mod-hook)` finds
 `on-start` and `on-stop` with a plain `find`, so a package that defines either
@@ -817,10 +817,14 @@ The answer for now is not a namespace mechanism; it is **visibility**:
 - **`install` lints a package's `.md`** for well-formed headings, and refuses
   or warns. Catching it where the author can still fix it beats catching it in
   a stranger's `help` output six months later.
-- **Warn when a loaded file redefines a word that came from a different file.**
-  Narrower than un-gating the `redefined` warning, so `core.fs`'s deliberate
-  redefinitions and module reloads stay quiet. This is the *probe*: it measures
-  how bad collisions actually are, before anyone designs for them.
+- **A loaded file that redefines a word from a different file says so**
+  (`lib.fs:12: redefined foo (was in other.fs)`, on stderr). `core.fs`'s
+  deliberate redefinitions and module reloads stay quiet. This is the *probe*:
+  it measures how bad collisions actually are, before anyone designs for them.
+  Its first run over the stock tree found six: `pad.fs`'s `pad` over the
+  standard scratch buffer, `disasm.fs`'s own `(xt>nt)` with a different stack
+  effect from the core one, and four private SDL helpers that `sound.fs` and
+  `sdl3.fs` both declared.
 
 Wordlists and the Forth 2012 Search-Order word set are the standard answer if a
 real namespace is ever wanted. That is a bigger-than-a-week conversation, and

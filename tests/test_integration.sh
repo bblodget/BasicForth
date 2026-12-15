@@ -1544,12 +1544,12 @@ else
 
     # A bad slot and a missing controller are different errors, and neither may
     # crash: the interpreter has to come back and keep working afterwards.
-    pad_er=$(printf 'require pad.fs\n9 pad-open\n99 pad\n1000 pad-open\n." alive" depth .\nbye\n' \
+    pad_er=$(printf 'require pad.fs\n9 pad-open\n99 pad-use\n1000 pad-open\n." alive" depth .\nbye\n' \
         | SDL_VIDEODRIVER=dummy BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
     if printf '%s' "$pad_er" | grep -q 'pad-open: slot out of range' \
-       && printf '%s' "$pad_er" | grep -q 'pad: slot out of range' \
+       && printf '%s' "$pad_er" | grep -q 'pad-use: slot out of range' \
        && printf '%s' "$pad_er" | grep -q 'alive0'; then
-        printf "  ${GREEN}PASS${NC}  pad-open/pad reject bad slots and the session survives\n"; ((passed++))
+        printf "  ${GREEN}PASS${NC}  pad-open/pad-use reject bad slots and the session survives\n"; ((passed++))
     else
         printf "  ${RED}FAIL${NC}  pad slot error handling\n    Got: %q\n" "$pad_er"; ((failed++))
     fi
@@ -1770,12 +1770,20 @@ else
 
     # REGRESSION GUARD for the channel rewrite: bare `tone` must still queue on
     # the dedicated tone channel, so a run of tones plays in SEQUENCE exactly
-    # as it did before channels existed. Two 100 ms tones at 44100 Hz mono
-    # 16-bit = 2*8820 bytes, so the second must ADD to the first rather than
-    # land on some other channel. A game's siren sweep depends on this.
-    ch_seq=$(printf 'include %s/ffi.fs\ninclude %s/sound.fs\n: t snd-open drop 440 100 tone tone-ch ch-queued 440 100 tone tone-ch ch-queued swap - . tone-ch ch-queued 17000 > . .\" seq-ok\" snd-close ; t\nbye\n' "$FORTH_LIB" "$FORTH_LIB" \
+    # as it did before channels existed: the second must ADD to the first
+    # rather than land on some other channel. A game's siren sweep depends on
+    # this.
+    # The audio thread is draining the channel the whole time, a buffer every
+    # few tens of ms, so the growth is NOT exactly one tone: this once asked
+    # for 8820 bytes after two 100 ms tones and read 6772 on a slower machine,
+    # one 2048-byte buffer having gone while the second tone was generated.
+    # What holds however the thread is scheduled: the queue GREW, and by no
+    # more than one tone (500 ms at 44100 Hz mono 16-bit = 44100 bytes). On
+    # any other channel it could only have shrunk. Half-second tones, so it
+    # would take a half-second stall between two words to drain the growth.
+    ch_seq=$(printf 'include %s/ffi.fs\ninclude %s/sound.fs\n: t snd-open drop 440 500 tone tone-ch ch-queued 440 500 tone tone-ch ch-queued swap - dup 0> swap 44100 <= and . .\" seq-ok\" snd-close ; t\nbye\n' "$FORTH_LIB" "$FORTH_LIB" \
         | SDL_AUDIO_DRIVER=dummy BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
-    if printf '%s' "$ch_seq" | grep -q '8820 -1 seq-ok'; then
+    if printf '%s' "$ch_seq" | grep -q '^-1 seq-ok'; then
         printf "  ${GREEN}PASS${NC}  bare tone still sequences on the tone channel\n"; ((passed++))
     else
         printf "  ${RED}FAIL${NC}  tone sequencing on tone-ch\n    Got: %q\n" "$ch_seq"; ((failed++))
@@ -2865,9 +2873,263 @@ assert_result "parse space takes nothing (PARSE keeps leading delimiters)" \
 assert_result "parse no delim"       '41 parse hello
 type'                 "hello"
 
-# SOURCE-ID
-assert_contains "source-id keyboard"   'source-id .'                        "0"
-assert_contains "source-id evaluate"   ': t s" source-id ." evaluate ; t'  "-1"
+# SOURCE-ID: 0 at the prompt, -1 inside EVALUATE, and a file id -- neither of
+# those -- inside a file. It answered 0 inside a file until 2026-12-14, so it
+# could not tell a load from typing, which is most of what the word is for.
+# assert_result throughout: each expected text is something only the
+# interpreter prints, never part of the echoed input.
+assert_result "source-id is 0 at the prompt" \
+    'source-id . ." sid-prompt"'                           "0 sid-prompt"
+assert_result "source-id is -1 inside evaluate" \
+    ': t s" source-id ." evaluate ." sid-eval" ; t'        "-1 sid-eval"
+
+sid_dir="$(mktemp -d)"
+# "a file id": not 0 and not -1. The flag is what is printed, so the test does
+# not depend on what the id happens to be.
+printf 'source-id dup 0<> swap -1 <> and . ." in-file" cr\n' > "$sid_dir/one.fs"
+printf 'source-id outer <> . ." differs-from-parent" cr\n'   > "$sid_dir/child.fs"
+# Every way the answer changes inside one file, and comes back: a nested file,
+# then an evaluate, each followed by "am I this file again?".
+printf '%s\n' \
+    'source-id value outer' \
+    "include $sid_dir/child.fs" \
+    'source-id outer = . ." back-after-include" cr' \
+    's" source-id ." evaluate ." in-eval" cr' \
+    'source-id outer = . ." back-after-eval" cr' > "$sid_dir/two.fs"
+printf 'source-id drop\nnosuchword\n'  > "$sid_dir/bad.fs"
+printf 'source-id drop\n-1 throw\n'    > "$sid_dir/throws.fs"
+
+assert_result "source-id is a file id inside an included file" \
+    "include $sid_dir/one.fs"                              "-1 in-file"
+assert_result "source-id is 0 again after the file" \
+    "include $sid_dir/one.fs
+source-id . .\" sid-after\""                               "0 sid-after"
+sid_two=$(run_forth "include $sid_dir/two.fs" | sed '/^> /d')
+if printf '%s' "$sid_two" | grep -q -- '^-1 differs-from-parent' \
+   && printf '%s' "$sid_two" | grep -q -- '^-1 back-after-include' \
+   && printf '%s' "$sid_two" | grep -q -- '^-1 in-eval' \
+   && printf '%s' "$sid_two" | grep -q -- '^-1 back-after-eval'; then
+    printf "  ${GREEN}PASS${NC}  source-id nests: a file in a file, an evaluate in a file, and back each time\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  source-id nesting\n    Got: %q\n" "$sid_two"; ((failed++))
+fi
+assert_result "source-id is a file id in a file included from evaluate" \
+    ": t s\" include $sid_dir/one.fs\" evaluate ; t"       "-1 in-file"
+# A file named on the command line never passes through the Forth `included`
+# wrapper: the path that fooled two earlier "am I loading?" gates.
+sid_cli=$(BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$sid_dir/one.fs" </dev/null 2>&1)
+if printf '%s' "$sid_cli" | grep -q -- '^-1 in-file'; then
+    printf "  ${GREEN}PASS${NC}  source-id is a file id in a file named on the command line\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  source-id in a command-line file\n    Got: %q\n" "$sid_cli"; ((failed++))
+fi
+
+# Back at the prompt it is 0 however the evaluate or the load ended. Each of
+# these left it wrong: an uncaught throw inside evaluate left -1 for the rest
+# of the session, and on x86 a failed evaluate left whatever the last call put
+# in a scratch register (it read 10). `keep` tests source-id for 0, so either
+# one silently switched `keep` off until the session ended.
+assert_result "source-id is 0 after a throw inside evaluate" \
+    ': t s" -1 throw" evaluate ; t
+source-id . ." sid-thrown"'                                "0 sid-thrown"
+# The trailing `bye` is load-bearing in the next one: what the register held
+# was left over from reading input, and it read 0, hiding the bug, when the
+# source-id line was the last thing on stdin.
+assert_result "source-id is 0 after an evaluate that failed" \
+    ': t s" nosuchword" evaluate ; t
+source-id . ." sid-failed"
+bye'                                                       "0 sid-failed"
+assert_result "source-id is 0 after a caught evaluate" \
+    ': t s" nosuchword" evaluate ; '"'"' t catch drop
+source-id . ." sid-caught"
+bye'                                                       "0 sid-caught"
+assert_result "source-id is 0 after a file that failed" \
+    "include $sid_dir/bad.fs
+source-id . .\" sid-badfile\""                             "0 sid-badfile"
+assert_result "source-id is 0 after a file that threw" \
+    "include $sid_dir/throws.fs
+source-id . .\" sid-threwfile\""                           "0 sid-threwfile"
+rm -rf "$sid_dir"
+
+# A file that redefines a word from somewhere else says so, on stderr:
+#     dice.fs:3: redefined seed (was built in)
+#     other.fs:1: redefined helper (was in dice.fs)
+# Until 2026-12-14 the `redefined` note was prompt-only, so a library could
+# shadow a core word in silence: `: seed` in a dice library replaced the
+# built-in for everything loaded after it.
+# Each run keeps stdout and stderr apart. The expected stderr is compared
+# WHOLE, so a second, unwanted line fails as surely as a missing one; and each
+# "stays silent" case also checks stdout for something only a completed load
+# prints, because a load that never happened is silent too.
+rd_dir="$(mktemp -d)"
+rd_forth="${FORTH/.\//$PWD/}"
+rd_run() {   # rd_run <input> [args...]  ->  rd_out, rd_err
+    rd_out=$( cd "$rd_dir" && printf '%s\n' "$1" \
+        | BASICFORTH_SESSION="${rd_session:-0}" BASICFORTH_PATH="$FORTH_LIB" \
+          timeout 10 $rd_forth "${@:2}" 2>"$rd_dir/err" )
+    rd_err=$(cat "$rd_dir/err")
+}
+rd_expect() {   # rd_expect <name> <expected stderr> [<text stdout must hold>]
+    if [ "$rd_err" = "$2" ] && { [ -z "${3:-}" ] || printf '%s' "$rd_out" | grep -qF -- "$3"; }; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    stderr: %q\n    stdout: %q\n" "$1" "$rd_err" "$rd_out"; ((failed++))
+    fi
+}
+printf '%s\n' '\ a library' ': helper 1 ;' ': seed 7 ;' ': helper 2 ;'  > "$rd_dir/dice.fs"
+printf '%s\n' ': helper 3 ;'                                          > "$rd_dir/other.fs"
+printf '%s\n' ': q1 1 ;' ': q1 2 ;' 'q1 . .( quiet-loaded) cr'        > "$rd_dir/quiet.fs"
+printf '%s\n' '' '' ': pad 1 ;'                                       > "$rd_dir/inner.fs"
+printf '%s\n' 'include inner.fs' ': seed 1 ;'                         > "$rd_dir/outer.fs"
+printf '%s\n' '1 (redef-quiet) !' ': seed 1 ;' '.( meant-loaded) cr'  > "$rd_dir/meant.fs"
+
+rd_run 'include dice.fs
+seed . ." rd-after"'
+rd_expect "a file redefining a built-in word says so, with its line" \
+    'dice.fs:3: redefined seed (was built in)'                 '7 rd-after'
+if printf '%s' "$rd_out" | grep -q 'redefined'; then
+    printf "  ${RED}FAIL${NC}  the load-time note stays off stdout\n    Got: %q\n" "$rd_out"; ((failed++))
+else
+    printf "  ${GREEN}PASS${NC}  the load-time note stays off stdout\n"; ((passed++))
+fi
+rd_run 'include dice.fs
+include other.fs
+helper . ." rd-after"'
+rd_expect "a file redefining another file's word names that file" \
+    'dice.fs:3: redefined seed (was built in)
+other.fs:1: redefined helper (was in dice.fs)'                 '3 rd-after'
+rd_run 'include outer.fs
+.( rd-nested)'
+# The inner file's name comes out as a full path, as it does in a load error:
+# an `include` inside a file is resolved beside that file before it is opened.
+rd_expect "nested loads: each note names its own file and line" \
+    "$rd_dir/inner.fs:3: redefined pad (was built in)
+outer.fs:2: redefined seed (was built in)"                     'rd-nested'
+rd_run '' dice.fs
+rd_expect "a file named on the command line is checked too" \
+    'dice.fs:3: redefined seed (was built in)'
+
+# What stays silent.
+rd_run '.( rd-booted)'
+rd_expect "core.fs at boot redefines built-in words without a note" ''  'rd-booted'
+rd_run 'include quiet.fs
+include quiet.fs'
+rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2  quiet-loaded'
+rd_run ': q1 9 ;
+include quiet.fs'
+rd_expect "a file redefining a word typed at the prompt stays silent" '' '2  quiet-loaded'
+rd_run 'include meant.fs'
+rd_expect "(redef-quiet) is honoured inside a file"                 ''  'meant-loaded'
+# Saving typed work to a module and loading it back: every word in the file
+# already exists, and none of it is news.
+rd_session=1
+rd_run ': dbl dup + ;
+: tri dup dup * * ;
+save mod.fs
+include mod.fs
+3 dbl . ." rd-module"'
+rd_expect "a module saved from typed words loads back silently"     ''  '6 rd-module'
+unset rd_session
+
+# Each distinct note is printed once per session. A module reload forgets the
+# session and replays its file, and `edit` reloads twice, so without this a
+# module that includes a library repeated every note on every edit (found in
+# use testing the day the note shipped). Six reloads below; three notes, each
+# once. The third is a collision added to the file on disk between reloads,
+# which is news and must still be reported.
+rd_session=1
+rd_run 'include dice.fs
+save once.fs
+reload
+reload
+: seed 8 ;
+save
+reload
+reload
+sh echo ": pad 1 ;" >> once.fs
+reload
+reload
+seed . pad . ." rd-once"'
+rd_expect "a module reload does not repeat a note, and a new collision still gets one" \
+    "dice.fs:3: redefined seed (was built in)
+$rd_dir/once.fs:2: redefined seed (was in dice.fs)
+$rd_dir/once.fs:3: redefined pad (was built in)"               '8 1 rd-once'
+unset rd_session
+
+# Stock code loads without a note, in either order: a library that shadows a
+# core word, or two that share a private helper name, fails here. (Found on
+# the day the note was added: pad.fs's `pad`, disasm.fs's `(xt>nt)`, and four
+# SDL bindings sound.fs and sdl3.fs both declared.)
+rd_libs=$(cd "$FORTH_LIB" && ls *.fs | grep -v '^core\.fs$')
+for rd_order in forward reverse; do
+    [ "$rd_order" = reverse ] && rd_libs=$(printf '%s\n' $rd_libs | tac)
+    rd_in=$(printf 'require %s\n' $rd_libs; printf '.( rd-libs-done)\n')
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy rd_run "$rd_in"
+    rd_err=$(printf '%s\n' "$rd_err" | grep 'redefined')
+    rd_expect "the stock libraries redefine nothing of each other's ($rd_order)" '' 'rd-libs-done'
+done
+# The examples too. cat.fs is the one that used to: its entry word was named
+# `cat`, which BasicForth already has. It is `main` now, and the last case
+# checks the script's stderr is empty when it runs for real.
+rd_ex=""
+for rd_f in "$REPO_ROOT"/examples/*.fs; do
+    rd_ex+=$( cd "$REPO_ROOT/examples" && printf 'include %s\nbye\n' "$(basename "$rd_f")" \
+        | SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" \
+          timeout 2 $rd_forth 2>&1 >/dev/null | grep -a 'redefined' )
+done
+if [ -z "$rd_ex" ]; then
+    printf "  ${GREEN}PASS${NC}  the examples redefine no stock word\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  the examples redefine no stock word\n    Got: %q\n" "$rd_ex"; ((failed++))
+fi
+rd_cat=$( BASICFORTH_PATH="$FORTH_LIB" timeout 5 $rd_forth "$REPO_ROOT/examples/cat.fs" "$rd_dir/other.fs" 2>&1 >/dev/null </dev/null )
+rd_cat_out=$( BASICFORTH_PATH="$FORTH_LIB" timeout 5 $rd_forth "$REPO_ROOT/examples/cat.fs" "$rd_dir/other.fs" 2>/dev/null </dev/null )
+if [ -z "$rd_cat" ] && [ "$rd_cat_out" = ': helper 3 ;' ]; then
+    printf "  ${GREEN}PASS${NC}  examples/cat.fs copies a file and writes nothing to stderr\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  examples/cat.fs and its stderr\n    stderr: %q\n    stdout: %q\n" "$rd_cat" "$rd_cat_out"; ((failed++))
+fi
+rm -rf "$rd_dir"
+
+# `]` with no definition open is refused. It used to set STATE to compile with
+# nothing to compile INTO: what followed went into dictionary space no word
+# would ever reach, and the session sat at the `...` prompt with no hint that
+# `[` was the way out. Each case below reads differently on the old engine:
+# it compiled the rest of the line (so HERE moved and nothing printed), where
+# the new one reports and stays interpreting.
+assert_error  "] with no definition open is refused" \
+    ']'                                                    "no definition is open: ]"
+assert_result "a refused ] compiles nothing" \
+    'here
+] 1 2 + drop [
+here = . ." rb-same"'                                      "-1 rb-same"
+assert_result "a refused ] leaves the session interpreting" \
+    ']
+1 2 + . ." rb-interp"'                                     "3 rb-interp"
+assert_result "a refused ] leaves the data stack alone" \
+    '7 8 ]
+. . ." rb-stack"'                                          "8 7 rb-stack"
+assert_error  "a word that runs ] with nothing open is refused too" \
+    ': go ] ; go'                                          "no definition is open: go"
+assert_result "[ ... ] inside a colon definition still works" \
+    ': t [ 6 7 * ] literal ; t . ." rb-colon"'             "42 rb-colon"
+assert_result "[ ... ] inside :noname still works" \
+    ':noname [ 6 7 * ] literal ; execute . ." rb-noname"'  "42 rb-noname"
+assert_result "[ ... ] across lines still works" \
+    ': t [
+6 7 *
+] literal ; t . ." rb-lines"'                              "42 rb-lines"
+rb_dir="$(mktemp -d)"
+printf '%s\n' ': ok1 1 ;' '] ok1 [' ': ok2 2 ;' > "$rb_dir/stray.fs"
+rb_out=$(run_forth "include $rb_dir/stray.fs
+ok1 . .\" rb-after\"")
+if printf '%s' "$rb_out" | grep -q "stray.fs:2: no definition is open: ]" \
+   && printf '%s' "$rb_out" | grep -q '^1 rb-after'; then
+    printf "  ${GREEN}PASS${NC}  a stray ] in a file is a load error naming the line\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  a stray ] in a file\n    Got: %q\n" "$rb_out"; ((failed++))
+fi
+rm -rf "$rb_dir"
 
 # VALUE / TO
 assert_result "value"                '10 value x x .'                     "10"
@@ -4525,7 +4787,7 @@ printf ': widget 100 ;\n' > "$rl_dir/mod.fs"
 rl_loop=$( cd "$rl_dir" && printf 'widget .\n-session\nwidget\nreload\nwidget .\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth mod.fs 2>/dev/null )
 # The saved file stays PURE definitions (-session / reload / save are never captured).
-( cd "$rl_dir" && printf '-session\nreload\nsave\nbye\n' \
+( cd "$rl_dir" && printf -- '-session\nreload\nsave\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth mod.fs >/dev/null 2>&1 )
 rl_pure=$(cat "$rl_dir/mod.fs" 2>/dev/null)
 # reload picks up an external edit to the module file.
@@ -8189,6 +8451,7 @@ rm -rf "$inc_dir"
 unc_dir="$(mktemp -d)"
 printf ': good 1 ;\n: bad 2 3 +\n' > "$unc_dir/unc.fs"
 printf ': ok1 1 ;\n]\n'            > "$unc_dir/brk.fs"
+printf ': ok1 1 ;\n-1 state !\n'   > "$unc_dir/st.fs"
 printf ': fine 4 ;\n'              > "$unc_dir/fine.fs"
 printf '\\ defines nothing\n1 drop\n' > "$unc_dir/nodef.fs"
 printf ': good 1 ;\n: bad\n  2 3 +\n'  > "$unc_dir/multi.fs"
@@ -8229,16 +8492,26 @@ if [[ "$uni_out" == *"definition not closed"* && "$uni_out" == *"0  ok"* \
 else
     printf "  ${RED}FAIL${NC}  include of an unclosed file\n    Got: %q\n" "$uni_out"; ((failed++))
 fi
-# A file that merely leaves STATE set (a stray `]`) has no definition to name
-# and nothing to roll back — it must still report, and must not restore the
-# dictionary from a stale colon_dsp/saved_here.
+# A file that merely leaves STATE set has no definition to name and nothing to
+# roll back — it must still report, and must not restore the dictionary from a
+# stale colon_dsp/saved_here. A stray `]` was the usual way to get there until
+# `]` began refusing with no definition open (2026-12-14); storing to STATE is
+# what is left, and the stray `]` is now reported on its own line instead.
 unb_out=$(printf 'state @ .\nok1 .\nbye\n' | BASICFORTH_SESSION=1 \
-    BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth "$unc_dir/brk.fs" 2>&1)
+    BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth "$unc_dir/st.fs" 2>&1)
 if [[ "$unb_out" == *"definition not closed (missing ;)"* && "$unb_out" == *"0  ok"* \
       && "$unb_out" == *"1  ok"* ]]; then
-    printf "  ${GREEN}PASS${NC}  a stray ] at end of file reports, with no name and no rollback\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  a file that leaves STATE set reports, with no name and no rollback\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  stray ] at end of file\n    Got: %q\n" "$unb_out"; ((failed++))
+    printf "  ${RED}FAIL${NC}  a file that leaves STATE set\n    Got: %q\n" "$unb_out"; ((failed++))
+fi
+unb_out=$(printf 'state @ .\nok1 .\nbye\n' | BASICFORTH_SESSION=1 \
+    BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth "$unc_dir/brk.fs" 2>&1)
+if [[ "$unb_out" == *"brk.fs:2: no definition is open: ]"* && "$unb_out" != *"definition not closed"* \
+      && "$unb_out" == *"0  ok"* && "$unb_out" == *"1  ok"* ]]; then
+    printf "  ${GREEN}PASS${NC}  a stray ] in a script is reported on its line, and what came before it stays\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  stray ] in a script\n    Got: %q\n" "$unb_out"; ((failed++))
 fi
 # Nested: the inner file reports, and the outer load STOPS — since 2026-08-16,
 # when INCLUDED began propagating. It used to carry on, which meant a file whose

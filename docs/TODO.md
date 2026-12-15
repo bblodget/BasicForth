@@ -138,9 +138,42 @@ carry no such limit and run in parallel freely.
       gate, which would have proven the tag good as shipped, tests included.
       It is the most that can be shown once the tag's own tests are the fault,
       and it is the part that decides whether the release is sound.
-- [ ] **CI on GitHub Actions, including native ARM64.** There is no CI at all
-      today: nothing checks a push except remembering to run four suites twice.
-      Scoped 2026-08-22, not started.
+- [x] **CI on GitHub Actions, including native ARM64 — DONE 2026-12-14**
+      (branch `ci/actions`). `.github/workflows/ci.yml` runs
+      `tests/ci-gates.sh` on `ubuntu-26.04` and `ubuntu-26.04-arm` for every
+      push to `staging` and `main`, for a pull request, and for a branch
+      named `ci/<anything>`. It reports and does not gate — see
+      `docs/Versioning.md` §On every push.
+
+      How "Done when" was met: both runners green from a clean checkout at
+      `db6eba6`; a broken message on a throwaway branch failed 8 tests on
+      x86-64 and 7 on ARM64; and `libflite1` taken out of the install line
+      failed the run on `speech.fs (libflite not installed)`, a skip that is
+      not on the list in `tests/ci-skips.txt`. The one skip listed is the
+      real-engine render, since no speech engine is on a runner.
+
+      What turned out differently from the notes below:
+
+      - **Ubuntu 26.04 runners exist and carry `libsdl3-dev`**, so the
+        graphics, sound and speech sections all RUN, under SDL's dummy
+        drivers. Nothing skips for want of SDL3.
+      - **`run-pty` stayed in.** Twelve runs in a row on each runner, none
+        failed.
+      - **One test was racing the audio thread**: "tone sequencing on
+        tone-ch" asked for exactly 8820 bytes of growth and failed on the
+        x86-64 runner in two runs of three. Rewritten to ask that the queue
+        grew by no more than one tone. Six integration runs in a row on each
+        runner then passed. Two other tests compare `ch-queued` exactly
+        (`4 ch-queued 8 =` and the `wav-play` byte count); their window is a
+        few words wide and neither has failed, so they are left alone.
+      - **The runners' package mirror can be slow**, and the install step
+        first asked for 118 packages: it took 20 seconds on a good run and 4,
+        5 and 9 minutes on bad ones. It now installs only `libsdl3-0`,
+        `libflite1` and `bubblewrap`, 11 packages in 10 seconds, and a whole
+        run is a little over 3 minutes.
+
+      There was no CI before this: nothing checked a push except remembering
+      to run four suites twice. Scoped 2026-08-22.
 
       **`runs-on: ubuntu-24.04-arm`** is a GitHub-hosted VM on real ARM64
       silicon (Ampere/Cobalt class), free for public repos. On it `HOST_ARCH`
@@ -180,8 +213,13 @@ carry no such limit and run in parallel freely.
       a deliberately broken commit is shown to FAIL the run, and the skip lines
       are checked to still name what they skipped.
 
-- [ ] **`pkg.fs`: the packaging slice — `add-source`, `packages`, `install`,
-      `remove`.** Designed 2026-08-22 as a user story; the walkthrough below is
+- [x] **`pkg.fs`: the packaging slice — `add-source`, `packages`, `install`,
+      `remove` — DONE 2026-12-14**, in five slices over v0.18.0 to v0.22.0.
+      Every part of "Done when" holds: the words work from the REPL and from
+      `chip` against `basicforth-packages`; `remove` refuses a command it did
+      not link; and the Dark Star and Greeting READMEs install by
+      `chip install <name>`, neither repo carrying a script of its own.
+      Designed 2026-08-22 as a user story; the walkthrough below is
       most of the specification. This is the thing that replaces the hand-rolled
       `install-package.sh` in each package repo.
 
@@ -412,18 +450,16 @@ carry no such limit and run in parallel freely.
       one `text` call. The capture idiom is still `HERE TO <value>`, not
       `here constant <name>`: `constant` builds its header **at** `HERE`.
 
-- [ ] **Finish the Dark Star port.** Nearly done — needs polish. A good stress
-      test of the engine, and historically our best bug-finder: the `CASE`
-      miscompile and the bare `unresolved control flow` message both came out
-      of it — and, 2026-08-29, `+to` on a local (filed above), found while
-      writing its intro-screen loop. Lives in a private repo outside this tree
-      for now.
-
-      Current state 2026-08-31: entry word and idempotent `on-start` done, the
-      intro screens are in progress (page 1 slides in and renders). It also
-      turned up two things worth having here — `s,`/`nl,` (filed above) and the
-      fact that `set-surface` is a general off-screen draw target, not just
-      something the SDL backend calls.
+- [x] **Finish the Dark Star port — FINISHED FOR NOW 2026-12-14.** The game
+      is public as `basicforth-dark-star` and installs with
+      `chip install dark-star`. Not done: nobody has played all 25 decks
+      through on this port. Brandon means to; anything that turns up becomes
+      its own item.
+      It was a good stress test of the engine, and historically our best
+      bug-finder: the `CASE` miscompile, the bare `unresolved control flow`
+      message, and `+to` on a local (2026-08-29) all came out of it. It also
+      turned up `s,`/`nl,`, and the fact that `set-surface` is a general
+      off-screen draw target, not just something the SDL backend calls.
 
 - [x] **Word the voice-engine skip so it names its remedy — DONE 2026-08-16**
       (branch `2-suite-skip-wording`). Both fixes taken: the suite now derives
@@ -463,16 +499,23 @@ carry no such limit and run in parallel freely.
       it an empty-stack `drop` would walk DSP into the guard page silently and
       fault later inside an unrelated word.
 
-- [ ] **`[ENGINE]` ARM64: diagnose `to <local>` at 6.5 ns against x86's 0.54.**
-      Done when: the two hypotheses in the entry are separated by re-measuring
-      with a `drop` in the loop on the Pi, and the result is either a fix or a
-      written explanation. Not a bug until that distinction is made.
+- [x] **`[ENGINE]` ARM64: diagnose `to <local>` at 6.5 ns against x86's 0.54
+      — DIAGNOSED 2026-12-14, nothing to fix.** Neither hypothesis held. The
+      emitter is sound and the number is real: the row measures a dependency
+      chain through memory, which the Pi's core pays for and the laptop's
+      mostly does not. No code changed.
       Detail: §Performance / Optimizer.
 
-- [ ] **`[ENGINE]` `SOURCE-ID` conformance.**
-      Done when: `source-id` answers a file id inside an `included` file and -1
-      inside `evaluate`, with a suite case for each. `(loading?)` already covers
-      every internal caller, so this is a conformance gap, not a live bug.
+- [x] **`[ENGINE]` `SOURCE-ID` conformance — DONE 2026-12-14** (branch
+      `engine/source-id`). Inside a file `source-id` is now a file id: the
+      address the file is mapped at, never 0 or -1, different for two files
+      loading at once. Twelve suite cases, five of which fail on the old
+      engine.
+      **It was a live bug after all, twice.** An uncaught throw inside
+      `evaluate` left `source-id` at -1 at the prompt for the rest of the
+      session. On x86 an `evaluate` that failed left it holding whatever a
+      scratch register had (it read 10). `keep` tests `source-id 0=`, so
+      either one switched `keep` off, silently, until the session ended.
       Detail: §Future / Hardening.
 
 - [x] **`[ENGINE]` Include-relative resolution, and a word for the loading
@@ -656,21 +699,70 @@ carry no such limit and run in parallel freely.
       suite case covers a word documented on two pages where the live one is
       NOT the first entry printed.
 
-- [ ] **Warn when a loaded file redefines a word that came from a different
-      file.** The `redefined` warning is deliberately off during file loads —
-      `core.fs` redefines on purpose, module reloads replay whole files, and
-      skipping the scan keeps loads cheap. But that also makes a library
-      silently shadow a core word, which `dice.fs` did to `seed` for months.
-      Narrower rule: warn only when the *previous* definition came from a
-      **different source file**, which leaves all three of those cases quiet.
-      This is the **probe** for the namespaces question: it measures how often
-      collisions actually happen before anyone designs a mechanism for them.
-      Right now that judgement rests on one anecdote.
-      Watch the cost — the gate currently skips a `find` per definition during
-      loads, and this reinstates it.
-      Done when: a library redefining a word from another file says so at load
-      time, `core.fs` and a module reload stay silent, and the load-time cost is
-      measured rather than assumed.
+- [x] **Warn when a loaded file redefines a word that came from a different
+      file.** DONE 2026-12-14, both arches. `build_header` now looks the name
+      up during a load and prints one line on stderr,
+      `lib.fs:12: redefined foo (was in other.fs)` or `(was built in)`, when
+      the earlier definition's `SrcId` is neither this file's nor 0 (typed at
+      the prompt). `core.fs` at boot is exempt through a `boot_load` flag
+      `main.s` sets, so startup does no lookups. Mechanism in
+      `docs/Defining_Words.md`; user text under `help include`.
+      **What the probe found, first run over the stock tree:** six collisions
+      in libraries (`pad.fs` `pad` over the standard buffer; `disasm.fs`
+      `(xt>nt)` with a different stack effect from core's; `(SDL_Init)`,
+      `(SDL_QuitSubSystem)`, `(SDL_GetError)` and `(c-bool)` declared by both
+      `sound.fs` and `sdl3.fs`) and three in examples (`erase`, `step`, `cat`).
+      All renamed (`cat.fs`'s entry word became `main`). The
+      `erase` one was also in the Chase lesson, which told the reader `erase`
+      did not exist yet and then shadowed it for the rest of the session.
+      That is nine names across the 17 libraries and 18 examples, none of
+      them known about, which is the count the namespaces question was
+      waiting for.
+      **Cost, measured:** loading all sixteen stock libraries in one run.
+      Laptop 84.0 -> 87.8 ms (min of 100, three rounds); Pi 400 499.8 ->
+      518.5 ms (median of 40, three rounds). That is about 5% of the library
+      part on the laptop and 4.4% on the Pi; boot alone is unchanged on both.
+      The cost is one full dictionary walk per definition, a few microseconds
+      each. See the next item for what would remove it.
+      **Once per session, added the same day:** use testing found that a
+      module which includes a library repeated every note on each `reload`,
+      and `edit` reloads twice. The reload forgets the session, so the replay
+      meets the same earlier definitions again and "this file's own word" no
+      longer applies. Each distinct note (name, origin, loading file) is now
+      remembered and printed once; a collision added to the file later is new
+      and still reported. The first test of "a module reload is silent" used
+      a module with no `include` in it, which is why it passed.
+      **Known gaps:** a word from the 65th file onward is stamped `SrcId` 0
+      and looks typed, so redefining it is quiet. Loading two copies of one
+      library from different paths gives a line per word. Private
+      `(parenthesised)` names are not exempt, on purpose.
+
+- [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Not scheduled;
+      measured 2026-12-14 to answer whether a name filter was worth building.
+      Method: two scratch engines, one repeating every `find` walk that misses
+      and one repeating every walk that hits, so the added time is what those
+      walks cost. Min wall time, ms:
+
+      | Run                         | Laptop base | misses | hits  | Pi base | misses | hits   |
+      |-----------------------------|-------------|--------|-------|---------|--------|--------|
+      | boot                        | 16.6        | +0.4   | +12.7 | 72.1    | +2.0   | +61.5  |
+      | boot + all 16 libraries     | 91.4        | +18.3  | +61.4 | 517.4   | +98.3  | +364.4 |
+      | boot + the two font files   | 47.5        | +14.7  | +28.7 | 245.9   | +86.0  | +161.7 |
+
+      So lookups are close to 90% of a load on both machines. Misses (a
+      number is looked up as a word before it is tried as a number, and so is
+      every new name) are about a fifth of library load time and nearly half
+      of a font load, boot excluded; hits are the rest, and nearly all of boot.
+      Two sizes of fix:
+      **A name filter** (a bit table of hashed names, consulted before the
+      walk) removes the misses only: about 115 ms of 517 on the Pi counting
+      the redefinition check above, nothing at boot. About 50 lines an arch.
+      **A hashed dictionary** (chains per bucket instead of one list) removes
+      most of both, boot included, and makes the filter unnecessary. It
+      touches the header or adds a side table, and `marker`, hidden entries,
+      `words` order and newest-first shadowing all have to survive it.
+      Done when (either): the table above is re-measured and the gain is
+      stated, on both machines.
 
 - [x] **`[ENGINE]` Propagate errors out of `EVALUATE`.** DONE 2026-08-16,
       both arches, all eight suite runs green. Mechanism: a `THROW` of `-260`,
@@ -1014,7 +1106,8 @@ parked here so they stay visible without pretending to be queue items.
 
 ## Known Bugs
 
-- [ ] **`]` at the prompt compiles into nowhere, silently.** Found 2026-08-22
+- [x] **`]` at the prompt compiles into nowhere, silently.** FIXED 2026-12-14
+      (decision: refuse). Found 2026-08-22
       while probing whether `[ where dis ]` was a substitution syntax (it is
       not — `]` is Forth's state bracket). `]` outside a definition sets
       `STATE` to compile with no header open, so what follows is compiled into
@@ -1034,8 +1127,19 @@ parked here so they stay visible without pretending to be queue items.
       exists and other paths gate on it), so a warning when `]` opens compile
       state with no definition would cost little. Deliberately NOT auto-fixed:
       `]` is a standard word and someone may rely on the current behaviour.
-      Done when: a decision is recorded — warn, refuse, or document as intended
-      — and whichever it is, the `...` prompt's escape is discoverable.
+      **Decided 2026-12-14: refuse.** `]` tests LATEST's `F_HIDDEN`, and with
+      no definition open raises an interpret-mode error, `no definition is
+      open: ]`, leaving the dictionary and the data stack as they were. Both
+      arches. What it gives up: compiling headerless code with `here ] ... [`,
+      which `:noname` covers. The `...` prompt can now only mean an open
+      definition, whose way out is `;`.
+      A file can still leave `STATE` set by storing to it, or by a `]` when
+      the load began inside a definition; the loader's end-of-file check for
+      that is unchanged and keeps its test.
+      Found on the way: the suite's "module file stays pure" case had sent no
+      input since it was written (`printf '-session...'` reads `-s` as an
+      option), so it passed on an untouched file. It sends its input now, and
+      still passes.
 
 - [x] **Unbalanced `CASE` arms compile silently; mixing `CASE` parts with
   `IF`/`DO`/`BEGIN` segfaults.** FIXED 2026-07-29 (branch staging-debug).
@@ -3821,7 +3925,51 @@ spread, so nothing below needs revisiting.
   Do this AFTER the frame fix, which proves the inlining machinery on a smaller
   blast radius.
 
-- [ ] **ARM64: `to <local>` looks disproportionately expensive.** Ten
+- [x] **ARM64: `to <local>` looks disproportionately expensive — EXPLAINED
+  2026-12-14.** Measured on the Pi 400 (idle, pinned to one core, 10M
+  iterations, empty loop subtracted) and the laptop; the Forth rows were run
+  twice more afterwards and matched.
+
+  **`a to a` is a chain, and the other rows are not.** Each pair reads the
+  local the pair before it wrote, so the loop is one dependency chain through
+  memory with two store-to-load steps per pair: local, to the data-stack
+  slot, to the local. Every other row in the benchmark can overlap its
+  iterations. This one cannot.
+
+  | ns per pair | Pi 400 | laptop |
+  |---|---|---|
+  | `a to a` x10 | 6.58 | 0.49 |
+  | `a to a` x5, x20 | 6.52, 6.48 | 0.47, 1.98 |
+  | `a to b` x10 (same instructions, no chain) | 4.00 | 0.45 |
+  | `a to a  b to b` (two chains interleaved) | 4.09 | 0.47 |
+  | `a to a 7 drop` | 7.82 | 1.9 |
+  | `7 drop` alone | 1.93 | 0.81 |
+  | `a 1+ to a` | 11.3 | 0.94 |
+
+  - **Not the emitter.** `a to a` and `a to b` compile to the same six
+    instructions twice over, differing in one offset, and cost 6.6 against
+    4.0. With the sequences written by hand in C and the TLS walk removed
+    altogether, `a to a` stayed at about 7 ns while `a to b` fell to 1.6.
+    Each half reads TLS once; nothing is read twice.
+  - **Not the missing `drop`.** With a `drop` in every pair the chained row
+    still costs 5.9 ns over the drop, against 3.1 unchained.
+  - **The Pi's number is two forwarding steps.** One store-then-load of the
+    same slot measured 3.3 to 3.8 ns there, about six cycles at 1.8 GHz. Two
+    of them is the 6.6.
+  - **The laptop's 0.49 is the odd one.** A store-then-load step costs it
+    about one cycle, less than ordinary forwarding, and it does not last:
+    unrolled twenty times the same row is 1.98 ns, and with a `drop` it
+    doubles. Why it stops there was not found, and the mechanism is inferred
+    from the timings, not read from counters.
+
+  What it means for code: an accumulator in a local, `a 1+ to a`, is bound
+  by this chain on the Pi (11.3 ns, three steps) and keeping LP in a register
+  would not help it. Only not routing the value through memory would: a
+  top-of-stack register, or fusing a fetch with the store that follows. Both
+  are design changes, not filed.
+  Where there is no chain the TLS walk is most of the cost, 4.2 ns against
+  1.6 for `a to b`; that is the cost measured in August and left alone.
+  Original entry follows. Ten
   `a to a` pairs — a reference and a store, both open-coded, no call in either —
   cost **6.5 ns per pair on ARM64 against 0.54 ns on x86**, a 12x gap where the
   reference alone shows only 6x. Either the ARM64 store emitter has a
@@ -3938,7 +4086,20 @@ spread, so nothing below needs revisiting.
   reached. It now uses `(included?)`, which bypasses that guard, and says in
   its comment exactly how far its coverage goes.
 
-- [ ] **`SOURCE-ID` answers 0 inside an INCLUDED file.** Found 2026-08-12 while
+- [x] **`SOURCE-ID` answers 0 inside an INCLUDED file — FIXED 2026-12-14**
+  (branch `engine/source-id`). `forth_included` saves `source_id` beside
+  `in_load` at entry, sets it to the mapping's address once the file is
+  mapped, and restores it at the shared epilogue; the four routes back to the
+  REPL that clear `in_load` clear it too. The id is the mapping's address and
+  not `cur_source_id`, because that table's ids are 1, 2, 3, which are also
+  open descriptors: `source-id close-file` would have closed stdout. An
+  address handed to a file word fails with EBADF. The fd itself is closed
+  before the first line runs, so it was never a candidate.
+  x86 only: `forth_evaluate` kept the saved id in `%r8` across
+  `forth_interpret_line`, which does not preserve it. It is pushed now.
+  `(loading?)` stays the gate for "is a file loading": `source-id` is -1 for
+  a string a file evaluates, though a file is loading.
+  Original entry follows. Found 2026-08-12 while
   gating the locals shadow warning: it returns 0 at the prompt *and* during a
   file load, so it cannot distinguish the two, which is most of what the word
   is for. Forth 2012 says SOURCE-ID is 0 for the user input device, -1 for

@@ -120,6 +120,19 @@ Every loading word below searches the same way.
 
     \ include game.fs
 
+**When a file redefines a word** that came from somewhere else, the load says
+so and carries on. The note names the file and line of the new definition, and
+where the earlier one came from:
+
+    \ dice.fs:14: redefined seed (was built in)
+    \ mylib.fs:52: redefined sq (was in math.fs)
+
+The new definition is in force from that line on: everything compiled after it
+gets the new one, and words compiled earlier keep the one they had. The note
+goes to stderr, so it never mixes into a script's output. A file's own words,
+a reload of the same file, and words typed at the prompt get no note, and each
+note is printed once per session, however many times the file is loaded.
+
 ## included ( c-addr u -- )
 Like `include`, but takes the filename as a string on the stack (so it can be
 computed). Use it inside definitions.
