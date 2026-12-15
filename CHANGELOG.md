@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added: `delete-file` and `reposition-file`
+
+Two words from the standard File-Access set. `delete-file` deletes a file by
+name. `reposition-file` moves to a byte position in an open file, so a program
+can go back to the start, or go to the end and add to it:
+
+    r@ file-size abort" size"  r@ reposition-file abort" seek"
+
+`delete-file` refuses a directory, and refuses a name longer than 255
+characters rather than shortening it and deleting a different file.
+`help files` describes both.
+
 ### Changed: `where` prints the line as well as the file
 
     > where pad-use

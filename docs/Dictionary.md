@@ -135,7 +135,7 @@ at `dict_dup` (tail, link=0) and ends at the last DEFWORD entry
 - **Logic**: and, or, xor, invert
 - **Memory**: @, !, c@, c!
 - **I/O**: emit, key, accept, type, .", s", write-file
-- **File access**: open-file, create-file, close-file, read-file, read-line, file-size, rename-file
+- **File access**: open-file, create-file, close-file, read-file, read-line, file-size, reposition-file, rename-file, delete-file
 - **Dynamic memory**: allocate, free, resize (heap separate from the dictionary, via mmap)
 - **Module persistence**: save \<name\> (write the module's definitions to a file), load \<file\> (open a module), new (clear it), reload (re-read the current file), -session (forget the module's words), see (print a word's most recent source)
 - **Help system**: help (list topics / topic summary / one word's entry), tutorials (list lessons), apropos (keyword search) — docs found via BASICFORTH_DOCS

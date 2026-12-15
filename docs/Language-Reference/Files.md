@@ -24,7 +24,9 @@ At a glance:
     write-file      ( c u fid -- ior )        write u bytes
     write-line      ( c u fid -- ior )        write u bytes + newline
     file-size       ( fid -- ud ior )         size as a double
+    reposition-file ( ud fid -- ior )         move to byte ud of the file
     rename-file     ( c1 u1 c2 u2 -- ior )    rename
+    delete-file     ( c u -- ior )            delete
     include <name>  ( "name" -- )             load a Forth source file
     included        ( c u -- )                include, name on the stack
     require <name>  ( "name" -- )             include, only if not yet loaded
@@ -93,10 +95,36 @@ Return the file's size as a double (`ud`).
 
     \ fileid file-size drop drop .    \ size in bytes (low cell)
 
+## reposition-file ( ud fileid -- ior )
+Move to byte `ud` of an open file, so the next read or write starts there. The
+first byte is 0, and `ud` is a double, so a small number wants a 0 after it:
+
+    \ 0 0 fileid reposition-file drop       \ back to the start
+
+`file-size` leaves exactly the position just past the end, which is how to add
+to a file. Open it `r/w`, since `create-file` would empty it:
+
+    : append ( c-addr u -- )                \ add a line to log.txt
+        s" log.txt" r/w open-file abort" open" >r
+        r@ file-size abort" size"  r@ reposition-file abort" seek"
+        r@ write-line abort" write"  r> close-file drop ;
+
+Moving past the end is allowed: a read there finds the end of the file, and a
+write fills the gap with zero bytes. A pipe or a terminal has no position and
+answers a non-zero ior.
+
 ## rename-file ( c-addr1 u1 c-addr2 u2 -- ior )
 Rename the file named by the first string to the second.
 
     \ s" old.txt" s" new.txt" rename-file drop
+
+## delete-file ( c-addr u -- ior )
+Delete the named file. There is no undo and no question asked. The ior is
+non-zero if there is no such file, or if the name is a directory. A symbolic
+link is deleted itself; the file it points at stays. A name longer than 255
+characters is refused.
+
+    \ s" old.txt" delete-file drop          \ gone, or was never there
 
 ## include ( "name" -- )
 Load and interpret the Forth source file named by the next word — the usual way

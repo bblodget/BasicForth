@@ -4789,6 +4789,41 @@ forth_rename_file:
     mov %rax, (%r15)                # ior = errno
     ret
 
+# DELETE-FILE ( c-addr u -- ior )  remove the named file.
+.global forth_delete_file
+forth_delete_file:
+    mov CELL(%r15), %rdi            # c-addr
+    mov (%r15), %rsi                # u
+    add $CELL, %r15                 # pop u; TOS slot ← ior
+    call platform_delete            # RAX = 0 or -errno
+    neg %rax
+    mov %rax, (%r15)                # ior = 0 or errno
+    ret
+
+# REPOSITION-FILE ( ud fileid -- ior )  the next read or write starts at byte ud.
+# The platform takes a signed 64-bit offset, so a ud with a high cell can name
+# no position: EINVAL, the answer lseek itself gives for a negative offset.
+.global forth_reposition_file
+forth_reposition_file:
+    mov (%r15), %rdi                # fileid
+    mov CELL(%r15), %rax            # ud-hi
+    mov 2*CELL(%r15), %rsi          # ud-lo
+    add $2*CELL, %r15               # pop 2; TOS slot ← ior
+    test %rax, %rax
+    jnz .Lrepos_range
+    call platform_seek              # RAX = new offset or -errno
+    test %rax, %rax
+    js .Lrepos_err
+    movq $0, (%r15)                 # ior = 0
+    ret
+.Lrepos_err:
+    neg %rax
+    mov %rax, (%r15)                # ior = errno
+    ret
+.Lrepos_range:
+    movq $22, (%r15)                # ior = EINVAL
+    ret
+
 # GETENV ( c-addr u -- c-addr2 u2 )  the environment value named by c-addr/u.
 # Length 0 means there is nothing to use; the ADDRESS then says which kind of
 # nothing — 0 for unset, a real pointer for a variable set to the empty string.
@@ -6853,7 +6888,9 @@ DEFWORD dict_forth_path_st, "(forth-path!)", forth_forth_path_store, dict_forth_
 DEFWORD dict_docs_path_st, "(docs-path!)", forth_docs_path_store, dict_forth_path_st
 DEFWORD dict_file_size,   "file-size",    forth_file_size,   dict_docs_path_st
 DEFWORD dict_rename_file, "rename-file",  forth_rename_file, dict_file_size
-DEFWORD dict_getenv,      "getenv",       forth_getenv,      dict_rename_file
+DEFWORD dict_delete_file, "delete-file",  forth_delete_file, dict_rename_file
+DEFWORD dict_reposition_file, "reposition-file", forth_reposition_file, dict_delete_file
+DEFWORD dict_getenv,      "getenv",       forth_getenv,      dict_reposition_file
 DEFWORD dict_entropy,     "entropy",      forth_entropy,     dict_getenv
 DEFWORD dict_mmap_anon,   "(mmap-anon)",  forth_mmap_anon,   dict_entropy
 DEFWORD dict_munmap,      "(munmap)",     forth_munmap,      dict_mmap_anon

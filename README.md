@@ -123,7 +123,8 @@ What works today:
 - System: `ABORT`, `ABORT"`, `QUIT`, `>NUMBER`, `SOURCE`, `>IN`, `EVALUATE`, `INCLUDED`, `INCLUDE`
 - Facility: `KEY?`, `MS`, `MS@`, `PAGE`, `AT-XY`, `CURSOR-OFF`, `CURSOR-ON`, `SCREEN-WIDTH`, `SCREEN-HEIGHT`
 - File access: `OPEN-FILE`, `CREATE-FILE`, `CLOSE-FILE`, `READ-FILE`, `READ-LINE`,
-  `WRITE-FILE`, `WRITE-LINE`, `FILE-SIZE`, `RENAME-FILE` (methods `R/O W/O R/W BIN`)
+  `WRITE-FILE`, `WRITE-LINE`, `FILE-SIZE`, `REPOSITION-FILE`, `RENAME-FILE`,
+  `DELETE-FILE` (methods `R/O W/O R/W BIN`)
 - Dynamic memory (ANS MEMORY): `ALLOCATE`, `FREE`, `RESIZE`
 - Modules: `SAVE <name>` / `LOAD <name>` / `NEW` / `RELOAD` / `USES`
   (named source-replay files) and `MARKER` dictionary restore points;

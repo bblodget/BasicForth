@@ -432,3 +432,5 @@ else the positive errno.
 | CLOSE-FILE  | ( fileid -- ior )             | Close                                |
 | READ-FILE   | ( c-addr u1 fileid -- u2 ior )| Read up to u1 bytes; u2 = actual     |
 | FILE-SIZE   | ( fileid -- ud ior )          | Size in bytes, as a double           |
+| REPOSITION-FILE | ( ud fileid -- ior )      | Next read/write at byte ud           |
+| DELETE-FILE | ( c-addr u -- ior )           | Remove a file; not a directory       |

@@ -629,8 +629,8 @@ never switches sources behind your back.
 
 BasicForth never speaks HTTP. Fetching is `git clone` / `git pull`, shelled out
 through `shellutil.fs`, which already provides quoted command composition,
-`(cmd-run)`, `(cmd-open)` capture and `(sh-rm)`. There is no `delete-file` or
-`mkdir` primitive, so `cp`, `rm` and `mkdir -p` shell out the same way.
+`(cmd-run)`, `(cmd-open)` capture and `(sh-rm)`. `cp`, `rm` and `mkdir -p`
+shell out the same way.
 
 **No assembly work is required for any of this.** The one engine-level piece
 the whole arc needs is the user package directories above; everything else is
