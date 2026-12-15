@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.23.0 — 2026-12-15
+
+**A file that redefines a word says so.** Assembly changed on both
+architectures; the suites ran at `dd229a8` on x86-64, under qemu, and on the
+Pi 400, and only release notes changed after it.
 
 ### Added: CI on GitHub Actions
 
