@@ -5,6 +5,9 @@ files from the REPL — so you can hop to another directory and list or read a
 file without leaving BasicForth. They reuse the platform layer and the help
 system's machinery; the only new syscall is `chdir`.
 
+They look around and never change a file. Moving, copying, deleting and making
+directories is the shell's job, through `sh` (docs/Shelling_Out.md).
+
 ## Words
 
 | Word | Stack effect | Meaning |

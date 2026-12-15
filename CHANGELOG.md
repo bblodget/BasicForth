@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added: bare `sh` opens a shell
+
+    > sh
+    Starting a bash sub-shell; type exit to return to BasicForth.
+
+It runs `$SHELL`, or `/bin/sh` if that is not set. Without a terminal it prints
+the usage line, as before. `help shell` now says where the line is drawn: the
+built-in words look around, and changing files is done through `sh`.
+
 ### Added: `tutorial Files`
 
 A 16-step lesson on reading and writing files: make one, check that it worked,

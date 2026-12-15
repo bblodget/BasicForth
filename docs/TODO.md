@@ -3220,8 +3220,8 @@ docs/Graphics.md for the API.
 Navigate and inspect the filesystem from the REPL — hop to another directory
 and list or read a file without leaving BasicForth. Most infrastructure already
 exists; only `chdir` is a new syscall. See `docs/WildIdeas.md` for the full
-write-up. Read-only + navigation first; filesystem mutators (`mkdir`/`rm`/`cp`/
-`touch`) are deferred as a separate, riskier class.
+write-up. Read-only + navigation only; filesystem mutators (`mkdir`/`rm`/`cp`/
+`touch`) are left to the shell, through `sh`.
 
 - [x] `chdir` platform primitive
   - New syscall wrapper: `SYS_chdir` (80 on x86-64, 49 on ARM64), stubbed in
@@ -3250,7 +3250,10 @@ write-up. Read-only + navigation first; filesystem mutators (`mkdir`/`rm`/`cp`/
     Manual section; `platform_chdir`/`platform_getcwd` added to Platform_Layer.md;
     Persistence.md updated for the session.fs startup-dir pin. Documented limit:
     `parse-word` path tokens can't contain spaces in v1.
-- [ ] **Design note — rewrite over `sh`, or remove? (2026-07-20)** Question:
+- [x] **Decided 2026-12-15: keep them native, and add no mutators.** The
+    built-in words look around; changing files is the shell's job. Bare `sh`
+    now opens `$SHELL` for that, and `help shell` states the rule. The original
+    note, **rewrite over `sh`, or remove? (2026-07-20)** Question:
     now that `sh` exists, should ls/cat/pwd/cd/etc. shell out to the system
     tools, or be dropped entirely (use `sh` directly)? **Leaning KEEP-NATIVE.**
     These are raw-syscall (getdents/getcwd/chdir/read), so they work with **no

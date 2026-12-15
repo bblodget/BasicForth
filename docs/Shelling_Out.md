@@ -33,7 +33,18 @@ later decision that would end the no-libc design; see WildIdeas.md.)
 you would type it at a terminal. Output goes straight to your terminal. The
 interpreter resumes after the command, so a line like `sh date` then carries on
 normally. `sh` is transient — it defines nothing, so it is never captured into
-your module. Bare `sh` with no command prints a usage hint.
+your module.
+
+Bare `sh` opens an interactive shell: `$SHELL`, or `/bin/sh` when that is unset
+or empty. It says which one, and how to get back:
+
+```
+> sh
+Starting a bash sub-shell; type exit to return to BasicForth.
+```
+
+That needs a terminal. With piped input the shell would read the lines meant for
+BasicForth, so there bare `sh` prints a usage line instead.
 
 Because it runs through `/bin/sh -c`, the full shell is available — pipes,
 globs, redirection, `$VARS`:
@@ -49,7 +60,11 @@ are tiny native conveniences with no flags; `sh` is the escape hatch to the real
 programs and everything else (`sh ls -la`, `sh git diff`). One important
 difference: `cd` changes BasicForth's own working directory, but a directory
 change *inside* a `sh` command affects only that child — `sh cd /tmp` does
-nothing lasting. Use the built-in `cd` to move BasicForth itself.
+nothing lasting, and a `cd` in a sub-shell ends with it. Use the built-in `cd` to
+move BasicForth itself.
+
+The division is deliberate: the built-in words look around, and changing files
+is the shell's job. There is no built-in `mv`, `cp`, `rm` or `mkdir`.
 
 ## `(system)` — the primitive underneath
 

@@ -7865,10 +7865,12 @@ if printf '%s' "$po_nl" | grep -qx '> t' \
 else
     printf "  ${RED}FAIL${NC}  r/o child stderr ran onto the command line\n    Got: %s\n" "$(echo "$po_nl"|head -4)"; ((failed++))
 fi
-# Bare `sh` with no command prints usage, doesn't choke.
-sh_use=$(printf 'sh\nbye\n' | timeout 2 $FORTH 2>&1)
-[[ "$sh_use" == *"usage: sh <command>"* ]] \
-    && { printf "  ${GREEN}PASS${NC}  bare sh prints usage\n"; ((passed++)); } \
+# Bare `sh` opens a shell only at a terminal (the pty suite covers that). On a
+# pipe a shell would eat the lines meant for us, so it prints usage and the next
+# line still runs.
+sh_use=$(printf 'sh\n6 7 * .\nbye\n' | timeout 2 $FORTH 2>&1)
+[[ "$sh_use" == *"usage: sh <command>"* && "$sh_use" == *"42  ok"* ]] \
+    && { printf "  ${GREEN}PASS${NC}  bare sh on a pipe prints usage, input goes on\n"; ((passed++)); } \
     || { printf "  ${RED}FAIL${NC}  sh usage\n    Got: %s\n" "$(echo "$sh_use"|head -3)"; ((failed++)); }
 # (system) returns the child's exit status: /bin/true -> 0, /bin/false -> 1.
 sy_out=$(printf ': st0 s" true"  (system) . ;\n: st1 s" false" (system) . ;\nst0 st1\nbye\n' \
