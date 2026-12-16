@@ -275,11 +275,13 @@ for the record:
 ## Module ownership (the original Step 4)
 
 The model extends naturally to `include`d files. Every header already
-carries a `SrcId` — ownership is tracked; we just don't use it yet.
+carries a `SrcId`, so ownership is tracked. `.module` uses it; the rest of this
+section is not built.
 
 - **module = file; `SrcId` = ownership; current module = save target.**
 - `.module` lists only the current module's words (REPL-typed words —
-  SrcId 0 — belong to the current module by definition).
+  SrcId 0 — belong to the current module by definition), and counts the rest.
+  **Built.**
 - `edit <word>`/`:e` on a word owned by another file: refuse with a hint —
   "orbit belongs to planets.fs — `module planets.fs` to edit it".
 - **`module <file>`** switches the current module (edit/save target)

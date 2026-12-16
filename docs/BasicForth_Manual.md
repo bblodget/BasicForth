@@ -568,8 +568,16 @@ tick score W
 ```
 
 It's the BASIC `LIST` — *"what have I built so far?"* — and it counts every kind
-of definition (`:`, `variable`, `constant`, `defer`, …). Anything you `load` or
-`include` counts as part of your module too.
+of definition (`:`, `variable`, `constant`, `defer`, …). The module's own file
+counts too, when you start with one or `load` it. Words from other files, such as
+a library you `require`, are only counted:
+
+```
+> .module
+11 words in this module (newest first):
+try-score load-best save-best best add-line count-lines count-line show buf must fid
+and 81 from disasm.fs, shellutil.fs
+```
 
 ### Finding references (`uses`)
 

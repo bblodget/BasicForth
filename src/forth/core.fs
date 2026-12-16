@@ -1012,6 +1012,19 @@ variable (path-a-len)  variable (path-b-len)
     s" .new" (path-b) r@ + swap cmove     \ path-b += ".new"
     r> 4 + (path-b-len) ! ;
 
+\ The file the module's words were loaded from, for .MODULE. Not (cur-file):
+\ SAVE <name> changes that one, and the words already loaded keep the old file.
+create (mod-path) (cf-max) allot
+variable (mod-path-len)                  \ 0 = the module was not loaded from a file
+variable (mod-src1)                      \ the startup file's source id; 0 = none named
+: (mod-path!) ( c-addr u -- )
+    (cf-max) min  dup (mod-path-len) !  (mod-path) swap cmove ;
+\ The startup file is loaded before (session-init) runs, and is the first file
+\ loaded after core.fs. Its recorded path is the one to trust: it may have been
+\ found on BASICFORTH_PATH, where (cur-file) supposes the current directory. A
+\ startup file that does not exist yet recorded nothing, which leaves 0.
+: (mod-startup!) ( -- )  (mod-src1) @ (source-path) (mod-path!) ;
+
 \ (seed-log): reset the log + SEE index, then load the current file's bytes into
 \ the log so SAVE rewrites it cumulatively. Empty when there is no current file
 \ (a fresh session) or the file does not exist yet (a new file).
@@ -1100,7 +1113,8 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 \ restore point, marks the session active, sets the current file, seeds the log.
 : (session-init) ( c-addr u -- )
     true (session-on) !                 \ mark this run as an interactive session
-    dup if  (set-cur-file)  else  2drop  0 (cur-file-len) !  then
+    0 (mod-path-len) !
+    dup if  (set-cur-file) (mod-startup!)  else  2drop  0 (cur-file-len) !  then
     (seed-log)
     true (boot?) !                      \ the session starts here: BOOTING? is true
     (start-hook) ;                      \ the startup file has already loaded (see
@@ -1213,6 +1227,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
                                         \ log already mirrors the file — a later
                                         \ SAVE rewrites the file it read, never
                                         \ a stale image of the previous module
+    (cur-file@) (mod-path!)             \ before the load: it may not come back
     (cur-file@) (included?)             ( ior )
     if  ." load error in " (cur-file@) type ."  — module may be incomplete" cr
         false (boot?) !  exit  then     \ no ON-START runs, so retire it here
@@ -1235,7 +1250,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 : new ( -- )
     (dirty-guard) 0= if  exit  then     \ unsaved work: ask before discarding
     -session
-    0 (cur-file-len) !
+    0 (cur-file-len) !  0 (mod-path-len) !
     (seed-log) ;                        \ no current file → empties the log + SEE index
 
 \ RELOAD: refresh the current module from disk (edit-on-disk loop) — forget the
@@ -2702,32 +2717,74 @@ defer (step-val?)                          \ ( a u -- n true | false ) value-nam
 \ It walks the dictionary chain (newest-first: link at offset 0, flags+len at
 \ offset 8 with the length in the low 5 bits, name at offset 9) from LATEST back
 \ to (sw-mark) — the dictionary head captured when core.fs finished loading.
-\ Everything past that mark is your module (a LOADed file or anything INCLUDEd
-\ at the REPL counts too).
+\
+\ A word past that mark is yours if you typed it or if it is in the module's own
+\ file. The rest came from files that file (or you) loaded; one REQUIRE can bring
+\ in hundreds, so those are counted on a last line and not listed. The load-once
+\ sentinels, (inc:<file>), are nobody's words and are not counted at all.
 variable (sw-mark)                          \ LATEST at end of core.fs (module start)
 
 : (sw-name) ( nt -- c-addr u )              \ name slice of a dictionary entry
     dup 10 +  swap 8 + c@ 31 and ;
+: (s=) ( a1 u1 a2 u2 -- f )                 \ exact string equality
+    rot 2dup <> if  2drop 2drop  false exit  then
+    drop                                     ( a1 a2 u )
+    0 ?do  over i + c@  over i + c@  <> if  2drop  false unloop exit  then  loop
+    2drop true ;
+: (nt-meta) ( nt -- off len srcid )          \ source-metadata fields of a header
+    dup 8 + c@ 31 and 10 + 7 + -8 and +      ( cp-addr )
+    dup 16 + l@  over 14 + w@  rot 12 + w@ ;
 : (sw-anon?) ( nt -- f )                    \ :noname entry (empty name)?
     8 + c@ 31 and 0= ;
 : (sw-end?) ( nt -- nt f )                  \ true when nt is the boundary or chain end
     dup (sw-mark) @ =  over 0= or ;
-: (sw-count) ( -- n )
-    0 (latest@)
+variable (sw-own)                           \ source id of the module's own file, or 0
+: (sw-own!) ( -- )
+    0 (sw-own) !  1
+    begin  dup (source-path) dup while       ( id c-addr u )
+        (mod-path) (mod-path-len) @ (s=) if  (sw-own) !  exit  then
+        1+
+    repeat  2drop drop ;
+\ Where a module word came from: 0 = yours, else the id of the file that brought
+\ it, or -1 for an entry .MODULE leaves out (a :noname, a load-once sentinel).
+: (sw-src) ( nt -- srcid | 0 | -1 )
+    dup (sw-anon?) if  drop -1 exit  then
+    dup (sw-name) 5 min s" (inc:" (s=) if  drop -1 exit  then
+    (nt-meta) nip nip                        ( srcid )
+    dup (sw-own) @ = if  drop 0  then ;
+: (sw-count) ( srcid -- n )
+    >r  0 (latest@)
     begin (sw-end?) 0= while
-        dup (sw-anon?) 0= if  swap 1+ swap  then  @  repeat  drop ;
-: (sw-list) ( -- )
+        dup (sw-src) r@ = if  swap 1+ swap  then  @  repeat  drop  r> drop ;
+: (sw-list) ( -- )                           \ your words, by name
     (latest@)
     begin (sw-end?) 0= while
-        dup (sw-anon?) 0= if  dup (sw-name) type space  then  @  repeat  drop  cr ;
+        dup (sw-src) 0= if  dup (sw-name) type space  then  @  repeat  drop  cr ;
+: (sw-others) ( -- n )                       \ words that other files brought in
+    0 (latest@)
+    begin (sw-end?) 0= while
+        dup (sw-src) 0> if  swap 1+ swap  then  @  repeat  drop ;
+: (sw-files) ( -- )                          \ the files they came from, in load order
+    false 1                                  ( any? id )
+    begin  dup (source-path) dup while       ( any? id c-addr u )
+        2 pick (sw-count) if
+            3 pick if  ." , "  then  (basename) type  nip true swap
+        else  2drop  then
+        1+
+    repeat  2drop 2drop ;
 
 : .module ( -- )
-    (sw-count) ?dup 0= if
-        ." (empty module — no words defined yet)" cr exit
+    \ with piped input (session-init) never ran to record the startup file
+    (session-on) @ 0=  (mod-path-len) @ 0=  and if  (mod-startup!)  then
+    (sw-own!)
+    0 (sw-count) ?dup if
+        dup .  1 = if ." word" else ." words" then
+        ."  in this module (newest first):" cr
+        (sw-list)
+    else
+        ." (empty module — no words defined yet)" cr
     then
-    dup .  1 = if ." word" else ." words" then
-    ."  in this module (newest first):" cr
-    (sw-list) ;
+    (sw-others) ?dup if  ." and " .  ." from " (sw-files) cr  then ;
 
 \ ===== USES : which module words reference a given word =====
 \ `uses <word>` lists the module words whose source mentions <word> as a whole
@@ -2817,9 +2874,6 @@ variable (uf-srcid)  variable (uf-buf)  variable (uf-len)
         @
     repeat
     2drop  false ;
-: (nt-meta) ( nt -- off len srcid )          \ source-metadata fields of a header
-    dup 8 + c@ 31 and 10 + 7 + -8 and +      ( cp-addr )
-    dup 16 + l@  over 14 + w@  rot 12 + w@ ;
 : (nt-src) ( nt -- c-addr u true | false )   \ a header's recorded source (log/file)
     dup (nt-meta)                            ( nt off len srcid )
     dup 0= if                                \ REPL word: source from the capture log
@@ -3099,11 +3153,6 @@ create (em-cmd) (cf-max) 64 + allot          \ "editor '<path>'" command line
     (sp-add)                                 \ the path
     s" '" (sp-add)
     (em-cmd)  (sp-end) @ over -  (system) drop ;
-: (s=) ( a1 u1 a2 u2 -- f )                 \ exact string equality
-    rot 2dup <> if  2drop 2drop  false exit  then
-    drop                                     ( a1 a2 u )
-    0 ?do  over i + c@  over i + c@  <> if  2drop  false unloop exit  then  loop
-    2drop true ;
 variable (ed-pre)  variable (ed-pu)          \ temp-file image before the editor ran
 : (edit-cycle) ( src-a src-u -- new-a new-u true | false )   \ the temp-file round trip
     \ Shared by `edit` and `define`; messages report via the (msg:) prefix.
@@ -4433,6 +4482,12 @@ variable (dp-du)
     ." word-deps: " type ."  came from no file you can inspect" cr
     ." (a primitive, typed this session, or undefined -- try `where`)" cr ;
 
+\ .MODULE: a file named on the command line loads next, so it gets the next free
+\ source id. ARGC is read here because NEXT-ARG can count it down later.
+: (mod-src1!) ( -- )
+    argc @ 2 < if  0 (mod-src1) !  exit  then
+    1 begin  dup (source-path) nip while  1+  repeat  (mod-src1) ! ;
+(mod-src1!)
 (latest@) (sw-mark) !                       \ .MODULE boundary: LATEST at end of core.fs
 (session-mark!)                             \ -session/new/load restore point: HERE+LATEST
                                             \ here, so they forget the whole module (keep last!)
