@@ -1024,6 +1024,9 @@ variable (mod-src1)                      \ the startup file's source id; 0 = non
 \ found on BASICFORTH_PATH, where (cur-file) supposes the current directory. A
 \ startup file that does not exist yet recorded nothing, which leaves 0.
 : (mod-startup!) ( -- )  (mod-src1) @ (source-path) (mod-path!) ;
+\ INCLUDED asks this before each load. If the startup file has no path by then,
+\ it was not there to load, and its id would go to the file about to be loaded.
+: (mod-src1?) ( -- )  (mod-src1) @ (source-path) nip 0= if  0 (mod-src1) !  then ;
 
 \ (seed-log): reset the log + SEE index, then load the current file's bytes into
 \ the log so SAVE rewrites it cumulatively. Empty when there is no current file
@@ -1228,6 +1231,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
                                         \ SAVE rewrites the file it read, never
                                         \ a stale image of the previous module
     (cur-file@) (mod-path!)             \ before the load: it may not come back
+    0 (mod-src1) !                      \ the startup file is no longer the module
     (cur-file@) (included?)             ( ior )
     if  ." load error in " (cur-file@) type ."  — module may be incomplete" cr
         false (boot?) !  exit  then     \ no ON-START runs, so retire it here
@@ -1250,7 +1254,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 : new ( -- )
     (dirty-guard) 0= if  exit  then     \ unsaved work: ask before discarding
     -session
-    0 (cur-file-len) !  0 (mod-path-len) !
+    0 (cur-file-len) !  0 (mod-path-len) !  0 (mod-src1) !
     (seed-log) ;                        \ no current file → empties the log + SEE index
 
 \ RELOAD: refresh the current module from disk (edit-on-disk loop) — forget the
@@ -3809,6 +3813,7 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
     (def-open?) if
         ." include: a definition is still open — load it before, or after, "
         ." the definition" cr  2drop exit  then
+    (mod-src1?)
     (ldg-n) @ >r                            \ mark, to pop this file off below
     (ldg-n) @ 0= if  (ldg-seed)  then       \ started by main.s, not by us
     2dup (ldg-loading?) if                  \ a cycle: this file is mid-load

@@ -1005,9 +1005,14 @@ mw_check ".module after a save under another name, then a reload" \
 mw_check ".module with a library and nothing of your own" \
     $'(empty module — no words defined yet)\nand 3 from mwlib.fs, mwlow.fs' \
     "$(mw_run 1 "$mw_dir" 'require lib/mwlib.fs\n.module\nbye\n')"
-mw_check ".module does not take a library for a startup file that is not there yet" \
-    $'(empty module — no words defined yet)\nand 2 from mwlow.fs' \
-    "$(mw_run 1 "$mw_dir" 'require lib/mwlow.fs\n.module\nbye\n' mw-none.fs)"
+for s in 0 1; do
+    mw_check ".module does not take a library for a missing startup file (session $s)" \
+        $'(empty module — no words defined yet)\nand 2 from mwlow.fs' \
+        "$(mw_run $s "$mw_dir" 'require lib/mwlow.fs\n.module\nbye\n' mw-none.fs)"
+    mw_check ".module after NEW: the startup file, required, is a library (session $s)" \
+        $'(empty module — no words defined yet)\nand 4 from mw.fs, mwlib.fs, mwlow.fs' \
+        "$(mw_run $s "$mw_dir" 'new\nrequire mw.fs\n.module\nbye\n' mw.fs)"
+done
 rm -rf "$mw_dir"
 
 # =========================================================================
