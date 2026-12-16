@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed: `.module` lists only your words
+
+Words that came from other files are counted on one line instead of listed, so a
+library no longer buries your program:
+
+    > .module
+    11 words in this module (newest first):
+    try-score load-best save-best best add-line count-lines count-line show buf must fid
+    and 81 from disasm.fs, shellutil.fs
+
+Yours are the words you typed and the words in the file you started with or
+loaded with `load`.
+
 ### Added: bare `sh` opens a shell
 
     > sh

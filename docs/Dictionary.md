@@ -210,9 +210,10 @@ x86-64, `BLR X9` on ARM64).
 entry's name (offset 9, length from the low 5 bits at offset 8). `.module`
 walks the same chain but stops early, at a **module boundary** — the value of
 `LATEST` captured the moment `core.fs` finished loading. Everything newer than
-that boundary is what the user added on top of the core vocabulary (their module:
-interactive definitions, a `load`ed file, or `INCLUDE`d files), so `.module` lists
-just those, sparing the reader the ~330 built-ins. The boundary is recorded in
+that boundary was added on top of the core vocabulary, which spares the reader the
+~330 built-ins. Within that range each header's `SrcId` says where the word came
+from: typed words (0) and words from the module's own file are listed, and words
+from any other file are counted per file. The boundary is recorded in
 a plain Forth variable on the last line of `core.fs` (`(latest@) (sw-mark) !`),
 so `.module` and its helpers — defined just before it — fall below the mark and
 never list themselves. The same end-of-`core.fs` point is also the `-session`

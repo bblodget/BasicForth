@@ -974,6 +974,46 @@ assert_contains ".module counts a mix of word kinds" \
 # NEW clears the module back to a clean slate.
 assert_contains "new clears the module" \
     ": gone 1 ;  new  .module"  "empty module"
+# Yours are the words you typed and the module's own file; a library's are
+# counted by file. The sentinel require leaves, (inc:...), is in neither number.
+mw_dir=$(mktemp -d); mkdir "$mw_dir/sub" "$mw_dir/lib"
+printf ': mw-b1 ; : mw-b2 ;\n'                  > "$mw_dir/lib/mwlow.fs"
+printf 'require mwlow.fs\n: mw-a1 ;\n'          > "$mw_dir/lib/mwlib.fs"
+printf 'require lib/mwlib.fs\n: mw-own ;\n'     > "$mw_dir/mw.fs"
+mw_run() {  # <session 0|1> <dir> <input> [file]: everything but the echoed lines
+    local sess=$1 dir=$2 input=$3 here=$PWD; shift 3
+    ( cd "$dir"; [ "$sess" = 1 ] && export BASICFORTH_SESSION=1
+      printf "$input" | BASICFORTH_PATH="$FORTH_LIB:$mw_dir" timeout 10 ${FORTH/.\//$here/} "$@" 2>&1 ) \
+        | grep -v '^>' | sed 's/ *$//' | grep -v '^ ok$\|^$\|^Goodbye'
+}
+mw_check() {  # <name> <expected> <got>
+    if [ "$3" = "$2" ]; then printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else printf "  ${RED}FAIL${NC}  %s\n    Expected: %s\n    Got:      %s\n" "$1" "$2" "$3"; ((failed++)); fi
+}
+mw_own=$'2 words in this module (newest first):\nmw-new mw-own\nand 3 from mwlib.fs, mwlow.fs'
+for s in 0 1; do
+    mw_check ".module lists yours, counts the libraries' (session $s)" "$mw_own" \
+        "$(mw_run $s "$mw_dir" ': mw-new ;\n.module\nbye\n' mw.fs)"
+done
+mw_check ".module knows a startup file found on BASICFORTH_PATH" "$mw_own" \
+    "$(mw_run 1 "$mw_dir/sub" ': mw-new ;\n.module\nbye\n' mw.fs)"
+mw_check ".module knows the file LOAD opened" "$mw_own" \
+    "$(mw_run 1 "$mw_dir" 'load mw.fs\n: mw-new ;\n.module\nbye\n')"
+mw_check ".module after a save under another name, then a reload" \
+    "saved to $(cd "$mw_dir" && pwd -P)/mw2.fs"$'\n'"$mw_own"$'\n'"$mw_own" \
+    "$(mw_run 1 "$mw_dir" ': mw-new ;\nsave mw2.fs\n.module\nreload\n.module\nbye\n' mw.fs)"
+mw_check ".module with a library and nothing of your own" \
+    $'(empty module — no words defined yet)\nand 3 from mwlib.fs, mwlow.fs' \
+    "$(mw_run 1 "$mw_dir" 'require lib/mwlib.fs\n.module\nbye\n')"
+for s in 0 1; do
+    mw_check ".module does not take a library for a missing startup file (session $s)" \
+        $'(empty module — no words defined yet)\nand 2 from mwlow.fs' \
+        "$(mw_run $s "$mw_dir" 'require lib/mwlow.fs\n.module\nbye\n' mw-none.fs)"
+    mw_check ".module after NEW: the startup file, required, is a library (session $s)" \
+        $'(empty module — no words defined yet)\nand 4 from mw.fs, mwlib.fs, mwlow.fs' \
+        "$(mw_run $s "$mw_dir" 'new\nrequire mw.fs\n.module\nbye\n' mw.fs)"
+done
+rm -rf "$mw_dir"
 
 # =========================================================================
 section "CHAR robustness"

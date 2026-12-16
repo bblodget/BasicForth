@@ -3377,8 +3377,8 @@ accumulating redefinitions. The original Steps 2–4 were re-planned as the
   and the `(save-impl)` indirection and seed-extent records went with it.
   Dropped the 3 compact tests; fixed the stale ?DO-vs-DO asm comments (both
   arches emit identical code — equal bounds zero-trip for both).
-- [ ] **Stage 5: `module <file>` + ownership** — `.module` filters by
-  SrcId, foreign-word refusal with a hint, dependency edits splice into
+- [ ] **Stage 5: `module <file>` + ownership** — (`.module` filtering by
+  SrcId is done, 2026-12-15) foreign-word refusal with a hint, dependency edits splice into
   their own file (one reload propagates through the `include` chain).
 - [ ] **Stage 6 (gated on use testing): auto-sync** — the file stays in
   sync as you type; explicit `save` and the dirty-guard retire;

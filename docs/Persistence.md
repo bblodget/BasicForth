@@ -310,8 +310,8 @@ Other notes:
   docs/Module_Architecture.md).
 - **A library `include`d by a module** stays referenced, not inlined: `save`
   keeps the `include other.fs` line, not a copy of `other.fs`. The library's
-  words are part of the live module (`.module`/`see`/`uses` show them, read from
-  the library file).
+  words are live in the session (`see`/`uses` show them, read from the library
+  file), and `.module` counts them without listing them.
 - **Reload is bounded by dictionary space**, the same limit you'd hit typing it
   all in.
 
