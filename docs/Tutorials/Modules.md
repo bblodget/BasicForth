@@ -118,8 +118,9 @@ after they rewrite the file, which is why callers are never left pointing at
 code that no longer exists.
 
 Note what that means: the file is the program. Anything you typed but haven't
-saved is *not* in it, so a reload drops it — at the terminal you'll be asked
-"save first? (y/n)" before that happens.
+saved is *not* in it, so a reload drops it, and `reload` does not ask first.
+`save` before you reload — unless you changed the file in another editor, where
+a `save` would write over those changes.
 
 ## Your editor, for bigger changes
 
