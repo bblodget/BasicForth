@@ -10683,6 +10683,30 @@ buf_file "closing stdout sends what is saved there, not to the next file" \
     ': t buffered ." one" stdout close-file drop f >r s" two" r@ put r> close-file drop ; t 0 bye-code' 'one' 'two'
 buf_file "what is printed while stdout is closed stays out of the next file" \
     ': t buffered stdout close-file drop ." lost" f >r s" two" r@ put r> close-file drop ; t 0 bye-code' '' 'two'
+# The same with the file opened by a worker, which cannot touch the buffer. The
+# worker holds the file open while the main thread flushes into whatever
+# descriptor 1 is by then.
+buf_w='require threads.fs
+: in-worker thread drop join 2drop ;
+variable step
+: await ( n -- ) begin dup step @ = until drop ;
+: w 1 await f >r s" two" r@ put 2 step ! 3 await r> close-file drop ;
+: lost ." lost" 1 step ! 2 await flush 3 step ! join 2drop ;
+'
+buf_file "...nor out of one a thread opens" \
+    "$buf_w"': t buffered ." one" ['"'"'] w thread drop stdout close-file drop lost ; t 0 bye-code' 'one' 'two'
+buf_file "buffered saves nothing while stdout is closed" \
+    "$buf_w"': t stdout close-file drop ['"'"'] w thread drop buffered lost ; t 0 bye-code' '' 'two'
+buf_file "a thread cannot close stdout while output is being saved" \
+    "$buf_w"'variable r  : c stdout close-file r ! ;
+: t buffered ." one " ['"'"'] c in-worker r @ . ; t 0 bye-code'    'one 16 ' ''
+buf_file "it can when none is" \
+    "$buf_w"'variable r  : c stdout close-file r ! ;
+: t ." one " ['"'"'] c in-worker r @ . ; t 0 bye-code'             'one ' ''
+buf_file "output saved after C code closed stdout stays out of the next file" \
+    'require ffi.fs
+s" libc.so.6" dlopen s" close" dlsym value c-close
+: t buffered ." one" 1 1 c-close (ccall) drop ." lost" f >r s" two" r@ put r> close-file drop ; t 0 bye-code' 'one' 'two'
 # stdout as a file: its size and position count what has been printed.
 printf ': t buffered ." abcdef" stdout file-size 2drop 2 0 stdout reposition-file drop [char] 0 + emit ." X" ; t 0 bye-code\n' > "$buf_dir/t.fs"
 BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null > "$buf_dir/out" 2>/dev/null
