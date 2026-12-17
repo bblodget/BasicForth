@@ -148,7 +148,8 @@ frame then appears all at once:
 
 What is saved is sent when there are 8192 bytes of it, and before anything that
 waits or that writes to the terminal some other way: `key`, `key?`, `accept`,
-`ms`, `sh`, a call into a C library, output to `stderr`, an error, Ctrl-C, the
+`ms`, `sh`, a call into a C library, output to `stderr`, `stdout close-file`,
+an error, Ctrl-C, the
 prompt, and the end of the program. Returning to the prompt also ends
 `buffered`.
 

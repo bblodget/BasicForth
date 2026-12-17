@@ -103,6 +103,8 @@ must flush first:**
 
 - `platform_key`, `platform_key_ready`, `platform_ms`, and `platform_read_file`
   on fd 0
+- `platform_close_file`, `platform_seek`, `platform_fstat` and
+  `platform_read_file` on fd 1, which can be a file
 - `platform_system`, `platform_popen`, `platform_pclose`
 - `(ccall)`, `(ccallf)`, `(ccallf>f)` and `(dlopen)`, in core.s
 - writes to fd 2, through either path
@@ -123,6 +125,10 @@ step leaves the buffer true. Bytes are copied before they are counted, and
 kernel has taken the bytes but `out_pos` does not say so yet. A signal that
 arrives during the write lands exactly there, so `sigint_handler` recognises
 the stretch from `.Lflush_ret` to `.Lflush_kept` and does the counting itself.
+
+A program can close stdout, and the next file it opens is then given fd 1.
+What it printed in between went nowhere, so `.Lopen_at` empties the buffer when
+the kernel hands back that number.
 
 An error while flushing drops what was saved. `write-file` to `stdout`
 therefore reports success for bytes it has only saved.

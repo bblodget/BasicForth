@@ -434,6 +434,13 @@ platform_flush:
 .Lflush_none:
     RET
 
+// flush_if_stdout ( X0=fd )   The same, when the call about to be made is on
+// stdout itself: closing it, or asking where it is. Keeps X0-X7.
+flush_if_stdout:
+    CMP X0, #STDOUT
+    B.EQ platform_flush
+    RET
+
 // Settle the line and the buffer, before something else writes to the terminal.
 // Keeps X0-X2.
 pay_and_flush:
@@ -1259,6 +1266,16 @@ fam_flags: .quad O_RDONLY, O_WRONLY, O_RDWR
     MOV X8, #SYS_openat
     SVC #0
 
+    // Handed descriptor 1? Then stdout was closed, and anything saved since
+    // was printed to nowhere. It must not turn up in this file.
+    CMP X0, #STDOUT
+    B.NE 1f
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, out_len
+    STR XZR, [X9]                   // out_len and out_pos together
+1:
     LDP X29, X30, [SP], #16
     RET
 
@@ -1378,6 +1395,9 @@ platform_delete:
 // Set the read/write position, counted in bytes from the start of the file.
 .global platform_seek
 platform_seek:
+    STP X29, X30, [SP, #-16]!
+    BL flush_if_stdout          // keeps X0-X2
+    LDP X29, X30, [SP], #16
     MOV X2, #0                      // whence = SEEK_SET
     MOV X8, #SYS_lseek
     SVC #0
@@ -1759,6 +1779,9 @@ platform_pclose:
 // Returns file size via fstat, or a negative errno if the fstat syscall fails.
 .global platform_fstat
 platform_fstat:
+    STP X29, X30, [SP, #-16]!
+    BL flush_if_stdout          // keeps X0-X2
+    LDP X29, X30, [SP], #16
     // fstat(fd, &stat_buf)
     ADR X1, stat_buf
     MOV X8, #SYS_fstat
@@ -1955,6 +1978,9 @@ platform_dlsym:
 // platform_close_file ( X0=fd -- X0=0 or -errno )
 .global platform_close_file
 platform_close_file:
+    STP X29, X30, [SP, #-16]!
+    BL flush_if_stdout          // keeps X0-X2
+    LDP X29, X30, [SP], #16
     MOV X8, #SYS_close
     SVC #0
     RET
@@ -1963,7 +1989,8 @@ platform_close_file:
 // Single read() of up to count bytes. X0 is 0 at end of file.
 .global platform_read_file
 platform_read_file:
-    CBNZ X0, 1f                     // waiting on the terminal, not on a file
+    CMP X0, #STDOUT                 // waiting on the terminal, or reading back
+    B.HI 1f                         //   what was printed; not any other file
     STP X29, X30, [SP, #-16]!
     BL platform_flush               // keeps X0-X2
     LDP X29, X30, [SP], #16
