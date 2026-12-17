@@ -243,6 +243,14 @@ _start:
     BL platform_write_fd
 .Lcore_loaded:
 
+    // With a terminal on stdin, Ctrl-C interrupts the running program rather
+    // than ending BasicForth. Installed before the command-line file loads.
+    MOV X0, #0
+    BL platform_isatty
+    CBZ X0, .Lno_break
+    BL platform_break_init
+.Lno_break:
+
     // If argv[1] was given, load it as a Forth source file
     ADR X9, start_argc
     LDR X9, [X9]
@@ -306,6 +314,33 @@ _start:
     BL platform_write
 .Lno_banner:
 
+    // Resolve once whether the line editor engages. BASICFORTH_EDITOR overrides
+    // the default: =0 forces off, any other value forces on; unset → the editor
+    // engages only when stdin is an interactive terminal (so piped/redirected
+    // stdin uses forth_accept and script loading / integration tests are
+    // unchanged). Decided before the session starts: that runs the file's
+    // ON-START, and a Ctrl-C there comes straight to repl_loop.
+    ADR X9, editor_env
+    LDR X9, [X9]
+    CMP X9, #2
+    B.EQ .Linput_off
+    CMP X9, #1
+    B.EQ .Linput_on
+    MOV X0, #0                      // STDIN
+    BL platform_isatty
+    ADR X9, input_interactive
+    STR X0, [X9]
+    B .Linput_done
+.Linput_on:
+    MOV X9, #1
+    ADR X10, input_interactive
+    STR X9, [X10]
+    B .Linput_done
+.Linput_off:
+    ADR X10, input_interactive
+    STR XZR, [X10]
+.Linput_done:
+
     // ---- Interactive session: capture, seeded from the startup file if any ----
     // On when BASICFORTH_SESSION forces it on, or stdin is a terminal. A file
     // argument no longer disables it: we drop to the REPL with capture on and the
@@ -356,34 +391,14 @@ _start:
     BLR X10
 .Lsession_decided:
 
-    // Resolve once whether the line editor engages. BASICFORTH_EDITOR overrides
-    // the default: =0 forces off, any other value forces on; unset → the editor
-    // engages only when stdin is an interactive terminal (so piped/redirected
-    // stdin uses forth_accept and script loading / integration tests are
-    // unchanged).
-    ADR X9, editor_env
-    LDR X9, [X9]
-    CMP X9, #2
-    B.EQ .Linput_off
-    CMP X9, #1
-    B.EQ .Linput_on
-    MOV X0, #0                      // STDIN
-    BL platform_isatty
-    ADR X9, input_interactive
-    STR X0, [X9]
-    B .Linput_done
-.Linput_on:
-    MOV X9, #1
-    ADR X10, input_interactive
-    STR X9, [X10]
-    B .Linput_done
-.Linput_off:
-    ADR X10, input_interactive
-    STR XZR, [X10]
-.Linput_done:
 
 .global repl_loop
 repl_loop:
+    MOV X9, #1
+    ADR X10, at_prompt
+    STR X9, [X10]                   // no program running: see sigint_handler
+    ADR X10, break_hold
+    STR XZR, [X10]
     // If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED
     // propagate) threw out of a nested load, recovery lands here with
     // script_running still set — the clean-completion path clears it first.
@@ -450,6 +465,15 @@ repl_loop:
 .Lprompt_show:
     BL platform_write
 
+    ADR X9, break_pending           // a press the program outran: it has ended,
+    STR XZR, [X9]                   //   so there is nothing to stop
+    ADR X9, break_force
+    STR XZR, [X9]
+    ADR X9, break_key
+    STR XZR, [X9]
+    ADR X9, break_last
+    STR XZR, [X9]
+
     // Read a line ( c-addr max -- count ). When stdin is interactive and the
     // line-editor hook (slot 3) is registered, use it; otherwise fall back to the
     // plain asm forth_accept (piped input, and the window before core.fs runs).
@@ -468,6 +492,9 @@ repl_loop:
 .Lrepl_accept:
     BL forth_accept                 // ( c-addr max -- count )
 .Lrepl_have_line:
+    ADR X9, prompt_broken
+    LDR X10, [X9]
+    CBNZ X10, repl_broken
     // Enter printed no newline; one is owed. The next write to stdout pays it
     // (platform_linux.s), so output and errors still start on a fresh line
     // while a silent line keeps its ` ok` up here on the command line.
@@ -497,7 +524,12 @@ repl_loop:
     ADD X19, X19, #CELL
 
     // Interpret the line
+    ADR X9, at_prompt
+    STR XZR, [X9]                   // a program may run: Ctrl-C stops it
     BL forth_interpret_line
+    ADR X9, at_prompt
+    MOV X10, #1
+    STR X10, [X9]
     CBNZ X0, repl_error
 
     // Session capture: hand the raw line to (capture-line) ( c-addr u -- ).
@@ -549,6 +581,33 @@ repl_error:
 
 repl_empty:
     ADD X19, X19, #CELL             // drop 0 count
+    B repl_loop
+
+// Ctrl-C at the prompt: give up the line, and with it a definition that is
+// still open, since the line was part of it. Otherwise the stack is untouched.
+repl_broken:
+    STR XZR, [X9]                   // prompt_broken = 0
+    ADD X19, X19, #CELL             // drop the count
+    ADR X9, pending_nl
+    STR XZR, [X9]
+    ADR X0, break_msg
+    MOV X1, #break_len
+    BL platform_write
+    LDRB W9, [X22, #8]
+    TST W9, #F_HIDDEN
+    B.EQ repl_loop
+    MOV X21, X22                    // HERE = the abandoned header
+    LDR X22, [X22]                  // LATEST = its link
+    ADR X9, colon_dsp
+    LDR X19, [X9]                   // and what it had on the stack
+    ADR X9, state
+    STR XZR, [X9]
+    ADR X9, locals_count
+    STR XZR, [X9]
+    ADR X9, do_depth
+    STR XZR, [X9]
+    ADR X9, leave_count
+    STR XZR, [X9]
     B repl_loop
 
 repl_bye:
@@ -804,6 +863,8 @@ prompt_msg: .ascii "> "
 .equ prompt_len, . - prompt_msg
 cont_prompt_msg: .ascii "... "
 .equ cont_prompt_len, . - cont_prompt_msg
+break_msg:  .ascii "^C\n"
+.equ break_len, . - break_msg
 ok_msg:     .ascii " ok\n"
 .equ ok_len, . - ok_msg
 err_msg:    .ascii "? "
@@ -869,6 +930,7 @@ cap_line_len:
 // Non-zero while the startup script (argv[1]) is executing; an error during
 // that window exits non-zero instead of dropping into the REPL. Only main.s
 // uses it.
+.global script_running
 script_running:
     .quad 0
 // Non-zero when stdin is an interactive terminal (resolved once at startup). The

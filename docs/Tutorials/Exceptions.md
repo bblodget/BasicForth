@@ -128,6 +128,9 @@ The old bluntness and the new wordset are one mechanism: `abort` *is*
 That's why an uncaught -1 or -2 prints no "uncaught exception" line —
 their story was already told (or, for plain `abort`, deliberately silent).
 
+**Ctrl-C** is a throw as well, with code -28. So a game that cleans up and
+rethrows closes its window even when you stop it with Ctrl-C.
+
 ## What catch does not undo
 
 `catch` restores the *stacks* — it does not rewind the world. Stores,

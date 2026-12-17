@@ -996,6 +996,17 @@ Enter. A line wider than the terminal **scrolls sideways** instead of wrapping.
 **Ctrl-D** on an empty line exits like a typed `bye` — including the save-first
 prompt when there's unsaved work.
 
+**Ctrl-C** stops a running program and returns to the prompt. Everything you
+defined is still there, so an endless loop costs nothing:
+
+```forth
+: hello  begin ." Hello, World! " again ;
+hello                       \ press Ctrl-C
+```
+
+At the prompt it gives up the line you were typing. It does not exit: use `bye`
+or Ctrl-D. A program can catch it to clean up after itself (`help catch`).
+
 A `:` definition can span several lines; while one is open the prompt becomes
 `... ` until `;` closes it. **`edit <word>`** opens an existing definition in your
 editor (`$VISUAL`/`$EDITOR`/`vi`); when you save and quit, BasicForth **splices

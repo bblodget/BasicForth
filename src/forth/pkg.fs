@@ -1353,7 +1353,9 @@ variable (pk-rf-n)   variable (pk-rf-bad)
     2dup (pk-line-name) (pk-s-nm) 64 (pk-s-nm#) (pk-!)
     1 (pk-field) (pk-s-url) 512 (pk-s-url#) (pk-!)
     1 (pk-rf-n) +!
-    ['] (pk-refresh-one) catch if  1 (pk-rf-bad) +!  then ;
+    ['] (pk-refresh-one) catch
+    dup -28 = if  throw  then               \ Ctrl-C stops them all, not just this one
+    if  1 (pk-rf-bad) +!  then ;
 : refresh ( -- )
     (pk-begin)  s" refresh" (pk-who) 2!
     (pk-srcs-load)  0 (pk-rf-n) !  0 (pk-rf-bad) !
@@ -1513,7 +1515,9 @@ variable (pk-fetched)                       \ this run cloned (pk-clonedir)
     begin  2dup >  while  count 2dup + >r  xt execute  r>  repeat  2drop ;
 : (pk-ups-name) ( a u -- )  (pk-n) @ if  ." , "  then  type  (pk-n+) ;
 : (pk-up-name) ( a u -- )                   \ one failing does not stop the rest
-    (pk-arg) 64 (pk-arg#) (pk-!cut)  ['] (pk-up-one) catch if  (pk-rc!)  then ;
+    (pk-arg) 64 (pk-arg#) (pk-!cut)  ['] (pk-up-one) catch
+    dup -28 = if  throw  then               \ ...but Ctrl-C does
+    if  (pk-rc!)  then ;
 : (pk-up-all) ( -- )
     (pk-plan0)  ['] (pk-gather-pkg) (pk-man-each)
     0 (pk-ups#) !  ['] (pk-up-want) (pk-plan-each)

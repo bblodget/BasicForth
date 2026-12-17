@@ -180,16 +180,30 @@ platform_isatty:
 .global platform_key
 platform_key:
     sub $16, %rsp               # allocate buffer on stack
+    # From here to the syscall a Ctrl-C at the prompt is sent to .Lkey_break by
+    # the handler. Testing the flag inside that window leaves no gap between
+    # the test and the read for one to be lost in.
+.Lkey_window:
+    cmpq $0, break_key(%rip)
+    jne .Lkey_break
     mov $SYS_read, %rax
     mov $STDIN, %rdi
     lea 8(%rsp), %rsi          # buffer
     mov $1, %rdx               # count = 1
+.Lkey_syscall:
     syscall
     test %rax, %rax             # EOF? (read returned 0)
     jle .Lkey_eof
     movzbl 8(%rsp), %edi       # char in RDI
     cmp $27, %edi               # ESC?
     je .Lkey_esc
+    add $16, %rsp
+    ret
+
+.Lkey_break:
+    movq $0, break_key(%rip)
+    movq $1, prompt_broken(%rip)
+    mov $3, %edi                # what Ctrl-C would have typed
     add $16, %rsp
     ret
 
@@ -496,6 +510,205 @@ sa_restorer_trampoline:
     mov $15, %rax               # SYS_rt_sigreturn
     syscall
 
+# ---------- Ctrl-C ----------
+# SIGINT becomes a THROW (THROW_BREAK in core.s) in the program it interrupts.
+# The handler does not unwind anything itself: it points the interrupted
+# context at break_entry and returns, and the kernel resumes there.
+#
+# Four places cannot be stopped where they stand:
+#   - a child process has the terminal: the key was meant for the child.
+#   - the REPL is reading a line: the line is dropped, nothing is thrown.
+#   - C code (anything outside this program's own image), or a stretch that
+#     set break_hold: noted in break_pending, answered at break_check.
+#   - another thread took the signal: passed on to the REPL thread.
+
+.equ SIGINT,        2
+.equ SA_RESTART,    0x10000000
+.equ SYS_getpid,    39
+.equ SYS_kill,      62
+.equ SYS_clock_gettime, 228
+.equ SYS_tgkill,    234
+.equ BREAK_QUICK_MS, 500        # two presses closer than this are "quick"
+.equ BREAK_REPEAT_MS, 150       # closer than this is a key held down
+
+# platform_break_init ( -- )
+# Install the handler. The caller decides whether to: without a terminal on
+# stdin there is no prompt to return to, and SIGINT keeps its default. With one
+# it is installed even if SIGINT came to us ignored, which is what a shell does
+# to anything it starts in the background.
+.global platform_break_init
+platform_break_init:
+    lea sigact(%rip), %rsi
+    lea sigint_handler(%rip), %rax
+    mov %rax, (%rsi)
+    # SA_RESTART: a press that is only noted must not make a read or a wait
+    # fail with EINTR.
+    movq $(SA_SIGINFO | SA_RESTART | SA_RESTORER), 8(%rsi)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 16(%rsi)
+    movq $0, 24(%rsi)               # mask: 8 bytes are all the kernel reads
+    mov $SYS_rt_sigaction, %rax
+    mov $SIGINT, %rdi
+    xor %edx, %edx
+    mov $8, %r10
+    syscall
+    ret
+
+# Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
+sigint_handler:
+    push %rbx
+    push %rbp
+    mov %rdx, %rbx                  # RBX = ucontext
+    cmpq $0, in_child(%rip)
+    jne .Lint_done
+    cmpq $0, %fs:is_repl@tpoff
+    je .Lint_forward
+    cmpq $0, at_prompt(%rip)
+    jne .Lint_prompt
+
+    # A script with no CATCH of its own dies of it, as any command does.
+    cmpq $0, script_running(%rip)
+    je 1f
+    cmpq $0, %fs:handler@tpoff
+    je .Lint_die
+1:
+    sub $16, %rsp
+    mov $SYS_clock_gettime, %rax
+    mov $1, %rdi                    # CLOCK_MONOTONIC
+    mov %rsp, %rsi
+    syscall
+    imulq $1000, (%rsp), %rbp
+    mov 8(%rsp), %rax
+    xor %edx, %edx
+    mov $1000000, %rcx
+    div %rcx
+    add %rax, %rbp                  # RBP = now, in ms
+    add $16, %rsp
+    mov %rbp, %rcx
+    sub break_last(%rip), %rcx      # RCX = ms since the last press that counted
+
+    cmpq $0, break_hold(%rip)
+    jne .Lint_defer
+    mov GREGS_RIP(%rbx), %rdx       # in our own image (the dictionary is in
+    lea __executable_start(%rip), %rax      # .bss, so it counts) or in C?
+    cmp %rax, %rdx
+    jb .Lint_defer
+    lea _end(%rip), %rax
+    cmp %rax, %rdx
+    jae .Lint_defer
+
+    mov %rbp, break_last(%rip)
+    cmp $BREAK_QUICK_MS, %rcx
+    jae 2f
+    movq $1, break_force(%rip)
+2:  lea break_entry(%rip), %rax
+    mov %rax, GREGS_RIP(%rbx)
+    jmp .Lint_done
+
+.Lint_defer:
+    cmpq $0, break_warned(%rip)     # told once already: this one means it,
+    je 6f                           #   unless it is only the key repeating
+    cmp $BREAK_REPEAT_MS, %rcx
+    jb .Lint_done
+    jmp .Lint_die
+6:  cmp $BREAK_QUICK_MS, %rcx
+    jae 3f
+    movq $1, break_force(%rip)
+    movq $1, break_pending(%rip)
+    jmp .Lint_done
+3:  mov %rbp, break_last(%rip)
+    cmpq $0, break_pending(%rip)
+    jne 4f
+    movq $1, break_pending(%rip)
+    jmp .Lint_done
+    # An earlier press is still waiting for C to return. It may never, and then
+    # leaving is the only way out -- but that loses unsaved work, so say so
+    # before doing it.
+4:  movq $1, break_warned(%rip)
+    mov $SYS_write, %rax
+    mov $STDOUT, %rdi
+    lea msg_busy(%rip), %rsi
+    mov $msg_busy_len, %rdx
+    syscall
+    jmp .Lint_done
+
+.Lint_prompt:
+    mov GREGS_RIP(%rbx), %rcx
+    lea .Lkey_window(%rip), %rax
+    cmp %rax, %rcx
+    jb 5f
+    lea .Lkey_syscall(%rip), %rax   # SA_RESTART rewinds to the syscall itself
+    cmp %rax, %rcx
+    ja 5f
+    lea .Lkey_break(%rip), %rax
+    mov %rax, GREGS_RIP(%rbx)
+    jmp .Lint_done
+5:  movq $1, break_key(%rip)        # not reading yet: platform_key will see it
+    jmp .Lint_done
+
+.Lint_forward:
+    mov $SYS_getpid, %rax           # the REPL is the first thread: tid == pid
+    syscall
+    mov %rax, %rdi
+    mov %rax, %rsi
+    mov $SIGINT, %rdx
+    mov $SYS_tgkill, %rax
+    syscall
+    jmp .Lint_done
+
+.Lint_die:
+    call break_die                  # delivered when this handler returns
+.Lint_done:
+    pop %rbp
+    pop %rbx
+    ret
+
+# End the process by SIGINT itself rather than with an exit code, so the shell
+# that started it knows it was interrupted (and stops its own loop).
+break_die:
+    call platform_restore_term
+    lea sigact(%rip), %rsi
+    movq $0, (%rsi)                 # SIG_DFL
+    movq $SA_RESTORER, 8(%rsi)
+    movq $0, 24(%rsi)
+    mov $SYS_rt_sigaction, %rax
+    mov $SIGINT, %rdi
+    xor %edx, %edx
+    mov $8, %r10
+    syscall
+    mov $SYS_getpid, %rax
+    syscall
+    mov %rax, %rdi
+    mov $SIGINT, %rsi
+    mov $SYS_kill, %rax
+    syscall
+    ret
+
+# platform_break_report ( -- )
+# A break reached the top with nothing to catch it. Put back what a program is
+# likely to have left changed on the terminal (colour, hidden cursor) and say
+# what happened, on a line of its own. A running script ends here instead.
+.global platform_break_report
+platform_break_report:
+    cmpq $0, script_running(%rip)
+    je 1f
+    call break_die
+1:  cmpq $0, pending_nl(%rip)       # nothing printed since Enter: the owed
+    jne 2f                          #   newline is the fresh line we want
+    mov $'\n', %rdi
+    call platform_emit
+2:  mov $STDOUT, %rdi
+    call platform_isatty
+    test %rax, %rax
+    jz 3f
+    lea msg_unstyle(%rip), %rsi
+    mov $msg_unstyle_len, %rdx
+    call platform_write             # pays an owed newline
+3:  lea msg_int(%rip), %rsi
+    mov $msg_int_len, %rdx
+    call platform_write
+    ret
+
 # SIGSEGV signal handler
 # Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
 sigsegv_handler:
@@ -641,6 +854,12 @@ sigsegv_handler:
 
 # ---------- Signal Handler Messages ----------
 .section .rodata
+msg_unstyle:    .ascii "\033[0m\033[?25h"
+.equ msg_unstyle_len, . - msg_unstyle
+msg_int:        .ascii "interrupted\n"
+.equ msg_int_len, . - msg_int
+msg_busy:       .ascii "\nstill busy -- Ctrl-C again quits BasicForth, unsaved work is lost\n"
+.equ msg_busy_len, . - msg_busy
 msg_underflow:  .ascii "stack underflow\n"
 .equ msg_underflow_len, . - msg_underflow
 msg_overflow:   .ascii "stack overflow\n"
@@ -670,6 +889,16 @@ term_is_raw:
 .align 8
 sigact:
     .space 152
+
+# Ctrl-C state private to this file (the rest is in core.s)
+.global break_last
+break_last:                         # when the last press counted, in ms
+    .space 8
+.global break_key
+break_key:                          # a press at the prompt, not yet read
+    .space 8
+in_child:                           # a child process has the terminal
+    .space 8
 
 # File I/O scratch buffers
 .align 8
@@ -872,6 +1101,7 @@ platform_seek:
 .global platform_system
 platform_system:
     push %rbx
+    movq $1, in_child(%rip)         # Ctrl-C belongs to the child until it ends
     mov %rdi, %rbx                  # save cmd ptr (callee-saved across restore_term)
     # The child writes to fd 1 itself, so none of our write paths run and the
     # owed newline would never be paid -- its first line would land on the
@@ -910,10 +1140,12 @@ platform_system:
     movl sys_wstatus(%rip), %eax    # WEXITSTATUS: (status >> 8) & 0xff
     sarl $8, %eax
     movzbl %al, %eax
+    movq $0, in_child(%rip)
     pop %rbx
     ret
 .Lsys_fail:
     mov $-1, %rax
+    movq $0, in_child(%rip)
     pop %rbx
     ret
 
@@ -1031,6 +1263,9 @@ platform_random:
 # lazily on the next interactive read.
 .global platform_popen
 platform_popen:
+    # Held: R12/R13 are borrowed below, and stopping between the fork and the
+    # table entry would lose track of the child.
+    movq $1, break_hold(%rip)
     push %rbx
     push %r12
     push %r13
@@ -1137,7 +1372,9 @@ platform_popen:
     pop %r13
     pop %r12
     pop %rbx
-    ret
+    movq $0, break_hold(%rip)
+    ret                             # a press noted here waits: the caller needs
+                                    #   the fd to close the pipe
 
 # platform_pclose ( RDI=fd -- RAX=exit status or -errno )
 # Close our end of the pipe (a W/O child sees EOF on its stdin), reap the
@@ -1147,6 +1384,7 @@ platform_popen:
 # the only correct way to finish a pipe.
 .global platform_pclose
 platform_pclose:
+    movq $1, break_hold(%rip)       # the child must be reaped once begun
     push %rbx
     mov %rdi, %rbx                  # fd
     lea pipe_tab(%rip), %r10
@@ -1181,6 +1419,7 @@ platform_pclose:
     movzbl %al, %eax
 .Lpc_ret:
     pop %rbx
+    movq $0, break_hold(%rip)
     ret
 
 # platform_fstat ( RDI=fd -- RAX=size )

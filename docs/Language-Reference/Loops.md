@@ -33,6 +33,10 @@ inside a `do … loop`).
     : countup  0 begin 1+ dup . dup 3 > if exit then again ;
     countup           \ 1 2 3 4
 
+**Ctrl-C** stops a loop that has no way out, and any other program, and brings
+back the prompt with your definitions intact. See `help catch` for a program
+that wants to notice it.
+
 ## begin … while … repeat ( -- ) ( flag consumed at while )
 Test in the *middle*: `while` checks a flag and, if false, jumps past `repeat`.
 The body between `while` and `repeat` may run zero times.

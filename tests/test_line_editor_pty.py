@@ -490,5 +490,222 @@ report("chip on a terminal takes y and installs",
        and os.path.islink(os.path.join(croot, "root", "lib", "cp")), out)
 shutil.rmtree(croot, ignore_errors=True)
 
+# 14) Ctrl-C. It stops the program and not BasicForth, and a program may CATCH
+#     it as -28. Every step waits for what it expects instead of for a fixed
+#     time, since a loop printing under qemu is slow to drain. None of the
+#     awaited text is ever typed: "interrupted", -28 and the sums come from the
+#     program, and KEPT is checked by its length, printed as a number.
+CTRL_C = b"\x03"
+ctroot = tempfile.mkdtemp(prefix="bf-ctrl-c-")
+
+class Session:
+    """BasicForth on a terminal 100 columns wide."""
+    def __init__(self, *args):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.execvp(CMD[0], CMD + list(args)); os._exit(1)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", 24, 100, 0, 0))
+        self.status = None
+    def until(self, want, timeout=30.0):
+        """Read until `want` shows up. Returns the tail that was read."""
+        out = b""; end = time.time() + timeout
+        while want not in out and time.time() < end:
+            r, _, _ = select.select([self.fd], [], [], 0.1)
+            if not r:
+                continue
+            try:
+                d = os.read(self.fd, 65536)
+            except OSError:
+                break
+            if not d:
+                break
+            out = (out + d)[-200000:]
+        self.ok = want in out
+        self.last = out[-300:]
+        return self.ok
+    def keys(self, data):
+        os.write(self.fd, data)
+    def run(self, line, want=b" ok\r\n> "):
+        self.keys(line + b"\r")
+        return self.until(want)
+    def stop(self, want=b"interrupted\r\n> ", after=0.3):
+        time.sleep(after)               # let the program get going
+        self.keys(CTRL_C)
+        return self.until(want)
+    def alive(self, text=b"20 22 + .", want=b"42  ok"):
+        """The prompt answers, and what was defined earlier is still there."""
+        return self.run(text, want) and self.run(b"kept .", b"7531  ok")
+    def ended(self, timeout=10.0):
+        """Wait for the process to end; its exit code, or -signal."""
+        end = time.time() + timeout
+        while time.time() < end:
+            pid, st = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                return os.waitstatus_to_exitcode(st)
+            drain(self.fd, 0.1)
+        return None
+    def close(self):
+        try:
+            os.kill(self.pid, 9); os.waitpid(self.pid, 0)
+        except (OSError, ChildProcessError):
+            pass
+        os.close(self.fd)
+
+def ctrl_c_file(name, text):
+    path = os.path.join(ctroot, name)
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+# The first session is started with SIGINT ignored, as a shell leaves it for
+# anything run in the background. The terminal's Ctrl-C has to work all the same.
+import signal
+old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+t = Session(); t.until(b"> ")
+signal.signal(signal.SIGINT, old_int)
+for l in (b": kept 7500 31 + ;",
+          b": hello  begin .\" Hi \" again ;",
+          b": quiet  begin again ;",
+          b": play  ['] hello catch  dup -28 = if  drop 1234 4321 + .  else  throw  then ;",
+          b": deaf  begin  ['] quiet catch drop  again ;"):
+    t.run(l)
+t.run(b"hello", b"Hi Hi Hi")
+report("ctrl-c stops a printing loop", t.stop(after=0) and t.alive(), t.last)
+t.keys(b"quiet\r")
+report("ctrl-c stops a silent loop", t.stop() and t.alive(), t.last)
+t.keys(b"key drop\r")
+report("ctrl-c stops a program waiting for a key", t.stop() and t.alive(), t.last)
+t.keys(b"600000 ms\r")
+report("ctrl-c stops a program that sleeps", t.stop() and t.alive(), t.last)
+t.run(b"play", b"Hi Hi Hi")
+report("a program can catch ctrl-c as -28", t.stop(b"5555  ok\r\n> ", 0)
+       and t.alive(), t.last)
+t.keys(b"deaf\r"); time.sleep(0.3)
+t.keys(CTRL_C); time.sleep(1.0)
+caught_one = b"interrupted" not in drain(t.fd, 0.3)
+t.keys(CTRL_C); time.sleep(0.1)
+t.keys(CTRL_C)
+report("two quick ctrl-c's beat a program that catches everything",
+       caught_one and t.until(b"interrupted\r\n> ") and t.alive(), t.last)
+
+# At the prompt it gives up the line, and leaves the stack alone.
+t.run(b"11 22")
+t.keys(b"33 44 half typed"); t.until(b"typed")
+report("ctrl-c at the prompt drops the line and keeps the stack",
+       t.stop(b"^C\r\n> ") and t.run(b"depth . + .", b"2 33  ok")
+       and t.alive(), t.last)
+t.run(b"5")
+t.run(b": broken  if", b"... ")
+report("ctrl-c in an open definition abandons it",
+       t.stop(b"^C\r\n> ") and t.run(b"broken", b"? broken")
+       and t.run(b"depth .", b"1  ok") and t.run(b"drop") and t.alive(), t.last)
+
+# Half way through compiling, caught and not: nothing half built survives.
+t.run(b": spin  begin again ; immediate")
+t.run(b": load1  s\" : half 1 spin ;\" evaluate ;")
+t.run(b": load2  ['] load1 catch . ;")
+t.keys(b"load1\r")
+report("ctrl-c inside a definition being loaded, uncaught",
+       t.stop() and t.run(b"half", b"? half") and t.alive(), t.last)
+t.keys(b"load2\r")
+report("ctrl-c inside a definition being loaded, caught",
+       t.stop(b"-28  ok\r\n> ") and t.run(b"half", b"? half") and t.alive(),
+       t.last)
+
+# A child process has the terminal: the key is the child's, not ours.
+t.keys(b"sh sleep 600\r")
+report("ctrl-c in a shell command ends the command only",
+       t.stop(b" ok\r\n> ", 1.0) and t.alive(), t.last)
+t.run(b"require shellutil.fs")
+t.run(b": cap  (cmd0) s\" sleep 600\" (cmd+)  (cmd-line1) ;")
+stopped = True
+for i in range(10):                     # more than there are pipe slots
+    t.keys(b"cap\r")
+    stopped = t.stop(after=0.4) and stopped
+t.run(b": cap2  (cmd0) s\" echo $((40+3))\" (cmd+)  (cmd-line1) drop  (cmd-ln) swap type cr ;")
+report("ctrl-c while reading from a command leaks no pipes",
+       stopped and t.run(b"cap2", b"43\r\n") and t.alive(), t.last)
+
+# C code cannot be stopped part way: the break waits for it to return.
+t.run(b"require ffi.fs")
+t.run(b"s\" libc.so.6\" dlopen s\" usleep\" dlsym constant usleep")
+t.run(b": naps  begin  2000 1 usleep (ccall) drop  again ;")
+t.keys(b"naps\r")
+report("ctrl-c stops a loop of C calls", t.stop() and t.alive(), t.last)
+
+# A worker thread spinning beside the REPL must not swallow the signal.
+t.run(b"require threads.fs")
+t.run(b"' quiet thread 2drop")
+t.keys(b"key drop\r")
+report("ctrl-c reaches the program past a busy worker",
+       t.stop() and t.alive(), t.last)
+t.close()
+
+# A C call that never returns: the break cannot be delivered, so a press says
+# what another one will do, and the one after that does it.
+t = Session(); t.until(b"> ")
+t.run(b"require threads.fs")
+t.run(b": quiet  begin again ;")
+t.keys(b"' quiet thread drop join\r"); time.sleep(1.0)
+t.keys(CTRL_C); time.sleep(0.8)
+report("ctrl-c in a stuck C call warns first",
+       t.stop(b"unsaved work is lost", 0) and t.ended(0.5) is None, t.last)
+t.keys(CTRL_C)
+report("...and then ends BasicForth", t.ended() == -2)
+t.close()
+
+# ON-START: the loop a file starts by itself can be stopped, and the session
+# behind it is complete (the file is current, so RELOAD knows what to read).
+boot = ctrl_c_file("boot.fs", ": kept 7500 31 + ;\n"
+                   ": on-start  begin .\" Hi \" again ;\n")
+t = Session(boot); t.until(b"Hi Hi Hi")
+report("ctrl-c stops a loop started by on-start",
+       t.stop(after=0) and t.alive(), t.last)
+t.run(b"reload", b"Hi Hi Hi")
+report("...and again after reload",
+       t.stop(b"interrupted\r\n ok\r\n> ", 0) and t.alive(), t.last)
+t.close()
+
+# A file that runs its program while it loads is a script: it dies of SIGINT,
+# unless it catches.
+t = Session(ctrl_c_file("top.fs", ": go  begin .\" Hi \" again ;\ngo\n"))
+t.until(b"Hi Hi Hi"); t.keys(CTRL_C)
+report("ctrl-c ends a script", t.ended() == -2)
+t.close()
+t = Session(ctrl_c_file("top2.fs", ": go  begin .\" Hi \" again ;\n"
+                        "' go catch negate 2 + bye-code\n"))
+t.until(b"Hi Hi Hi"); t.keys(CTRL_C)
+report("a script can catch ctrl-c", t.ended() == 30)
+t.close()
+
+# Any instruction can be the one interrupted. A loop that interprets, defines,
+# copies and frames locals is stopped over and over at whatever moment it has
+# reached, caught and uncaught by turns, and must leave a working system.
+t = Session(); t.until(b"> ")
+for l in (b": kept 7500 31 + ;", b"create buf 4000 allot",
+          b": loc  {: a b :} a b + ;", b"variable h  variable l"):
+    t.run(l)
+for l in (b": work  begin  here h !  (latest@) l !  buf buf 8 + 3000 move",
+          b"  s\" 1 2 + drop\" evaluate  s\" : w1 1 2 + ;\" evaluate",
+          b"  s\" create w2 5 , 7 constant w3 8 value w4 defer w5\" evaluate"):
+    t.run(l, b"... ")
+t.run(b"  3 4 loc drop  h @ l @ (restore-dict)  again ;")
+t.run(b": work2  ['] work catch drop ;")
+bad = ""
+for i in range(60):
+    caught = i % 2
+    t.keys(b"work2\r" if caught else b"work\r")
+    time.sleep(0.02 + (i * 7 % 23) / 500.0)
+    t.keys(CTRL_C)
+    if not t.until(b"> "):
+        bad = "no prompt after break %d: %r" % (i, t.last); break
+    if i % 10 == 9 and not (t.run(b": w6 20 22 + ; w6 .", b"42  ok")
+                            and t.run(b"depth .", b"0  ok") and t.alive()):
+        bad = "broken after break %d: %r" % (i, t.last); break
+report("60 breaks at arbitrary moments leave a working system", not bad, bad)
+t.close()
+shutil.rmtree(ctroot, ignore_errors=True)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

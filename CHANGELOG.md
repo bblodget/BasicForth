@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Changed: Ctrl-C stops the program, not BasicForth
+
+An endless loop used to take your session with it. Now you get the prompt back,
+with everything you defined:
+
+    > : hello  begin ." Hello, World! " again ;  ok
+    > hello
+    Hello, World! Hello, World! Hello, World!
+    interrupted
+    >
+
+At the prompt, Ctrl-C gives up the line you were typing. **It no longer exits**:
+use `bye` or Ctrl-D. In `sh` and other commands it stops the command only.
+
+A program can catch it, as code -28, to clean up or say goodbye (`help catch`).
+Pressing it twice quickly goes to the prompt whatever the program catches.
+Scripts still end on Ctrl-C.
+
 ### Changed: `.module` lists only your words
 
 Words that came from other files are counted on one line instead of listed, so a
