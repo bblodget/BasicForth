@@ -10697,6 +10697,8 @@ buf_file "...nor out of one a thread opens" \
     "$buf_w"': t buffered ." one" ['"'"'] w thread drop stdout close-file drop lost ; t 0 bye-code' 'one' 'two'
 buf_file "buffered saves nothing while stdout is closed" \
     "$buf_w"': t stdout close-file drop ['"'"'] w thread drop buffered lost ; t 0 bye-code' '' 'two'
+buf_file "closing a pipe that was given stdout's number ends buffered too" \
+    "$buf_w"': t stdout close-file drop s" true" r/o open-pipe drop >r buffered ." a" ['"'"'] w thread drop r> close-pipe 2drop lost ; t 0 bye-code' '' 'two'
 buf_file "a thread cannot close stdout while output is being saved" \
     "$buf_w"'variable r  : c stdout close-file r ! ;
 : t buffered ." one " ['"'"'] c in-worker r @ . ; t 0 bye-code'    'one 16 ' ''

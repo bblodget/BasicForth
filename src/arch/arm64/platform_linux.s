@@ -382,8 +382,8 @@ out_buf:    .space OUT_MAX
 // (out_want here, out_closing in platform_close_file) BEFORE it looks for the
 // other, with a full barrier between, so they cannot both miss: the worker
 // backs off, or this waits for the close to finish and then finds stdout
-// closed. A Ctrl-C in here leaves at worst out_want set, which the prompt
-// clears.
+// closed. out_want is set whenever out_on is; sigint_handler puts it right if
+// a Ctrl-C ends this between the two.
 .global platform_buffered
 platform_buffered:
     TLS_ADDR X9, is_repl
@@ -886,7 +886,14 @@ sigint_handler:
     ADR X11, break_force
     MOV X12, #1
     STR X12, [X11]
-2:  ADR X11, break_entry
+    // The interrupted code never resumes. If that was the middle of BUFFERED
+    // or UNBUFFERED, out_want is still set with nothing being saved.
+2:  ADR X11, out_on
+    LDR X11, [X11]
+    CBNZ X11, 8f
+    ADR X11, out_want
+    STLR XZR, [X11]
+8:  ADR X11, break_entry
     STR X11, [X23, #UC_PC]
     B .Lint_done
 
@@ -1791,8 +1798,11 @@ platform_pclose:
     B .Lpc_done
 .Lpc_found:
     MOV X0, X9
-    MOV X8, #SYS_close
-    SVC #0                          // close before waiting: child sees EOF
+    STP X10, X30, [SP, #-16]!
+    BL platform_close_file          // close before waiting: child sees EOF.
+    LDP X10, X30, [SP], #16         //   Through there, as the pipe can have
+    CMN X0, #EBUSY                  //   been given stdout's number
+    B.EQ .Lpc_done
     LDR X0, [X10, #8]               // child pid
     STR XZR, [X10, #8]              // free the slot
     ADR X1, sys_wstatus

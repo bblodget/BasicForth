@@ -833,6 +833,24 @@ for i in range(60):
 report("60 breaks neither lose nor repeat buffered output",
        not bad and lines > 1000, bad or "only %d lines" % lines)
 t.close()
+
+# A caught Ctrl-C in the middle of `buffered` or `unbuffered` must not leave the
+# system believing that output is being saved: a worker could then never close
+# stdout. The exit code is the ior of that close, plus 40.
+flip = ctrl_c_file("flip.fs", """require threads.fs
+variable r
+: c  stdout close-file r ! ;
+: flip  ." Hi Hi Hi"  begin buffered unbuffered again ;
+: go  ['] flip catch drop  ['] c thread drop join 2drop  r @ 40 + bye-code ;
+go
+""")
+codes = []
+for i in range(12):
+    t = Session(flip); t.until(b"Hi Hi Hi")
+    time.sleep(0.05 + (i * 5 % 7) / 1000.0)
+    t.keys(CTRL_C); codes.append(t.ended()); t.close()
+report("a ctrl-c caught inside buffered leaves stdout free to close",
+       codes == [40] * 12, codes)
 shutil.rmtree(ctroot, ignore_errors=True)
 
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")

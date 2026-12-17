@@ -130,12 +130,14 @@ A program can close stdout, and the next file any thread opens is then given
 fd 1. Output saved for a closed stdout would end up in that file, so none is:
 
 - `platform_close_file` on fd 1 sends what is saved and turns buffering off.
+  `platform_pclose` closes through it, since a pipe can be given fd 1.
 - `platform_buffered` does nothing while fd 1 is closed.
 - A worker cannot send the REPL thread's buffer, so while buffering is on its
   `platform_close_file` on fd 1 returns -EBUSY.
 - The last two can happen at the same moment, so each side says what it is about
   to do (`out_want`, `out_closing`) before it looks at the other, with a full
-  barrier between. One of them always sees the other.
+  barrier between. One of them always sees the other. A Ctrl-C can end
+  `platform_buffered` after it has said so; `sigint_handler` takes it back.
 
 C code can close fd 1 without asking us. For that case `.Lopen_at` empties the
 buffer when the REPL thread is handed fd 1.
