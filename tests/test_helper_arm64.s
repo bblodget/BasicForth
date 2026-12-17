@@ -428,3 +428,9 @@ forth_version_str:
 .global pending_nl
 pending_nl: .quad 0
 .text
+
+// What an uncaught Ctrl-C prints (platform_linux.s). No terminal here.
+.global platform_break_report
+platform_break_report:
+    RET
+

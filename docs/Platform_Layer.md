@@ -187,7 +187,7 @@ modified settings:
 | ECHO (c_lflag)   | ON               | **OFF**  | We echo manually via EMIT                              |
 | IXON (c_iflag)   | ON               | **OFF**  | Free Ctrl+S and Ctrl+Q for use as input                |
 | ICRNL (c_iflag)  | ON               | **ON**   | Let terminal convert CR to NL — we only deal with NL   |
-| ISIG (c_lflag)   | ON               | **ON**   | Keep Ctrl+C working (sends SIGINT)                     |
+| ISIG (c_lflag)   | ON               | **ON**   | Keep Ctrl+C working (sends SIGINT; see Exceptions.md)  |
 | VMIN (c_cc)      | —                | **1**    | read() blocks until at least 1 character               |
 | VTIME (c_cc)     | —                | **0**    | No timeout — wait forever                              |
 

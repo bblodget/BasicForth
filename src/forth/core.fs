@@ -1069,7 +1069,8 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 \ (mod-hook): run the module's <name> word, if it has one.
 \ Errors are CAUGHT, not propagated: a broken hook must not abort the reload that
 \ is trying to rebuild the module — that would leave you with neither the old
-\ module nor the new one. It reports and carries on.
+\ module nor the new one. It reports and carries on. Ctrl-C in a hook ends the
+\ hook the same way.
 \ (hook-busy) holds for the whole dynamic extent of the hook body, so a hook that
 \ itself reloads (an ON-START calling RELOAD, say) finds the inner hooks
 \ suppressed instead of recursing forever. A hook that faults past the CATCH — a
@@ -1085,6 +1086,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
     true (hook-busy) !
     catch                               ( 0 | n )
     false (hook-busy) !
+    dup -28 = if  drop  (interrupted)  exit  then   \ Ctrl-C, not an error
     ?dup if
         ." error in " (mh-a) @ (mh-u) @ type ."  hook: " . cr
     then ;
@@ -1680,6 +1682,9 @@ variable (el-hpos)                    \ browse cursor within one edit
         \ thing written pays it, so a line that prints nothing keeps its ` ok`
         \ on the command line (docs/Outer_Interpreter.md).
         dup 10 = if  drop  (el-end)  (hist-add) (el-len) @ exit  then
+        \ Ctrl-C (platform_key reports it as 3): give up the line. The REPL
+        \ prints the ^C and drops a definition that was still open.
+        dup 3 = if  drop  (el-end)  0 exit  then
         \ Ctrl-D on an empty line (no definition open) submits "bye", so the
         \ exit everyone's fingers expect goes through the dirty guard exactly
         \ like a typed bye — y saves, n discards, anything else cancels back

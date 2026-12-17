@@ -257,6 +257,10 @@ REPL for debugging. See also the "Exiting With a Status" section of the Manual.
 | Stack overflow    | Guard page (SIGSEGV)| `stack overflow`     |
 | Dictionary full   | CHECK_DICT macro    | `dictionary full`    |
 | Word not found    | Outer interpreter   | `? <token>`          |
+| Ctrl-C            | SIGINT, as a THROW  | `interrupted`        |
+
+Ctrl-C is described in [Exceptions.md](Exceptions.md): unlike the guard pages
+it goes through `throw`, so a program can catch it.
 
 ## Limitations
 

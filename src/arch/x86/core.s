@@ -54,6 +54,8 @@
 # has a fair claim to tell a user's ABORT" from broken text it evaluated.
 # Forth 2012 leaves -256..-4095 to the implementation.
 .equ THROW_INTERP,  -260
+# Ctrl-C: the Forth 2012 code for "user interrupt".
+.equ THROW_BREAK,   -28
 
 # Source-metadata: byte count of the trailing (SrcId,Len,Off) block, and the
 # SrcId sentinel for assembly primitives.
@@ -869,7 +871,7 @@ forth_dlopen:
     mov (%r15), %rdi
     call platform_dlopen
     mov %rax, (%r15)
-    ret
+    jmp break_check
 
 # (dlsym) ( handle zaddr -- fnptr )
 # Resolve a symbol in an open library. 0 on failure.
@@ -880,7 +882,7 @@ forth_dlsym:
     add $CELL, %r15
     call platform_dlsym
     mov %rax, (%r15)
-    ret
+    jmp break_check
 
 # (ccall) ( arg1 .. argN nargs fnptr -- ret )
 # Call a C function through the SysV ABI with up to 6 integer/pointer args.
@@ -927,6 +929,21 @@ forth_ccall:
     lea -8(%rbp), %rsp
     pop %rbx
     pop %rbp
+    # falls through: a Ctrl-C that landed inside the C function is due now
+
+# ---------- break_check ----------
+# Ctrl-C cannot stop C code part way through: the library may hold a lock or
+# be halfway through an update. The handler records it instead, and every path
+# back from C ends here. Only the REPL thread answers; a worker's C call must
+# not take a break meant for the program at the prompt.
+.global break_check
+break_check:
+    cmpq $0, break_pending(%rip)
+    jne .Lbc_pending
+    ret
+.Lbc_pending:
+    cmpq $0, %fs:is_repl@tpoff
+    jne break_entry
     ret
 
 # (ccallf) ( iarg1..iargN farg1..fargM nint nfloat fnptr -- ret )
@@ -945,55 +962,53 @@ forth_ccall:
 # which is what makes the multi-float register path testable against libm.
 .global forth_ccallf
 forth_ccallf:
+    # R12/R13 are never borrowed on the REPL thread: a Ctrl-C can take it out
+    # of any instruction here, and they must still be LATEST and HERE.
     push %rbp
     mov %rsp, %rbp
     push %rbx
-    push %r12
-    push %r13
-    xor %r13d, %r13d            # integer return
+    pushq $0                    # integer return
     jmp .Lccallf_common
 .global forth_ccallf_f
 forth_ccallf_f:
     push %rbp
     mov %rsp, %rbp
     push %rbx
-    push %r12
-    push %r13
-    mov $1, %r13d               # float return
+    pushq $1                    # float return
 .Lccallf_common:
     mov (%r15), %rbx            # fnptr (top)
-    mov CELL(%r15), %r12        # nfloat
+    mov CELL(%r15), %r10        # nfloat
     mov 2*CELL(%r15), %rax      # nint
     add $3*CELL, %r15           # pop fnptr + nfloat + nint; args remain
     # Floats sit on top: fargJ at [DSP + (nfloat-J)*8].
-    test %r12, %r12
+    test %r10, %r10
     jz .Lccallf_ints
-    movss -8(%r15,%r12,8), %xmm0
-    cmp $2, %r12
+    movss -8(%r15,%r10,8), %xmm0
+    cmp $2, %r10
     jb .Lccallf_ints
-    movss -16(%r15,%r12,8), %xmm1
-    cmp $3, %r12
+    movss -16(%r15,%r10,8), %xmm1
+    cmp $3, %r10
     jb .Lccallf_ints
-    movss -24(%r15,%r12,8), %xmm2
-    cmp $4, %r12
+    movss -24(%r15,%r10,8), %xmm2
+    cmp $4, %r10
     jb .Lccallf_ints
-    movss -32(%r15,%r12,8), %xmm3
-    cmp $5, %r12
+    movss -32(%r15,%r10,8), %xmm3
+    cmp $5, %r10
     jb .Lccallf_ints
-    movss -40(%r15,%r12,8), %xmm4
-    cmp $6, %r12
+    movss -40(%r15,%r10,8), %xmm4
+    cmp $6, %r10
     jb .Lccallf_ints
-    movss -48(%r15,%r12,8), %xmm5
-    cmp $7, %r12
+    movss -48(%r15,%r10,8), %xmm5
+    cmp $7, %r10
     jb .Lccallf_ints
-    movss -56(%r15,%r12,8), %xmm6
-    cmp $8, %r12
+    movss -56(%r15,%r10,8), %xmm6
+    cmp $8, %r10
     jb .Lccallf_ints
-    movss -64(%r15,%r12,8), %xmm7
+    movss -64(%r15,%r10,8), %xmm7
 .Lccallf_ints:
     # Integers sit under them: base = DSP + nfloat*8, iargK at base+(nint-K)*8.
     # R11 holds the base because RCX/RDI/RSI are themselves argument registers.
-    lea (%r15,%r12,8), %r11
+    lea (%r15,%r10,8), %r11
     test %rax, %rax
     jz .Lccallf_go
     mov -8(%r11,%rax,8), %rdi   # arg1
@@ -1014,21 +1029,19 @@ forth_ccallf_f:
     mov -48(%r11,%rax,8), %r9   # arg6
 .Lccallf_go:
     lea (%r15,%rax,8), %r15     # pop the integer args
-    lea (%r15,%r12,8), %r15     # pop the float args
+    lea (%r15,%r10,8), %r15     # pop the float args
     and $-16, %rsp
-    mov %r12d, %eax             # AL = vector registers used (varargs contract)
+    mov %r10d, %eax             # AL = vector registers used (varargs contract)
     call *%rbx
-    test %r13, %r13
-    jz 1f
+    cmpq $0, -16(%rbp)          # the float-return flag pushed on entry
+    je 1f
     movd %xmm0, %eax            # float return: hand back the f32 bit pattern
 1:  sub $CELL, %r15             # push the C return value
     mov %rax, (%r15)
-    lea -24(%rbp), %rsp
-    pop %r13
-    pop %r12
+    lea -8(%rbp), %rsp
     pop %rbx
     pop %rbp
-    ret
+    jmp break_check
 
 # >f32 ( n d -- bits )
 # The IEEE-754 single-precision bit pattern of n/d, as an integer. This is the
@@ -1082,13 +1095,13 @@ forth_accept:
     call platform_raw_mode      # lazily enter raw mode on first interactive input
     push %rbx
     push %rbp
-    push %r12
+    push %r14
 
     # Pop args from data stack
     mov (%r15), %rbp            # RBP = max_len (top)
     mov CELL(%r15), %rbx        # RBX = buf_addr (second)
     add $2*CELL, %r15
-    xor %r12d, %r12d            # R12 = count = 0
+    xor %r14d, %r14d            # R14 = count = 0
 
 .Laccept_loop:
     call platform_key           # RDI = char
@@ -1096,6 +1109,10 @@ forth_accept:
     # Check for LF (Enter)
     cmp $10, %rdi
     je .Laccept_done
+
+    # Ctrl-C at the prompt (see platform_key): give up the line
+    cmp $3, %rdi
+    je .Laccept_break
 
     # Check for BS (8) or DEL (127)
     cmp $8, %rdi
@@ -1110,20 +1127,20 @@ forth_accept:
     ja .Laccept_loop
 
     # Buffer full?
-    cmp %rbp, %r12
+    cmp %rbp, %r14
     jge .Laccept_loop
 
     # Store char and echo
-    movb %dil, (%rbx,%r12)     # buf[count] = char
-    inc %r12                    # count++
+    movb %dil, (%rbx,%r14)     # buf[count] = char
+    inc %r14                    # count++
     call platform_emit          # echo (RDI still has char)
     jmp .Laccept_loop
 
 .Laccept_bs:
     # Ignore backspace if buffer empty
-    test %r12, %r12
+    test %r14, %r14
     jz .Laccept_loop
-    dec %r12                    # count--
+    dec %r14                    # count--
     # Erase on screen: \b space \b
     mov $8, %rdi
     call platform_emit
@@ -1133,6 +1150,11 @@ forth_accept:
     call platform_emit
     jmp .Laccept_loop
 
+.Laccept_break:
+    cmpq $0, prompt_broken(%rip)    # a plain 3 from a pipe is only a control
+    je .Laccept_loop                #   character, ignored like the others
+    xor %r14d, %r14d
+
 .Laccept_done:
     # Do NOT echo the newline — record that one is owed, so the next thing
     # written pays it. A line that prints nothing then keeps its ` ok` on the
@@ -1141,9 +1163,9 @@ forth_accept:
 
     # Push result: count
     sub $CELL, %r15
-    mov %r12, (%r15)
+    mov %r14, (%r15)
 
-    pop %r12
+    pop %r14
     pop %rbp
     pop %rbx
     ret
@@ -1163,16 +1185,14 @@ forth_number:
 
     push %rbx
     push %rbp
-    push %r12
-    push %r13                   # temporarily borrow R13
 
     # Pop args: top = len, second = addr
     mov (%r15), %rcx            # RCX = len
     mov CELL(%r15), %rbx        # RBX = addr
     add $2*CELL, %r15
     # Save originals for failure case
-    mov %rbx, %r12              # R12 = orig addr
-    mov %rcx, %r13              # R13 = orig len
+    mov %rbx, %r8              # R8 = orig addr
+    mov %rcx, %r9              # R9 = orig len
 
     # Empty string is not a number
     test %rcx, %rcx
@@ -1298,15 +1318,13 @@ forth_number:
 .Lnum_fail:
     # Push c-addr, u, and false: ( -- c-addr u false )
     sub $CELL, %r15
-    mov %r12, (%r15)            # push orig c-addr
+    mov %r8, (%r15)            # push orig c-addr
     sub $CELL, %r15
-    mov %r13, (%r15)            # push orig u
+    mov %r9, (%r15)            # push orig u
     sub $CELL, %r15
     movq $0, (%r15)             # push false
 
 .Lnum_exit:
-    pop %r13
-    pop %r12
     pop %rbp
     pop %rbx
     ret
@@ -3933,9 +3951,10 @@ forth_value:
     sub %rcx, %rdx
     mov %edx, (%rax)
 
-    # Clear HIDDEN flag, tag Flags2 as a value
-    andb $~F_HIDDEN, 8(%r12)
+    # Tag Flags2 as a value, then clear HIDDEN. HIDDEN goes last: it is what
+    # says the word is unfinished if a Ctrl-C arrives here.
     movb $T_VALUE, 9(%r12)
+    andb $~F_HIDDEN, 8(%r12)
 
     pop %rbp
     pop %rbx
@@ -4124,8 +4143,8 @@ forth_defer:
     sub %rcx, %rdx
     mov %edx, (%rax)
 
-    andb $~F_HIDDEN, 8(%r12)            # clear HIDDEN
     movb $T_DEFER, 9(%r12)              # Flags2: tag as a deferred word
+    andb $~F_HIDDEN, 8(%r12)            # clear HIDDEN, last (see VALUE)
 
     pop %rbp
     pop %rbx
@@ -4911,7 +4930,7 @@ forth_pclose:
     mov (%r15), %rdi
     call platform_pclose
     mov %rax, (%r15)
-    ret
+    jmp break_check
 
 # (tty?) ( -- f )  true when stdin is a terminal. Gates the dirty-guard prompt:
 # an interactive session asks before discarding unsaved work; pipes and scripts
@@ -6005,6 +6024,9 @@ forth_catch:
     # many. RDX, not RAX: RAX holds the xt until the `call *%rax` below.
     mov %fs:lp@tpoff, %rdx
     push %rdx
+    push %r12                       # frame: LATEST, so that a Ctrl-C can tell a
+                                    #   definition opened since from one that
+                                    #   was already open
     # The snapshot below is the interpreter's input source and error context --
     # process-wide globals. A worker never interprets (it runs compiled words
     # only), so it has nothing to save, and restoring its snapshot on THROW
@@ -6031,8 +6053,8 @@ forth_catch:
     mov %rsp, %fs:handler@tpoff
     call *%rax
     popq %fs:handler@tpoff              # normal return: unlink the frame,
-    add $12*CELL, %rsp              #   discard the snapshot (globals are live)
-                                    #   -- 12 since the frame gained saved LP
+    add $13*CELL, %rsp              #   discard the snapshot (globals are live)
+                                    #   with LATEST, LP and DSP above it
     sub $CELL, %r15
     movq $0, (%r15)                 # report success
     ret
@@ -6066,6 +6088,7 @@ forth_throw:
     add $CELL, %r15
     test %rax, %rax
     jz .Lthrow_noop
+throw_rax:                          # break_entry joins here, with n in RAX
     mov %fs:handler@tpoff, %rcx
     test %rcx, %rcx
     jz .Lthrow_uncaught
@@ -6087,6 +6110,22 @@ forth_throw:
 .Lthrow_no_source:
     add $10*CELL, %rsp
 .Lthrow_dsp:
+    pop %rdx                        # LATEST when CATCH ran
+    cmp $THROW_BREAK, %rax
+    jne .Lthrow_lp
+    # A Ctrl-C can land half way through a definition the caught word was
+    # loading or evaluating. Nothing will finish it, so drop it. One that was
+    # already open when CATCH ran belongs to whoever opened it.
+    cmp %rdx, %r12
+    je .Lthrow_lp
+    testb $F_HIDDEN, 8(%r12)
+    jz .Lthrow_lp
+    call drop_partial_header
+    movq $0, state(%rip)
+    movq $0, locals_count(%rip)
+    movq $0, do_depth(%rip)
+    movq $0, leave_count(%rip)
+.Lthrow_lp:
     pop %rcx                        # restore LP saved by CATCH: releases every
     mov %rcx, %fs:lp@tpoff          #   frame opened inside the caught word
     pop %r15                        # restore DSP saved by CATCH
@@ -6101,6 +6140,11 @@ forth_throw:
     je .Lthrow_reset
     cmp $THROW_INTERP, %rax         # EVALUATE/INCLUDED already reported it
     je .Lthrow_reset
+    cmp $THROW_BREAK, %rax          # Ctrl-C that nothing caught
+    jne .Lthrow_report
+    call platform_break_report      # says so; a running script ends here
+    jmp .Lthrow_reset
+.Lthrow_report:
     mov %rax, %rbx                  # n survives platform_write (callee-saved)
     lea msg_uncaught(%rip), %rsi
     mov $msg_uncaught_len, %rdx
@@ -6124,6 +6168,35 @@ forth_throw:
                                     #   saved SOURCE-ID: the prompt is next
     movq $0, %fs:handler@tpoff          # no live frames on a reset stack
     jmp repl_loop
+
+# ---------- break_entry ----------
+# Where a Ctrl-C re-enters Forth: the signal handler points the interrupted
+# program here, or break_check jumps here on the way back from C. From then on
+# it is an ordinary THROW, so CATCH sees THROW_BREAK and can clean up.
+# Any register but R12/R13 (LATEST/HERE) may hold anything; THROW takes the
+# stacks from the CATCH frame, or resets them.
+.global break_entry
+break_entry:
+    movq $0, break_pending(%rip)
+    movq $0, break_warned(%rip)
+    cmpq $0, break_force(%rip)      # pressed twice quickly: go to the prompt
+    je 1f                           #   whatever the program catches
+    movq $0, break_force(%rip)
+    movq $0, %fs:handler@tpoff
+1:  # `;` clears HIDDEN and then STATE. Between the two the word is finished
+    # but the compiler still looks busy: complete the second half.
+    testb $F_HIDDEN, 8(%r12)
+    jnz 2f
+    movq $0, state(%rip)
+    movq $0, locals_count(%rip)
+2:  mov $THROW_BREAK, %rax
+    jmp throw_rax
+
+# (interrupted) ( -- )  Say that Ctrl-C stopped something, as THROW does when
+# nothing catches it, for a caller that did catch it and carries on.
+.global forth_interrupted
+forth_interrupted:
+    jmp platform_break_report
 
 # ABORT ( i*x -- ) ( R: j*x -- )  Forth 2012 exception ext: ABORT is -1
 # THROW, so a CATCH intercepts it; uncaught it resets to the REPL as before.
@@ -6953,7 +7026,8 @@ DEFWORD dict_loc_clear,   "(loc-clear)",  forth_loc_clear,   dict_loc_count
 DEFWORD dict_loc_max,     "(loc-max)",    forth_loc_max,     dict_loc_clear
 DEFWORD dict_dstack_size, "(dstack-size)", forth_dstack_size, dict_loc_max
 DEFWORD dict_thr_rsize,   "(thread-rsize)", forth_thread_rsize, dict_dstack_size
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_thr_rsize
+DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_interrupted
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -7168,6 +7242,25 @@ colon_dsp:                          # DSP at start of : for control-flow balance
     .quad 0
 redef_quiet:                        # one-shot: skip the next "redefined" warning
     .quad 0                         # (set by :e, whose whole job is redefinition)
+# Ctrl-C. Set by the signal handler (platform_linux.s), answered here.
+.global break_pending
+break_pending:                      # arrived somewhere that could not stop
+    .quad 0
+.global break_hold
+break_hold:                         # non-zero: do not stop here, set pending
+    .quad 0
+.global break_force
+break_force:                        # second press in quick succession: the
+    .quad 0                         #   program's own CATCH is bypassed
+.global break_warned
+break_warned:                       # "still busy" has been said once
+    .quad 0
+.global at_prompt
+at_prompt:                          # the REPL itself is running, not a program
+    .quad 0
+.global prompt_broken
+prompt_broken:                      # the line being typed was given up
+    .quad 0
 .global saved_latest
 saved_latest:                       # LATEST before current : for error recovery
     .quad 0

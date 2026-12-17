@@ -56,6 +56,8 @@
 // Forth 2012 leaves -256..-4095 to the implementation. The magnitude stays
 // inside CMN's 12-bit immediate, so the uncaught test needs no scratch load.
 .equ THROW_INTERP,  -260
+// Ctrl-C: the Forth 2012 code for "user interrupt".
+.equ THROW_BREAK,   -28
 
 // DROP_PARTIAL_HEADER — after an abort, LATEST can be a HALF-BUILT definition:
 // `:` built the header on an earlier input line, so the per-line recovery
@@ -957,7 +959,7 @@ forth_dlopen:
     BL platform_dlopen
     LDP X29, X30, [SP], #16
     STR X0, [X19]
-    RET
+    B break_check
 
 // (dlsym) ( handle zaddr -- fnptr )
 // Resolve a symbol in an open library. 0 on failure.
@@ -970,7 +972,7 @@ forth_dlsym:
     BL platform_dlsym
     LDP X29, X30, [SP], #16
     STR X0, [X19]
-    RET
+    B break_check
 
 // (ccall) ( arg1 .. argN nargs fnptr -- ret )
 // Call a C function through the AAPCS64 ABI with up to 6 integer/pointer args.
@@ -1014,6 +1016,23 @@ forth_ccall:
     BLR X9
     STR X0, [X19, #-CELL]!        // push the C return value
     LDP X29, X30, [SP], #16
+    // falls through: a Ctrl-C that landed inside the C function is due now
+
+// ---------- break_check ----------
+// Ctrl-C cannot stop C code part way through: the library may hold a lock or
+// be halfway through an update. The handler records it instead, and every path
+// back from C ends here. Only the REPL thread answers; a worker's C call must
+// not take a break meant for the program at the prompt.
+.global break_check
+break_check:
+    ADR X9, break_pending
+    LDR X9, [X9]
+    CBNZ X9, .Lbc_pending
+    RET
+.Lbc_pending:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBNZ X9, break_entry
     RET
 
 // (ccallf) ( iarg1..iargN farg1..fargM nint nfloat fnptr -- ret )
@@ -1134,7 +1153,7 @@ forth_ccallf_f:
 1:  STR X0, [X19, #-CELL]!      // push the C return value
     LDR X23, [SP], #16
     LDP X29, X30, [SP], #16
-    RET
+    B break_check
 
 // >f32 ( n d -- bits )
 // The IEEE-754 single-precision bit pattern of n/d, as an integer. This is the
@@ -1201,6 +1220,10 @@ forth_accept:
     CMP X0, #10
     B.EQ .Laccept_done
 
+    // Ctrl-C at the prompt (see platform_key): give up the line
+    CMP X0, #3
+    B.EQ .Laccept_break
+
     // Check for BS (8) or DEL (127)
     CMP X0, #8
     B.EQ .Laccept_bs
@@ -1235,6 +1258,12 @@ forth_accept:
     MOV X0, #8
     BL platform_emit
     B .Laccept_loop
+
+.Laccept_break:
+    ADR X9, prompt_broken           // a plain 3 from a pipe is only a control
+    LDR X9, [X9]                    //   character, ignored like the others
+    CBZ X9, .Laccept_loop
+    MOV X25, #0
 
 .Laccept_done:
     // Do NOT echo the newline — record that one is owed, so the next thing
@@ -4335,12 +4364,13 @@ forth_value:
     MOV X1, X21
     BL platform_flush_icache
 
-    // Clear HIDDEN flag, tag Flags2 as a value
+    // Tag Flags2 as a value, then clear HIDDEN. HIDDEN goes last: it is
+    // what says the word is unfinished if a Ctrl-C arrives here.
+    MOV W9, #T_VALUE
+    STRB W9, [X22, #9]
     LDRB W9, [X22, #8]
     AND W9, W9, #~F_HIDDEN
     STRB W9, [X22, #8]
-    MOV W9, #T_VALUE
-    STRB W9, [X22, #9]
 
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
@@ -4562,12 +4592,13 @@ forth_defer:
     MOV X1, X21
     BL platform_flush_icache
 
-    // Clear HIDDEN flag, tag Flags2 as a deferred word
+    // Tag Flags2 as a deferred word, then clear HIDDEN. HIDDEN goes last: it is
+    // what says the word is unfinished if a Ctrl-C arrives here.
+    MOV W9, #T_DEFER
+    STRB W9, [X22, #9]
     LDRB W9, [X22, #8]
     AND W9, W9, #~F_HIDDEN
     STRB W9, [X22, #8]
-    MOV W9, #T_DEFER
-    STRB W9, [X22, #9]
 
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -5431,7 +5462,7 @@ forth_pclose:
     BL platform_pclose
     LDR X30, [SP], #16
     STR X0, [X19]
-    RET
+    B break_check
 
 // (tty?) ( -- f )  true when stdin is a terminal. Gates the dirty-guard prompt:
 // an interactive session asks before discarding unsaved work; pipes and scripts
@@ -6574,12 +6605,13 @@ forth_catch:
     // Frame: locals pointer. The one place a saved LP is unavoidable -- every
     // other release is a compile-time add of a known frame size, but THROW
     // unwinds past an arbitrary number of frames and cannot know how many.
-    // It costs a whole PAIR here: SP must stay 16-byte aligned, so the second
-    // slot is padding. Pushed deepest, so the two THROW paths (worker and
+    // It costs a whole PAIR here, since SP must stay 16-byte aligned; the second
+    // slot holds LATEST, so that a Ctrl-C can tell a definition opened since
+    // from one that was already open. Pushed deepest, so the two THROW paths (worker and
     // REPL) converge on it at .Lthrow_frame.
     TLS_ADDR X10, lp
     LDR X10, [X10]
-    STP X10, XZR, [SP, #-16]!
+    STP X10, X22, [SP, #-16]!
     // The snapshot below is the interpreter's input source and error context --
     // process-wide globals. A worker never interprets (it runs compiled words
     // only), so it has nothing to save, and restoring its snapshot on THROW
@@ -6632,7 +6664,7 @@ forth_catch:
     STR X10, [X11]
     ADD SP, SP, #112                //   discard the snapshot (globals are live)
                                     //   -- 112, not 96: the frame gained the
-                                    //   saved-LP pair
+                                    //   saved-LP/LATEST pair
     LDP X29, X30, [SP], #16
     STR XZR, [X19, #-CELL]!         // report success
     RET
@@ -6670,6 +6702,7 @@ print_line_error:
 forth_throw:
     LDR X9, [X19], #CELL            // n
     CBZ X9, .Lthrow_noop
+throw_x9:                           // break_entry joins here, with n in X9
     TLS_ADDR X10, handler
     LDR X11, [X10]
     CBZ X11, .Lthrow_uncaught
@@ -6709,9 +6742,30 @@ forth_throw:
     ADD SP, SP, #64                 // four reserved pairs, never written
     LDP X12, X19, [SP], #16         // the DSP still comes back
 .Lthrow_frame:
-    LDP X12, X13, [SP], #16         // saved LP (+ its padding): releases every
+    LDP X12, X13, [SP], #16         // saved LP and LATEST. LP releases every
     TLS_ADDR X10, lp                //   frame opened inside the caught word
     STR X12, [X10]
+    CMN X9, #-THROW_BREAK
+    B.NE .Lthrow_pushn
+    // A Ctrl-C can land half way through a definition the caught word was
+    // loading or evaluating. Nothing will finish it, so drop it. One that was
+    // already open when CATCH ran belongs to whoever opened it.
+    CMP X22, X13
+    B.EQ .Lthrow_pushn
+    LDRB W10, [X22, #8]
+    TST W10, #F_HIDDEN
+    B.EQ .Lthrow_pushn
+    MOV X21, X22                    // DROP_PARTIAL_HEADER, without its X9
+    LDR X22, [X22]
+    ADR X10, state
+    STR XZR, [X10]
+    ADR X10, locals_count
+    STR XZR, [X10]
+    ADR X10, do_depth
+    STR XZR, [X10]
+    ADR X10, leave_count
+    STR XZR, [X10]
+.Lthrow_pushn:
     LDP X29, X30, [SP], #16         // CATCH's frame record
     STR X9, [X19, #-CELL]!          // push n
 .Lthrow_noop:
@@ -6723,6 +6777,11 @@ forth_throw:
     B.EQ .Lthrow_reset
     CMN X9, #-THROW_INTERP          // EVALUATE/INCLUDED already reported it
     B.EQ .Lthrow_reset
+    CMN X9, #-THROW_BREAK           // Ctrl-C that nothing caught
+    B.NE .Lthrow_report
+    BL platform_break_report        // says so; a running script ends here
+    B .Lthrow_reset
+.Lthrow_report:
     MOV X20, X9                     // n survives platform_write in X20
     ADR X0, msg_uncaught
     MOV X1, #msg_uncaught_len
@@ -6754,6 +6813,42 @@ forth_throw:
     TLS_ADDR X9, handler
     STR XZR, [X9]                   // no live frames on a reset stack
     B repl_loop
+
+// ---------- break_entry ----------
+// Where a Ctrl-C re-enters Forth: the signal handler points the interrupted
+// program here, or break_check jumps here on the way back from C. From then on
+// it is an ordinary THROW, so CATCH sees THROW_BREAK and can clean up.
+// Any register but X21/X22 (HERE/LATEST) may hold anything; THROW takes the
+// stacks from the CATCH frame, or resets them.
+.global break_entry
+break_entry:
+    ADR X9, break_pending
+    STR XZR, [X9]
+    ADR X9, break_warned
+    STR XZR, [X9]
+    ADR X9, break_force             // pressed twice quickly: go to the prompt
+    LDR X10, [X9]                   //   whatever the program catches
+    CBZ X10, 1f
+    STR XZR, [X9]
+    TLS_ADDR X9, handler
+    STR XZR, [X9]
+1:  // `;` clears HIDDEN and then STATE. Between the two the word is finished
+    // but the compiler still looks busy: complete the second half.
+    LDRB W9, [X22, #8]
+    TST W9, #F_HIDDEN
+    B.NE 2f
+    ADR X9, state
+    STR XZR, [X9]
+    ADR X9, locals_count
+    STR XZR, [X9]
+2:  MOV X9, #THROW_BREAK
+    B throw_x9
+
+// (interrupted) ( -- )  Say that Ctrl-C stopped something, as THROW does when
+// nothing catches it, for a caller that did catch it and carries on.
+.global forth_interrupted
+forth_interrupted:
+    B platform_break_report
 
 // ABORT ( i*x -- ) ( R: j*x -- )  Forth 2012 exception ext: ABORT is -1
 // THROW, so a CATCH intercepts it; uncaught it resets to the REPL as before.
@@ -7629,7 +7724,8 @@ DEFWORD dict_loc_clear,   "(loc-clear)",  forth_loc_clear,   dict_loc_count
 DEFWORD dict_loc_max,     "(loc-max)",    forth_loc_max,     dict_loc_clear
 DEFWORD dict_dstack_size, "(dstack-size)", forth_dstack_size, dict_loc_max
 DEFWORD dict_thr_rsize,   "(thread-rsize)", forth_thread_rsize, dict_dstack_size
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_thr_rsize
+DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_interrupted
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -7840,6 +7936,25 @@ colon_dsp:                          // DSP at start of : for control-flow balanc
     .quad 0
 redef_quiet:                        // one-shot: skip the next "redefined" warning
     .quad 0                         // (set by :e, whose whole job is redefinition)
+// Ctrl-C. Set by the signal handler (platform_linux.s), answered here.
+.global break_pending
+break_pending:                      // arrived somewhere that could not stop
+    .quad 0
+.global break_hold
+break_hold:                         // non-zero: do not stop here, set pending
+    .quad 0
+.global break_force
+break_force:                        // second press in quick succession: the
+    .quad 0                         //   program's own CATCH is bypassed
+.global break_warned
+break_warned:                       // "still busy" has been said once
+    .quad 0
+.global at_prompt
+at_prompt:                          // the REPL itself is running, not a program
+    .quad 0
+.global prompt_broken
+prompt_broken:                      // the line being typed was given up
+    .quad 0
 .global saved_latest
 saved_latest:                       // LATEST before current : for error recovery
     .quad 0

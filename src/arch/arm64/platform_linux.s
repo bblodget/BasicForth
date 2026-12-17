@@ -197,17 +197,34 @@ platform_isatty:
 .global platform_key
 platform_key:
     STP X29, X30, [SP, #-32]!      // 32 bytes: LR + scratch space
-    // Read one byte
+    // Read one byte. From here to the syscall a Ctrl-C at the prompt is sent
+    // to .Lkey_break by the handler. Testing the flag inside that window
+    // leaves no gap between the test and the read for one to be lost in.
+.Lkey_window:
+    ADR X9, break_key
+    LDR X9, [X9]
+    CBNZ X9, .Lkey_break
     MOV X0, #STDIN
     ADD X1, SP, #16                 // buffer in stack scratch
     MOV X2, #1
     MOV X8, #SYS_read
+.Lkey_syscall:
     SVC #0
     CMP X0, #0
     B.LE .Lkey_eof
     LDRB W0, [SP, #16]
     CMP W0, #27                     // ESC?
     B.EQ .Lkey_esc
+    LDP X29, X30, [SP], #32
+    RET
+
+.Lkey_break:
+    ADR X9, break_key
+    STR XZR, [X9]
+    ADR X9, prompt_broken
+    MOV X10, #1
+    STR X10, [X9]
+    MOV X0, #3                      // what Ctrl-C would have typed
     LDP X29, X30, [SP], #32
     RET
 
@@ -558,6 +575,234 @@ platform_init_guard_pages:
     MOV X8, #SYS_exit_group
     SVC #0
 
+// ---------- Ctrl-C ----------
+// SIGINT becomes a THROW (THROW_BREAK in core.s) in the program it interrupts.
+// The handler does not unwind anything itself: it points the interrupted
+// context at break_entry and returns, and the kernel resumes there.
+//
+// Four places cannot be stopped where they stand:
+//   - a child process has the terminal: the key was meant for the child.
+//   - the REPL is reading a line: the line is dropped, nothing is thrown.
+//   - C code (anything outside this program's own image), or a stretch that
+//     set break_hold: noted in break_pending, answered at break_check.
+//   - another thread took the signal: passed on to the REPL thread.
+
+.equ SIGINT,        2
+.equ SA_RESTART,    0x10000000
+.equ SYS_kill,      129
+.equ SYS_tgkill,    131
+.equ SYS_getpid,    172
+.equ BREAK_QUICK_MS, 500        // two presses closer than this are "quick"
+.equ BREAK_REPEAT_MS, 150       // closer than this is a key held down
+
+// platform_break_init ( -- )
+// Install the handler. The caller decides whether to: without a terminal on
+// stdin there is no prompt to return to and SIGINT keeps its default, as it
+// does when we were started with it ignored (a background job).
+.global platform_break_init
+platform_break_init:
+    MOV X0, #SIGINT
+    MOV X1, #0
+    ADR X2, sigact                  // read the current disposition
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    CBNZ X0, .Lbi_done
+    ADR X1, sigact
+    LDR X9, [X1]
+    CMP X9, #1                      // SIG_IGN: leave it ignored
+    B.EQ .Lbi_done
+    ADR X9, sigint_handler
+    STR X9, [X1]
+    // SA_RESTART: a press that is only noted must not make a read or a wait
+    // fail with EINTR.
+    LDR X9, =(SA_SIGINFO | SA_RESTART)
+    STR X9, [X1, #8]
+    STR XZR, [X1, #16]              // mask: 8 bytes are all the kernel reads
+    MOV X0, #SIGINT
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+.Lbi_done:
+    RET
+
+// Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
+sigint_handler:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    MOV X23, X2                     // X23 = ucontext
+    ADR X9, in_child
+    LDR X9, [X9]
+    CBNZ X9, .Lint_done
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Lint_forward
+    ADR X9, at_prompt
+    LDR X9, [X9]
+    CBNZ X9, .Lint_prompt
+
+    // A script with no CATCH of its own dies of it, as any command does.
+    ADR X9, script_running
+    LDR X9, [X9]
+    CBZ X9, 1f
+    TLS_ADDR X9, handler
+    LDR X9, [X9]
+    CBZ X9, .Lint_die
+1:
+    SUB SP, SP, #16
+    MOV X0, #1                      // CLOCK_MONOTONIC
+    MOV X1, SP
+    MOV X8, #SYS_clock_gettime
+    SVC #0
+    LDP X10, X11, [SP], #16
+    MOV X12, #1000
+    MUL X10, X10, X12
+    LDR X12, =1000000
+    UDIV X11, X11, X12
+    ADD X24, X10, X11               // X24 = now, in ms
+    ADR X9, break_last
+    LDR X10, [X9]
+    SUB X10, X24, X10               // X10 = ms since the last press that counted
+
+    ADR X11, break_hold
+    LDR X11, [X11]
+    CBNZ X11, .Lint_defer
+    LDR X11, [X23, #UC_PC]          // in our own image (the dictionary is in
+    ADRP X12, __executable_start    //   .bss, so it counts) or in C?
+    ADD X12, X12, :lo12:__executable_start
+    CMP X11, X12
+    B.LO .Lint_defer
+    ADRP X12, _end
+    ADD X12, X12, :lo12:_end
+    CMP X11, X12
+    B.HS .Lint_defer
+
+    STR X24, [X9]                   // break_last = now
+    CMP X10, #BREAK_QUICK_MS
+    B.HS 2f
+    ADR X11, break_force
+    MOV X12, #1
+    STR X12, [X11]
+2:  ADR X11, break_entry
+    STR X11, [X23, #UC_PC]
+    B .Lint_done
+
+.Lint_defer:
+    ADR X11, break_warned           // told once already: this one means it,
+    LDR X11, [X11]                  //   unless it is only the key repeating
+    CBZ X11, 6f
+    CMP X10, #BREAK_REPEAT_MS
+    B.LO .Lint_done
+    B .Lint_die
+6:  MOV X12, #1
+    ADR X13, break_pending
+    CMP X10, #BREAK_QUICK_MS
+    B.HS 3f
+    ADR X11, break_force
+    STR X12, [X11]
+    STR X12, [X13]
+    B .Lint_done
+3:  STR X24, [X9]                   // break_last = now
+    LDR X11, [X13]
+    CBNZ X11, 4f
+    STR X12, [X13]
+    B .Lint_done
+    // An earlier press is still waiting for C to return. It may never, and then
+    // leaving is the only way out -- but that loses unsaved work, so say so
+    // before doing it.
+4:  ADR X11, break_warned
+    STR X12, [X11]
+    MOV X0, #STDOUT
+    ADR X1, msg_busy
+    MOV X2, #msg_busy_len
+    MOV X8, #SYS_write
+    SVC #0
+    B .Lint_done
+
+.Lint_prompt:
+    LDR X9, [X23, #UC_PC]
+    ADR X10, .Lkey_window
+    CMP X9, X10
+    B.LO 5f
+    ADR X10, .Lkey_syscall          // SA_RESTART rewinds to the syscall itself
+    CMP X9, X10
+    B.HI 5f
+    ADR X10, .Lkey_break
+    STR X10, [X23, #UC_PC]
+    B .Lint_done
+5:  ADR X9, break_key               // not reading yet: platform_key will see it
+    MOV X10, #1
+    STR X10, [X9]
+    B .Lint_done
+
+.Lint_forward:
+    MOV X8, #SYS_getpid             // the REPL is the first thread: tid == pid
+    SVC #0
+    MOV X1, X0
+    MOV X2, #SIGINT
+    MOV X8, #SYS_tgkill
+    SVC #0
+    B .Lint_done
+
+.Lint_die:
+    BL break_die                    // delivered when this handler returns
+.Lint_done:
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+.ltorg
+
+// End the process by SIGINT itself rather than with an exit code, so the shell
+// that started it knows it was interrupted (and stops its own loop).
+break_die:
+    STP X29, X30, [SP, #-16]!
+    BL platform_restore_term
+    ADR X1, sigact
+    STR XZR, [X1]                   // SIG_DFL
+    STR XZR, [X1, #8]
+    STR XZR, [X1, #16]
+    MOV X0, #SIGINT
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    MOV X8, #SYS_getpid
+    SVC #0
+    MOV X1, #SIGINT
+    MOV X8, #SYS_kill
+    SVC #0
+    LDP X29, X30, [SP], #16
+    RET
+
+// platform_break_report ( -- )
+// A break reached the top with nothing to catch it. Put back what a program is
+// likely to have left changed on the terminal (colour, hidden cursor) and say
+// what happened, on a line of its own. A running script ends here instead.
+.global platform_break_report
+platform_break_report:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, script_running
+    LDR X9, [X9]
+    CBZ X9, 1f
+    BL break_die
+1:  ADR X9, pending_nl              // nothing printed since Enter: the owed
+    LDR X9, [X9]                    //   newline is the fresh line we want
+    CBNZ X9, 2f
+    MOV X0, #'\n'
+    BL platform_emit
+2:  MOV X0, #STDOUT
+    BL platform_isatty
+    CBZ X0, 3f
+    ADR X0, msg_unstyle
+    MOV X1, #msg_unstyle_len
+    BL platform_write
+3:  ADR X0, msg_int
+    MOV X1, #msg_int_len
+    BL platform_write
+    LDP X29, X30, [SP], #16
+    RET
+
 // SIGSEGV signal handler
 // Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
 sigsegv_handler:
@@ -713,6 +958,12 @@ sigsegv_handler:
 
 // ---------- Signal Handler Messages ----------
 .section .rodata
+msg_unstyle:    .ascii "\033[0m\033[?25h"
+.equ msg_unstyle_len, . - msg_unstyle
+msg_int:        .ascii "interrupted\n"
+.equ msg_int_len, . - msg_int
+msg_busy:       .ascii "\nstill busy -- Ctrl-C again quits BasicForth, unsaved work is lost\n"
+.equ msg_busy_len, . - msg_busy
 msg_underflow:  .ascii "stack underflow\n"
 .equ msg_underflow_len, . - msg_underflow
 msg_overflow:   .ascii "stack overflow\n"
@@ -733,6 +984,16 @@ raw_termios:
     .space TERMIOS_SIZE
 isatty_termios:
     .space TERMIOS_SIZE
+// Ctrl-C state private to this file and main.s (the rest is in core.s)
+.align 3
+.global break_last
+break_last:                         // when the last press counted, in ms
+    .space 8
+.global break_key
+break_key:                          // a press at the prompt, not yet read
+    .space 8
+in_child:                           // a child process has the terminal
+    .space 8
 // Non-zero once platform_raw_mode has actually switched the terminal to raw,
 // so platform_restore_term knows whether it has anything to restore.
 term_is_raw:
@@ -973,6 +1234,9 @@ platform_system:
     MOV X29, SP
     STP X19, X20, [SP, #-16]!       // X20 holds cmd ptr across calls
     MOV X20, X0                     // save cmd ptr
+    ADR X9, in_child                // Ctrl-C belongs to the child until it ends
+    MOV X10, #1
+    STR X10, [X9]
     // The child writes to fd 1 itself, so none of our write paths run and the
     // owed newline would never be paid -- its first line would land on the
     // command line. Settle it before handing the terminal over.
@@ -1022,6 +1286,8 @@ platform_system:
 .Lsys_fail:
     MOV X0, #-1
 .Lsys_done:
+    ADR X9, in_child
+    STR XZR, [X9]
     LDP X19, X20, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -1149,6 +1415,11 @@ platform_random:
 .global platform_popen
 platform_popen:
     STP X29, X30, [SP, #-16]!
+    // Held: X21/X22 are borrowed below, and stopping between the fork and the
+    // table entry would lose track of the child.
+    ADR X9, break_hold
+    MOV X10, #1
+    STR X10, [X9]
     MOV X29, SP
     STP X20, X21, [SP, #-16]!
     STP X22, X23, [SP, #-16]!
@@ -1265,7 +1536,10 @@ platform_popen:
     LDP X22, X23, [SP], #16
     LDP X20, X21, [SP], #16
     LDP X29, X30, [SP], #16
-    RET
+    ADR X9, break_hold
+    STR XZR, [X9]
+    RET                             // a press noted here waits: the caller needs
+                                    //   the fd to close the pipe
 
 // platform_pclose ( X0=fd -- X0=exit status or -errno )
 // Close our end of the pipe (a W/O child sees EOF on its stdin), reap the
@@ -1275,6 +1549,9 @@ platform_popen:
 // the only correct way to finish a pipe.
 .global platform_pclose
 platform_pclose:
+    ADR X9, break_hold              // the child must be reaped once begun
+    MOV X10, #1
+    STR X10, [X9]
     MOV X9, X0                      // fd
     ADR X10, pipe_tab
     MOV X11, #0
@@ -1290,7 +1567,7 @@ platform_pclose:
     CMP X11, #PIPE_MAX
     B.LO .Lpc_find
     MOV X0, #-9                     // -EBADF: not a live popen fd
-    RET
+    B .Lpc_done
 .Lpc_found:
     MOV X0, X9
     MOV X8, #SYS_close
@@ -1308,6 +1585,8 @@ platform_pclose:
     ASR W0, W0, #8
     AND X0, X0, #0xff
 .Lpc_done:
+    ADR X9, break_hold
+    STR XZR, [X9]
     RET
 
 // platform_fstat ( X0=fd -- X0=size )

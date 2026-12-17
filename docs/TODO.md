@@ -54,21 +54,9 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
-- [ ] **Ctrl-C returns to the prompt — PROPOSED 2026-12-16, not agreed.**
-      `[ENGINE]`. Today SIGINT has no handler, so Ctrl-C in a running word ends
-      BasicForth and unsaved definitions go with it (checked at a terminal with
-      `: hello begin hi again ;`). A beginner's endless loop should cost the
-      loop, not the session. The guard-page recovery already gets from a
-      signal back to the prompt and is the model to follow.
-
-      To settle first: a Ctrl-C that lands inside a C library (SDL3, audio) or
-      on a worker thread, what it does in a script or with piped input (it
-      should still end the process), and what it does at the prompt with a
-      line half typed. The way out that works now is `begin ... key? until
-      key drop`.
-
-      **Done when** Ctrl-C in that loop gives a working prompt with earlier
-      definitions intact, on both architectures, and a script still dies of it.
+- [x] **Ctrl-C returns to the prompt — DONE 2026-12-16.** It is `-28 throw`,
+      so a program can catch it; uncaught it prints `interrupted`. How it works
+      and what it cannot stop: `docs/Exceptions.md` §Ctrl-C.
 
 - [ ] **`stop` — a prompt in the middle of a running word. PROPOSED
       2026-12-15, not agreed.** For debugging: print the stack, take lines
