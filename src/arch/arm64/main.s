@@ -399,6 +399,7 @@ repl_loop:
     STR X9, [X10]                   // no program running: see sigint_handler
     ADR X10, break_hold
     STR XZR, [X10]
+    BL platform_unbuffered          // BUFFERED lasts until the prompt
     ADR X10, cur_source_id          // no file either: a load that faulted
     STR XZR, [X10]                  //   never put this back
     // If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED

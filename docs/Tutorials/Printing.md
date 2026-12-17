@@ -151,6 +151,38 @@ Units, currency codes, suffixes — anything fixed. Between `#`, `#s`, `hold`,
 `holds` and `sign` you can produce any layout a number needs, and it stays a
 number until the moment `#>` hands you text.
 
+## Printing a lot
+
+Each piece you print goes to the terminal straight away, and each trip costs
+time. Here are 5000 trips, timed with the `ms@` clock:
+
+    : stars ( -- )  5000 0 do  [char] * emit  loop ;
+    : timed ( t0 -- )  ms@ swap -  cr . ." ms" cr ;
+    : slow ( -- )  ms@  stars  timed ;
+    slow
+
+`buffered` saves the output up and sends it in a few large pieces:
+
+    : fast ( -- )  ms@  buffered stars unbuffered  timed ;
+    fast
+
+Same stars, fewer trips. `unbuffered` sends the rest and goes back to normal.
+
+## `flush` — send it now
+
+Saved output can't be seen yet. BasicForth sends it before it waits for a key
+or a pause, but a long calculation is neither of those. `work` stands in for
+one here, by watching the clock for 300 ms:
+
+    : work ( -- )  ms@ 300 +  begin ms@ over > until  drop ;
+    : dots ( -- )  buffered  5 0 do  ." ."  flush work  loop cr ;
+    dots
+
+The dots come one at a time. Take out `flush` and they all come at the end.
+
+Games like `buffered` for another reason: a frame that is sent in one piece
+never shows half drawn. `examples/snake.fs` does this.
+
 ## Where to go next
 
 You've met both halves: `.` `.r` `u.0r` `emit` for placement, and

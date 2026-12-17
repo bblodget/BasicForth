@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### New: `buffered`, `unbuffered` and `flush`
+
+A program that prints a lot can save its output up and send it in large pieces:
+
+    : hello  buffered  0 begin  ." Hello World " 1+ dup . cr  again ;
+
+A loop like that one runs about eight times as fast. A game that says
+`buffered` sends each frame in one piece, so it never shows half drawn;
+`examples/snake.fs` now does. `flush` sends what is saved so far, and
+`unbuffered` goes back to normal. Programs that do not ask print exactly as
+before. See `help buffered`, or the end of `tutorial Printing`.
+
 ### Changed: Ctrl-C stops the program, not BasicForth
 
 An endless loop used to take your session with it. Now you get the prompt back,

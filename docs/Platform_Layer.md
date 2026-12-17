@@ -90,6 +90,43 @@ Implementation: stores the character byte on the stack (in the padding area
 of the saved frame), passes a pointer to that byte to the write syscall.
 Pays any owed newline first (see below).
 
+### Buffered output
+
+`platform_buffered`, `platform_unbuffered` and `platform_flush` back the words
+of the same names. All three take and return nothing. Off, which is the
+default, every write is its own syscall. On, bytes for fd 1 collect in
+`out_buf` (8 KB) and `platform_flush` writes them; a piece too big for the
+buffer is written directly after a flush.
+
+**Anything that waits, hands the terminal to someone else, or ends the process
+must flush first:**
+
+- `platform_key`, `platform_key_ready`, `platform_ms`, and `platform_read_file`
+  on fd 0
+- `platform_system`, `platform_popen`, `platform_pclose`
+- `(ccall)`, `(ccallf)`, `(ccallf>f)` and `(dlopen)`, in core.s
+- writes to fd 2, through either path
+- `platform_exit`, the guard page reports, a crash, and dying of Ctrl-C
+- the REPL loop, which also turns buffering off
+
+`platform_flush` is one load and a branch when there is nothing to send. It
+keeps the argument registers, so it can go at the top of a routine: on x86-64
+it clobbers only RAX, RCX and R11; on ARM64 it keeps X0-X7. `pay_and_flush`
+pays the owed newline as well.
+
+Only the REPL thread saves up (`is_repl`), so there is no lock. A worker's
+output is written at once, and its calls to the three routines do nothing.
+
+Ctrl-C can take the thread out of any instruction and not come back, so each
+step leaves the buffer true. Bytes are copied before they are counted, and
+`out_len` and `out_pos` are cleared by one 8-byte store. One gap is left: the
+kernel has taken the bytes but `out_pos` does not say so yet. A signal that
+arrives during the write lands exactly there, so `sigint_handler` recognises
+the stretch from `.Lflush_ret` to `.Lflush_kept` and does the counting itself.
+
+An error while flushing drops what was saved. `write-file` to `stdout`
+therefore reports success for bytes it has only saved.
+
 ### The owed newline (`pending_nl`)
 
 Pressing Enter prints no newline. The input paths — `forth_accept` and the

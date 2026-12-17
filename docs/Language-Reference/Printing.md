@@ -128,6 +128,7 @@ End the conversion, dropping `ud` and leaving the finished string to `type`.
 
 ## See Also
 
+- `help buffered` — print a lot, faster.
 - `tutorial Printing` — the hands-on version: columns, a zero-padded clock,
   and building `$12.34` a piece at a time with `<# … #>`.
 - `help numbers` — bases, the `$`/`%`/`#` prefixes, and `>number`.

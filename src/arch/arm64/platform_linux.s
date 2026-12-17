@@ -197,6 +197,7 @@ platform_isatty:
 .global platform_key
 platform_key:
     STP X29, X30, [SP, #-32]!      // 32 bytes: LR + scratch space
+    BL platform_flush              // about to wait: show what led up to it
     // Read one byte. From here to the syscall a Ctrl-C at the prompt is sent
     // to .Lkey_break by the handler. Testing the flag inside that window
     // leaves no gap between the test and the read for one to be lost in.
@@ -311,9 +312,7 @@ platform_emit:
     STRB W0, [SP, #8]          // store char byte in stack padding area
     ADD X1, SP, #8             // X1 = pointer to the char
     MOV X2, #1                 // count = 1
-    MOV X0, #STDOUT            // fd = 1
-    MOV X8, #SYS_write
-    SVC #0
+    BL out_bytes
     LDR X30, [SP], #16
     RET
 
@@ -341,12 +340,157 @@ pay_pending_nl:
     STP X2, X30, [SP, #16]
     ADR X1, nl_byte
     MOV X2, #1
-    MOV X0, #STDOUT
-    MOV X8, #SYS_write
-    SVC #0
+    BL out_bytes
     LDP X2, X30, [SP, #16]
     LDP X0, X1, [SP], #32
 .Lpay_done:
+    RET
+
+// ---------- Buffered output ----------
+// Output goes out as it is printed unless a program says BUFFERED; then what it
+// prints to stdout collects in out_buf. platform_flush sends it, and everything
+// that waits, hands the terminal to someone else, or ends the program calls
+// that first. Only the REPL thread saves up, so the buffer needs no lock.
+//
+// A Ctrl-C can take this thread out of any instruction here and never come
+// back, so each step leaves the buffer true: bytes are copied before they are
+// counted, and one store empties it. The gap that leaves -- written, but not
+// yet counted as sent -- is closed by sigint_handler, between .Lflush_ret and
+// .Lflush_kept.
+.equ OUT_MAX, 8192
+.equ EINTR,   4
+
+.bss
+.align 3
+out_on:     .space 8                // non-zero: the program said BUFFERED
+out_len:    .space 4                // bytes in out_buf...
+out_pos:    .space 4                //   ...and how many of them are sent
+out_buf:    .space OUT_MAX
+.text
+
+// platform_buffered ( -- )   Start saving up. Nothing happens in a worker.
+.global platform_buffered
+platform_buffered:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, out_on
+    MOV X10, #1
+    STR X10, [X9]
+1:  RET
+
+// platform_unbuffered ( -- )   Send what is saved and go back to printing at once.
+.global platform_unbuffered
+platform_unbuffered:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    LDP X29, X30, [SP], #16
+    ADR X9, out_on
+    STR XZR, [X9]
+1:  RET
+
+// platform_flush ( -- )   Send what is saved. Keeps X0-X7.
+// An error drops the rest, as it would have for a direct write.
+.global platform_flush
+platform_flush:
+    ADR X9, out_len
+    LDR W10, [X9]
+    CBZ W10, .Lflush_none
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Lflush_none
+    STP X0, X1, [SP, #-32]!
+    STP X2, X30, [SP, #16]
+.Lflush_more:
+    ADR X9, out_len
+    LDP W2, W10, [X9]               // W2 = out_len, W10 = out_pos
+    SUBS W2, W2, W10
+    B.LS .Lflush_empty
+    ADR X1, out_buf
+    ADD X1, X1, X10
+    MOV X0, #STDOUT
+    MOV X8, #SYS_write
+    SVC #0
+.Lflush_ret:
+    CMP X0, #0
+    B.LE .Lflush_err
+    ADR X9, out_pos
+    LDR W10, [X9]
+    ADD W10, W10, W0
+    STR W10, [X9]
+.Lflush_kept:
+    B .Lflush_more
+.Lflush_err:
+    CMN X0, #EINTR
+    B.EQ .Lflush_more
+.Lflush_empty:
+    ADR X9, out_len
+    STR XZR, [X9]                   // out_len and out_pos together
+    LDP X2, X30, [SP, #16]
+    LDP X0, X1, [SP], #32
+.Lflush_none:
+    RET
+
+// Settle the line and the buffer, before something else writes to the terminal.
+// Keeps X0-X2.
+pay_and_flush:
+    STP X29, X30, [SP, #-16]!
+    BL pay_pending_nl
+    LDP X29, X30, [SP], #16
+    B platform_flush
+
+// out_bytes ( X1=buffer X2=length -- X0=bytes taken or -errno )
+// Bytes for stdout: saved if this thread is saving up, else written now.
+out_bytes:
+    ADR X9, out_on
+    LDR X9, [X9]
+    CBZ X9, .Lout_now
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Lout_now
+    CMP X2, #OUT_MAX
+    B.HI .Lout_big                  // would never fit
+    ADR X9, out_len
+    LDR W10, [X9]
+    ADD X10, X10, X2
+    CMP X10, #OUT_MAX
+    B.LS .Lout_fits
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    LDP X29, X30, [SP], #16
+.Lout_fits:
+    ADR X9, out_len
+    LDR W10, [X9]
+    ADR X11, out_buf
+    ADD X11, X11, X10               // X11 = where they go
+    ADD W10, W10, W2                // W10 = the length once they are there
+    MOV X12, X1
+    MOV X13, X2
+1:  SUBS X13, X13, #8
+    B.LO 2f
+    LDR X14, [X12], #8
+    STR X14, [X11], #8
+    B 1b
+2:  ADDS X13, X13, #8
+    B.EQ 4f
+3:  LDRB W14, [X12], #1
+    STRB W14, [X11], #1
+    SUBS X13, X13, #1
+    B.NE 3b
+4:  STR W10, [X9]
+    MOV X0, X2
+    RET
+.Lout_big:
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    LDP X29, X30, [SP], #16
+.Lout_now:
+    MOV X0, #STDOUT
+    MOV X8, #SYS_write
+    SVC #0
     RET
 
 // ---------- WRITE ----------
@@ -362,7 +506,14 @@ platform_write_fd:
     BL pay_pending_nl
     LDP X2, X30, [SP, #16]
     LDP X0, X1, [SP], #32
+    B out_bytes
 .Lwfd_go:
+    CMP X0, #STDERR            // the same screen: keep the two in order
+    B.NE 1f
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush          // keeps X0-X2
+    LDP X29, X30, [SP], #16
+1:
     MOV X8, #SYS_write
     SVC #0
     RET
@@ -382,7 +533,7 @@ platform_write:
 .global platform_write_err
 platform_write_err:
     STP X29, X30, [SP, #-16]!
-    BL pay_pending_nl           // keeps X0-X2
+    BL pay_and_flush            // keeps X0-X2
     MOV X2, X1                  // count
     MOV X1, X0                  // buf
     MOV X0, #STDERR
@@ -442,9 +593,10 @@ platform_flush_icache:
 .global platform_exit
 platform_exit:
     STP X0, X30, [SP, #-16]!        // preserve status + LR across the calls
-    BL pay_pending_nl               // don't hand the shell a half-finished line
+    BL pay_and_flush                // don't hand the shell a half-finished line
     MOV X0, #18                     // reset text attributes (tty only; no
     BL platform_text_attr           // escape bytes reach a piped stdout)
+    BL platform_flush
     BL platform_restore_term
     LDP X0, X30, [SP], #16
     MOV X8, #SYS_exit_group
@@ -475,6 +627,7 @@ platform_bye:
 // X22 = regs[22] = 184 + 22*8 = 360
 // sp  = 176 + 256 = 432
 // pc  = 176 + 264 = 440
+.equ UC_X0,  184
 .equ UC_X19, 336
 .equ UC_X21, 352
 .equ UC_X22, 360
@@ -628,6 +781,24 @@ sigint_handler:
     TLS_ADDR X9, is_repl
     LDR X9, [X9]
     CBZ X9, .Lint_forward
+    // Caught between a flush's write and the count of it? Count it here, and
+    // resume after, or the same bytes would go out twice.
+    LDR X9, [X23, #UC_PC]
+    ADR X10, .Lflush_ret
+    CMP X9, X10
+    B.LO 7f
+    ADR X10, .Lflush_kept
+    CMP X9, X10
+    B.HS 7f
+    LDR X11, [X23, #UC_X0]
+    CMP X11, #0
+    B.LE 7f
+    ADR X9, out_pos
+    LDR W12, [X9]
+    ADD W12, W12, W11
+    STR W12, [X9]
+    STR X10, [X23, #UC_PC]
+7:
     ADR X9, at_prompt
     LDR X9, [X9]
     CBNZ X9, .Lint_prompt
@@ -747,6 +918,7 @@ sigint_handler:
 // that started it knows it was interrupted (and stops its own loop).
 break_die:
     STP X29, X30, [SP, #-16]!
+    BL platform_flush
     BL platform_restore_term
     ADR X1, sigact
     STR XZR, [X1]                   // SIG_DFL
@@ -841,6 +1013,7 @@ sigsegv_handler:
 
 .Lsig_unknown:
     // Not our guard page — re-raise default SIGSEGV
+    BL platform_flush          // the last thing it printed may say why
     ADR X1, sigact
     STR XZR, [X1]              // handler = SIG_DFL
     STR XZR, [X1, #8]         // flags = 0
@@ -858,9 +1031,9 @@ sigsegv_handler:
     // Print "stack underflow\n". These two messages write with a raw syscall
     // rather than platform_write, so they must pay the owed newline themselves
     // or they land on the command line (`> dropstack underflow`). Safe from a
-    // signal handler: pay_pending_nl only touches a global and write(2), and
+    // signal handler: pay_and_flush only touches globals and write(2), and
     // leaves X23 (the ucontext pointer) alone; X30 is restored on the way out.
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_underflow
     MOV X2, #msg_underflow_len
@@ -870,7 +1043,7 @@ sigsegv_handler:
 
 .Lsig_overflow:
     // Print "stack overflow\n" (see the note above about the owed newline)
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_overflow
     MOV X2, #msg_overflow_len
@@ -882,7 +1055,7 @@ sigsegv_handler:
     // LP went back above lp0: a frame was torn down that was never set up.
     // That is an engine bug, not a program one, so say so -- there is no Forth
     // code that can cause it.
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_lunderflow
     MOV X2, #msg_lunderflow_len
@@ -891,7 +1064,7 @@ sigsegv_handler:
     B .Lsig_recover
 
 .Lsig_loverflow:
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_loverflow
     MOV X2, #msg_loverflow_len
@@ -1230,7 +1403,7 @@ platform_system:
     // The child writes to fd 1 itself, so none of our write paths run and the
     // owed newline would never be paid -- its first line would land on the
     // command line. Settle it before handing the terminal over.
-    BL pay_pending_nl
+    BL pay_and_flush
     BL platform_restore_term        // terminal → cooked for the child
     // build argv = ["/bin/sh", "-c", cmd, NULL]
     ADR X1, sh_path
@@ -1434,7 +1607,7 @@ platform_popen:
     // an R/O child -- whose stdout is the pipe -- still inherits STDERR, so it
     // can dirty the line too. The cost is one line break on a line that
     // captures silently; mashed-up error text is worse.
-    BL pay_pending_nl
+    BL pay_and_flush
     BL platform_restore_term        // terminal → cooked for the child
     ADR X0, pipe_fds
     MOV X1, #0                      // flags = 0
@@ -1539,6 +1712,9 @@ platform_popen:
 // the only correct way to finish a pipe.
 .global platform_pclose
 platform_pclose:
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush               // the child may print as it finishes
+    LDP X29, X30, [SP], #16
     ADR X9, break_hold              // the child must be reaped once begun
     MOV X10, #1
     STR X10, [X9]
@@ -1787,6 +1963,11 @@ platform_close_file:
 // Single read() of up to count bytes. X0 is 0 at end of file.
 .global platform_read_file
 platform_read_file:
+    CBNZ X0, 1f                     // waiting on the terminal, not on a file
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush               // keeps X0-X2
+    LDP X29, X30, [SP], #16
+1:
     MOV X8, #SYS_read
     SVC #0
     RET
@@ -1811,6 +1992,7 @@ platform_getdents:
 .global platform_key_ready
 platform_key_ready:
     STP X29, X30, [SP, #-16]!
+    BL platform_flush
     SUB SP, SP, #16
     STR XZR, [SP]                   // zero the count
     MOV X8, #SYS_ioctl
@@ -1835,6 +2017,7 @@ platform_key_ready:
 .global platform_ms
 platform_ms:
     STP X29, X30, [SP, #-16]!
+    BL platform_flush               // keeps X0
     SUB SP, SP, #16                 // timespec: tv_sec(8), tv_nsec(8)
     // tv_sec = ms / 1000
     MOV X1, #1000

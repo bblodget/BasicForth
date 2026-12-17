@@ -10631,6 +10631,55 @@ section "BYE"
 assert_contains "bye prints goodbye" "bye"                 "Goodbye!"
 
 # =========================================================================
+# BUFFERED: saved output keeps its place among output that goes another way,
+# and none of it is lost however the program ends. When it arrives is tested on
+# a terminal (test_line_editor_pty.py).
+# =========================================================================
+printf "\n${YELLOW}--- BUFFERED output ---${NC}\n"
+buf_dir="$(mktemp -d)"
+# buf_case NAME SOURCE EXPECTED: run a file, both streams into one pipe, and
+# compare everything it prints. Newlines show as `|`.
+buf_case() {
+    printf '%s\n' "$2" > "$buf_dir/t.fs"
+    local out
+    out=$(BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null 2>&1 | tr '\n' '|')
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: %s\n    Got:      %s\n" "$1" "$3" "${out:0:300}"; ((failed++))
+    fi
+}
+buf_case "a program that ends sends what is saved" \
+    ': t buffered ." one" cr ." two" cr ; t 0 bye-code'          'one|two|'
+buf_case "an abort sends it first" \
+    ': t buffered ." one " true abort" two" ; t'                 'one two|'
+buf_case "a command's output comes after it" \
+    ': t buffered ." one " s" echo two" (system) drop ." three" cr ; t 0 bye-code' 'one two|three|'
+buf_case "so does a pipe's, and what a pipe prints as it closes" \
+    ': t buffered ." one " s" cat" w/o open-pipe drop >r s" two " r@ write-file drop ." three " r> close-pipe 2drop ." four" cr ; t 0 bye-code' \
+    'one three two four|'
+buf_case "stderr keeps its place" \
+    ': t buffered ." one " s" two " stderr write-file drop ." three" cr ; t 0 bye-code' 'one two three|'
+buf_case "write-file to stdout is saved with the rest" \
+    ': t buffered ." one " s" two " stdout write-file . ." three" cr ; t 0 bye-code' 'one two 0 three|'
+buf_case "a stack fault reports after it" \
+    ': t buffered ." one " drop drop drop ; t'                   'one stack underflow|'
+rm -rf "$buf_dir"
+# Pieces of every size, around and past the size of the buffer, arrive whole
+# and in order.
+buf_src='create b 20000 allot  : fill-b 20000 0 do i 26 mod [char] a + b i + c! loop ; fill-b
+: sizes 200 0 do b i type loop  b 8191 type b 1 type b 8192 type b 8193 type b 0 type b 20000 type b 7 type ;'
+buf_a=$(run_forth "$buf_src
+: t buffered sizes cr ; t" | grep -a '^[a-z]\{9999\}' | cksum)
+buf_b=$(run_forth "$buf_src
+: t sizes cr ; t" | grep -a '^[a-z]\{9999\}' | cksum)
+if [ "$buf_a" = "$buf_b" ] && [ "${buf_a##* }" -gt 60000 ]; then
+    printf "  ${GREEN}PASS${NC}  pieces of every size arrive whole and in order\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  buffered output differs\n    %s\n    %s\n" "$buf_a" "$buf_b"; ((failed++))
+fi
+
+# =========================================================================
 # Summary
 # =========================================================================
 

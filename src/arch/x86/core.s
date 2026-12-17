@@ -868,6 +868,7 @@ forth_fill32:
 # Load a shared library by NUL-terminated name/path. 0 on failure.
 .global forth_dlopen
 forth_dlopen:
+    call platform_flush
     mov (%r15), %rdi
     call platform_dlopen
     mov %rax, (%r15)
@@ -894,6 +895,7 @@ forth_dlsym:
 # align around the call.
 .global forth_ccall
 forth_ccall:
+    call platform_flush         # the C function may print for itself, or wait
     push %rbp
     mov %rsp, %rbp
     push %rbx
@@ -946,6 +948,19 @@ break_check:
     jne break_entry
     ret
 
+# BUFFERED ( -- )   UNBUFFERED ( -- )   FLUSH ( -- )
+# Whether output to stdout is saved up, and when it goes. See "Buffered output"
+# in platform_linux.s.
+.global forth_buffered
+forth_buffered:
+    jmp platform_buffered
+.global forth_unbuffered
+forth_unbuffered:
+    jmp platform_unbuffered
+.global forth_flush
+forth_flush:
+    jmp platform_flush
+
 # (ccallf) ( iarg1..iargN farg1..fargM nint nfloat fnptr -- ret )
 # Like (ccall), but some parameters are 32-bit floats. The two ABIs fill
 # separate register files -- integers in RDI/RSI/RDX/RCX/R8/R9, floats in
@@ -962,6 +977,7 @@ break_check:
 # which is what makes the multi-float register path testable against libm.
 .global forth_ccallf
 forth_ccallf:
+    call platform_flush
     # R12/R13 are never borrowed on the REPL thread: a Ctrl-C can take it out
     # of any instruction here, and they must still be LATEST and HERE.
     push %rbp
@@ -971,6 +987,7 @@ forth_ccallf:
     jmp .Lccallf_common
 .global forth_ccallf_f
 forth_ccallf_f:
+    call platform_flush
     push %rbp
     mov %rsp, %rbp
     push %rbx
@@ -7029,7 +7046,10 @@ DEFWORD dict_loc_max,     "(loc-max)",    forth_loc_max,     dict_loc_clear
 DEFWORD dict_dstack_size, "(dstack-size)", forth_dstack_size, dict_loc_max
 DEFWORD dict_thr_rsize,   "(thread-rsize)", forth_thread_rsize, dict_dstack_size
 DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_interrupted
+DEFWORD dict_buffered,    "buffered",     forth_buffered,    dict_interrupted
+DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
+DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_flush
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta

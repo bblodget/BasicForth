@@ -342,6 +342,7 @@ _start:
 repl_loop:
     movq $1, at_prompt(%rip)            # no program running: see sigint_handler
     movq $0, break_hold(%rip)
+    call platform_unbuffered            # BUFFERED lasts until the prompt
     movq $0, cur_source_id(%rip)        # no file either: a load that faulted
                                         #   never put this back
     # If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED

@@ -54,6 +54,18 @@ init_engine:
 platform_emit:
     RET
 
+.global platform_buffered
+platform_buffered:
+    RET
+
+.global platform_unbuffered
+platform_unbuffered:
+    RET
+
+.global platform_flush
+platform_flush:
+    RET
+
 .global platform_key
 platform_key:
     MOV X0, #0
