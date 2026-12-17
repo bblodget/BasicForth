@@ -328,11 +328,14 @@ pay_pending_nl:
 .equ EINTR,   4
 .equ EBUSY,   16
 .equ SYS_fcntl, 72
+.equ SYS_sched_yield, 24
 .equ F_GETFD, 1
 
 .bss
 .align 8
 out_on:     .space 8                # non-zero: the program said BUFFERED
+out_want:   .space 8                # non-zero: it is on, or about to be
+out_closing: .space 8               # workers inside a close of stdout
 out_len:    .space 4                # bytes in out_buf...
 out_pos:    .space 4                #   ...and how many of them are sent
 out_buf:    .space OUT_MAX
@@ -341,18 +344,32 @@ out_buf:    .space OUT_MAX
 # platform_buffered ( -- )   Start saving up. Nothing happens in a worker, nor
 # while stdout is closed: what was saved would go to whatever file any thread
 # opened next, because that file is given stdout's number.
+#
+# A worker may be closing stdout at this moment. Each side announces itself
+# (out_want here, out_closing in platform_close_file) BEFORE it looks for the
+# other, with a full barrier between, so they cannot both miss: the worker backs
+# off, or this waits for the close to finish and then finds stdout closed. A
+# Ctrl-C in here leaves at worst out_want set, which the prompt clears.
 .global platform_buffered
 platform_buffered:
     cmpq $0, %fs:is_repl@tpoff
     je 1f
-    mov $SYS_fcntl, %eax
+    mov $1, %eax
+    xchg %rax, out_want(%rip)       # xchg is a full barrier
+3:  cmpq $0, out_closing(%rip)
+    je 4f
+    mov $SYS_sched_yield, %eax
+    syscall
+    jmp 3b
+4:  mov $SYS_fcntl, %eax
     mov $STDOUT, %edi
     mov $F_GETFD, %esi
     syscall
     test %rax, %rax
-    js 1f
+    js 2f
     movq $1, out_on(%rip)
 1:  ret
+2:  jmp platform_unbuffered
 
 # platform_unbuffered ( -- )   Send what is saved and go back to printing at once.
 .global platform_unbuffered
@@ -361,6 +378,7 @@ platform_unbuffered:
     je 1f
     call platform_flush
     movq $0, out_on(%rip)
+    movq $0, out_want(%rip)         # last: a worker may close stdout from here
 1:  ret
 
 # platform_flush ( -- )   Send what is saved. Clobbers RAX/RCX/R11 only.
@@ -1806,9 +1824,15 @@ platform_close_file:
     je 1f
     call platform_unbuffered        # nothing may be saved for a closed stdout
     jmp 2f
-1:  cmpq $0, out_on(%rip)           # a worker cannot send what the REPL thread
-    je 2f                           #   has saved, so it may not close it yet
+    # A worker cannot send what the REPL thread has saved, so it may not close
+    # stdout while there is saving. See platform_buffered for the order here.
+1:  lock incq out_closing(%rip)
     mov $-EBUSY, %rax
+    cmpq $0, out_want(%rip)
+    jne 3f
+    mov $SYS_close, %rax
+    syscall
+3:  lock decq out_closing(%rip)
     ret
 2:
     mov $SYS_close, %rax

@@ -133,6 +133,9 @@ fd 1. Output saved for a closed stdout would end up in that file, so none is:
 - `platform_buffered` does nothing while fd 1 is closed.
 - A worker cannot send the REPL thread's buffer, so while buffering is on its
   `platform_close_file` on fd 1 returns -EBUSY.
+- The last two can happen at the same moment, so each side says what it is about
+  to do (`out_want`, `out_closing`) before it looks at the other, with a full
+  barrier between. One of them always sees the other.
 
 C code can close fd 1 without asking us. For that case `.Lopen_at` empties the
 buffer when the REPL thread is handed fd 1.

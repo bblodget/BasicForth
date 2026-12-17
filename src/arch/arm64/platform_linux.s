@@ -361,11 +361,14 @@ pay_pending_nl:
 .equ EINTR,   4
 .equ EBUSY,   16
 .equ SYS_fcntl, 25
+.equ SYS_sched_yield, 124
 .equ F_GETFD, 1
 
 .bss
 .align 3
 out_on:     .space 8                // non-zero: the program said BUFFERED
+out_want:   .space 8                // non-zero: it is on, or about to be
+out_closing: .space 8               // workers inside a close of stdout
 out_len:    .space 4                // bytes in out_buf...
 out_pos:    .space 4                //   ...and how many of them are sent
 out_buf:    .space OUT_MAX
@@ -374,20 +377,39 @@ out_buf:    .space OUT_MAX
 // platform_buffered ( -- )   Start saving up. Nothing happens in a worker, nor
 // while stdout is closed: what was saved would go to whatever file any thread
 // opened next, because that file is given stdout's number.
+//
+// A worker may be closing stdout at this moment. Each side announces itself
+// (out_want here, out_closing in platform_close_file) BEFORE it looks for the
+// other, with a full barrier between, so they cannot both miss: the worker
+// backs off, or this waits for the close to finish and then finds stdout
+// closed. A Ctrl-C in here leaves at worst out_want set, which the prompt
+// clears.
 .global platform_buffered
 platform_buffered:
     TLS_ADDR X9, is_repl
     LDR X9, [X9]
     CBZ X9, 1f
+    ADR X9, out_want
+    MOV X10, #1
+    STR X10, [X9]
+    DMB ISH
+3:  ADR X9, out_closing
+    LDAR X10, [X9]
+    CBZ X10, 4f
+    MOV X8, #SYS_sched_yield
+    SVC #0
+    B 3b
+4:
     MOV X0, #STDOUT
     MOV X1, #F_GETFD
     MOV X8, #SYS_fcntl
     SVC #0
-    TBNZ X0, #63, 1f
+    TBNZ X0, #63, 2f
     ADR X9, out_on
     MOV X10, #1
     STR X10, [X9]
 1:  RET
+2:  B platform_unbuffered
 
 // platform_unbuffered ( -- )   Send what is saved and go back to printing at once.
 .global platform_unbuffered
@@ -400,6 +422,8 @@ platform_unbuffered:
     LDP X29, X30, [SP], #16
     ADR X9, out_on
     STR XZR, [X9]
+    ADR X9, out_want
+    STLR XZR, [X9]                  // last: a worker may close stdout from here
 1:  RET
 
 // platform_flush ( -- )   Send what is saved. Keeps X0-X7.
@@ -1998,10 +2022,26 @@ platform_close_file:
     BL platform_unbuffered          // nothing may be saved for a closed stdout
     LDP X29, X30, [SP], #16         //   (keeps X0)
     B 2f
-1:  ADR X9, out_on                  // a worker cannot send what the REPL thread
-    LDR X9, [X9]                    //   has saved, so it may not close it yet
-    CBZ X9, 2f
-    MOV X0, #-EBUSY
+    // A worker cannot send what the REPL thread has saved, so it may not close
+    // stdout while there is saving. See platform_buffered for the order here.
+1:  ADR X9, out_closing
+4:  LDAXR X10, [X9]
+    ADD X10, X10, #1
+    STLXR W11, X10, [X9]
+    CBNZ W11, 4b
+    DMB ISH
+    ADR X10, out_want
+    LDAR X10, [X10]
+    CBNZ X10, 3f
+    MOV X8, #SYS_close
+    SVC #0
+    B 5f
+3:  MOV X0, #-EBUSY
+5:  ADR X9, out_closing
+6:  LDAXR X10, [X9]
+    SUB X10, X10, #1
+    STLXR W11, X10, [X9]
+    CBNZ W11, 6b
     RET
 2:
     MOV X8, #SYS_close
