@@ -58,6 +58,9 @@ CONFIG = {
         "expect": ["greet: uninitialized deferred word",
                    "setup: uninitialized deferred word"],
     },
+    "Exceptions": {
+        "skip": {"Ctrl-C is a throw too": "loops until Ctrl-C is pressed"},
+    },
     "Files": {
         # The lesson's own checker, `must`, fires once on purpose. A second
         # time is a file operation that really failed.
