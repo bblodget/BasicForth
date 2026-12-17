@@ -558,7 +558,12 @@ def ctrl_c_file(name, text):
         f.write(text)
     return path
 
+# The first session is started with SIGINT ignored, as a shell leaves it for
+# anything run in the background. The terminal's Ctrl-C has to work all the same.
+import signal
+old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
 t = Session(); t.until(b"> ")
+signal.signal(signal.SIGINT, old_int)
 for l in (b": kept 7500 31 + ;",
           b": hello  begin .\" Hi \" again ;",
           b": quiet  begin again ;",

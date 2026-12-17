@@ -597,21 +597,12 @@ platform_init_guard_pages:
 
 // platform_break_init ( -- )
 // Install the handler. The caller decides whether to: without a terminal on
-// stdin there is no prompt to return to and SIGINT keeps its default, as it
-// does when we were started with it ignored (a background job).
+// stdin there is no prompt to return to, and SIGINT keeps its default. With one
+// it is installed even if SIGINT came to us ignored, which is what a shell does
+// to anything it starts in the background.
 .global platform_break_init
 platform_break_init:
-    MOV X0, #SIGINT
-    MOV X1, #0
-    ADR X2, sigact                  // read the current disposition
-    MOV X3, #8
-    MOV X8, #SYS_rt_sigaction
-    SVC #0
-    CBNZ X0, .Lbi_done
     ADR X1, sigact
-    LDR X9, [X1]
-    CMP X9, #1                      // SIG_IGN: leave it ignored
-    B.EQ .Lbi_done
     ADR X9, sigint_handler
     STR X9, [X1]
     // SA_RESTART: a press that is only noted must not make a read or a wait
@@ -624,7 +615,6 @@ platform_break_init:
     MOV X3, #8
     MOV X8, #SYS_rt_sigaction
     SVC #0
-.Lbi_done:
     RET
 
 // Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*

@@ -533,38 +533,25 @@ sa_restorer_trampoline:
 
 # platform_break_init ( -- )
 # Install the handler. The caller decides whether to: without a terminal on
-# stdin there is no prompt to return to and SIGINT keeps its default, as it
-# does when we were started with it ignored (a background job).
+# stdin there is no prompt to return to, and SIGINT keeps its default. With one
+# it is installed even if SIGINT came to us ignored, which is what a shell does
+# to anything it starts in the background.
 .global platform_break_init
 platform_break_init:
-    push %rbx
-    lea sigact(%rip), %rbx
-    mov $SYS_rt_sigaction, %rax
-    mov $SIGINT, %rdi
-    xor %esi, %esi
-    mov %rbx, %rdx                  # read the current disposition
-    mov $8, %r10
-    syscall
-    test %rax, %rax
-    jnz .Lbi_done
-    cmpq $1, (%rbx)                 # SIG_IGN: leave it ignored
-    je .Lbi_done
+    lea sigact(%rip), %rsi
     lea sigint_handler(%rip), %rax
-    mov %rax, (%rbx)
+    mov %rax, (%rsi)
     # SA_RESTART: a press that is only noted must not make a read or a wait
     # fail with EINTR.
-    movq $(SA_SIGINFO | SA_RESTART | SA_RESTORER), 8(%rbx)
+    movq $(SA_SIGINFO | SA_RESTART | SA_RESTORER), 8(%rsi)
     lea sa_restorer_trampoline(%rip), %rax
-    mov %rax, 16(%rbx)
-    movq $0, 24(%rbx)               # mask: 8 bytes are all the kernel reads
+    mov %rax, 16(%rsi)
+    movq $0, 24(%rsi)               # mask: 8 bytes are all the kernel reads
     mov $SYS_rt_sigaction, %rax
     mov $SIGINT, %rdi
-    mov %rbx, %rsi
     xor %edx, %edx
     mov $8, %r10
     syscall
-.Lbi_done:
-    pop %rbx
     ret
 
 # Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
