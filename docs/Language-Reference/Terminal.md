@@ -25,6 +25,9 @@ At a glance:
     italic      ( -- )            italic text on
     reverse     ( -- )            reverse video on
     normal      ( -- )            reset color/bold/italic/reverse
+    buffered    ( -- )            save up output instead of printing at once
+    flush       ( -- )            send what is saved up
+    unbuffered  ( -- )            print at once again
     ms          ( n -- )          sleep n milliseconds
     ms@         ( -- n )          monotonic milliseconds counter
     key_up key_down key_left key_right key_escape
@@ -129,6 +132,45 @@ and highlights. `normal` turns it off.
 ## normal ( -- )
 Reset all text attributes: color, bold, italic, and reverse. BasicForth also
 resets attributes automatically on exit.
+
+## buffered ( -- )
+Save up what the program prints and send it in large pieces. Output normally
+goes to the terminal as it is printed, one small piece at a time, which is
+slow when there is a lot of it and can show a half-drawn screen.
+
+    : lines  buffered  1000 0 do  i . cr  loop ;
+    lines             \ 0 to 999, several times faster
+
+A program that redraws the screen says `buffered` once, at the start, and each
+frame then appears all at once:
+
+    \ : game  buffered page  begin frame 50 ms done? until  unbuffered ;
+
+What is saved is sent when there are 8192 bytes of it, and before anything that
+waits or that writes to the terminal some other way: `key`, `key?`, `accept`,
+`ms`, `sh`, a call into a C library, output to `stderr`, an error, Ctrl-C, the
+prompt, and the end of the program. Returning to the prompt also ends
+`buffered`.
+
+A program that prints a little and then computes for a while needs `flush`, or
+nothing shows until later. Only `stdout` is saved up, wherever it goes, and
+only for the main program: a thread's output is printed at once. If something
+outside ends the program, such as `kill`, what was saved is lost.
+
+## flush ( -- )
+Send what `buffered` has saved so far, and carry on saving.
+
+    : work  ms@ 300 +  begin ms@ over > until  drop ;
+    : dots  buffered  5 0 do  ." ."  flush work  loop ;
+    dots              \ one dot at a time; without flush, all at the end
+
+In the standard, `flush` belongs to the optional block words, which BasicForth
+does not have. A program that brings its own replaces this one.
+
+## unbuffered ( -- )
+Send what is saved and go back to printing at once.
+
+    \ unbuffered       \ when the drawing is over
 
 ## ms ( n -- )
 Pause for `n` milliseconds.

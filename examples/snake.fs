@@ -4,7 +4,8 @@
 \
 \ Port of BareMetalForth snake.fs to BasicForth (Linux terminal).
 \ Requires: KEY?, MS, MS@, AT-XY, PAGE, SCREEN-WIDTH, SCREEN-HEIGHT,
-\           CURSOR-OFF, CURSOR-ON, KEY_UP/DOWN/LEFT/RIGHT, rnd
+\           CURSOR-OFF, CURSOR-ON, KEY_UP/DOWN/LEFT/RIGHT, rnd,
+\           BUFFERED, UNBUFFERED
 \
 \ Usage: include examples/snake.fs
 \        snake
@@ -233,6 +234,8 @@ variable food-ok               \ did update-food find an empty cell?
     begin key [char] q = until ;
 
 : snake
+    buffered                     \ each frame goes out in one piece
     page cursor-off
     game-init game-loop game-over
-    cursor-on page ;
+    cursor-on page
+    unbuffered ;

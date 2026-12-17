@@ -74,41 +74,25 @@ carry no such limit and run in parallel freely.
       **Done when** `: avg + stop 2/ ;` can be inspected, changed, continued
       and abandoned, and a typo at its prompt leaves the stack as it was.
 
-- [ ] `[ENGINE]` **`buffered` and `flush` — a program can save up its output.
-      PLANNED 2026-12-17; the code waits for Brandon's go-ahead.** Printing
-      stays immediate unless a program asks, because a progress dot or a lone
-      `at-xy` character held back would look like a hang.
+- [x] `[ENGINE]` **`buffered`, `unbuffered` and `flush` — DONE 2026-12-17.** A
+      program can save up its output; printing stays immediate unless it asks.
+      300,000 lines of `hi space 1+ dup . cr` on the laptop: 1.6 s before,
+      0.2 s with `buffered`, Python 0.6 s. How it works and what must flush:
+      `docs/Platform_Layer.md` §Buffered output.
 
-      - `buffered ( -- )` saves up output until the program ends.
-      - `flush ( -- )` sends what is saved so far, and stays buffered.
-      - `flush-file ( fileid -- ior )` is the standard word. On `stdout` it
-        does what `flush` does; on any other file it asks Linux to write the
-        data to disk (fsync).
+- [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
+      Two separate things:
 
-      The standard has no word for turning buffering on. Its `flush` belongs to
-      the block words, which we do not have; a program that brings its own
-      block words redefines it.
+      - `write-file` and `write-line` make one system call each, so a program
+        that writes many small pieces to a file pays what `emit` paid before
+        `buffered`. Saving them up needs a buffer for each open file, sent by
+        `close-file`, by a read or a reposition on the same file, and at exit.
+      - `flush-file ( fileid -- ior )` is the standard word. It would send that
+        buffer and then `fsync`, so the data is on the disk and survives a
+        power cut. That part is useful without buffering: a robot's log when
+        the battery is pulled. On `stdout` it would do what `flush` does.
 
-      **Sent without being asked** when the 8 KB buffer is full, and before:
-      - `key`, `key?`, `accept`, or any other read from the terminal
-      - `ms`
-      - `sh`, `edit`, and anything else that starts a child process
-      - a call into C, which may print for itself
-      - anything written to stderr, so the order on screen is right
-      - the prompt, an error or fault report, Ctrl-C, and every way of exiting
-
-      Returning to the prompt also turns it off. `write-file` to `stdout` goes
-      through the same buffer. Only the main thread saves up; a worker thread
-      writes straight away.
-
-      **Measured (laptop, 2026-12-17).** 300,000 lines of
-      `hi space 1+ dup . cr`: 1.64 s at five writes a line, 0.57 s at one,
-      Python 0.62 s. Snake makes 60 writes a frame on a 100x30 terminal.
-
-      **Done when**, on both architectures: that loop with `buffered` is no
-      slower than Python; Snake with `buffered` sends each frame in one write;
-      a test covers every item in the list above; and the output of a program
-      that does not say `buffered` is unchanged, write for write.
+      Open: whether files are buffered always, as in C, or only when asked.
 
 - [x] **Run the ARM64 hardware suites against v0.17.0 — DONE 2026-08-29.**
       **At the tag, the criterion FAILED: integration 1255/2** on the Pi in a

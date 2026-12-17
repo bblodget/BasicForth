@@ -954,8 +954,9 @@ forth_fill32:
 // Load a shared library by NUL-terminated name/path. 0 on failure.
 .global forth_dlopen
 forth_dlopen:
-    LDR X0, [X19]
     STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    LDR X0, [X19]
     BL platform_dlopen
     LDP X29, X30, [SP], #16
     STR X0, [X19]
@@ -984,6 +985,7 @@ forth_dlsym:
 forth_ccall:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
+    BL platform_flush        // the C function may print for itself, or wait
     LDR X9, [X19]            // fnptr (top)
     LDR X10, [X19, #CELL]    // nargs
     ADD X19, X19, #(2*CELL)  // pop fnptr + nargs; args remain
@@ -1035,6 +1037,19 @@ break_check:
     CBNZ X9, break_entry
     RET
 
+// BUFFERED ( -- )   UNBUFFERED ( -- )   FLUSH ( -- )
+// Whether output to stdout is saved up, and when it goes. See "Buffered output"
+// in platform_linux.s.
+.global forth_buffered
+forth_buffered:
+    B platform_buffered
+.global forth_unbuffered
+forth_unbuffered:
+    B platform_unbuffered
+.global forth_flush
+forth_flush:
+    B platform_flush
+
 // (ccallf) ( iarg1..iargN farg1..fargM nint nfloat fnptr -- ret )
 // Like (ccall), but some parameters are 32-bit floats. AAPCS64 fills separate
 // register files -- integers in X0-X7, floats in V0-V7 -- and assigns each in
@@ -1056,6 +1071,7 @@ break_check:
 forth_ccallf:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
+    BL platform_flush
     STR X23, [SP, #-16]!
     MOV X23, #0                 // integer return
     B .Lccallf_common
@@ -1063,6 +1079,7 @@ forth_ccallf:
 forth_ccallf_f:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
+    BL platform_flush
     STR X23, [SP, #-16]!
     MOV X23, #1                 // float return
 .Lccallf_common:
@@ -7730,7 +7747,10 @@ DEFWORD dict_loc_max,     "(loc-max)",    forth_loc_max,     dict_loc_clear
 DEFWORD dict_dstack_size, "(dstack-size)", forth_dstack_size, dict_loc_max
 DEFWORD dict_thr_rsize,   "(thread-rsize)", forth_thread_rsize, dict_dstack_size
 DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_interrupted
+DEFWORD dict_buffered,    "buffered",     forth_buffered,    dict_interrupted
+DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
+DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_flush
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta

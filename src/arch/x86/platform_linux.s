@@ -179,6 +179,7 @@ platform_isatty:
 # Standalone ESC (no following bytes) returns 27.
 .global platform_key
 platform_key:
+    call platform_flush         # about to wait: show what led up to it
     sub $16, %rsp               # allocate buffer on stack
     # From here to the syscall a Ctrl-C at the prompt is sent to .Lkey_break by
     # the handler. Testing the flag inside that window leaves no gap between
@@ -305,12 +306,129 @@ pay_pending_nl:
     mov $STDOUT, %rdi
     lea nl_byte(%rip), %rsi
     mov $1, %rdx
-    mov $SYS_write, %rax
-    syscall
+    call out_bytes
     pop %rdx
     pop %rsi
     pop %rdi
 .Lpay_done:
+    ret
+
+# ---------- Buffered output ----------
+# Output goes out as it is printed unless a program says BUFFERED; then what it
+# prints to stdout collects in out_buf. platform_flush sends it, and everything
+# that waits, hands the terminal to someone else, or ends the program calls
+# that first. Only the REPL thread saves up, so the buffer needs no lock.
+#
+# A Ctrl-C can take this thread out of any instruction here and never come
+# back, so each step leaves the buffer true: bytes are copied before they are
+# counted, and one store empties it. The gap that leaves -- written, but not
+# yet counted as sent -- is closed by sigint_handler, between .Lflush_ret and
+# .Lflush_kept.
+.equ OUT_MAX, 8192
+.equ EINTR,   4
+
+.bss
+.align 8
+out_on:     .space 8                # non-zero: the program said BUFFERED
+out_len:    .space 4                # bytes in out_buf...
+out_pos:    .space 4                #   ...and how many of them are sent
+out_buf:    .space OUT_MAX
+.text
+
+# platform_buffered ( -- )   Start saving up. Nothing happens in a worker.
+.global platform_buffered
+platform_buffered:
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    movq $1, out_on(%rip)
+1:  ret
+
+# platform_unbuffered ( -- )   Send what is saved and go back to printing at once.
+.global platform_unbuffered
+platform_unbuffered:
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    call platform_flush
+    movq $0, out_on(%rip)
+1:  ret
+
+# platform_flush ( -- )   Send what is saved. Clobbers RAX/RCX/R11 only.
+# An error drops the rest, as it would have for a direct write.
+.global platform_flush
+platform_flush:
+    cmpl $0, out_len(%rip)
+    je .Lflush_none
+    cmpq $0, %fs:is_repl@tpoff
+    je .Lflush_none
+    push %rdi
+    push %rsi
+    push %rdx
+.Lflush_more:
+    movl out_len(%rip), %edx
+    movl out_pos(%rip), %eax
+    sub %eax, %edx
+    jbe .Lflush_empty
+    lea out_buf(%rip), %rsi
+    add %rax, %rsi
+    mov $STDOUT, %edi
+    mov $SYS_write, %eax
+    syscall
+.Lflush_ret:
+    test %rax, %rax
+    jle .Lflush_err
+    addl %eax, out_pos(%rip)
+.Lflush_kept:
+    jmp .Lflush_more
+.Lflush_err:
+    cmp $-EINTR, %rax
+    je .Lflush_more
+.Lflush_empty:
+    movq $0, out_len(%rip)          # out_len and out_pos together
+    pop %rdx
+    pop %rsi
+    pop %rdi
+.Lflush_none:
+    ret
+
+# Settle the line and the buffer, before something else writes to the terminal.
+pay_and_flush:
+    call pay_pending_nl
+    jmp platform_flush
+
+# out_bytes ( RSI=buffer RDX=length -- RAX=bytes taken or -errno )
+# Bytes for stdout: saved if this thread is saving up, else written now.
+out_bytes:
+    cmpq $0, out_on(%rip)
+    je .Lout_now
+    cmpq $0, %fs:is_repl@tpoff
+    je .Lout_now
+    cmp $OUT_MAX, %rdx
+    ja .Lout_big                    # would never fit
+    movl out_len(%rip), %eax
+    add %rdx, %rax
+    cmp $OUT_MAX, %rax
+    jbe .Lout_fits
+    call platform_flush
+.Lout_fits:
+    push %rdi
+    push %rsi
+    movl out_len(%rip), %eax
+    lea out_buf(%rip), %rdi
+    add %rax, %rdi
+    mov %rdx, %rcx
+    cld
+    rep movsb
+    addl %edx, out_len(%rip)
+    pop %rsi
+    pop %rdi
+    mov %rdx, %rax
+    ret
+.Lout_big:
+    call platform_flush
+.Lout_now:
+    mov $STDOUT, %edi
+    mov $SYS_write, %eax
+    syscall
     ret
 
 # Write one character to stdout.
@@ -323,11 +441,9 @@ platform_emit:
     pop %rdi
     sub $16, %rsp               # allocate buffer on stack
     movb %dil, 8(%rsp)         # store char byte
-    mov $SYS_write, %rax
-    mov $STDOUT, %rdi           # fd = 1
     lea 8(%rsp), %rsi          # buf
     mov $1, %rdx               # count = 1
-    syscall
+    call out_bytes
     add $16, %rsp
     ret
 
@@ -340,7 +456,12 @@ platform_write_fd:
     cmp $STDOUT, %rdi           # only stdout owes a newline; a write to a FILE
     jne .Lwfd_go                #   must not push a stray byte to the terminal
     call pay_pending_nl
+    jmp out_bytes
 .Lwfd_go:
+    cmp $STDERR, %rdi           # the same screen: keep the two in order
+    jne 1f
+    call platform_flush
+1:
     mov $SYS_write, %rax
     syscall
     ret
@@ -357,7 +478,7 @@ platform_write:
 # and a warning must not land on the command line the user just typed.
 .global platform_write_err
 platform_write_err:
-    call pay_pending_nl
+    call pay_and_flush
     mov $STDERR, %rdi
     mov $SYS_write, %rax
     syscall
@@ -369,9 +490,10 @@ platform_write_err:
 .global platform_exit
 platform_exit:
     push %rdi                   # preserve status across the calls below
-    call pay_pending_nl         # don't hand the shell a half-finished line
+    call pay_and_flush          # don't hand the shell a half-finished line
     mov $18, %rdi               # reset text attributes (tty only; no escape
     call platform_text_attr     # bytes reach a piped/redirected stdout)
+    call platform_flush
     call platform_restore_term
     pop %rdi
     mov $SYS_exit_group, %rax
@@ -400,6 +522,7 @@ platform_bye:
 .equ GREGS_R12,  72              # UC_MCONTEXT_GREGS + 4*8  (REG_R12=4)
 .equ GREGS_R13,  80              # UC_MCONTEXT_GREGS + 5*8  (REG_R13=5)
 .equ GREGS_R15,  96              # UC_MCONTEXT_GREGS + 7*8  (REG_R15=7)
+.equ GREGS_RAX, 144              # UC_MCONTEXT_GREGS + 13*8 (REG_RAX=13)
 .equ GREGS_RSP, 160              # UC_MCONTEXT_GREGS + 15*8 (REG_RSP=15)
 .equ GREGS_RIP, 168              # UC_MCONTEXT_GREGS + 16*8 (REG_RIP=16)
 
@@ -563,7 +686,21 @@ sigint_handler:
     jne .Lint_done
     cmpq $0, %fs:is_repl@tpoff
     je .Lint_forward
-    cmpq $0, at_prompt(%rip)
+    # Caught between a flush's write and the count of it? Count it here, and
+    # resume after, or the same bytes would go out twice.
+    mov GREGS_RIP(%rbx), %rdx
+    lea .Lflush_ret(%rip), %rax
+    cmp %rax, %rdx
+    jb 7f
+    lea .Lflush_kept(%rip), %rax
+    cmp %rax, %rdx
+    jae 7f
+    mov GREGS_RAX(%rbx), %rcx
+    test %rcx, %rcx
+    jle 7f
+    addl %ecx, out_pos(%rip)
+    mov %rax, GREGS_RIP(%rbx)
+7:  cmpq $0, at_prompt(%rip)
     jne .Lint_prompt
 
     # A script with no CATCH of its own dies of it, as any command does.
@@ -666,6 +803,7 @@ sigint_handler:
 # End the process by SIGINT itself rather than with an exit code, so the shell
 # that started it knows it was interrupted (and stops its own loop).
 break_die:
+    call platform_flush
     call platform_restore_term
     lea sigact(%rip), %rsi
     movq $0, (%rsi)                 # SIG_DFL
@@ -756,6 +894,7 @@ sigsegv_handler:
 
 .Lsig_unknown:
     # Not our guard page — re-raise default SIGSEGV
+    call platform_flush         # the last thing it printed may say why
     # Reset handler to SIG_DFL (0) and re-raise
     lea sigact(%rip), %rsi
     movq $0, (%rsi)             # handler = SIG_DFL
@@ -774,9 +913,9 @@ sigsegv_handler:
     # Print "stack underflow\n". These two messages write with a raw syscall
     # rather than platform_write, so they must pay the owed newline themselves
     # or they land on the command line (`> dropstack underflow`). Safe from a
-    # signal handler: pay_pending_nl only touches a global and write(2), and
+    # signal handler: pay_and_flush only touches globals and write(2), and
     # leaves RBX (the ucontext pointer) alone.
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_underflow(%rip), %rsi
@@ -786,7 +925,7 @@ sigsegv_handler:
 
 .Lsig_overflow:
     # Print "stack overflow\n" (see the note above about the owed newline)
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_overflow(%rip), %rsi
@@ -798,7 +937,7 @@ sigsegv_handler:
     # LP went back above lp0: a frame was torn down that was never set up. That
     # is an engine bug, not a program one, so say so rather than implying the
     # user did something -- there is no Forth code that can cause it.
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_lunderflow(%rip), %rsi
@@ -807,7 +946,7 @@ sigsegv_handler:
     jmp .Lsig_recover
 
 .Lsig_loverflow:
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_loverflow(%rip), %rsi
@@ -1106,7 +1245,7 @@ platform_system:
     # The child writes to fd 1 itself, so none of our write paths run and the
     # owed newline would never be paid -- its first line would land on the
     # command line. Settle it before handing the terminal over.
-    call pay_pending_nl
+    call pay_and_flush
     call platform_restore_term      # terminal → cooked for the child
     # build argv = ["/bin/sh", "-c", cmd, NULL]
     lea sh_path(%rip), %rax
@@ -1293,7 +1432,7 @@ platform_popen:
     # The cost is one newline on a line that captures silently, and pending_nl
     # is set once per input line, so it is one line break at worst -- the same
     # price any line pays for producing output. Mashed-up error text is worse.
-    call pay_pending_nl
+    call pay_and_flush
     call platform_restore_term      # terminal → cooked for the child
     lea pipe_fds(%rip), %rdi
     xor %esi, %esi                  # flags = 0
@@ -1384,6 +1523,7 @@ platform_popen:
 # the only correct way to finish a pipe.
 .global platform_pclose
 platform_pclose:
+    call platform_flush             # the child may print as it finishes
     movq $1, break_hold(%rip)       # the child must be reaped once begun
     push %rbx
     mov %rdi, %rbx                  # fd
@@ -1640,6 +1780,10 @@ platform_close_file:
 # Single read() of up to count bytes. RAX is 0 at end of file.
 .global platform_read_file
 platform_read_file:
+    test %rdi, %rdi                 # waiting on the terminal, not on a file
+    jnz 1f
+    call platform_flush
+1:
     mov $SYS_read, %rax
     syscall
     ret
@@ -1664,6 +1808,7 @@ platform_getdents:
 # Uses ioctl(FIONREAD) to check bytes available.
 .global platform_key_ready
 platform_key_ready:
+    call platform_flush
     sub $16, %rsp                   # allocate space for count
     movq $0, (%rsp)                 # zero it
     mov $SYS_ioctl, %rax
@@ -1685,6 +1830,7 @@ platform_key_ready:
 # Sleep for the given number of milliseconds using nanosleep.
 .global platform_ms
 platform_ms:
+    call platform_flush
     sub $32, %rsp                   # timespec: tv_sec(8), tv_nsec(8)
     # tv_sec = ms / 1000
     mov %rdi, %rax

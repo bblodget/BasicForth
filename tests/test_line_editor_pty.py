@@ -12,7 +12,7 @@
 #   e.g. ./test_line_editor_pty.py ./src/arch/x86/basicforth
 #        ./test_line_editor_pty.py qemu-aarch64-static ./src/arch/arm64/basicforth
 
-import pty, os, sys, select, time, struct, fcntl, termios
+import pty, os, re, sys, select, signal, time, struct, fcntl, termios
 
 if len(sys.argv) < 2:
     print("usage: test_line_editor_pty.py <forth-command...>")
@@ -560,7 +560,6 @@ def ctrl_c_file(name, text):
 
 # The first session is started with SIGINT ignored, as a shell leaves it for
 # anything run in the background. The terminal's Ctrl-C has to work all the same.
-import signal
 old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
 t = Session(); t.until(b"> ")
 signal.signal(signal.SIGINT, old_int)
@@ -728,6 +727,111 @@ for i in range(60):
                             and t.run(b"depth .", b"0  ok") and t.alive()):
         bad = "broken after break %d: %r" % (i, t.last); break
 report("60 breaks at arbitrary moments leave a working system", not bad, bad)
+t.close()
+
+# 15. buffered output. What matters is WHEN a piece of output arrives, which
+# only a reader on the other end can see. `idle` waits without asking the system
+# for anything, so nothing is sent on its account.
+def arrivals(s, marks, timeout=20.0):
+    """When each mark was first seen, in seconds; None for one that never was."""
+    out = b""; seen = {}; end = time.time() + timeout
+    while len(seen) < len(marks) and time.time() < end:
+        r, _, _ = select.select([s.fd], [], [], 0.1)
+        if r:
+            try:
+                out += os.read(s.fd, 65536)
+            except OSError:
+                break
+        for m in marks:
+            if m in out and m not in seen:
+                seen[m] = time.time()
+    s.last = out[-300:]
+    return [seen.get(m) for m in marks]
+
+def gap(s, line, keys=None):
+    """Seconds from `held` to `done`. `keys` are typed once `held` is here."""
+    s.keys(line + b"\r")
+    if keys:
+        t0 = arrivals(s, [b"held"])[0]
+        time.sleep(0.4); s.keys(keys)
+        t1 = arrivals(s, [b"done", b"ok\r\n> "])[0]
+    else:
+        t0, t1, _ = arrivals(s, [b"held", b"done", b"ok\r\n> "])
+    return None if t0 is None or t1 is None else t1 - t0
+
+t = Session(); t.until(b"> ")
+for l in (b"require ffi.fs",
+          b": idle ( ms -- )  ms@ + begin ms@ over > until drop ;",
+          b"variable p  variable n  0 n !",
+          b"s\" libc.so.6\" dlopen s\" getpid\" dlsym value getpid"):
+    t.run(l)
+for name, words, early in (
+        ("nothing sends it",        b"",                               False),
+        ("cr does not send it",     b"cr 3 3 at-xy",                   False),
+        ("a caught throw does not", b"['] boom catch drop",            False),
+        ("flush sends it",          b"flush",                          True),
+        ("unbuffered sends it",     b"unbuffered",                     True),
+        ("key? sends it",           b"key? drop",                      True),
+        ("ms sends it",             b"1 ms",                           True),
+        ("stderr output sends it",  b"s\" !\" stderr write-file drop", True),
+        ("a C call sends it",       b"0 getpid (ccall) drop",          True),
+        ("open-pipe sends it",      b"s\" true\" r/o open-pipe drop p !", True),
+        ("a full buffer sends it",  b"9000 0 do [char] x emit loop",   True)):
+    t.run(b": boom 5 throw ;")
+    t.run(b": t1  buffered .\" held\" " + words + b" 600 idle .\" done\" ;")
+    g = gap(t, b"t1")
+    report("buffered: " + name, g is not None and (g > 0.3) == early,
+           "gap %r %r" % (g, t.last))
+for name, words, keys in (
+        ("key",       b"key drop",                       b"k"),
+        ("accept",    b"pad 10 accept drop",             b"ab\r"),
+        ("read-file", b"pad 1 stdin read-file 2drop",    b"k\r")):
+    t.run(b": t1  buffered .\" held\" " + words + b" .\" done\" ;")
+    g = gap(t, b"t1", keys)
+    report("buffered: %s sends it before waiting" % name,
+           g is not None and g > 0.3, "gap %r %r" % (g, t.last))
+t.run(b": t1  buffered unbuffered .\" held\" 600 idle .\" done\" ;")
+g = gap(t, b"t1")
+report("unbuffered goes back to printing at once", g and g > 0.3, t.last)
+t.run(b": on  buffered ;"); t.run(b"on")
+t.run(b": t1  .\" held\" 600 idle .\" done\" ;")
+g = gap(t, b"t1")
+report("buffered ends at the prompt", g and g > 0.3, t.last)
+t.run(b"require threads.fs")
+t.run(b": w  .\" held\" 600 idle ;")
+t.run(b": t1  buffered ['] w thread drop join 2drop .\" done\" ;")
+g = gap(t, b"t1")
+report("a worker's output is not saved up", g and g > 0.3, t.last)
+
+# Ctrl-C at any instruction, the write included, loses nothing and repeats
+# nothing. The signal is sent directly: typed, it makes the terminal throw away
+# output of its own. One number can be missing per break, counted but not yet
+# printed when the break came.
+t.run(b": count  buffered begin 1 n +! cr n @ . again ;")
+bad = ""; last = 0; lines = 0
+for i in range(60):
+    t.keys(b"count\r"); time.sleep(0.01 + (i * 7 % 23) / 1000.0)
+    buf = b""
+    stop_at = time.time() + 0.02 + (i * 5 % 11) / 1000.0
+    while time.time() < stop_at:
+        if select.select([t.fd], [], [], 0.002)[0]:
+            buf += os.read(t.fd, 65536)
+    os.kill(t.pid, signal.SIGINT)
+    end = time.time() + 20
+    while b"interrupted\r\n" not in buf and time.time() < end:
+        if select.select([t.fd], [], [], 0.1)[0]:
+            buf += os.read(t.fd, 65536)
+    nums = [int(x) for x in re.findall(rb"\n(\d+)", buf)]
+    for k, v in enumerate(nums):
+        if not (v == last + 1 or (k == 0 and v == last + 2)):
+            bad = "break %d: %d came after %d" % (i, v, last); break
+        last = v
+    lines += len(nums)
+    if bad or b"interrupted" not in buf:
+        bad = bad or "break %d: no prompt %r" % (i, buf[-200:]); break
+    drain(t.fd, 0.02)
+report("60 breaks neither lose nor repeat buffered output",
+       not bad and lines > 1000, bad or "only %d lines" % lines)
 t.close()
 shutil.rmtree(ctroot, ignore_errors=True)
 

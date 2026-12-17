@@ -60,6 +60,18 @@ init_engine:
 platform_emit:
     ret
 
+.global platform_buffered
+platform_buffered:
+    ret
+
+.global platform_unbuffered
+platform_unbuffered:
+    ret
+
+.global platform_flush
+platform_flush:
+    ret
+
 .global platform_key
 platform_key:
     xor %edi, %edi
