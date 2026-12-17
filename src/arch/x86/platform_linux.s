@@ -390,6 +390,13 @@ platform_flush:
 .Lflush_none:
     ret
 
+# flush_if_stdout ( RDI=fd )   The same, when the call about to be made is on
+# stdout itself: closing it, or asking where it is. Clobbers RAX/RCX/R11 only.
+flush_if_stdout:
+    cmp $STDOUT, %rdi
+    je platform_flush
+    ret
+
 # Settle the line and the buffer, before something else writes to the terminal.
 pay_and_flush:
     call pay_pending_nl
@@ -1125,7 +1132,14 @@ fam_flags: .quad O_RDONLY, O_WRONLY, O_RDWR
     mov %r8, %rdx              # flags
     mov %r9, %r10             # mode
     syscall
-    ret
+    # Handed descriptor 1? Then stdout was closed, and anything saved since was
+    # printed to nowhere. It must not turn up in this file.
+    cmp $STDOUT, %rax
+    jne 1f
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    movq $0, out_len(%rip)      # out_len and out_pos together
+1:  ret
 
 # platform_open_file_mode ( RSI=path RDX=len R8=fam -- RAX=fd )
 # Open an existing file by abstract fam. Out-of-range fam fails like a
@@ -1226,6 +1240,7 @@ platform_delete:
 # Set the read/write position, counted in bytes from the start of the file.
 .global platform_seek
 platform_seek:
+    call flush_if_stdout
     xor %edx, %edx              # whence = SEEK_SET
     mov $SYS_lseek, %rax
     syscall
@@ -1566,6 +1581,7 @@ platform_pclose:
 # Returns file size via fstat, or a negative errno if the fstat syscall fails.
 .global platform_fstat
 platform_fstat:
+    call flush_if_stdout
     mov $SYS_fstat, %rax
     # RDI already = fd
     lea stat_buf(%rip), %rsi
@@ -1772,6 +1788,7 @@ platform_dlsym:
 # platform_close_file ( RDI=fd -- RAX=0 or -errno )
 .global platform_close_file
 platform_close_file:
+    call flush_if_stdout
     mov $SYS_close, %rax
     syscall
     ret
@@ -1780,8 +1797,8 @@ platform_close_file:
 # Single read() of up to count bytes. RAX is 0 at end of file.
 .global platform_read_file
 platform_read_file:
-    test %rdi, %rdi                 # waiting on the terminal, not on a file
-    jnz 1f
+    cmp $STDOUT, %rdi               # waiting on the terminal, or reading back
+    ja 1f                           #   what was printed; not any other file
     call platform_flush
 1:
     mov $SYS_read, %rax

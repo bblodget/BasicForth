@@ -10664,6 +10664,29 @@ buf_case "write-file to stdout is saved with the rest" \
     ': t buffered ." one " s" two " stdout write-file . ." three" cr ; t 0 bye-code' 'one two 0 three|'
 buf_case "a stack fault reports after it" \
     ': t buffered ." one " drop drop drop ; t'                   'one stack underflow|'
+# stdout can be closed, and the next file opened is then given its number.
+# buf_file NAME SOURCE EXPECTED-STDOUT EXPECTED-FILE, where the program calls
+# the file `f`.
+buf_file() {
+    rm -f "$buf_dir/out"
+    printf ': f s" %s/out" w/o create-file drop ;\n: put write-file drop ;\n%s\n' "$buf_dir" "$2" > "$buf_dir/t.fs"
+    local out got
+    out=$(BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null 2>/dev/null)
+    got=$(cat "$buf_dir/out" 2>/dev/null)
+    if [ "$out" = "$3" ] && [ "$got" = "$4" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: %s / %s\n    Got:      %s / %s\n" "$1" "$3" "$4" "${out:0:200}" "${got:0:200}"; ((failed++))
+    fi
+}
+buf_file "closing stdout sends what is saved there, not to the next file" \
+    ': t buffered ." one" stdout close-file drop f >r s" two" r@ put r> close-file drop ; t 0 bye-code' 'one' 'two'
+buf_file "what is printed while stdout is closed stays out of the next file" \
+    ': t buffered stdout close-file drop ." lost" f >r s" two" r@ put r> close-file drop ; t 0 bye-code' '' 'two'
+# stdout as a file: its size and position count what has been printed.
+printf ': t buffered ." abcdef" stdout file-size 2drop 2 0 stdout reposition-file drop [char] 0 + emit ." X" ; t 0 bye-code\n' > "$buf_dir/t.fs"
+BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null > "$buf_dir/out" 2>/dev/null
+hw_check "file-size and reposition-file on stdout count what is saved" "[$(cat "$buf_dir/out")]" "[ab6Xef]"
 rm -rf "$buf_dir"
 # Pieces of every size, around and past the size of the buffer, arrive whole
 # and in order.
