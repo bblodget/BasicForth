@@ -20,6 +20,12 @@ A program can catch it, as code -28, to clean up or say goodbye (`help catch`).
 Pressing it twice quickly goes to the prompt whatever the program catches.
 Scripts still end on Ctrl-C.
 
+### Fixed: a file that stopped with an error can be loaded again
+
+After an `abort"`, a `throw` or a stack underflow in a file you were loading,
+every later attempt said the file was "already loading — skipped" until you
+restarted BasicForth.
+
 ### Changed: `.module` lists only your words
 
 Words that came from other files are counted on one line instead of listed, so a

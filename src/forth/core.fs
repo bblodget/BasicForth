@@ -639,6 +639,7 @@ variable (session-on)                   \ true only after (session-init) ran —
 variable (hook-busy)                    \ an ON-START/ON-STOP hook is running; declared
                                         \ here because (capture-reset) clears it (see
                                         \ (mod-hook), below, for what it guards)
+variable (dp-mode)                      \ nonzero: dep words report, do not act
 variable (boot?)                        \ this load STARTS the program (boot or LOAD)
                                         \ rather than re-running it; read by BOOTING?
                                         \ and cleared once ON-START has had it —
@@ -783,6 +784,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     false (cap-keep) !                  \ ...and a KEEP that never reached (capture-line)
     false (hook-busy) !                 \ ...and a hook that faulted past its CATCH
     false (boot?) !                     \ ...and a boot flag a faulted load never retired
+    false (dp-mode) !                   \ ...and a dep scan that never finished
     state @ if  drop exit  then         \ mid-definition: keep pending AND a :e arm
     false (ce-armed) !                  \ a :e whose definition errored is disarmed
     (pend) cell+ @ if  (pend) (buf-reset)  then
@@ -3819,6 +3821,9 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
         ." include: a definition is still open — load it before, or after, "
         ." the definition" cr  2drop exit  then
     (mod-src1?)
+    \ Nothing is loading, yet names are still on the list: a load ended by a
+    \ stack fault, or by Ctrl-C twice, which no CATCH sees. Start clean.
+    (loading?) 0= if  0 (ldg-n) !  then
     (ldg-n) @ >r                            \ mark, to pop this file off below
     (ldg-n) @ 0= if  (ldg-seed)  then       \ started by main.s, not by us
     2dup (ldg-loading?) if                  \ a cycle: this file is mid-load
@@ -3833,7 +3838,11 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
     \ is safe; two variables would not be.
     2dup >r >r
     (here-path)                              \ beside the requiring file first
-    (included?)                             \ the assembly INCLUDED does the work
+    \ The assembly INCLUDED does the work. CATCH, because the file can end in a
+    \ throw of its own -- ABORT", Ctrl-C -- and it must come off the loading
+    \ stack then too. Re-raise the code as it came.
+    ['] (included?) catch ?dup if           ( i*x n )
+        r> r> 2drop  r> (ldg-n) !  throw  then
     r> r>                                   \ ( ior c-addr u )
     (inc-opened?) 0= if
         r> (ldg-n) !                        \ pop before leaving through the ABORT,
@@ -4128,7 +4137,6 @@ variable (nl-a)  variable (nl-u)  variable (nl-h)
 \ the reporting branch: same parse, same probe, a printed line instead of a
 \ throw. One piece of code answers both "can this file load" and "why not",
 \ which is the whole reason DEPS reads the block rather than a summary of it.
-variable (dp-mode)                          \ nonzero: report, do not act
 variable (dp-hard)                          \ is the requirement being reported a hard one?
 variable (dp-quiet)                         \ counting pass: probe, print nothing
 variable (dp-top)                           \ scanning the file the user named?

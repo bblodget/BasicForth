@@ -679,6 +679,30 @@ t.until(b"Hi Hi Hi"); t.keys(CTRL_C)
 report("a script can catch ctrl-c", t.ended() == 30)
 t.close()
 
+# A load cut short leaves nothing behind that stops the file, once corrected,
+# from loading again. The retry must print a sum: "already loading -- skipped"
+# would also come back with a clean prompt.
+part = os.path.join(ctroot, "part.fs")
+inc = b"include " + part.encode()
+t = Session(); t.until(b"> ")
+t.run(b": kept 7500 31 + ;")
+t.run(b": inc  s\" " + part.encode() + b"\" included ;")
+t.run(b": inc2  ['] inc catch .  (loading?) . ;")
+for name, line, quick, want in (
+        ("ctrl-c", inc, False, b"interrupted\r\n> "),
+        ("two quick ctrl-c's", inc, True, b"> "),
+        ("a caught ctrl-c", b"inc2", False, b"-28 0  ok\r\n> ")):
+    ctrl_c_file("part.fs", ": spin  begin again ;\nspin\n")
+    t.keys(line + b"\r"); time.sleep(0.5)
+    t.keys(CTRL_C)
+    if quick:
+        time.sleep(0.05); t.keys(CTRL_C)
+    stopped = t.until(want)
+    ctrl_c_file("part.fs", "600 60 + 6 + .\n")
+    report("a file stopped by %s can be loaded again" % name,
+           stopped and t.run(inc, b"666") and t.alive(), t.last)
+t.close()
+
 # Any instruction can be the one interrupted. A loop that interprets, defines,
 # copies and frames locals is stopped over and over at whatever moment it has
 # reached, caught and uncaught by turns, and must leave a working system.

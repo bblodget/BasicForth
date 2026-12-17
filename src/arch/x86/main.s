@@ -342,6 +342,8 @@ _start:
 repl_loop:
     movq $1, at_prompt(%rip)            # no program running: see sigint_handler
     movq $0, break_hold(%rip)
+    movq $0, cur_source_id(%rip)        # no file either: a load that faulted
+                                        #   never put this back
     # If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED
     # propagate) threw out of a nested load, recovery lands here with
     # script_running still set — the clean-completion path clears it first.
