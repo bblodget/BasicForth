@@ -348,8 +348,9 @@ out_buf:    .space OUT_MAX
 # A worker may be closing stdout at this moment. Each side announces itself
 # (out_want here, out_closing in platform_close_file) BEFORE it looks for the
 # other, with a full barrier between, so they cannot both miss: the worker backs
-# off, or this waits for the close to finish and then finds stdout closed. A
-# Ctrl-C in here leaves at worst out_want set, which the prompt clears.
+# off, or this waits for the close to finish and then finds stdout closed.
+# out_want is set whenever out_on is; sigint_handler puts it right if a Ctrl-C
+# ends this between the two.
 .global platform_buffered
 platform_buffered:
     cmpq $0, %fs:is_repl@tpoff
@@ -774,7 +775,12 @@ sigint_handler:
     cmp $BREAK_QUICK_MS, %rcx
     jae 2f
     movq $1, break_force(%rip)
-2:  lea break_entry(%rip), %rax
+    # The interrupted code never resumes. If that was the middle of BUFFERED or
+    # UNBUFFERED, out_want is still set with nothing being saved.
+2:  cmpq $0, out_on(%rip)
+    jne 8f
+    movq $0, out_want(%rip)
+8:  lea break_entry(%rip), %rax
     mov %rax, GREGS_RIP(%rbx)
     jmp .Lint_done
 
@@ -1588,8 +1594,11 @@ platform_pclose:
     jmp .Lpc_ret
 .Lpc_found:
     mov %rbx, %rdi
-    mov $SYS_close, %rax
-    syscall                         # close before waiting: child sees EOF
+    push %r10
+    call platform_close_file        # close before waiting: child sees EOF.
+    pop %r10                        #   Through there, as the pipe can have
+    cmp $-EBUSY, %rax               #   been given stdout's number
+    je .Lpc_ret
     mov 8(%r10), %rdi               # child pid
     movq $0, 8(%r10)                # free the slot
     lea sys_wstatus(%rip), %rsi
