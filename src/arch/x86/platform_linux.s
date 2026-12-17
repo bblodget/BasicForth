@@ -326,6 +326,9 @@ pay_pending_nl:
 # .Lflush_kept.
 .equ OUT_MAX, 8192
 .equ EINTR,   4
+.equ EBUSY,   16
+.equ SYS_fcntl, 72
+.equ F_GETFD, 1
 
 .bss
 .align 8
@@ -335,11 +338,19 @@ out_pos:    .space 4                #   ...and how many of them are sent
 out_buf:    .space OUT_MAX
 .text
 
-# platform_buffered ( -- )   Start saving up. Nothing happens in a worker.
+# platform_buffered ( -- )   Start saving up. Nothing happens in a worker, nor
+# while stdout is closed: what was saved would go to whatever file any thread
+# opened next, because that file is given stdout's number.
 .global platform_buffered
 platform_buffered:
     cmpq $0, %fs:is_repl@tpoff
     je 1f
+    mov $SYS_fcntl, %eax
+    mov $STDOUT, %edi
+    mov $F_GETFD, %esi
+    syscall
+    test %rax, %rax
+    js 1f
     movq $1, out_on(%rip)
 1:  ret
 
@@ -1132,8 +1143,9 @@ fam_flags: .quad O_RDONLY, O_WRONLY, O_RDWR
     mov %r8, %rdx              # flags
     mov %r9, %r10             # mode
     syscall
-    # Handed descriptor 1? Then stdout was closed, and anything saved since was
-    # printed to nowhere. It must not turn up in this file.
+    # Handed descriptor 1? Then C code closed stdout (platform_close_file ends
+    # the saving), and anything saved since was printed to nowhere. It must not
+    # turn up in this file.
     cmp $STDOUT, %rax
     jne 1f
     cmpq $0, %fs:is_repl@tpoff
@@ -1788,7 +1800,17 @@ platform_dlsym:
 # platform_close_file ( RDI=fd -- RAX=0 or -errno )
 .global platform_close_file
 platform_close_file:
-    call flush_if_stdout
+    cmp $STDOUT, %rdi
+    jne 2f
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    call platform_unbuffered        # nothing may be saved for a closed stdout
+    jmp 2f
+1:  cmpq $0, out_on(%rip)           # a worker cannot send what the REPL thread
+    je 2f                           #   has saved, so it may not close it yet
+    mov $-EBUSY, %rax
+    ret
+2:
     mov $SYS_close, %rax
     syscall
     ret

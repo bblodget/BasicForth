@@ -158,6 +158,10 @@ nothing shows until later. Only `stdout` is saved up, wherever it goes, and
 only for the main program: a thread's output is printed at once. If something
 outside ends the program, such as `kill`, what was saved is lost.
 
+`stdout close-file` ends `buffered` too, and `buffered` does nothing while
+`stdout` is closed. In a thread, `stdout close-file` returns an `ior` of 16
+(busy) while the main program is buffered.
+
 ## flush ( -- )
 Send what `buffered` has saved so far, and carry on saving.
 

@@ -359,6 +359,9 @@ pay_pending_nl:
 // .Lflush_kept.
 .equ OUT_MAX, 8192
 .equ EINTR,   4
+.equ EBUSY,   16
+.equ SYS_fcntl, 25
+.equ F_GETFD, 1
 
 .bss
 .align 3
@@ -368,12 +371,19 @@ out_pos:    .space 4                //   ...and how many of them are sent
 out_buf:    .space OUT_MAX
 .text
 
-// platform_buffered ( -- )   Start saving up. Nothing happens in a worker.
+// platform_buffered ( -- )   Start saving up. Nothing happens in a worker, nor
+// while stdout is closed: what was saved would go to whatever file any thread
+// opened next, because that file is given stdout's number.
 .global platform_buffered
 platform_buffered:
     TLS_ADDR X9, is_repl
     LDR X9, [X9]
     CBZ X9, 1f
+    MOV X0, #STDOUT
+    MOV X1, #F_GETFD
+    MOV X8, #SYS_fcntl
+    SVC #0
+    TBNZ X0, #63, 1f
     ADR X9, out_on
     MOV X10, #1
     STR X10, [X9]
@@ -1266,8 +1276,9 @@ fam_flags: .quad O_RDONLY, O_WRONLY, O_RDWR
     MOV X8, #SYS_openat
     SVC #0
 
-    // Handed descriptor 1? Then stdout was closed, and anything saved since
-    // was printed to nowhere. It must not turn up in this file.
+    // Handed descriptor 1? Then C code closed stdout (platform_close_file ends
+    // the saving), and anything saved since was printed to nowhere. It must not
+    // turn up in this file.
     CMP X0, #STDOUT
     B.NE 1f
     TLS_ADDR X9, is_repl
@@ -1978,9 +1989,21 @@ platform_dlsym:
 // platform_close_file ( X0=fd -- X0=0 or -errno )
 .global platform_close_file
 platform_close_file:
+    CMP X0, #STDOUT
+    B.NE 2f
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
     STP X29, X30, [SP, #-16]!
-    BL flush_if_stdout          // keeps X0-X2
-    LDP X29, X30, [SP], #16
+    BL platform_unbuffered          // nothing may be saved for a closed stdout
+    LDP X29, X30, [SP], #16         //   (keeps X0)
+    B 2f
+1:  ADR X9, out_on                  // a worker cannot send what the REPL thread
+    LDR X9, [X9]                    //   has saved, so it may not close it yet
+    CBZ X9, 2f
+    MOV X0, #-EBUSY
+    RET
+2:
     MOV X8, #SYS_close
     SVC #0
     RET
