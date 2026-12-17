@@ -54,6 +54,38 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [ ] **Ctrl-C returns to the prompt — PROPOSED 2026-12-16, not agreed.**
+      `[ENGINE]`. Today SIGINT has no handler, so Ctrl-C in a running word ends
+      BasicForth and unsaved definitions go with it (checked at a terminal with
+      `: hello begin hi again ;`). A beginner's endless loop should cost the
+      loop, not the session. The guard-page recovery already gets from a
+      signal back to the prompt and is the model to follow.
+
+      To settle first: a Ctrl-C that lands inside a C library (SDL3, audio) or
+      on a worker thread, what it does in a script or with piped input (it
+      should still end the process), and what it does at the prompt with a
+      line half typed. The way out that works now is `begin ... key? until
+      key drop`.
+
+      **Done when** Ctrl-C in that loop gives a working prompt with earlier
+      definitions intact, on both architectures, and a script still dies of it.
+
+- [ ] **`stop` — a prompt in the middle of a running word. PROPOSED
+      2026-12-15, not agreed.** For debugging: print the stack, take lines
+      until an empty one, then carry on with whatever is on the stack. Forth
+      only, no assembly. `.s key drop` is what works now, and it cannot take
+      input.
+
+      From a prototype: an error at the inner prompt left junk on the stack, so
+      the stack must be put back after `catch`. It also needs a way to abandon
+      the program, and must do nothing when input is not a terminal. Not
+      `pause`, which is the traditional multitasking word. Single-stepping is a
+      separate, larger job: words are native calls, so it needs a compile mode
+      that puts a check before each one.
+
+      **Done when** `: avg + stop 2/ ;` can be inspected, changed, continued
+      and abandoned, and a typo at its prompt leaves the stack as it was.
+
 - [x] **Run the ARM64 hardware suites against v0.17.0 — DONE 2026-08-29.**
       **At the tag, the criterion FAILED: integration 1255/2** on the Pi in a
       bare shell (`HEAD == v0.17.0`, banner `v0.17.0`, not dirty). Unit 123/0,
