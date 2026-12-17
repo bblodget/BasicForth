@@ -836,6 +836,31 @@ if [ "$rtr_req" = "2" ]; then
 else
     printf "  ${RED}FAIL${NC}  require skipped a file that never loaded\n    Expected 2 reports, got %s\n" "$rtr_req"; ((failed++))
 fi
+# A file can also end in a throw of its own, or in a stack fault that no CATCH
+# sees. Each prints a running count, so an attempt that is skipped shows.
+for rtr_end in 'true abort" boom"' '7 throw' 'drop drop drop'; do
+    printf '1 rtr# +! ." try" rtr# @ .\n%s\n' "$rtr_end" > "$rtr_dir/ends.fs"
+    rtr_out=$(printf 'variable rtr#  0 rtr# !\ninclude %s/ends.fs\ninclude %s/ends.fs\nrequire %s/ends.fs\n' \
+            "$rtr_dir" "$rtr_dir" "$rtr_dir" \
+            | BASICFORTH_PATH="$FORTH_LIB" timeout 5 $FORTH 2>&1)
+    if [[ "$rtr_out" == *"try3"* ]]; then
+        printf "  ${GREEN}PASS${NC}  a file that ends in '%s' can be retried\n" "$rtr_end"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  a file that ends in '%s' is not retryable\n    got %s\n" "$rtr_end" "$rtr_out"; ((failed++))
+    fi
+done
+# Caught half way through another load: the outer file is still loading, and
+# the inner one no longer is.
+printf '7 throw\n' > "$rtr_dir/inner.fs"
+cat > "$rtr_dir/outer.fs" <<EOF
+: rtr-in  s" $rtr_dir/inner.fs" included ;
+' rtr-in catch .  ' rtr-in catch .  (loading?) .
+EOF
+assert_result "a load caught inside another load can be retried there" \
+              "include $rtr_dir/outer.fs"                   "7 7 -1"
+assert_result "...and a caught load is over when nothing else is loading" \
+              ": rtr-in s\" $rtr_dir/inner.fs\" included ;
+' rtr-in catch .  (loading?) ."                             "7 0"
 # ...but a CLEAN require is still load-once, which is the whole point of it.
 assert_result "a clean require is still load-once" \
               "require $rtr_dir/clean.fs

@@ -49,8 +49,8 @@ A `handler` global holds the return-stack address of the innermost live
 exception frame (0 = none). `catch` pushes a frame on the return stack and
 links it: the previous handler (chain link), the data-stack pointer, and the
 interpreter's input-source + file-error context (`source_addr`/`source_len`/
-`>in`/`source-id`, `il_rsp`/`il_sp`, and the INCLUDED error-reporting
-globals) — exactly the state `evaluate` and `included` save in their own
+`>in`/`source-id`, `il_rsp`/`il_sp`, whether a file is loading, and the
+INCLUDED error-reporting globals) — exactly the state `evaluate` and `included` save in their own
 frames and restore cooperatively on normal return, which a throw unwinds
 past. It also holds LATEST, which only a -28 looks at (below). `throw` sets the return-stack pointer to `handler`, pops the frame
 back into the globals, and returns — landing in `catch`'s caller.
@@ -123,9 +123,12 @@ mapping of a file whose load was cut short.
 - **Interpreter errors are not throws** (v1): an undefined word inside an
   `evaluate` reports `? word` and makes `evaluate` return normally, as
   before — the outer `catch` sees 0.
-- A throw out of an `included` file stops the load; the file's mmap and fd
-  are not cleaned up (same class as the fault-time include leak already on
-  the books — a fault-time cleanup registry would fix both).
+- A throw out of an `included` file stops the load, and the file can be loaded
+  again: `included` catches it, takes the file off the list of files being
+  loaded, and throws it on. A fault skips that, so the next `included` clears
+  the list when nothing is loading. The file's mmap and fd are not cleaned up
+  (same class as the fault-time include leak already on the books — a
+  fault-time cleanup registry would fix both).
 - Codes: use positive numbers (or -1/-2 via `abort`/`abort"`) for your own
   errors; the standard reserves the rest of the negative range.
 

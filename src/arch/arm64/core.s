@@ -6645,12 +6645,15 @@ forth_catch:
     ADR X11, file_line_num
     LDR X11, [X11]
     STP X10, X11, [SP, #-16]!       // frame: cur_source_id, file_line_num
+    ADR X10, in_load
+    LDR X10, [X10]
+    STP X10, XZR, [SP, #-16]!       // frame: in_load (+ padding)
     ADR X11, cur_line_off
     LDR X11, [X11]
     B .Lcatch_link
 .Lcatch_no_source:
     STP XZR, X19, [SP, #-16]!       // no source to save, but DSP still must be
-    SUB SP, SP, #64                 //   reserved, never read (THROW discards)
+    SUB SP, SP, #80                 //   reserved, never read (THROW discards)
     MOV X11, XZR
 .Lcatch_link:
     TLS_ADDR X12, handler
@@ -6662,9 +6665,8 @@ forth_catch:
     LDR X10, [SP]                   // normal return: unlink the frame,
     TLS_ADDR X11, handler
     STR X10, [X11]
-    ADD SP, SP, #112                //   discard the snapshot (globals are live)
-                                    //   -- 112, not 96: the frame gained the
-                                    //   saved-LP/LATEST pair
+    ADD SP, SP, #128                //   discard the snapshot (globals are live)
+                                    //   with the saved-LP/LATEST pair above it
     LDP X29, X30, [SP], #16
     STR XZR, [X19, #-CELL]!         // report success
     RET
@@ -6715,6 +6717,9 @@ throw_x9:                           // break_entry joins here, with n in X9
     ADR X10, cur_line_off
     STR X13, [X10]                  // restore input source + error context
     LDP X12, X13, [SP], #16
+    ADR X10, in_load                // is a file loading? As it was at CATCH
+    STR X12, [X10]
+    LDP X12, X13, [SP], #16
     ADR X10, cur_source_id
     STR X12, [X10]
     ADR X10, file_line_num
@@ -6739,7 +6744,7 @@ throw_x9:                           // break_entry joins here, with n in X9
     STR X12, [X10]
     B .Lthrow_frame
 .Lthrow_no_source:
-    ADD SP, SP, #64                 // four reserved pairs, never written
+    ADD SP, SP, #80                 // five reserved pairs, never written
     LDP X12, X19, [SP], #16         // the DSP still comes back
 .Lthrow_frame:
     LDP X12, X13, [SP], #16         // saved LP and LATEST. LP releases every

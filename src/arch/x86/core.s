@@ -6031,7 +6031,7 @@ forth_catch:
     # process-wide globals. A worker never interprets (it runs compiled words
     # only), so it has nothing to save, and restoring its snapshot on THROW
     # would scribble over the line the REPL is parsing. Workers therefore
-    # reserve the same ten cells without touching shared state; THROW discards
+    # reserve the same eleven cells without touching shared state; THROW discards
     # them instead of writing them back. Frame shape stays identical either way.
     cmpq $0, %fs:is_repl@tpoff
     je .Lcatch_no_source
@@ -6045,15 +6045,16 @@ forth_catch:
     pushq file_line_num(%rip)
     pushq cur_source_id(%rip)
     pushq cur_line_off(%rip)
+    pushq in_load(%rip)
     jmp .Lcatch_link
 .Lcatch_no_source:
-    sub $10*CELL, %rsp              # reserve, never read (THROW discards it)
+    sub $11*CELL, %rsp              # reserve, never read (THROW discards it)
 .Lcatch_link:
     pushq %fs:handler@tpoff             # frame: chain link
     mov %rsp, %fs:handler@tpoff
     call *%rax
     popq %fs:handler@tpoff              # normal return: unlink the frame,
-    add $13*CELL, %rsp              #   discard the snapshot (globals are live)
+    add $14*CELL, %rsp              #   discard the snapshot (globals are live)
                                     #   with LATEST, LP and DSP above it
     sub $CELL, %r15
     movq $0, (%r15)                 # report success
@@ -6096,6 +6097,7 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq %fs:handler@tpoff              # relink the previous handler
     cmpq $0, %fs:is_repl@tpoff      # a worker's snapshot is reserved, not real
     je .Lthrow_no_source            #   -- discard it rather than write it back
+    popq in_load(%rip)              # is a file loading? As it was at CATCH
     popq cur_line_off(%rip)         # restore input source + error context
     popq cur_source_id(%rip)
     popq file_line_num(%rip)
@@ -6108,7 +6110,7 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq source_addr(%rip)
     jmp .Lthrow_dsp
 .Lthrow_no_source:
-    add $10*CELL, %rsp
+    add $11*CELL, %rsp
 .Lthrow_dsp:
     pop %rdx                        # LATEST when CATCH ran
     cmp $THROW_BREAK, %rax
