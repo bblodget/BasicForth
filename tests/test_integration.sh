@@ -3344,6 +3344,10 @@ assert_result "/string zero"         ': t s" hello" 0 /string type ; t'        "
 # BOUNDS
 assert_result "bounds walks a string"  ': t s" abc" bounds ?do i c@ 1+ emit loop ; t'  "bcd"
 assert_result "bounds: end, then start" '1000 24 bounds . .'                        "1000 1024"
+# The Strings lesson's own word, on a string and on none: the empty one must
+# print nothing at all, not whatever lies past it.
+assert_result "lesson's shout"        $': shout ( c-addr u -- )  bounds ?do  i c@ 32 - emit  loop ;\ns" hello" shout'  "HELLO"
+assert_result "lesson's shout, empty string" $': shout ( c-addr u -- )  bounds ?do  i c@ 32 - emit  loop ;\n: t [char] < emit s" " shout [char] > emit ; t'  "<>"
 assert_result "bounds of nothing loops zero times" ': t s" " bounds ?do [char] x emit loop ." none" ; t' "none"
 
 # COMPARE

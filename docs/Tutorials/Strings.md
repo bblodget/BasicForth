@@ -72,14 +72,16 @@ literal — `char` would try to read at the wrong time).
 
 To do something with *every* character you need a loop, and `bounds` sets
 one up. It turns the pair into the end address and the start address, which
-is just what `do` wants:
+is just what a loop wants:
 
-    : shout ( c-addr u -- )  bounds do  i c@ 32 - emit  loop ;
+    : shout ( c-addr u -- )  bounds ?do  i c@ 32 - emit  loop ;
     s" hello" shout            \ HELLO
+    s" " shout                 \ (nothing)
 
 Inside the loop `i` is not a count, it is the *address* of each character in
 turn. `c@` fetches the character there, and since characters are numbers,
-taking 32 away from a small letter gives its capital.
+taking 32 away from a small letter gives its capital. `?do` is the `do` to
+reach for when there may be nothing to loop over, as with an empty string.
 
 ## Comparing
 
