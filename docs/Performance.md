@@ -249,6 +249,34 @@ are on a Forth without these words, `> 0=` is the correct slow spelling.
 As always, scale matters: 1.4 ns is nothing outside a hot loop. This is a
 free win, not a reason to rewrite working code.
 
+## Printing a number
+
+Measured 2026-12-17. The loop prints 3,000,000 lines of text and a number,
+with `buffered` on and the output sent to `/dev/null`, so the terminal is not
+in the figure. Best of three, timed inside the session with `ms@`:
+
+    : hi ." Hello World" ;
+    : t  buffered 0 begin  hi space dup . cr  1+ dup 3000000 = until drop ;
+
+                          whole line     of which `<# #s #>`
+    laptop (Ryzen 9)         61 ns             28 ns
+    Raspberry Pi 400        298 ns             93 ns
+
+Turning the number into digits is still the largest single part, and it is
+the reason `#` and `#S` are assembly primitives. Defined in Forth, one digit
+was some 35 word calls, and the same line took 231 ns on the laptop and
+826 ns on the Pi.
+
+The whole run on the laptop, process start to exit, next to the same loop in
+other languages with the same 8 KB of buffering:
+
+    C, printf, 8 KB buffer             0.09 s
+    BasicForth, buffered               0.21 s
+    Python 3.10, 8 KB buffer           0.30 s
+
+On a real terminal the three are much closer: the terminal takes most of
+the time.
+
 ## Practical guidance
 
 - **Use `do`/`loop` for hot counted loops.** It is the one construct that

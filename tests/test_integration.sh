@@ -2588,6 +2588,42 @@ assert_contains ". INT64_MIN"       ': test -9223372036854775808 . ; test'  "-92
 assert_contains "*/mod"              "3 7 2 */mod . ."                  "10 1"
 assert_result   "decimal"            ": test decimal 42 . ; test"       "42"
 
+# `#` and `#S` are assembly. The reference below is the Forth definition they
+# replaced, so the two are compared digit for digit: every base from 2 to 36,
+# over doubles that take each path (zero, one cell, a high cell, the largest
+# double, and the edges of a digit). It prints the number of mismatches.
+num_ref=': r# swap >r 0 base @ um/mod r> swap >r swap base @ um/mod swap >digit hold r> ;
+: r#s begin r# 2dup or 0= until ;
+create nb 140 allot  variable nl  variable bad  variable qh  variable ql  variable ch
+: miss 1 bad +! ;
+: nchk ( lo hi -- ) 2dup <# #s #> dup nl ! nb swap move  <# r#s #> nb nl @ (s=) 0= if miss then ;
+: nstep ( lo hi -- ) 2dup <# # qh ! ql ! hld @ c@ ch !  <# r# hld @ c@ ch @ <> if miss then  qh @ <> if miss then  ql @ <> if miss then ;
+: nboth ( lo hi -- ) 2dup nchk nstep ;
+: .bad decimal bad @ . ." mismatches" ;'
+assert_result "#s matches the Forth definition, bases 2-36" "$num_ref
+: all 37 2 do i base ! 0 0 nboth 1 0 nboth -1 0 nboth 0 1 nboth -1 -1 nboth 12345 678 nboth i 1- 0 nboth i 0 nboth i dup nboth -1 i 1- nboth loop .bad ; all" "0 mismatches"
+# The comparison can fail: a reference whose last digit is always 1 is caught
+# for 20, once by the whole number and once by the single step, and not for
+# 11, where it happens to be right.
+assert_result "#s comparison notices a wrong digit" "$num_ref
+: r# r# 49 hld @ c! ; : r#s begin r# 2dup or 0= until ;
+: nchk 2dup <# #s #> dup nl ! nb swap move  <# r#s #> nb nl @ (s=) 0= if miss then ;
+: nstep 2dup <# # qh ! ql ! hld @ c@ ch !  <# r# hld @ c@ ch @ <> if miss then  qh @ <> if miss then  ql @ <> if miss then ;
+: all 20 0 nchk 20 0 nstep 11 0 nchk 11 0 nstep .bad ; all" "2 mismatches"
+assert_result "#s zero is one digit"       '0 0 <# #s #> type'                 "0"
+assert_result "#s largest double"          '-1 -1 <# #s #> type'               "340282366920938463463374607431768211455"
+assert_result "#s largest double, base 36" ': t 36 base ! -1 -1 <# #s #> decimal type ; t'  "F5LXX1ZZ5PNORYNQGLHZMSP33"
+assert_result "#s high cell only"          '0 1 <# #s #> type'                 "18446744073709551616"
+assert_result "# takes one digit"          ': t 5 1 <# # >r >r 0 0 #> type space r> r> swap u. u. ; t'  "1 1844674407370955162 0"
+assert_result "# twice"                    '1 1 <# # # #> type'                "17"
+# 128 binary digits fit the buffer, and nothing next to it is damaged.
+assert_result "#s largest double, binary"  ': t 2 base ! -1 -1 <# #s #> decimal nip . ; t  42 . hex FF . decimal'  "128 42 FF"
+assert_result "#s with hold and sign"      ': t -1234 dup abs 0 <# # # 46 hold #s rot sign #> type ; t'  "-12.34"
+# A base that cannot divide still ends: one 0.
+assert_result "#s in base 0 and base 1"    ': t 5 0 base ! dup . 1 base ! . decimal 7 . ; t'  "0 0 7"
+# A base of 2^64-1: the remainder outgrows a cell part-way (ARM64 long division).
+assert_result "# with a huge base"         ': t -1 base ! 0 1 <# # decimal >r >r 0 0 #> type space r> r> swap u. u. ; t'  "1 1 0"
+
 # =========================================================================
 section "BASE and Number Formatting"
 # =========================================================================
