@@ -162,8 +162,8 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | Word | Stack effect                                    | Layer | Status | Notes                   |
 |------|-------------------------------------------------|-------|--------|-------------------------|
 | <#   | ( -- )                                          | forth | (x)    | Begin number conversion  |
-| #    | ( ud1 -- ud2 )                                  | forth | (x)    | Convert one digit        |
-| #S   | ( ud1 -- ud2 )                                  | forth | (x)    | Convert remaining digits |
+| #    | ( ud1 -- ud2 )                                  | asm   | (x)    | Convert one digit        |
+| #S   | ( ud1 -- ud2 )                                  | asm   | (x)    | Convert remaining digits |
 | #>   | ( xd -- c-addr u )                              | forth | (x)    | End number conversion    |
 | HOLD | ( char -- )                                     | forth | (x)    | Insert char in output    |
 | SIGN | ( n -- )                                        | forth | (x)    | Insert minus if negative |

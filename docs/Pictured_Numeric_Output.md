@@ -48,8 +48,12 @@ is zero.
 
 ## The PAD Buffer
 
-A 68-byte scratch buffer (`pad`) holds the formatted string. The
-`hld` variable points to the current insertion position.
+A 136-byte scratch buffer (`pad`) holds the formatted string: room for a
+double in binary (128 digits) and a sign. The `hld` variable points to the
+current insertion position.
+
+`pad` and `hld` are one per process, not one per thread, so two threads
+formatting numbers at the same moment can garble each other.
 
 Pictured output builds strings right-to-left: `<#` sets `hld` to
 the end of the buffer, and each `HOLD` or `#` decrements `hld`
@@ -57,7 +61,8 @@ and stores a character.
 
 ## Pictured Output Words
 
-All defined in core.fs:
+`#` and `#S` are assembly primitives (core.s); the rest are defined in
+core.fs:
 
 | Word   | Stack Effect         | Description                              |
 |--------|----------------------|------------------------------------------|
@@ -73,17 +78,27 @@ All defined in core.fs:
 
 `#` divides a double-cell number by BASE in two steps:
 
-1. Divide the high word by BASE (using `0 ud-hi BASE UM/MOD`)
-   → produces `quot-hi` and `rem-hi`
-2. Combine `rem-hi` with the low word and divide by BASE
-   (using `ud-lo rem-hi BASE UM/MOD`)
-   → produces `quot-lo` and the digit remainder
+1. Divide the high cell by BASE → `quot-hi` and a remainder. Skipped when
+   the high cell is zero, which it is for every single-cell number.
+2. Divide that remainder joined with the low cell by BASE → `quot-lo` and
+   the digit.
 
-The digit is converted to ASCII via `>DIGIT` and stored via `HOLD`.
-The quotient double `( quot-lo quot-hi )` is left on the stack for
-the next `#` call.
+The digit becomes `0`-`9` then `A`-`Z` and is stored below `hld`, exactly as
+`HOLD` would. The quotient double `( quot-lo quot-hi )` is left on the stack
+for the next `#`.
 
-`#S` loops `#` until the double is zero.
+`#S` repeats that until the double is zero, so it always gives at least one
+digit.
+
+On x86-64 step 2 is one `DIV`. ARM64 has no 128-by-64 divide: when step 1
+leaves a remainder it shifts and subtracts, 64 turns; otherwise it is one
+`UDIV`.
+
+A BASE below 2 cannot divide. `#` then holds a `0` and leaves a zero
+quotient, so `#S` still ends.
+
+They are primitives because number printing is most of what a printing loop
+costs: in Forth, one digit was some 35 word calls. See docs/Performance.md.
 
 ## Formatted Output Words
 

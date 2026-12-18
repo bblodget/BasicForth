@@ -5893,6 +5893,96 @@ forth_hld:
     STR X9, [X19, #-CELL]!
     RET
 
+// # ( ud1 -- ud2 )  Divide the double ud1 by BASE and HOLD the remainder as a
+// digit: 0-9, then A-Z. ud2 is the quotient. One digit of pictured output.
+//
+// #S ( ud -- 0 0 )  Repeat # until the quotient is zero: at least one digit.
+//
+// Both leave the stack depth alone and write the digit BEFORE moving HLD, so
+// a Ctrl-C that abandons one part-way leaves nothing half-updated. Only
+// caller-saved registers are used, and the helper is reached by a plain
+// branch and returns through X15, so X30 is never disturbed.
+//
+// A BASE below 2 cannot divide. It gives one '0' and a zero quotient, so #S
+// always ends.
+.global forth_sharp
+forth_sharp:
+    TLS_ADDR X9, base
+    LDR X11, [X9]                   // X11 = BASE
+    ADR X0, hld
+    LDR X1, [X0]                    // X1 = HLD
+    LDP X10, X9, [X19]              // X10 = high cell, X9 = low cell
+    ADR X15, 1f
+    B sharp_digit
+1:  STP X10, X9, [X19]
+    STR X1, [X0]
+    RET
+
+.global forth_sharp_s
+forth_sharp_s:
+    TLS_ADDR X9, base
+    LDR X11, [X9]
+    ADR X0, hld
+    LDR X1, [X0]
+    LDP X10, X9, [X19]
+    ADR X15, 1f
+0:  B sharp_digit
+1:  ORR X12, X10, X9
+    CBNZ X12, 0b
+    STP X10, X9, [X19]              // both zero
+    STR X1, [X0]
+    RET
+
+// sharp_digit (internal): one digit of X10:X9 (high:low) in base X11, stored
+// at --X1. X10:X9 becomes the quotient. Returns to X15. Clobbers X12-X14, X2.
+sharp_digit:
+    CMP X11, #2
+    B.LO .Lsharp_nobase
+    MOV X13, #0                     // remainder so far
+    CBZ X10, .Lsharp_low            // high cell zero: one division
+    UDIV X12, X10, X11              // 0:high / base
+    MSUB X13, X12, X11, X10         // remainder < base
+    MOV X10, X12                    // quotient high
+    CBNZ X13, .Lsharp_long
+.Lsharp_low:
+    UDIV X12, X9, X11
+    MSUB X13, X12, X11, X9
+    MOV X9, X12
+.Lsharp_store:
+    CMP X13, #10
+    B.LO 2f
+    ADD X13, X13, #7                // 10 -> 'A'
+2:  ADD X13, X13, #48
+    STRB W13, [X1, #-1]
+    SUB X1, X1, #1
+    BR X15
+.Lsharp_long:
+    // X13:X9 / X11 with X13 < X11: no 128-by-64 divide on this machine, so
+    // shift and subtract, one quotient bit a turn.
+    MOV X14, #64
+    MOV X12, #0
+3:  LSR X2, X13, #63                // the bit shifted out of the remainder
+    LSL X13, X13, #1
+    ORR X13, X13, X9, LSR #63
+    LSL X9, X9, #1
+    LSL X12, X12, #1
+    CBNZ X2, 4f                     // carried out: certainly >= base
+    CMP X13, X11
+    B.LO 5f
+4:  SUB X13, X13, X11
+    ORR X12, X12, #1
+5:  SUBS X14, X14, #1
+    B.NE 3b
+    MOV X9, X12
+    B .Lsharp_store
+.Lsharp_nobase:
+    MOV X10, #0
+    MOV X9, #0
+    MOV W13, #48
+    STRB W13, [X1, #-1]
+    SUB X1, X1, #1
+    BR X15
+
 // UNUSED ( -- u )  Return number of free bytes in dictionary space.
 .global forth_unused
 forth_unused:
@@ -7750,7 +7840,9 @@ DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
 DEFWORD dict_buffered,    "buffered",     forth_buffered,    dict_interrupted
 DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
 DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_flush
+DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
+DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_sharp_s
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -8082,7 +8174,8 @@ hld:                                // Current HOLD pointer for pictured numeric
 .global source_id
 source_id:                          // Input source identifier (0=keyboard, -1=EVALUATE)
     .quad 0
-.equ PAD_SIZE, 68                   // 64 binary digits + sign + padding
+.equ PAD_SIZE, 136                  // a double in binary (128 digits) + sign + padding;
+                                    // `<#` and `#>` in core.fs carry the same number
 .global pad
 pad:
     .space PAD_SIZE

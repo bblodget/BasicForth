@@ -5329,6 +5329,77 @@ forth_hld:
     mov %rax, (%r15)
     ret
 
+# # ( ud1 -- ud2 )  Divide the double ud1 by BASE and HOLD the remainder as a
+# digit: 0-9, then A-Z. ud2 is the quotient. One digit of pictured output.
+#
+# #S ( ud -- 0 0 )  Repeat # until the quotient is zero: at least one digit.
+#
+# Both leave the stack depth alone and write the digit BEFORE moving HLD, so
+# a Ctrl-C that abandons one part-way leaves nothing half-updated. Only
+# caller-saved registers are used, for the same reason.
+#
+# A BASE below 2 cannot divide. It gives one '0' and a zero quotient, so #S
+# always ends.
+.global forth_sharp
+forth_sharp:
+    mov %fs:0, %rax
+    mov base@tpoff(%rax), %rcx      # RCX = BASE
+    mov hld(%rip), %rsi             # RSI = HLD
+    mov (%r15), %r8                 # R8 = high cell
+    mov CELL(%r15), %r9             # R9 = low cell
+    call sharp_digit
+    mov %r8, (%r15)
+    mov %r9, CELL(%r15)
+    mov %rsi, hld(%rip)
+    ret
+
+.global forth_sharp_s
+forth_sharp_s:
+    mov %fs:0, %rax
+    mov base@tpoff(%rax), %rcx
+    mov hld(%rip), %rsi
+    mov (%r15), %r8
+    mov CELL(%r15), %r9
+.Lsharp_s_loop:
+    call sharp_digit
+    mov %r8, %rax
+    or %r9, %rax
+    jnz .Lsharp_s_loop
+    mov %r8, (%r15)                 # both zero
+    mov %r9, CELL(%r15)
+    mov %rsi, hld(%rip)
+    ret
+
+# sharp_digit (internal): one digit of R8:R9 (high:low) in base RCX, stored
+# at --RSI. R8:R9 becomes the quotient. Clobbers RAX, RDX.
+sharp_digit:
+    cmp $2, %rcx
+    jb .Lsharp_nobase
+    xor %edx, %edx
+    test %r8, %r8
+    jz .Lsharp_low                  # high cell zero: one division, not two
+    mov %r8, %rax
+    div %rcx                        # 0:high / base
+    mov %rax, %r8                   # quotient high; RDX = remainder < base
+.Lsharp_low:
+    mov %r9, %rax
+    div %rcx                        # rem:low / base, quotient fits (rem < base)
+    mov %rax, %r9
+    cmp $10, %rdx
+    jb .Lsharp_09
+    add $7, %rdx                    # 10 -> 'A'
+.Lsharp_09:
+    add $48, %rdx
+    dec %rsi
+    mov %dl, (%rsi)
+    ret
+.Lsharp_nobase:
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    dec %rsi
+    movb $48, (%rsi)
+    ret
+
 # UNUSED ( -- u )  Return number of free bytes in dictionary space.
 .global forth_unused
 forth_unused:
@@ -7049,7 +7120,9 @@ DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
 DEFWORD dict_buffered,    "buffered",     forth_buffered,    dict_interrupted
 DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
 DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_flush
+DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
+DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_sharp_s
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -7389,7 +7462,8 @@ hld:                                # Current HOLD pointer for pictured numeric 
 .global source_id
 source_id:                          # Input source identifier (0=keyboard, -1=EVALUATE)
     .quad 0
-.equ PAD_SIZE, 68                   # 64 binary digits + sign + padding
+.equ PAD_SIZE, 136                  # a double in binary (128 digits) + sign + padding;
+                                    # `<#` and `#>` in core.fs carry the same number
 .global pad
 pad:
     .space PAD_SIZE
