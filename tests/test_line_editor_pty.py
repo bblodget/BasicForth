@@ -863,5 +863,45 @@ report("a ctrl-c caught inside buffered leaves stdout free to close, or saving",
        all(r in ((40, False), (56, True)) for r in runs), runs)
 shutil.rmtree(ctroot, ignore_errors=True)
 
+# A buffered program that is killed sends what it saved first. That send must
+# not be able to wait for ever, or `kill` stops working. A pipe that is full
+# says so, and the program gives up after a second (the integration suite
+# tests that). A terminal is the hard case: it can say it has room, take part
+# of a write, and block for the rest. So fill a terminal from this side until
+# it takes no more, read a little back to open some room, and then SIGTERM a
+# program that is holding saved output for it.
+import subprocess, tempfile
+ktmp = tempfile.mkdtemp()
+with open(os.path.join(ktmp, "k.fs"), "w") as f:
+    f.write(': t buffered 600 0 do i . ." xxxxxxxx" cr loop ." saved" cr flush\n'
+            '  600 0 do i . ." yyyyyyyy" cr loop begin again ; t\n')
+km, ks = pty.openpty()
+kp = subprocess.Popen(CMD + [os.path.join(ktmp, "k.fs")], stdin=subprocess.DEVNULL,
+                      stdout=ks, stderr=subprocess.DEVNULL)
+kbuf = b""; kend = time.time() + 60
+while b"saved" not in kbuf and time.time() < kend:
+    if select.select([km], [], [], 0.2)[0]:
+        kbuf += os.read(km, 65536)
+time.sleep(0.5)                # the second 600 lines are saved by now
+kfl = fcntl.fcntl(ks, fcntl.F_GETFL)
+fcntl.fcntl(ks, fcntl.F_SETFL, kfl | os.O_NONBLOCK)
+try:
+    while True:
+        os.write(ks, b"z" * 1024)
+except BlockingIOError:
+    pass
+fcntl.fcntl(ks, fcntl.F_SETFL, kfl)
+os.read(km, 1500)
+kt = time.time(); kp.send_signal(signal.SIGTERM)
+try:
+    krc = kp.wait(timeout=8)
+except subprocess.TimeoutExpired:
+    krc = "still running"; kp.kill(); kp.wait()
+report("a full terminal does not stop SIGTERM",
+       b"saved" in kbuf and krc == -signal.SIGTERM and time.time() - kt < 5,
+       (krc, round(time.time() - kt, 2), b"saved" in kbuf))
+os.close(km); os.close(ks)
+shutil.rmtree(ktmp, ignore_errors=True)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

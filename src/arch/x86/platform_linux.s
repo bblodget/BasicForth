@@ -519,13 +519,33 @@ out_sigs_off:
 # die_send ( -- )   Send what is saved, from a handler that is about to end
 # the program. Not platform_flush: that waits as long as it takes, and a
 # program that cannot be killed while its reader is not reading is worse than
-# one that loses the end of its output. So each piece waits DIE_WAIT_MS for
-# room and no longer, and is small enough that a pipe with room takes it
-# without blocking. A reader that has gone away ends it too: writing to it
-# would kill us with SIGPIPE, in place of the signal we were sent.
+# one that loses the end of its output.
+#
+# Two things bound it. poll asks whether there is room, and gives up after
+# DIE_WAIT_MS; that also sees a reader that has gone away, where writing would
+# kill us with SIGPIPE in place of the signal we were sent. But room is not a
+# promise: a terminal with a little room takes part of a write and blocks for
+# the rest, and a thread can fill a pipe between the question and the write.
+# So die_clock starts a timer first, and its tick ends whatever call is
+# waiting. It keeps ticking, because one tick can land between the test of
+# die_late and the call that follows it.
+.equ SIGALRM,           14
+.equ SYS_rt_sigprocmask, 14
+.equ SYS_setitimer,     38
+.equ SIG_UNBLOCK,       1
+.equ DIE_WAIT_S,        1           # the first tick...
+.equ DIE_TICK_US,       250000      #   ...and each one after it
+
+.bss
+.align 8
+die_late:   .space 8                # the timer has gone off: stop sending
+.text
+
 die_send:
     sub $16, %rsp
-1:  movl out_len(%rip), %edx
+1:  cmpq $0, die_late(%rip)
+    jne 9f
+    movl out_len(%rip), %edx
     movl out_pos(%rip), %eax
     sub %eax, %edx
     jbe 9f
@@ -540,6 +560,8 @@ die_send:
     jne 9f
     cmpw $POLLOUT, 6(%rsp)          # room, and nothing else to report
     jne 9f
+    cmpq $0, die_late(%rip)
+    jne 9f
     movl out_len(%rip), %edx
     movl out_pos(%rip), %eax
     sub %eax, %edx
@@ -552,10 +574,63 @@ die_send:
     mov $SYS_write, %eax
     syscall
     test %rax, %rax
-    jle 9f
+    jle 9f                          # an error, or the tick (EINTR)
     addl %eax, out_pos(%rip)
     jmp 1b
 9:  add $16, %rsp
+    ret
+
+# die_clock ( -- )   Start the timer die_send relies on. SIGALRM is ours from
+# here on, whoever had it: the program is ending. No SA_RESTART, or the tick
+# would not end a write.
+die_clock:
+    sub $SIGACT_SIZE, %rsp
+    movq $0, die_late(%rip)
+    lea die_alarm(%rip), %rax
+    mov %rax, (%rsp)
+    movq $(SA_SIGINFO | SA_RESTORER), 8(%rsp)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 16(%rsp)
+    movq $0, 24(%rsp)
+    mov $SIGALRM, %edi
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    movq $(1 << (SIGALRM-1)), (%rsp)    # it may have come to us blocked
+    mov $SIG_UNBLOCK, %edi
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigprocmask, %eax
+    syscall
+    movq $0, (%rsp)                 # itimerval: interval, then the first wait
+    movq $DIE_TICK_US, 8(%rsp)
+    movq $DIE_WAIT_S, 16(%rsp)
+    movq $0, 24(%rsp)
+    xor %edi, %edi                  # ITIMER_REAL
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $SYS_setitimer, %eax
+    syscall
+    add $SIGACT_SIZE, %rsp
+    ret
+
+# The tick. It only has to arrive: that ends the call the REPL thread is
+# waiting in. If another thread was given it, pass it on.
+die_alarm:
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    movq $1, die_late(%rip)
+    ret
+1:  mov $SYS_getpid, %rax
+    syscall
+    mov %rax, %rdi
+    mov %rax, %rsi
+    mov $SIGALRM, %edx
+    mov $SYS_tgkill, %rax
+    syscall
     ret
 
 # Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
@@ -580,7 +655,8 @@ die_handler:
     jle 1f
     addl %ecx, out_pos(%rip)
     mov %rax, GREGS_RIP(%rbx)
-1:  call die_send
+1:  call die_clock
+    call die_send
     call platform_restore_term
     mov %rbp, %rdi
     sub $SIGACT_SIZE, %rsp

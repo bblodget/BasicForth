@@ -114,9 +114,11 @@ carry no such limit and run in parallel freely.
         at their default. Taking them at startup would have stopped SDL
         turning SIGTERM into its quit event, and would have overridden
         `nohup`.
-      - The send in the handler waits one second for room and then gives up.
-        Otherwise a reader that has stopped reading (`prog | less`) would
-        make the program impossible to `kill`.
+      - The send in the handler has one second and then gives up. Otherwise
+        a reader that has stopped reading (`prog | less`) would make the
+        program impossible to `kill`. Asking for room first is not enough: a
+        nearly full terminal says yes and then blocks. A timer ends the
+        write.
       - `timeout` sends its signal twice. The first version put the default
         back before sending and lost everything to the second one.
 

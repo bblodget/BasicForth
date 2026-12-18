@@ -138,10 +138,16 @@ exit status is what it would have been.
 - The three are blocked while the handler runs. `timeout` sends its signal
   twice, and the second must wait for the send.
 - The send is `die_send`, not `platform_flush`. A reader that has stopped
-  reading must not make the program unkillable, so each piece (4096 bytes: a
-  pipe with room takes that without blocking) waits one second for room and
-  then gives up. A reader that has gone ends it as well, since writing to it
-  would kill the process with SIGPIPE instead.
+  reading must not make the program unkillable, so the send is bounded twice.
+  It asks for room first (`poll`) and gives up after one second without any;
+  that also sees a reader that has gone, where writing would kill the process
+  with SIGPIPE instead. And because room is not a promise (a terminal with a
+  little room takes part of a write and blocks for the rest, and a thread can
+  fill a pipe between the question and the write), `die_clock` starts a timer
+  before the first piece: SIGALRM after one second and every quarter second
+  after, with a handler that has no SA_RESTART, so the tick ends whatever
+  call is waiting. It repeats because one tick can land between the test of
+  `die_late` and the call that follows.
 - A worker that takes the signal passes it to the REPL thread, which owns the
   buffer.
 - `out_sigs` has a bit for each signal taken, set before the handler goes in
