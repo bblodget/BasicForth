@@ -20,6 +20,7 @@ At a glance:
     compare   ( c1 u1 c2 u2 -- n )      compare two strings (-1/0/1)
     /string   ( c u n -- c+n u-n )      drop n chars from the front
     -trailing ( c u -- c u2 )           drop trailing spaces
+    bounds    ( c u -- c+u c )          a string as loop limits
     cmove     ( c1 c2 u -- )            copy u bytes, front to back
     cmove>    ( c1 c2 u -- )            copy u bytes, back to front
     blank     ( c u -- )                fill with spaces
@@ -81,6 +82,15 @@ Shorten the count to drop trailing spaces.
 
     : trim  s" hi   " -trailing type ;
     trim              \ hi
+
+## bounds ( addr u -- addr+u addr )
+Turn an address and a size into the end and the start, which is what `?do`
+wants. Inside the loop `i` is the address of each character in turn, so there
+is no pointer to carry on the stack. It works for any run of bytes, and with
+`1 cells +loop` for a run of cells.
+
+    : shout  s" hello" bounds ?do  i c@ 32 - emit  loop ;
+    shout             \ HELLO
 
 ## cmove ( c-addr1 c-addr2 u -- )
 Copy `u` bytes from the first address to the second, **low to high**. Correct

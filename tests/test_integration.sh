@@ -3341,6 +3341,11 @@ assert_contains "dump"                 'here 16 dump'                       "|..
 assert_result "/string"              ': t s" hello world" 6 /string type ; t'  "world"
 assert_result "/string zero"         ': t s" hello" 0 /string type ; t'        "hello"
 
+# BOUNDS
+assert_result "bounds walks a string"  ': t s" abc" bounds ?do i c@ 1+ emit loop ; t'  "bcd"
+assert_result "bounds: end, then start" '1000 24 bounds . .'                        "1000 1024"
+assert_result "bounds of nothing loops zero times" ': t s" " bounds ?do [char] x emit loop ." none" ; t' "none"
+
 # COMPARE
 assert_contains "compare equal"        ': t s" hello" s" hello" compare . ; t'   "0"
 assert_contains "compare less"         ': t s" abc" s" abd" compare . ; t'       "-1"

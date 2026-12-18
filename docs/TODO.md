@@ -155,6 +155,9 @@ carry no such limit and run in parallel freely.
       definitions without running them; the PTY suite types the lesson's
       code and drives them with real keys.
 
+- [x] `[ENGINE]` **`bounds ( addr u -- addr+u addr )` — DONE 2026-12-18.**
+      `over + swap`, under its usual name. Common usage, not in the standard.
+
 - [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
       Two separate things:
 

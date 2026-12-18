@@ -234,6 +234,10 @@
 
 \ String words (17)
 : /STRING   ( c-addr u n -- c-addr+n u-n ) rot over + -rot - ;
+\ BOUNDS turns a string (or any address and size) into DO's limit and start,
+\ so the loop's index is each address in turn. Not in the standard, but in
+\ common use under this name with this meaning.
+: BOUNDS    ( addr u -- addr+u addr ) over + swap ;
 : CMOVE     ( c-addr1 c-addr2 u -- )
             dup 0 > if 0 do over i + c@ over i + c! loop 2drop
             else drop 2drop then ;

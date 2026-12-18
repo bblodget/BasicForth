@@ -292,6 +292,7 @@ commonly useful ones:
 |-----------|--------------------------------|--------|-------------------------|
 | -TRAILING | ( c-addr u1 -- c-addr u2 )    | (x)    | core.fs                 |
 | /STRING   | ( c-addr u n -- c-addr+n u-n ) | (x)    | core.fs                 |
+| BOUNDS    | ( addr u -- addr+u addr )     | (x)    | core.fs (common usage, not in the standard) |
 | BLANK     | ( c-addr u -- )                | (x)    | core.fs                 |
 | CMOVE     | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
 | CMOVE>    | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
