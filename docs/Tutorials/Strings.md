@@ -76,10 +76,12 @@ is just what `do` wants:
 
     : shout ( c-addr u -- )  bounds do  i c@ 32 - emit  loop ;
     s" hello" shout            \ HELLO
+    s" " shout                 \ (nothing)
 
 Inside the loop `i` is not a count, it is the *address* of each character in
 turn. `c@` fetches the character there, and since characters are numbers,
-taking 32 away from a small letter gives its capital.
+taking 32 away from a small letter gives its capital. An empty string has no
+characters, so the loop does not run at all.
 
 ## Comparing
 

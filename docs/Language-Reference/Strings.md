@@ -84,12 +84,12 @@ Shorten the count to drop trailing spaces.
     trim              \ hi
 
 ## bounds ( addr u -- addr+u addr )
-Turn an address and a size into the end and the start, which is what `?do`
+Turn an address and a size into the end and the start, which is what `do`
 wants. Inside the loop `i` is the address of each character in turn, so there
 is no pointer to carry on the stack. It works for any run of bytes, and with
 `1 cells +loop` for a run of cells.
 
-    : shout  s" hello" bounds ?do  i c@ 32 - emit  loop ;
+    : shout  s" hello" bounds do  i c@ 32 - emit  loop ;
     shout             \ HELLO
 
 ## cmove ( c-addr1 c-addr2 u -- )
