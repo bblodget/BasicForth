@@ -164,7 +164,7 @@ first line. There it lasts for the whole run:
 
     buffered
     : rows  1000000 0 do  i . i i * . cr  loop ;
-    rows  0 bye-code
+    rows  bye
 
 Run as `basicforth rows.fs > rows.txt`, that is many times faster than without
 the first line, and the file is the same.

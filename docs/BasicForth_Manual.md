@@ -308,7 +308,8 @@ basicforth game.fs level1.txt        # game.fs is the script
 
 `bye-code ( n -- )` exits with status `n` (visible to the shell as `$?`)
 and prints nothing, so a utility's output is not corrupted. Plain `bye`
-prints `Goodbye!` and exits 0, for interactive use.
+exits 0 and says `Goodbye!`, except in a script whose output goes to a file
+or a pipe, where it says nothing.
 
 ```forth
 matched? if  0 bye-code  else  1 bye-code  then

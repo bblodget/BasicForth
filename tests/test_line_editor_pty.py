@@ -929,5 +929,31 @@ report("nor does a full terminal with no timer to be had",
        kr[2] and kr[0] == -signal.SIGTERM and kr[1] < 5, kr)
 shutil.rmtree(ktmp, ignore_errors=True)
 
+# `bye` in a command-line script keeps quiet when its output goes to a file or
+# a pipe (test_integration.sh). On a terminal there is a person to say it to.
+btmp = tempfile.mkdtemp()
+with open(os.path.join(btmp, "b.fs"), "w") as f:
+    f.write('." rows" cr\nbye\n')
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(CMD[0], CMD + [os.path.join(btmp, "b.fs")]); os._exit(1)
+out = b""; end = time.time() + 20
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(fd, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        out += d
+os.close(fd)
+_, st = os.waitpid(pid, 0)
+out = out.decode(errors="replace")
+report("bye in a script still says goodbye on a terminal",
+       "rows" in out and "Goodbye!" in out and st == 0, (out, st))
+shutil.rmtree(btmp, ignore_errors=True)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

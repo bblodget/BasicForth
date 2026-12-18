@@ -348,7 +348,7 @@ Words not in the standard, specific to BasicForth's goals:
 
 | Word        | Stack effect      | Layer | Status | Notes                                  |
 |-------------|-------------------|-------|--------|----------------------------------------|
-| BYE         | ( -- )            | asm   | (x)    | Print "Goodbye!", restore terminal, exit |
+| BYE         | ( -- )            | asm   | (x)    | Print "Goodbye!" (not from a script writing to a file or pipe), restore terminal, exit |
 | .S          | ( -- )            | asm   | (x)    | Print stack non-destructively          |
 | INCLUDED    | ( c-addr u -- )   | asm   | (x)    | Load and interpret a Forth source file |
 | INCLUDE     | ( "name" -- )     | asm   | (x)    | Parse filename and load it (INCLUDE foo.fs) |

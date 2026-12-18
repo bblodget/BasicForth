@@ -224,6 +224,10 @@ the dirty-guard asks first. A session with no file, in which all you typed
 that would be saved is `require <file>` lines, is not unsaved work. (Scripts that need an exit *status* use
 `bye-code` — `help scripting`.)
 
+`bye` says `Goodbye!` as it goes. A script run from the command line with its
+output sent to a file or a pipe leaves without it, so the file holds only what
+the script printed.
+
     bye               \ Goodbye!
 
 ## See Also

@@ -25,6 +25,13 @@ helped.
 A script that writes a lot to a file or a pipe should say `buffered` on its
 first line: a million rows take 0.1 s in place of 2.7 s. See `help buffered`.
 
+### Changed: `bye` in a script keeps quiet when nobody is watching
+
+A script that ended with `bye` used to leave `Goodbye!` as the last line of a
+file or a pipe its output was sent to. Now it says nothing there. At the
+prompt, and in a script printing to a terminal, `bye` says `Goodbye!` as
+before.
+
 ### Faster: printing numbers
 
 `.`, `u.`, `.r` and anything else built on `<# #s #>` turn a number into

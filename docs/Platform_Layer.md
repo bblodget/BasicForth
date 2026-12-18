@@ -361,7 +361,8 @@ Restore the terminal and exit with status 0.
 | **Syscall**  | exit_group(0) — SYS_exit_group #94 | exit_group(0) — SYS_exit_group #231 |
 
 A thin wrapper: sets status 0 and jumps to `platform_exit`. Backs the Forth
-word `BYE`, which prints "Goodbye!" before calling it.
+word `BYE`, which prints "Goodbye!" before calling it (a command-line script
+whose output is not a terminal skips the message).
 
 ### platform_write_fd
 

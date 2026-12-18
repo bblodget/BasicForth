@@ -10666,6 +10666,32 @@ section "BYE"
 
 assert_contains "bye prints goodbye" "bye"                 "Goodbye!"
 
+# "Goodbye!" is for a person. A command-line script whose output goes to a file
+# or a pipe leaves quietly, so the word is not the last line of the data. (A
+# script on a terminal still says it: test_line_editor_pty.py.)
+bye_dir="$(mktemp -d)"
+bye_case() {
+    local out
+    out=$(BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$bye_dir/$2" </dev/null 2>&1 | tr '\n' '|')
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: %s\n    Got:      %s\n" "$1" "$3" "${out:0:300}"; ((failed++))
+    fi
+}
+printf '." rows" cr\nbye\n' > "$bye_dir/top.fs"
+printf '." inner" cr\nbye\n' > "$bye_dir/inner.fs"
+printf '." outer" cr\ns" %s/inner.fs" included\n." not reached" cr\n' "$bye_dir" > "$bye_dir/outer.fs"
+bye_case "bye in a script says nothing into a pipe"      top.fs   'rows|'
+bye_case "nor in a file the script includes"             outer.fs 'outer|inner|'
+bye_out=$(BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$bye_dir/top.fs" </dev/null 2>/dev/null >"$bye_dir/out.txt"; echo "$?")
+if [ "$bye_out" = "0" ] && [ "$(cat "$bye_dir/out.txt")" = "rows" ]; then
+    printf "  ${GREEN}PASS${NC}  nor into a file, and the exit status is still 0\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  bye in a script writing to a file\n    Got: status %s, %q\n" "$bye_out" "$(cat "$bye_dir/out.txt")"; ((failed++))
+fi
+rm -rf "$bye_dir"
+
 # =========================================================================
 # BUFFERED: saved output keeps its place among output that goes another way,
 # and none of it is lost however the program ends. When it arrives is tested on
