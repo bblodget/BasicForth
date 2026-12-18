@@ -21,10 +21,11 @@ At a glance:
     cursor-off  ( -- )            hide the cursor
     cursor-on   ( -- )            show it again
     color       ( n -- )          text color (0-15, QBasic palette)
+    background  ( n -- )          color behind the text (same palette)
     bold        ( -- )            bold text on
     italic      ( -- )            italic text on
     reverse     ( -- )            reverse video on
-    normal      ( -- )            reset color/bold/italic/reverse
+    normal      ( -- )            reset color/background/bold/italic/reverse
     buffered    ( -- )            save up output instead of printing at once
     flush       ( -- )            send what is saved up
     unbuffered  ( -- )            print at once again
@@ -112,6 +113,15 @@ output is piped or redirected, so scripts stay clean.
 
     \ 4 color ." warning!" normal cr
 
+## background ( n -- )
+Set the color behind the text, from the same 16-color palette as `color`.
+Stays in effect until changed or `normal`. Only the characters printed after
+it get the color; `page` right after it clears the whole screen to that color
+on most terminals.
+
+    \ 15 color 1 background ."  white on blue " normal cr
+    \ 1 background page
+
 ## bold ( -- )
 Turn on bold text. `normal` turns it off.
 
@@ -130,7 +140,7 @@ and highlights. `normal` turns it off.
     \ reverse ."  -- score: 42 --  " normal cr
 
 ## normal ( -- )
-Reset all text attributes: color, bold, italic, and reverse. BasicForth also
+Reset all text attributes: color, background, bold, italic, and reverse. BasicForth also
 resets attributes automatically on exit.
 
 ## buffered ( -- )

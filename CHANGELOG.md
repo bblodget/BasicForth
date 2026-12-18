@@ -14,6 +14,16 @@ A loop like that one runs about eight times as fast. A game that says
 `unbuffered` goes back to normal. Programs that do not ask print exactly as
 before. See `help buffered`, or the end of `tutorial Printing`.
 
+### New: `background`
+
+`background ( n -- )` sets the color behind the text, from the same sixteen
+colors as `color`. `normal` puts it back.
+
+    15 color 1 background ."  white on blue " normal cr
+
+`1 background page` clears the whole screen to blue on most terminals. See
+`help background`.
+
 ### Changed: `buffered` output survives `kill`
 
 A `buffered` program stopped from outside used to lose what it had saved, up

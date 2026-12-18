@@ -2396,11 +2396,12 @@ platform_cursor_on:
 # attribute mechanism (ANSI SGR here; a framebuffer target would set hardware
 # attributes). Codes: 0-15 = foreground color (VGA/QBasic palette, full 16),
 # 16 = bold on, 17 = reverse video on, 18 = reset all attributes, 19 = italic
-# on. NO-OP when stdout is not a terminal, so piped/redirected output never
-# contains escape bytes. Unknown codes are ignored.
+# on, 20-35 = background color (the same palette). NO-OP when stdout is not a
+# terminal, so piped/redirected output never contains escape bytes. Unknown
+# codes are ignored.
 .global platform_text_attr
 platform_text_attr:
-    cmp $19, %rdi
+    cmp $35, %rdi
     ja .Lattr_done                  # unknown code: ignore
     push %rdi
     mov $STDOUT, %rdi
@@ -2411,25 +2412,40 @@ platform_text_attr:
     sub $16, %rsp
     movb $0x1b, (%rsp)              # build ESC [ ... m on the stack
     movb $'[', 1(%rsp)
-    cmp $16, %rdi
+    xor %esi, %esi                  # foreground: nothing to add
+    cmp $20, %rdi
+    jb 3f
+    sub $20, %rdi                   # background: the same color, 10 further on
+    mov $10, %esi
+    jmp 4f
+3:  cmp $16, %rdi
     jae .Lattr_mode
-    # Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97
-    lea vga_ansi_fg(%rip), %rax
+    # Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97; as a
+    # background 40-47 and 100-107.
+4:  lea vga_ansi_fg(%rip), %rax
     mov %rdi, %rcx
     and $7, %rcx
     movzbl (%rax,%rcx), %eax        # base ANSI code 30-37
+    add %esi, %eax
     cmp $8, %rdi
     jb 1f
-    add $60, %eax                   # bright variant 90-97
-1:  mov $10, %ecx                   # two decimal digits
+    add $60, %eax                   # bright variant
+1:  lea 2(%rsp), %rsi               # where the digits go
+    cmp $100, %eax
+    jb 2f
+    movb $'1', (%rsi)               # 100-107: a third digit in front
+    inc %rsi
+    sub $100, %eax
+2:  mov $10, %ecx                   # two decimal digits
     xor %edx, %edx
     div %ecx                        # EAX = tens, EDX = ones
     add $'0', %al
     add $'0', %dl
-    movb %al, 2(%rsp)
-    movb %dl, 3(%rsp)
-    movb $'m', 4(%rsp)
-    mov $5, %edx
+    movb %al, (%rsi)
+    movb %dl, 1(%rsi)
+    movb $'m', 2(%rsi)
+    lea 3(%rsi), %rdx
+    sub %rsp, %rdx                  # length
     jmp .Lattr_write
 .Lattr_mode:
     # 16/17/18/19 -> ESC[1m bold / ESC[7m reverse / ESC[0m reset / ESC[3m italic

@@ -955,5 +955,20 @@ report("bye in a script still says goodbye on a terminal",
        "rows" in out and "Goodbye!" in out and st == 0, (out, st))
 shutil.rmtree(btmp, ignore_errors=True)
 
+# `background` is `color` for what is behind the text: the same sixteen, sent
+# as 40-47 and, for the bright half, the three-digit 100-107. Out-of-range
+# numbers go to the nearest end, as `color`'s do, and `color` is as it was.
+fd = spawn()
+for line, want in [(b"0 background", b"\x1b[40m"), (b"1 background", b"\x1b[44m"),
+                   (b"6 background", b"\x1b[43m"), (b"7 background", b"\x1b[47m"),
+                   (b"8 background", b"\x1b[100m"), (b"12 background", b"\x1b[101m"),
+                   (b"15 background", b"\x1b[107m"), (b"-3 background", b"\x1b[40m"),
+                   (b"99 background", b"\x1b[107m"), (b"3 color", b"\x1b[36m"),
+                   (b"12 color", b"\x1b[91m"), (b"normal", b"\x1b[0m")]:
+    out = send(fd, line + b"\r", 0.6)
+    report("%s sends %s" % (line.decode(), want[1:].decode()),
+           out.count(b"\x1b[") == 1 and want + b" ok" in out, out[-40:])
+send(fd, b"bye\r"); os.close(fd)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)
