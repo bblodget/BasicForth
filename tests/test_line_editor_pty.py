@@ -835,22 +835,31 @@ report("60 breaks neither lose nor repeat buffered output",
 t.close()
 
 # A caught Ctrl-C in the middle of `buffered` or `unbuffered` must not leave the
-# system believing that output is being saved: a worker could then never close
-# stdout. The exit code is the ior of that close, plus 40.
+# system believing that output is being saved when none is: a worker could then
+# never close stdout. The exit code is the ior of that close, plus 40.
+#
+# The break can also land while buffering really is on, and then it stays on
+# and "busy" (16) is the right answer. So each run shows which it was: `held`
+# arrives with `done` if output is being saved, 400 ms ahead of it if not.
 flip = ctrl_c_file("flip.fs", """require threads.fs
 variable r
 : c  stdout close-file r ! ;
+: idle ( ms -- )  ms@ + begin ms@ over > until drop ;
 : flip  ." Hi Hi Hi"  begin buffered unbuffered again ;
-: go  ['] flip catch drop  ['] c thread drop join 2drop  r @ 40 + bye-code ;
+: go  ['] flip catch drop  ." held" 400 idle ." done"
+      ['] c thread drop join 2drop  r @ 40 + bye-code ;
 go
 """)
-codes = []
+runs = []
 for i in range(12):
     t = Session(flip); t.until(b"Hi Hi Hi")
     time.sleep(0.05 + (i * 5 % 7) / 1000.0)
-    t.keys(CTRL_C); codes.append(t.ended()); t.close()
-report("a ctrl-c caught inside buffered leaves stdout free to close",
-       codes == [40] * 12, codes)
+    t.keys(CTRL_C)
+    t0, t1 = arrivals(t, [b"held", b"done"])
+    saving = t0 is not None and t1 is not None and t1 - t0 < 0.2
+    runs.append((t.ended(), saving)); t.close()
+report("a ctrl-c caught inside buffered leaves stdout free to close, or saving",
+       all(r in ((40, False), (56, True)) for r in runs), runs)
 shutil.rmtree(ctroot, ignore_errors=True)
 
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
