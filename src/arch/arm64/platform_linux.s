@@ -644,9 +644,11 @@ die_send:
 9:  ADD SP, SP, #32
     RET
 
-// die_clock ( -- )   Start the timer die_send relies on. SIGALRM is ours from
-// here on, whoever had it: the program is ending. No SA_RESTART, or the tick
-// would not end a write.
+// die_clock ( -- X0=0, or non-zero if there is no timer )
+// Start the timer die_send relies on. SIGALRM is ours from here on, whoever had
+// it: the program is ending. No SA_RESTART, or the tick would not end a write.
+// Any step can be refused (a sandbox that filters system calls), and then
+// nothing bounds the send: the caller must not make it.
 die_clock:
     SUB SP, SP, #SIGACT_SIZE
     ADR X9, die_late
@@ -662,6 +664,7 @@ die_clock:
     MOV X3, #8
     MOV X8, #SYS_rt_sigaction
     SVC #0
+    CBNZ X0, 9f
     MOV X9, #(1 << (SIGALRM-1))     // it may have come to us blocked
     STR X9, [SP]
     MOV X0, #SIG_UNBLOCK
@@ -670,6 +673,7 @@ die_clock:
     MOV X3, #8
     MOV X8, #SYS_rt_sigprocmask
     SVC #0
+    CBNZ X0, 9f
     LDR X9, =DIE_TICK_US            // itimerval: interval, then the first wait
     STP XZR, X9, [SP]
     MOV X9, #DIE_WAIT_S
@@ -678,8 +682,8 @@ die_clock:
     MOV X1, SP
     MOV X2, #0
     MOV X8, #SYS_setitimer
-    SVC #0
-    ADD SP, SP, #SIGACT_SIZE
+    SVC #0                          // X0 = 0, or why not
+9:  ADD SP, SP, #SIGACT_SIZE
     RET
 .ltorg
 
@@ -728,8 +732,9 @@ die_handler:
     STR W12, [X9]
     STR X10, [X23, #UC_PC]
 1:  BL die_clock
-    BL die_send
-    BL platform_restore_term
+    CBNZ X0, 3f                     // no timer: what is saved is lost, as it
+    BL die_send                     //   was before any of this, but we do end
+3:  BL platform_restore_term
     SUB SP, SP, #SIGACT_SIZE
     STP XZR, XZR, [SP]              // SIG_DFL, no flags
     STR XZR, [SP, #16]
