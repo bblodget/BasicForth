@@ -10754,20 +10754,40 @@ hw_check "file-size and reposition-file on stdout count what is saved" "[$(cat "
 # the signal is not sent into a program still loading (slow under qemu), then
 # prints, then spins without ever reaching a place that would send.
 #
-# `timeout` is here only to start the program with the signal at its default:
-# this shell starts background jobs with SIGINT ignored, and an ignored signal
-# is meant to stay ignored (tested last).
+# The program is started with the three signals at their default, whatever
+# this shell was given: a shell starts background jobs with SIGINT ignored, and
+# an ignored signal is meant to stay ignored (tested last). `timeout` cannot do
+# that job: some versions put the signal back to its default and some do not.
+# Nothing here can wait for ever: sig_guard ends a program that outlives it.
+sig_start() {   # <forth file>: runs it in the background, stdout as redirected by the caller
+    BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" exec python3 -c '
+import os, signal, sys
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' $FORTH "$1"
+}
+sig_guard() {   # <pid> <seconds>: kill -9 it if it is still there by then
+    ( sleep "$2"; kill -9 "$1" ) > /dev/null 2>&1 &
+    sig_gp=$!
+}
+sig_unguard() { # the program has ended: the guard must not outlive it
+    kill "$sig_gp" 2>/dev/null; wait "$sig_gp" 2>/dev/null
+}
+sig_ready() {   # wait, up to 30 s, for the script to say it is up
+    local n=0
+    until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
+}
 sig_run() {   # <signal> <forth source>: sets sig_status, output in $buf_dir/out
     rm -f "$buf_dir/ready" "$buf_dir/out"
     printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n%s\n' "$buf_dir" "$2" > "$buf_dir/t.fs"
-    ( BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" exec timeout --preserve-status -s "$1" 60 $FORTH "$buf_dir/t.fs" \
-        > "$buf_dir/out" 2>/dev/null </dev/null ) &
-    local tp=$! n=0 cp
-    until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
+    ( sig_start "$buf_dir/t.fs" > "$buf_dir/out" 2>/dev/null </dev/null ) &
+    local cp=$!
+    sig_guard "$cp" 45
+    sig_ready
     sleep 0.5
-    cp=$(pgrep -P "$tp" | head -1)
-    kill -"$1" "${cp:-$tp}" 2>/dev/null
-    wait "$tp" 2>/dev/null; sig_status=$?
+    kill -"$1" "$cp" 2>/dev/null
+    wait "$cp" 2>/dev/null; sig_status=$?
+    sig_unguard
 }
 sig_case() {  # <name> <signal> <status> <lines> <last line> <source>
     sig_run "$2" "$6"
@@ -10801,11 +10821,10 @@ sig_case "an unbuffered program dies of SIGTERM as before" TERM 143 100 "99 " \
 # complete; what matters is that it ends, and of SIGTERM.
 rm -f "$buf_dir/ready" "$buf_dir/st"
 printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n: t up buffered begin 1000 0 do i . cr loop again ; t\n' "$buf_dir" > "$buf_dir/t.fs"
-( ( BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" exec timeout --preserve-status -s TERM 60 $FORTH "$buf_dir/t.fs" 2>/dev/null </dev/null ) &
-  tp=$!; n=0
-  until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
-  sleep 1; t0=$(date +%s); kill -TERM "$(pgrep -P $tp | head -1)" 2>/dev/null; wait $tp
-  echo "$? $(( $(date +%s) - t0 ))" > "$buf_dir/st" ) | ( sleep 8; cat > /dev/null )
+( ( sig_start "$buf_dir/t.fs" 2>/dev/null </dev/null ) &
+  cp=$!; sig_guard "$cp" 45; sig_ready
+  sleep 1; t0=$(date +%s); kill -TERM "$cp" 2>/dev/null; wait "$cp" 2>/dev/null
+  echo "$? $(( $(date +%s) - t0 ))" > "$buf_dir/st"; sig_unguard ) | ( sleep 8; cat > /dev/null )
 read -r sig_st sig_secs < "$buf_dir/st"
 if [ "$sig_st" = 143 ] && [ "${sig_secs:-99}" -le 4 ]; then
     printf "  ${GREEN}PASS${NC}  a stalled reader does not stop SIGTERM\n"; ((passed++))
@@ -10817,9 +10836,8 @@ rm -f "$buf_dir/ready" "$buf_dir/out"
 printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n: t buffered ." start" cr up 1500 ms ." survived" cr ; t bye\n' "$buf_dir" > "$buf_dir/t.fs"
 ( trap '' TERM HUP
   BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" $FORTH "$buf_dir/t.fs" > "$buf_dir/out" 2>/dev/null </dev/null &
-  tp=$!; n=0
-  until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
-  sleep 0.2; kill -TERM $tp; kill -HUP $tp; wait $tp )
+  tp=$!; sig_guard "$tp" 45; sig_ready
+  sleep 0.2; kill -TERM $tp; kill -HUP $tp; wait $tp; sig_unguard )
 hw_check "an ignored signal stays ignored while buffered" "$(tr '\n' '|' < "$buf_dir/out")" "start|survived|"
 
 rm -rf "$buf_dir"
