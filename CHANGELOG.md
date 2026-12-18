@@ -29,7 +29,7 @@ the address of each character:
     : shout  s" hello" bounds ?do  i c@ 32 - emit  loop ;   shout    \ HELLO
 
 It is not in the Forth standard, but most Forths have it under this name. See
-`help bounds`.
+`help bounds`, or the new step "Walking a string" in `tutorial Strings`.
 
 ### New: `background`
 
