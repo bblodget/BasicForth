@@ -10749,6 +10749,79 @@ s" libc.so.6" dlopen s" close" dlsym value c-close
 printf ': t buffered ." abcdef" stdout file-size 2drop 2 0 stdout reposition-file drop [char] 0 + emit ." X" ; t 0 bye-code\n' > "$buf_dir/t.fs"
 BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null > "$buf_dir/out" 2>/dev/null
 hw_check "file-size and reposition-file on stdout count what is saved" "[$(cat "$buf_dir/out")]" "[ab6Xef]"
+# Stopped from outside: what was saved is sent first, and the program still
+# dies of the signal it was sent. Each script makes a file when it is up, so
+# the signal is not sent into a program still loading (slow under qemu), then
+# prints, then spins without ever reaching a place that would send.
+#
+# `timeout` is here only to start the program with the signal at its default:
+# this shell starts background jobs with SIGINT ignored, and an ignored signal
+# is meant to stay ignored (tested last).
+sig_run() {   # <signal> <forth source>: sets sig_status, output in $buf_dir/out
+    rm -f "$buf_dir/ready" "$buf_dir/out"
+    printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n%s\n' "$buf_dir" "$2" > "$buf_dir/t.fs"
+    ( BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" exec timeout --preserve-status -s "$1" 60 $FORTH "$buf_dir/t.fs" \
+        > "$buf_dir/out" 2>/dev/null </dev/null ) &
+    local tp=$! n=0 cp
+    until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
+    sleep 0.5
+    cp=$(pgrep -P "$tp" | head -1)
+    kill -"$1" "${cp:-$tp}" 2>/dev/null
+    wait "$tp" 2>/dev/null; sig_status=$?
+}
+sig_case() {  # <name> <signal> <status> <lines> <last line> <source>
+    sig_run "$2" "$6"
+    local lines last dup
+    lines=$(wc -l < "$buf_dir/out"); last=$(tail -1 "$buf_dir/out"); dup=$(sort "$buf_dir/out" | uniq -d | wc -l)
+    if [ "$sig_status" = "$3" ] && [ "$lines" = "$4" ] && [ "$last" = "$5" ] && [ "$dup" = 0 ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: status %s, %s lines ending '%s', none twice\n    Got:      status %s, %s lines ending '%s', %s twice\n" \
+            "$1" "$3" "$4" "$5" "$sig_status" "$lines" "$last" "$dup"; ((failed++))
+    fi
+}
+sig_spin=': t up buffered 100 0 do i . cr loop begin again ; t'
+sig_case "saved output survives SIGTERM"        TERM 143 100 "99 "   "$sig_spin"
+sig_case "saved output survives SIGHUP"         HUP  129 100 "99 "   "$sig_spin"
+sig_case "saved output survives SIGINT with nothing to catch it" INT 130 100 "99 " "$sig_spin"
+# More than the buffer holds: part went out on its own, the rest in the handler.
+sig_case "saved output survives, larger than the buffer" TERM 143 3000 "2999 " \
+    ': t up buffered 3000 0 do i . cr loop begin again ; t'
+# With threads running the signal can land on any of them. The lines come
+# after the threads start: starting one is a C call, which sends what is saved.
+sig_case "saved output survives with worker threads running" TERM 143 100 "99 " \
+    'require threads.fs
+: spin begin again ;
+: t up buffered  ['"'"'] spin thread 2drop ['"'"'] spin thread 2drop  100 0 do i . cr loop  spin ; t'
+# Without BUFFERED nothing is caught, and the program dies as it always did.
+sig_case "an unbuffered program dies of SIGTERM as before" TERM 143 100 "99 " \
+    ': t up 100 0 do i . cr loop buffered unbuffered begin again ; t'
+# A reader that is not reading must not make the program unkillable: it waits
+# a second for room, then goes. The pipe is full, so the output cannot be
+# complete; what matters is that it ends, and of SIGTERM.
+rm -f "$buf_dir/ready" "$buf_dir/st"
+printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n: t up buffered begin 1000 0 do i . cr loop again ; t\n' "$buf_dir" > "$buf_dir/t.fs"
+( ( BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" exec timeout --preserve-status -s TERM 60 $FORTH "$buf_dir/t.fs" 2>/dev/null </dev/null ) &
+  tp=$!; n=0
+  until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
+  sleep 1; t0=$(date +%s); kill -TERM "$(pgrep -P $tp | head -1)" 2>/dev/null; wait $tp
+  echo "$? $(( $(date +%s) - t0 ))" > "$buf_dir/st" ) | ( sleep 8; cat > /dev/null )
+read -r sig_st sig_secs < "$buf_dir/st"
+if [ "$sig_st" = 143 ] && [ "${sig_secs:-99}" -le 4 ]; then
+    printf "  ${GREEN}PASS${NC}  a stalled reader does not stop SIGTERM\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  a stalled reader does not stop SIGTERM\n    Expected: status 143 within 4 s\n    Got:      status %s after %s s\n" "$sig_st" "$sig_secs"; ((failed++))
+fi
+# A signal that came to us ignored stays ignored (nohup).
+rm -f "$buf_dir/ready" "$buf_dir/out"
+printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n: t buffered ." start" cr up 1500 ms ." survived" cr ; t bye\n' "$buf_dir" > "$buf_dir/t.fs"
+( trap '' TERM HUP
+  BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" $FORTH "$buf_dir/t.fs" > "$buf_dir/out" 2>/dev/null </dev/null &
+  tp=$!; n=0
+  until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
+  sleep 0.2; kill -TERM $tp; kill -HUP $tp; wait $tp )
+hw_check "an ignored signal stays ignored while buffered" "$(tr '\n' '|' < "$buf_dir/out")" "start|survived|"
+
 rm -rf "$buf_dir"
 # Pieces of every size, around and past the size of the buffer, arrive whole
 # and in order.

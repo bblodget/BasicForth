@@ -156,7 +156,18 @@ prompt, and the end of the program. Returning to the prompt also ends
 A program that prints a little and then computes for a while needs `flush`, or
 nothing shows until later. Only `stdout` is saved up, wherever it goes, and
 only for the main program: a thread's output is printed at once. If something
-outside ends the program, such as `kill`, what was saved is lost.
+outside stops the program (`kill`, `timeout`, its terminal closing), what was
+saved is sent first. Only `kill -9` loses it.
+
+A script that writes a lot to a file or a pipe should say `buffered` on its
+first line. There it lasts for the whole run:
+
+    buffered
+    : rows  1000000 0 do  i . i i * . cr  loop ;
+    rows  0 bye-code
+
+Run as `basicforth rows.fs > rows.txt`, that is many times faster than without
+the first line, and the file is the same.
 
 `stdout close-file` ends `buffered` too, and `buffered` does nothing while
 `stdout` is closed. In a thread, `stdout close-file` returns an `ior` of 16

@@ -14,6 +14,17 @@ A loop like that one runs about eight times as fast. A game that says
 `unbuffered` goes back to normal. Programs that do not ask print exactly as
 before. See `help buffered`, or the end of `tutorial Printing`.
 
+### Changed: `buffered` output survives `kill`
+
+A `buffered` program stopped from outside used to lose what it had saved, up
+to 8 KB: the end of its log. Now `kill`, `timeout`, a closed terminal, and
+Ctrl-C on a script with its input redirected all send it first. The program
+still ends the same way, with the same exit status. `kill -9` cannot be
+helped.
+
+A script that writes a lot to a file or a pipe should say `buffered` on its
+first line: a million rows take 0.1 s in place of 2.7 s. See `help buffered`.
+
 ### Faster: printing numbers
 
 `.`, `u.`, `.r` and anything else built on `<# #s #>` turn a number into

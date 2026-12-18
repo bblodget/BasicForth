@@ -126,6 +126,28 @@ kernel has taken the bytes but `out_pos` does not say so yet. A signal that
 arrives during the write lands exactly there, so `sigint_handler` recognises
 the stretch from `.Lflush_ret` to `.Lflush_kept` and does the counting itself.
 
+A signal that ends the process would take the saved bytes with it. So while
+buffering is on, SIGTERM, SIGHUP and SIGINT go to `die_handler`, which sends
+what is saved, puts the default back and raises the same signal again: the
+exit status is what it would have been.
+
+- Only a signal still at its default is taken, and it is given back when
+  buffering ends. One that arrived ignored stays ignored, and one somebody
+  else handles stays theirs: Ctrl-C when there is a prompt, or a C library's
+  own handler. A program that never buffers is never touched.
+- The three are blocked while the handler runs. `timeout` sends its signal
+  twice, and the second must wait for the send.
+- The send is `die_send`, not `platform_flush`. A reader that has stopped
+  reading must not make the program unkillable, so each piece (4096 bytes: a
+  pipe with room takes that without blocking) waits one second for room and
+  then gives up. A reader that has gone ends it as well, since writing to it
+  would kill the process with SIGPIPE instead.
+- A worker that takes the signal passes it to the REPL thread, which owns the
+  buffer.
+- `out_sigs` has a bit for each signal taken, set before the handler goes in
+  and cleared after it comes out, so a Ctrl-C part-way through leaves nothing
+  worse than a bit with no handler behind it.
+
 A program can close stdout, and the next file any thread opens is then given
 fd 1. Output saved for a closed stdout would end up in that file, so none is:
 

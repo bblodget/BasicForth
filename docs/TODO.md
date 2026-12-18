@@ -101,26 +101,28 @@ carry no such limit and run in parallel freely.
       every thread, so two threads printing numbers at once can garble each
       other.
 
-- [ ] `[ENGINE]` **Saved output survives being stopped from outside, and
-      scripts are told about `buffered`. PLANNED 2026-12-18; the code waits
-      for Brandon's go-ahead.**
+- [x] `[ENGINE]` **Saved output survives being stopped from outside, and
+      scripts are told about `buffered`. DONE 2026-12-18.** While a program
+      is `buffered`, SIGTERM, SIGHUP and SIGINT (when nothing else catches it)
+      send what is saved and then end the program by the same signal, so the
+      exit status is unchanged. `help buffered` and the Scripting page say
+      that a script writing a lot to a file or pipe should start with
+      `buffered`. Design in `docs/Platform_Layer.md`, §Buffered output.
 
-      1. **Send what is saved before dying of a signal.** A `buffered` program
-         stopped by `kill`, `timeout` or a closed terminal loses up to 8 KB:
-         the end of its log. On SIGTERM and SIGHUP, and on SIGINT when Ctrl-C
-         is not being caught (input is not a terminal), write what is saved
-         and then die of that same signal, so the exit status is unchanged.
-         `kill -9` cannot be helped. gforth 0.7.3 keeps its output in the same
-         three cases.
-      2. **A note in `help buffered` and the Scripting page:** a script that
-         writes a lot to a file or a pipe should say `buffered` first. At the
-         top of a script it lasts the whole run. 3,000,000 lines (62 MB) to a
-         file: 7.9 s without, 0.24 s with, the same bytes.
+      Decided along the way:
+      - The signals are taken only while `buffered` is on, and only if still
+        at their default. Taking them at startup would have stopped SDL
+        turning SIGTERM into its quit event, and would have overridden
+        `nohup`.
+      - The send in the handler waits one second for room and then gives up.
+        Otherwise a reader that has stopped reading (`prog | less`) would
+        make the program impossible to `kill`.
+      - `timeout` sends its signal twice. The first version put the default
+        back before sending and lost everything to the second one.
 
-      **Done when** a `buffered` script killed by SIGTERM, by SIGHUP and by an
-      uncaught SIGINT leaves a complete log and the exit status it has today,
-      tested on both architectures; the note's example is run as written;
-      gates and the Pi pass.
+      Noticed, not changed: `bye` in a script prints `Goodbye!` to `stdout`,
+      so it ends up in a file the script's output is sent to. `0 bye-code`
+      does not.
 
       **Decided 2026-12-18, not to do: saving up by default when `stdout` is
       not a terminal**, and a `--buffered` flag. C, Python and gforth do the

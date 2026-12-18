@@ -408,6 +408,7 @@ platform_buffered:
     ADR X9, out_on
     MOV X10, #1
     STR X10, [X9]
+    B out_sigs_on
 1:  RET
 2:  B platform_unbuffered
 
@@ -419,12 +420,261 @@ platform_unbuffered:
     CBZ X9, 1f
     STP X29, X30, [SP, #-16]!
     BL platform_flush
-    LDP X29, X30, [SP], #16
     ADR X9, out_on
     STR XZR, [X9]
+    BL out_sigs_off
+    LDP X29, X30, [SP], #16
     ADR X9, out_want
     STLR XZR, [X9]                  // last: a worker may close stdout from here
 1:  RET
+
+// ---------- Saved output and the signals that end a program ----------
+// kill, timeout and a closed terminal end a program where it stands, and what
+// it had saved would go with it. So while output is being saved, SIGTERM,
+// SIGHUP and SIGINT are caught: die_handler sends what is saved and then dies
+// of the same signal, so whoever started the program sees what it always saw.
+//
+// Only a signal still at its default is taken. One that came to us ignored
+// (nohup) stays ignored, and one somebody else catches stays theirs: Ctrl-C
+// when there is a prompt, or a C library with a handler of its own. All three
+// are given back when saving ends, so a program that never says BUFFERED is
+// never touched.
+//
+// out_sigs has a bit for each signal taken. The bit is set BEFORE the handler
+// goes in and cleared AFTER it comes out, so a Ctrl-C that ends either routine
+// part-way leaves at worst a bit with nothing behind it, and out_sigs_off
+// looks before it gives anything back.
+.equ SIGHUP,        1
+.equ SIGTERM,       15
+.equ DIE_MASK,      (1 << (SIGHUP-1)) | (1 << (2-1)) | (1 << (SIGTERM-1))   // 2 = SIGINT
+.equ SIGACT_SIZE,   160             // room for the kernel's struct, 16-aligned
+.equ SYS_ppoll,     73
+.equ POLLOUT,       4
+.equ DIE_WAIT_S,    1               // how long a send may wait for room
+.equ DIE_PIECE,     4096            // PIPE_BUF: a pipe with room takes this whole
+
+.bss
+.align 3
+out_sigs:   .space 8
+.text
+
+// out_sigs_on ( -- )   Keeps X0-X8. Uses X9-X13.
+out_sigs_on:
+    STP X29, X30, [SP, #-64]!
+    STP X0, X1, [SP, #16]
+    STP X2, X3, [SP, #32]
+    STR X8, [SP, #48]
+    MOV X12, #SIGTERM
+    BL .Lsig_take
+    MOV X12, #SIGHUP
+    BL .Lsig_take
+    MOV X12, #SIGINT
+    BL .Lsig_take
+    LDR X8, [SP, #48]
+    LDP X2, X3, [SP, #32]
+    LDP X0, X1, [SP, #16]
+    LDP X29, X30, [SP], #64
+    RET
+
+// out_sigs_off ( -- )   Keeps X0-X8. Uses X9-X13.
+out_sigs_off:
+    ADR X9, out_sigs
+    LDR X9, [X9]
+    CBZ X9, 1f
+    STP X29, X30, [SP, #-64]!
+    STP X0, X1, [SP, #16]
+    STP X2, X3, [SP, #32]
+    STR X8, [SP, #48]
+    MOV X12, #SIGTERM
+    BL .Lsig_give
+    MOV X12, #SIGHUP
+    BL .Lsig_give
+    MOV X12, #SIGINT
+    BL .Lsig_give
+    LDR X8, [SP, #48]
+    LDP X2, X3, [SP, #32]
+    LDP X0, X1, [SP, #16]
+    LDP X29, X30, [SP], #64
+1:  RET
+
+// X12 = signal (kept). X13 = the bit for it.
+.Lsig_take:
+    SUB SP, SP, #SIGACT_SIZE
+    MOV X0, X12
+    MOV X1, #0
+    MOV X2, SP                      // what it is set to now
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    CBNZ X0, 9f
+    LDR X9, [SP]
+    CBNZ X9, 9f                     // not SIG_DFL
+    MOV X13, #1
+    LSL X13, X13, X12
+    ADR X9, out_sigs
+    LDR X10, [X9]
+    ORR X10, X10, X13
+    STR X10, [X9]
+    ADR X9, die_handler
+    STR X9, [SP]
+    MOV X9, #0x04                   // SA_SIGINFO
+    STR X9, [SP, #8]
+    // All three are held off while the handler runs. `timeout` sends its
+    // signal twice, a moment apart, and the second must wait for the send; and
+    // a Ctrl-C must not have sigint_handler pull this thread out of it.
+    MOV X9, #DIE_MASK
+    STR X9, [SP, #16]
+    MOV X0, X12
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+9:  ADD SP, SP, #SIGACT_SIZE
+    RET
+
+.Lsig_give:
+    MOV X13, #1
+    LSL X13, X13, X12
+    ADR X9, out_sigs
+    LDR X10, [X9]
+    TST X10, X13
+    B.EQ 9f
+    SUB SP, SP, #SIGACT_SIZE
+    MOV X0, X12
+    MOV X1, #0
+    MOV X2, SP
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    CBNZ X0, 8f
+    LDR X9, [SP]
+    ADR X10, die_handler
+    CMP X9, X10                     // still ours?
+    B.NE 8f
+    STP XZR, XZR, [SP]              // SIG_DFL, no flags
+    STR XZR, [SP, #16]
+    MOV X0, X12
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+8:  ADD SP, SP, #SIGACT_SIZE
+    ADR X9, out_sigs
+    LDR X10, [X9]
+    BIC X10, X10, X13
+    STR X10, [X9]
+9:  RET
+.ltorg
+
+// die_send ( -- )   Send what is saved, from a handler that is about to end
+// the program. Not platform_flush: that waits as long as it takes, and a
+// program that cannot be killed while its reader is not reading is worse than
+// one that loses the end of its output. So each piece waits DIE_WAIT_S for
+// room and no longer, and is small enough that a pipe with room takes it
+// without blocking. A reader that has gone away ends it too: writing to it
+// would kill us with SIGPIPE, in place of the signal we were sent.
+die_send:
+    SUB SP, SP, #32                 // [SP] pollfd, [SP+16] timespec
+1:  ADR X9, out_len
+    LDR W10, [X9]
+    LDR W11, [X9, #4]               // out_pos
+    SUBS W12, W10, W11
+    B.LS 9f
+    MOV X9, #STDOUT
+    MOVK X9, #POLLOUT, LSL #32      // pollfd: fd, events; revents 0
+    STR X9, [SP]
+    MOV X9, #DIE_WAIT_S             // the kernel may count this down: set each time
+    STP X9, XZR, [SP, #16]
+    MOV X0, SP
+    MOV X1, #1
+    ADD X2, SP, #16
+    MOV X3, #0
+    MOV X4, #8
+    MOV X8, #SYS_ppoll
+    SVC #0
+    CMP X0, #1
+    B.NE 9f
+    LDRH W9, [SP, #6]
+    CMP W9, #POLLOUT                // room, and nothing else to report
+    B.NE 9f
+    ADR X9, out_len
+    LDR W10, [X9]
+    LDR W11, [X9, #4]
+    SUB W2, W10, W11
+    CMP W2, #DIE_PIECE
+    B.LS 2f
+    MOV W2, #DIE_PIECE
+2:  ADR X1, out_buf
+    ADD X1, X1, X11
+    MOV X0, #STDOUT
+    MOV X8, #SYS_write
+    SVC #0
+    CMP X0, #0
+    B.LE 9f
+    ADR X9, out_pos
+    LDR W10, [X9]
+    ADD W10, W10, W0
+    STR W10, [X9]
+    B 1b
+9:  ADD SP, SP, #32
+    RET
+
+// Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
+die_handler:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    MOV X23, X2                     // X23 = ucontext
+    MOV X24, X0                     // X24 = signal
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Ldie_forward           // the buffer belongs to the REPL thread
+    // Caught between a flush's write and the count of it? Count it here, or
+    // the same bytes would go out twice. (sigint_handler does the same.)
+    LDR X9, [X23, #UC_PC]
+    ADR X10, .Lflush_ret
+    CMP X9, X10
+    B.LO 1f
+    ADR X10, .Lflush_kept
+    CMP X9, X10
+    B.HS 1f
+    LDR X11, [X23, #UC_X0]
+    CMP X11, #0
+    B.LE 1f
+    ADR X9, out_pos
+    LDR W12, [X9]
+    ADD W12, W12, W11
+    STR W12, [X9]
+    STR X10, [X23, #UC_PC]
+1:  BL die_send
+    BL platform_restore_term
+    SUB SP, SP, #SIGACT_SIZE
+    STP XZR, XZR, [SP]              // SIG_DFL, no flags
+    STR XZR, [SP, #16]
+    MOV X0, X24
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    ADD SP, SP, #SIGACT_SIZE
+    MOV X8, #SYS_getpid
+    SVC #0
+    MOV X1, X24
+    MOV X8, #SYS_kill               // held off until this handler returns,
+    SVC #0                          //   and then the default ends the program
+    B 2f
+.Ldie_forward:
+    MOV X8, #SYS_getpid             // the REPL is the first thread: tid == pid
+    SVC #0
+    MOV X1, X0
+    MOV X2, X24
+    MOV X8, #SYS_tgkill
+    SVC #0
+2:  LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
 
 // platform_flush ( -- )   Send what is saved. Keeps X0-X7.
 // An error drops the rest, as it would have for a direct write.
