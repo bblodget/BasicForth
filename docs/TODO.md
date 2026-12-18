@@ -80,30 +80,26 @@ carry no such limit and run in parallel freely.
       0.2 s with `buffered`, Python 0.6 s. How it works and what must flush:
       `docs/Platform_Layer.md` §Buffered output.
 
-- [ ] `[ENGINE]` **`#` and `#s` in assembly. PLANNED 2026-12-17; the code
-      waits for Brandon's go-ahead.** Printing a number is most of what a
-      printing loop costs. Laptop, 3,000,000 lines of
-      `hi space dup . cr` with `buffered`, output to `/dev/null`: 232 ns a
-      line, of which 195 ns is `<# #s #>`. The same loop is 30 ns a line in C
-      and about 100 ns in Python with an 8 KB buffer.
+- [x] `[ENGINE]` **`#` and `#s` in assembly. DONE 2026-12-17.** Number
+      printing was most of what a printing loop cost: 3,000,000 lines of
+      `hi space dup . cr` with `buffered`, output to `/dev/null`, took 231 ns a
+      line on the laptop, 197 ns of it `<# #s #>` (some 35 word calls a digit).
+      Both are primitives now, on both architectures: 61 ns a line on the
+      laptop (28 ns to convert), and 826 → 298 ns on the Pi 400. Figures and
+      method in `docs/Performance.md`.
 
-      `#` is some 35 word calls for each digit (26 ns a digit). The two
-      divisions in it are a small part: 3 ns each.
+      Decided along the way:
+      - The buffer grew from 68 to 136 bytes. A double takes up to 128 binary
+        digits, and the old size let `<# #s #>` write over `hld` and its
+        neighbours.
+      - A `base` below 2 gives one `0` and a zero quotient. Base 1 used to run
+        `#s` for ever.
+      - Tests compare the primitives with the Forth definition they replaced,
+        digit for digit, in every base from 2 to 36.
 
-      - Make `#` and `#s` primitives on both architectures, like `type` and
-        `emit`. Same results: any `base` from 2 to 36, the full double-cell
-        number. When the high cell is zero, one division a digit, not two.
-      - `<#`, `hold`, `holds`, `sign` and `#>` stay in Forth and keep working
-        with them: both use `hld` and the same buffer.
-      - Not an optimiser: nothing about how other words compile changes.
-
-      Not in this item: `hld` and the buffer are shared by every thread, so two
-      threads printing numbers at once can garble each other. True today.
-
-      **Done when** the loop above is measured again on the laptop and the Pi
-      and the figures are in `docs/Performance.md`; the pictured-output tests
-      pass unchanged; and new tests cover every base from 2 to 36, zero, the
-      largest double, and a number whose high cell is not zero.
+      Still true, and not part of this: `hld` and the buffer are shared by
+      every thread, so two threads printing numbers at once can garble each
+      other.
 
 - [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
       Two separate things:

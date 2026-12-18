@@ -14,6 +14,18 @@ A loop like that one runs about eight times as fast. A game that says
 `unbuffered` goes back to normal. Programs that do not ask print exactly as
 before. See `help buffered`, or the end of `tutorial Printing`.
 
+### Faster: printing numbers
+
+`.`, `u.`, `.r` and anything else built on `<# #s #>` turn a number into
+digits six to seven times as fast. A loop that prints a line of text and a
+number runs nearly four times as fast on a laptop and nearly three times as
+fast on a Raspberry Pi 400. Nothing prints differently.
+
+### Fixed: formatting a very large double in binary
+
+`<# #s #>` on a double with more than 68 binary digits wrote past the start of
+its buffer. The buffer now holds all 128.
+
 ### Changed: Ctrl-C stops the program, not BasicForth
 
 An endless loop used to take your session with it. Now you get the prompt back,
