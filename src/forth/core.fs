@@ -1871,11 +1871,13 @@ variable (tn-fw)                           \ field width for the column layout
 \ --- text attributes ---
 \ COLOR sets the foreground from the 16-color QBasic/VGA palette (0 black,
 \ 1 blue, 2 green, 3 cyan, 4 red, 5 magenta, 6 brown, 7 white; 8-15 the
-\ bright variants); BOLD and REVERSE turn one attribute on; NORMAL resets
+\ bright variants) and BACKGROUND sets what is behind the text from the same
+\ palette; BOLD and REVERSE turn one attribute on; NORMAL resets
 \ everything. The (attr!) primitive emits nothing when stdout is not a
 \ terminal, so these words are safe anywhere — piped output never contains
 \ escape bytes.
 : color ( n -- ) 0 max 15 min (attr!) ;
+: background ( n -- ) 0 max 15 min 20 + (attr!) ;
 : bold ( -- ) 16 (attr!) ;
 : reverse ( -- ) 17 (attr!) ;
 : normal ( -- ) 18 (attr!) ;

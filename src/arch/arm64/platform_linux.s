@@ -2653,11 +2653,12 @@ platform_cursor_on:
 // attribute mechanism (ANSI SGR here; a framebuffer target would set hardware
 // attributes). Codes: 0-15 = foreground color (VGA/QBasic palette, full 16),
 // 16 = bold on, 17 = reverse video on, 18 = reset all attributes, 19 = italic
-// on. NO-OP when stdout is not a terminal, so piped/redirected output never
-// contains escape bytes. Unknown codes are ignored.
+// on, 20-35 = background color (the same palette). NO-OP when stdout is not a
+// terminal, so piped/redirected output never contains escape bytes. Unknown
+// codes are ignored.
 .global platform_text_attr
 platform_text_attr:
-    CMP X0, #19
+    CMP X0, #35
     B.HI .Lattr_done                // unknown code: ignore
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
@@ -2671,16 +2672,29 @@ platform_text_attr:
     STRB W9, [X0], #1
     MOV W9, #'['
     STRB W9, [X0], #1
-    CMP X23, #16
+    MOV W24, #0                     // foreground: nothing to add
+    CMP X23, #20
+    B.LO 3f
+    SUB X23, X23, #20               // background: the same color, 10 further on
+    MOV W24, #10
+    B 4f
+3:  CMP X23, #16
     B.HS .Lattr_mode
-    // Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97
-    ADR X10, vga_ansi_fg
+    // Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97; as a
+    // background 40-47 and 100-107.
+4:  ADR X10, vga_ansi_fg
     AND X11, X23, #7
     LDRB W12, [X10, X11]            // base ANSI code 30-37
+    ADD W12, W12, W24
     CMP X23, #8
     B.LO 1f
-    ADD W12, W12, #60               // bright variant 90-97
-1:  MOV W13, #10                    // two decimal digits
+    ADD W12, W12, #60               // bright variant
+1:  CMP W12, #100
+    B.LO 2f
+    MOV W9, #'1'                    // 100-107: a third digit in front
+    STRB W9, [X0], #1
+    SUB W12, W12, #100
+2:  MOV W13, #10                    // two decimal digits
     UDIV W14, W12, W13              // tens
     MSUB W15, W14, W13, W12         // ones
     ADD W14, W14, #'0'

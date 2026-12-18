@@ -6639,12 +6639,12 @@ fi
 
 # The attribute words themselves are silent on a piped stdout (the primitive
 # checks isatty), so they are safe in scripts and filters.
-attr_out=$(printf '10 color bold reverse italic ." visible" normal cr bye\n' | \
+attr_out=$(printf '10 color 1 background bold reverse italic ." visible" normal cr bye\n' | \
     BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [[ "$attr_out" != *$'\x1b'* && "$attr_out" == *"visible"* ]]; then
-    printf "  ${GREEN}PASS${NC}  color/bold/reverse/italic/normal: silent when piped\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  color/background/bold/reverse/italic/normal: silent when piped\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  color/bold/reverse/italic/normal: silent when piped\n"; ((failed++))
+    printf "  ${RED}FAIL${NC}  color/background/bold/reverse/italic/normal: silent when piped\n"; ((failed++))
 fi
 
 # notes.txt is not a topic

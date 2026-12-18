@@ -143,6 +143,11 @@ carry no such limit and run in parallel freely.
       The flag would do only what `buffered` on a script's first line does.
       The command line takes `-v` and `--version` and nothing else today.
 
+- [x] `[ENGINE]` **`background ( n -- )` — DONE 2026-12-18.** The color
+      behind the text, from the same sixteen as `color`; `normal` resets it.
+      `(attr!)` codes 20–35, sent as ANSI 40–47 and 100–107. Silent when
+      `stdout` is not a terminal, like the other attribute words.
+
 - [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
       Two separate things:
 
