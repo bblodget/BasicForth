@@ -222,6 +222,8 @@ Escape (27). The game-loop idiom:
 
 ## See Also
 
+- `tutorial Terminal` — the hands-on version: colors, `at-xy`, and a
+  character steered with the arrow keys.
 - `help printing` — `.`, `.s`, and friends for printing numbers.
 - `help strings` — `type` and `."` for printing text.
 - docs/Platform_Layer.md — how these map to terminal/syscall operations.

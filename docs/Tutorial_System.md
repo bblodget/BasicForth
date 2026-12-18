@@ -138,6 +138,10 @@ exist, BasicForth says so rather than failing silently.
   a game, waits on a key) needs an entry in that file's skip table **with a
   reason**, which the run prints — coverage never shrinks silently. Errors the
   lesson deliberately demonstrates go in the same table's `expect` list.
+  A third way, when only *running* a word needs the keyboard: put the
+  definition in the block and ask for the run in prose ("Type `steer`"), so
+  the definition is still compiled by the replay, and drive the word with
+  real keys in `tests/test_line_editor_pty.py`, as `tutorial Terminal` does.
 - **Give the file a descriptive, prefix-free name** (`Arrays`, `Snake` — not
   `01-arrays`) and open it with a `# <Name> — <what you'll learn>` title:
   that line *is* the description shown by `tutorials` (which sorts names
