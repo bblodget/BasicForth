@@ -571,13 +571,33 @@ out_sigs_off:
 // die_send ( -- )   Send what is saved, from a handler that is about to end
 // the program. Not platform_flush: that waits as long as it takes, and a
 // program that cannot be killed while its reader is not reading is worse than
-// one that loses the end of its output. So each piece waits DIE_WAIT_S for
-// room and no longer, and is small enough that a pipe with room takes it
-// without blocking. A reader that has gone away ends it too: writing to it
-// would kill us with SIGPIPE, in place of the signal we were sent.
+// one that loses the end of its output.
+//
+// Two things bound it. ppoll asks whether there is room, and gives up after
+// DIE_WAIT_S; that also sees a reader that has gone away, where writing would
+// kill us with SIGPIPE in place of the signal we were sent. But room is not a
+// promise: a terminal with a little room takes part of a write and blocks for
+// the rest, and a thread can fill a pipe between the question and the write.
+// So die_clock starts a timer first, and its tick ends whatever call is
+// waiting. It keeps ticking, because one tick can land between the test of
+// die_late and the call that follows it.
+.equ SIGALRM,           14
+.equ SYS_setitimer,     103
+.equ SYS_rt_sigprocmask, 135
+.equ SIG_UNBLOCK,       1
+.equ DIE_TICK_US,       250000      // each tick after the first (DIE_WAIT_S)
+
+.bss
+.align 3
+die_late:   .space 8                // the timer has gone off: stop sending
+.text
+
 die_send:
     SUB SP, SP, #32                 // [SP] pollfd, [SP+16] timespec
-1:  ADR X9, out_len
+1:  ADR X9, die_late
+    LDR X9, [X9]
+    CBNZ X9, 9f
+    ADR X9, out_len
     LDR W10, [X9]
     LDR W11, [X9, #4]               // out_pos
     SUBS W12, W10, W11
@@ -599,6 +619,9 @@ die_send:
     LDRH W9, [SP, #6]
     CMP W9, #POLLOUT                // room, and nothing else to report
     B.NE 9f
+    ADR X9, die_late
+    LDR X9, [X9]
+    CBNZ X9, 9f
     ADR X9, out_len
     LDR W10, [X9]
     LDR W11, [X9, #4]
@@ -612,13 +635,70 @@ die_send:
     MOV X8, #SYS_write
     SVC #0
     CMP X0, #0
-    B.LE 9f
+    B.LE 9f                         // an error, or the tick (EINTR)
     ADR X9, out_pos
     LDR W10, [X9]
     ADD W10, W10, W0
     STR W10, [X9]
     B 1b
 9:  ADD SP, SP, #32
+    RET
+
+// die_clock ( -- )   Start the timer die_send relies on. SIGALRM is ours from
+// here on, whoever had it: the program is ending. No SA_RESTART, or the tick
+// would not end a write.
+die_clock:
+    SUB SP, SP, #SIGACT_SIZE
+    ADR X9, die_late
+    STR XZR, [X9]
+    ADR X9, die_alarm
+    STR X9, [SP]
+    MOV X9, #0x04                   // SA_SIGINFO
+    STR X9, [SP, #8]
+    STR XZR, [SP, #16]
+    MOV X0, #SIGALRM
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    MOV X9, #(1 << (SIGALRM-1))     // it may have come to us blocked
+    STR X9, [SP]
+    MOV X0, #SIG_UNBLOCK
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigprocmask
+    SVC #0
+    LDR X9, =DIE_TICK_US            // itimerval: interval, then the first wait
+    STP XZR, X9, [SP]
+    MOV X9, #DIE_WAIT_S
+    STP X9, XZR, [SP, #16]
+    MOV X0, #0                      // ITIMER_REAL
+    MOV X1, SP
+    MOV X2, #0
+    MOV X8, #SYS_setitimer
+    SVC #0
+    ADD SP, SP, #SIGACT_SIZE
+    RET
+.ltorg
+
+// The tick. It only has to arrive: that ends the call the REPL thread is
+// waiting in. If another thread was given it, pass it on.
+die_alarm:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, die_late
+    MOV X10, #1
+    STR X10, [X9]
+    RET
+1:  MOV X8, #SYS_getpid
+    SVC #0
+    MOV X1, X0
+    MOV X2, #SIGALRM
+    MOV X8, #SYS_tgkill
+    SVC #0
     RET
 
 // Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
@@ -647,7 +727,8 @@ die_handler:
     ADD W12, W12, W11
     STR W12, [X9]
     STR X10, [X23, #UC_PC]
-1:  BL die_send
+1:  BL die_clock
+    BL die_send
     BL platform_restore_term
     SUB SP, SP, #SIGACT_SIZE
     STP XZR, XZR, [SP]              // SIG_DFL, no flags
