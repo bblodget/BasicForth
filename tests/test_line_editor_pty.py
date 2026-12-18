@@ -856,7 +856,8 @@ for i in range(12):
     time.sleep(0.05 + (i * 5 % 7) / 1000.0)
     t.keys(CTRL_C)
     t0, t1 = arrivals(t, [b"held", b"done"])
-    saving = t0 is not None and t1 is not None and t1 - t0 < 0.2
+    # None: a marker never came, so the run proves nothing and must not pass.
+    saving = None if t0 is None or t1 is None else t1 - t0 < 0.2
     runs.append((t.ended(), saving)); t.close()
 report("a ctrl-c caught inside buffered leaves stdout free to close, or saving",
        all(r in ((40, False), (56, True)) for r in runs), runs)
