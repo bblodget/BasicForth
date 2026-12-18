@@ -970,5 +970,48 @@ for line, want in [(b"0 background", b"\x1b[40m"), (b"1 background", b"\x1b[44m"
            out.count(b"\x1b[") == 1 and want + b" ok" in out, out[-40:])
 send(fd, b"bye\r"); os.close(fd)
 
+# `tutorial Terminal` ends in words that wait on the keyboard, which the lesson
+# replay (test_lessons.py) cannot press: there the lesson only asks the reader
+# to type them. So type the lesson's own code here, taken from the file, and
+# then run those words with real keys.
+with open(os.path.join(REPO_ROOT, "docs", "Tutorials", "Terminal.md")) as f:
+    tt_code = [l[4:].rstrip("\n") for l in f
+               if l.startswith("    ") and l.strip()]
+fd = spawn()
+tt_bad = b""
+for l in tt_code:
+    out = send(fd, l.encode() + b"\r", 0.3)
+    if b"? " in out.split(b"\r\n", 1)[-1]:
+        tt_bad += out
+drain(fd, 1.0)
+report("terminal lesson: its code types in cleanly", len(tt_code) > 30 and not tt_bad, tt_bad[-200:])
+out = send(fd, b"pause\r", 0.6)
+report("terminal lesson: pause waits for a key", b"press a key" in out and b" ok" not in out, out)
+out = send(fd, b"x", 0.6)
+report("terminal lesson: and goes on once it has one", b" ok" in out and b"\x1b[?25h" in out, out)
+send(fd, b"codes\r", 0.4)
+out = send(fd, b"a", 0.3) + send(fd, UP, 0.3) + send(fd, LEFT, 0.3) + send(fd, b"q", 0.6)
+report("terminal lesson: codes prints each key's code",
+       b"97 129 132 113  ok" in out, out)
+out = send(fd, b"slide\r", 1.0)
+report("terminal lesson: slide moves by itself",
+       out.count(b"*") > 5 and b" ok" not in out.split(b"slide\r\n", 1)[-1], out[-80:])
+out = send(fd, b"z", 0.8)
+report("terminal lesson: until a key, which it takes",
+       b" ok" in out and b"z" not in out.replace(b"\x1b[", b""), out[-80:])
+send(fd, b"steer\r", 0.6)
+for k in (RIGHT, RIGHT, DOWN):
+    send(fd, k, 0.2)
+send(fd, UP * 9 + LEFT * 15, 0.6)          # far past the corner: it stops there
+send(fd, RIGHT + DOWN + DOWN, 0.4)
+send(fd, b"q", 0.6)
+out = send(fd, b"col @ . row @ .\r", 0.6)
+report("terminal lesson: steer follows the arrows and stays inside", b"1 2  ok" in out, out)
+send(fd, b"sketch\r", 0.6)
+out = send(fd, DOWN + RIGHT, 0.4) + send(fd, b"q", 0.6)
+report("terminal lesson: sketch colors its trail and ends normal",
+       out.count(b"@") >= 2 and b"\x1b[3" in out and out.rstrip().endswith(b"\x1b[0m ok\r\n>"), out[-80:])
+send(fd, b"bye\r"); os.close(fd)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

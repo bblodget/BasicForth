@@ -148,6 +148,13 @@ carry no such limit and run in parallel freely.
       `(attr!)` codes 20–35, sent as ANSI 40–47 and 100–107. Silent when
       `stdout` is not a terminal, like the other attribute words.
 
+- [x] **`tutorial Terminal` — DONE 2026-12-18.** Fourteen steps: the
+      attribute words, `page`, `at-xy`, the screen's size, `key`, `key?`,
+      and a character steered with the arrow keys. The words that wait on
+      the keyboard are asked for in prose, so the replay compiles their
+      definitions without running them; the PTY suite types the lesson's
+      code and drives them with real keys.
+
 - [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
       Two separate things:
 

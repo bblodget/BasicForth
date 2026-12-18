@@ -14,6 +14,13 @@ A loop like that one runs about eight times as fast. A game that says
 `unbuffered` goes back to normal. Programs that do not ask print exactly as
 before. See `help buffered`, or the end of `tutorial Printing`.
 
+### New: `tutorial Terminal`
+
+A lesson on the screen and the keyboard: `color` and `background`, `bold`,
+`italic` and `reverse`, `at-xy`, the screen's size, `key` and `key?`. It ends
+with a character you steer with the arrow keys, and a sketch pad made from
+it. Fourteen short steps, about ten minutes.
+
 ### New: `background`
 
 `background ( n -- )` sets the color behind the text, from the same sixteen
