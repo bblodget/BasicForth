@@ -410,6 +410,9 @@ forth_version_str:
 .balign 8
 .global pending_nl
 pending_nl: .quad 0
+# forth_bye reads it (main.s owns the real one): never a command-line script here.
+.global script_running
+script_running: .quad 0
 .text
 
 # What an uncaught Ctrl-C prints (platform_linux.s). No terminal here.

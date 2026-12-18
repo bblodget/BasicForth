@@ -1662,12 +1662,22 @@ forth_dot_s:
 
 # ---------- BYE (Forth-level) ----------
 # ( -- )
-# Restore terminal and exit.
+# Restore terminal and exit. "Goodbye!" is for a person: a command-line script
+# whose output is not going to a terminal (a file, a pipe) leaves quietly, so
+# the word does not end up in the data.
 .global forth_bye
 forth_bye:
+    cmpq $0, script_running(%rip)
+    je .Lbye_say                    # typed, or piped in: say it
+    mov $1, %rdi                    # fd 1 = stdout
+    call platform_isatty
+    test %rax, %rax
+    jz .Lbye_quiet
+.Lbye_say:
     lea bye_msg(%rip), %rsi
     mov $bye_len, %rdx
     call platform_write
+.Lbye_quiet:
     jmp platform_bye
 
 .section .rodata

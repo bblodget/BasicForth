@@ -122,9 +122,10 @@ carry no such limit and run in parallel freely.
       - `timeout` sends its signal twice. The first version put the default
         back before sending and lost everything to the second one.
 
-      Noticed, not changed: `bye` in a script prints `Goodbye!` to `stdout`,
-      so it ends up in a file the script's output is sent to. `0 bye-code`
-      does not.
+      DONE 2026-12-18: `bye` in a command-line script says nothing when
+      `stdout` is not a terminal, so `Goodbye!` no longer ends up in a file
+      the script's output is sent to. Typed, piped in, or on a terminal, it
+      still says it.
 
       **Decided 2026-12-18, not to do: saving up by default when `stdout` is
       not a terminal**, and a `--buffered` flag. C, Python and gforth do the
