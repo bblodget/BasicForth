@@ -369,6 +369,7 @@ platform_buffered:
     test %rax, %rax
     js 2f
     movq $1, out_on(%rip)
+    jmp out_sigs_on
 1:  ret
 2:  jmp platform_unbuffered
 
@@ -379,8 +380,230 @@ platform_unbuffered:
     je 1f
     call platform_flush
     movq $0, out_on(%rip)
+    call out_sigs_off
     movq $0, out_want(%rip)         # last: a worker may close stdout from here
 1:  ret
+
+# ---------- Saved output and the signals that end a program ----------
+# kill, timeout and a closed terminal end a program where it stands, and what
+# it had saved would go with it. So while output is being saved, SIGTERM,
+# SIGHUP and SIGINT are caught: die_handler sends what is saved and then dies
+# of the same signal, so whoever started the program sees what it always saw.
+#
+# Only a signal still at its default is taken. One that came to us ignored
+# (nohup) stays ignored, and one somebody else catches stays theirs: Ctrl-C
+# when there is a prompt, or a C library with a handler of its own. All three
+# are given back when saving ends, so a program that never says BUFFERED is
+# never touched.
+#
+# out_sigs has a bit for each signal taken. The bit is set BEFORE the handler
+# goes in and cleared AFTER it comes out, so a Ctrl-C that ends either routine
+# part-way leaves at worst a bit with nothing behind it, and out_sigs_off
+# looks before it gives anything back.
+.equ SIGHUP,        1
+.equ SIGTERM,       15
+.equ DIE_MASK,      (1 << (SIGHUP-1)) | (1 << (SIGINT-1)) | (1 << (SIGTERM-1))
+.equ SIGACT_SIZE,   160             # room for the kernel's struct (152), kept 16-aligned
+.equ SYS_poll,      7
+.equ POLLOUT,       4
+.equ DIE_WAIT_MS,   1000            # how long a send may wait for room
+.equ DIE_PIECE,     4096            # PIPE_BUF: a pipe with room takes this whole
+
+.bss
+.align 8
+out_sigs:   .space 8
+.text
+
+# out_sigs_on ( -- )   Clobbers RAX/RCX/R11 only.
+out_sigs_on:
+    push %rdi
+    push %rsi
+    push %rdx
+    push %r10
+    mov $SIGTERM, %edi
+    call .Lsig_take
+    mov $SIGHUP, %edi
+    call .Lsig_take
+    mov $SIGINT, %edi
+    call .Lsig_take
+    pop %r10
+    pop %rdx
+    pop %rsi
+    pop %rdi
+    ret
+
+# out_sigs_off ( -- )   Clobbers RAX/RCX/R11 only.
+out_sigs_off:
+    cmpq $0, out_sigs(%rip)
+    je 1f
+    push %rdi
+    push %rsi
+    push %rdx
+    push %r10
+    mov $SIGTERM, %edi
+    call .Lsig_give
+    mov $SIGHUP, %edi
+    call .Lsig_give
+    mov $SIGINT, %edi
+    call .Lsig_give
+    pop %r10
+    pop %rdx
+    pop %rsi
+    pop %rdi
+1:  ret
+
+# RDI = signal (kept: the kernel preserves it across a syscall).
+.Lsig_take:
+    sub $SIGACT_SIZE, %rsp
+    xor %esi, %esi
+    mov %rsp, %rdx                  # what it is set to now
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    test %rax, %rax
+    jnz 9f
+    cmpq $0, (%rsp)                 # SIG_DFL?
+    jne 9f
+    btsq %rdi, out_sigs(%rip)
+    lea die_handler(%rip), %rax
+    mov %rax, (%rsp)
+    movq $(SA_SIGINFO | SA_RESTORER), 8(%rsp)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 16(%rsp)
+    # All three are held off while the handler runs. `timeout` sends its
+    # signal twice, a moment apart, and the second must wait for the send; and
+    # a Ctrl-C must not have sigint_handler pull this thread out of it.
+    movq $DIE_MASK, 24(%rsp)
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+9:  add $SIGACT_SIZE, %rsp
+    ret
+
+.Lsig_give:
+    btq %rdi, out_sigs(%rip)
+    jnc 9f
+    sub $SIGACT_SIZE, %rsp
+    xor %esi, %esi
+    mov %rsp, %rdx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    test %rax, %rax
+    jnz 8f
+    lea die_handler(%rip), %rax
+    cmp %rax, (%rsp)                # still ours?
+    jne 8f
+    call .Lsig_default
+8:  add $SIGACT_SIZE, %rsp
+    btrq %rdi, out_sigs(%rip)
+9:  ret
+
+# Set signal RDI to its default. The caller has SIGACT_SIZE bytes of scratch
+# just above the return address.
+.Lsig_default:
+    movq $0, 8(%rsp)                # SIG_DFL
+    movq $SA_RESTORER, 16(%rsp)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 24(%rsp)
+    movq $0, 32(%rsp)
+    lea 8(%rsp), %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    ret
+
+# die_send ( -- )   Send what is saved, from a handler that is about to end
+# the program. Not platform_flush: that waits as long as it takes, and a
+# program that cannot be killed while its reader is not reading is worse than
+# one that loses the end of its output. So each piece waits DIE_WAIT_MS for
+# room and no longer, and is small enough that a pipe with room takes it
+# without blocking. A reader that has gone away ends it too: writing to it
+# would kill us with SIGPIPE, in place of the signal we were sent.
+die_send:
+    sub $16, %rsp
+1:  movl out_len(%rip), %edx
+    movl out_pos(%rip), %eax
+    sub %eax, %edx
+    jbe 9f
+    movabs $((POLLOUT << 32) | STDOUT), %rax    # pollfd: fd, events; revents 0
+    mov %rax, (%rsp)
+    mov %rsp, %rdi
+    mov $1, %esi
+    mov $DIE_WAIT_MS, %edx
+    mov $SYS_poll, %eax
+    syscall
+    cmp $1, %rax
+    jne 9f
+    cmpw $POLLOUT, 6(%rsp)          # room, and nothing else to report
+    jne 9f
+    movl out_len(%rip), %edx
+    movl out_pos(%rip), %eax
+    sub %eax, %edx
+    cmp $DIE_PIECE, %edx
+    jbe 2f
+    mov $DIE_PIECE, %edx
+2:  lea out_buf(%rip), %rsi
+    add %rax, %rsi
+    mov $STDOUT, %edi
+    mov $SYS_write, %eax
+    syscall
+    test %rax, %rax
+    jle 9f
+    addl %eax, out_pos(%rip)
+    jmp 1b
+9:  add $16, %rsp
+    ret
+
+# Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
+die_handler:
+    push %rbx
+    push %rbp
+    mov %rdx, %rbx                  # RBX = ucontext
+    mov %rdi, %rbp                  # RBP = signal
+    cmpq $0, %fs:is_repl@tpoff
+    je .Ldie_forward                # the buffer belongs to the REPL thread
+    # Caught between a flush's write and the count of it? Count it here, or
+    # the same bytes would go out twice. (sigint_handler does the same.)
+    mov GREGS_RIP(%rbx), %rdx
+    lea .Lflush_ret(%rip), %rax
+    cmp %rax, %rdx
+    jb 1f
+    lea .Lflush_kept(%rip), %rax
+    cmp %rax, %rdx
+    jae 1f
+    mov GREGS_RAX(%rbx), %rcx
+    test %rcx, %rcx
+    jle 1f
+    addl %ecx, out_pos(%rip)
+    mov %rax, GREGS_RIP(%rbx)
+1:  call die_send
+    call platform_restore_term
+    mov %rbp, %rdi
+    sub $SIGACT_SIZE, %rsp
+    call .Lsig_default
+    add $SIGACT_SIZE, %rsp
+    mov $SYS_getpid, %rax
+    syscall
+    mov %rax, %rdi
+    mov %rbp, %rsi
+    mov $SYS_kill, %rax             # held off until this handler returns,
+    syscall                         #   and then the default ends the program
+    jmp 2f
+.Ldie_forward:
+    mov $SYS_getpid, %rax           # the REPL is the first thread: tid == pid
+    syscall
+    mov %rax, %rdi
+    mov %rax, %rsi
+    mov %rbp, %rdx
+    mov $SYS_tgkill, %rax
+    syscall
+2:  pop %rbp
+    pop %rbx
+    ret
 
 # platform_flush ( -- )   Send what is saved. Clobbers RAX/RCX/R11 only.
 # An error drops the rest, as it would have for a direct write.
