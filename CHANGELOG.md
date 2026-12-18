@@ -21,6 +21,16 @@ A lesson on the screen and the keyboard: `color` and `background`, `bold`,
 with a character you steer with the arrow keys, and a sketch pad made from
 it. Fourteen short steps, about ten minutes.
 
+### New: `bounds`
+
+`bounds ( addr u -- addr+u addr )` turns a string into loop limits, so `i` is
+the address of each character:
+
+    : shout  s" hello" bounds ?do  i c@ 32 - emit  loop ;   shout    \ HELLO
+
+It is not in the Forth standard, but most Forths have it under this name. See
+`help bounds`.
+
 ### New: `background`
 
 `background ( n -- )` sets the color behind the text, from the same sixteen
