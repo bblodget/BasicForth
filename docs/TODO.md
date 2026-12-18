@@ -101,6 +101,63 @@ carry no such limit and run in parallel freely.
       every thread, so two threads printing numbers at once can garble each
       other.
 
+- [ ] `[ENGINE]` **Save output up by default when `stdout` is not a terminal.
+      PLANNED 2026-12-18; the code waits for Brandon's go-ahead.** C, Python
+      and gforth all do this. BasicForth does not, so the same loop sent to a
+      file or a pipe is slow unless it says `buffered`: 3,000,000 lines to
+      `/dev/null` take 2.7 s without the word and 0.21 s with it (gforth 0.7.3,
+      which saves up on its own: 1.08 s).
+
+      - At startup, look at `stdout` once. A terminal: everything as today.
+        Anything else (a file, a pipe, `/dev/null`): start as if the program
+        had said `buffered`, and the prompt does not end it.
+      - `unbuffered` turns it off for the rest of the run, `buffered` back on,
+        `flush` sends what is saved. Every place that sends today still does:
+        before reading input, `ms`, `sh`, a C call, `stderr`, an error, the
+        end of the program.
+      - New: on SIGTERM and SIGHUP, and on SIGINT when Ctrl-C is not being
+        caught, send what is saved and then die of that signal. Today these
+        lose it. `kill -9` cannot be helped.
+
+      Where it can bite (each needs a test, or a line in the docs):
+      1. **Watching a run through a pipe or a log file.** `prog | tee log`, or
+         `tail -f`: text arrives 8 KB at a time unless the program waits
+         (`ms`, `key`) or says `flush`. A long computation printing progress
+         shows nothing until the end.
+      2. **Killed from outside.** The last piece of the log, up to 8 KB, is
+         what a hung run most needs. The signal handling above covers
+         `timeout`, `kill` and a closed terminal; not `kill -9`, not power.
+      3. **Threads.** A worker's output is written at once, the main
+         program's is saved, so in a file a worker's line can land ahead of a
+         main line printed before it.
+      4. **A second way to the same file.** Child processes, C libraries and
+         `stderr` are in step already. Not in step: the same file opened
+         again (`s" /dev/stdout" w/o open-file`), or a process started
+         outside that shares it.
+      5. **A loop that keeps time by polling `ms@`** and never calls `ms`:
+         its log lines wait for 8 KB.
+      6. **`type` from a bad address** ends the run with a memory fault, as
+         `@` does, where unsaved `type` prints nothing and carries on.
+      7. **Our own suites** capture through pipes. Tests that show output
+         arriving at once without `buffered` must say `unbuffered` or move to
+         the PTY suite; tests that read what a killed run printed lean on the
+         signal handling.
+      8. **The docs promise** "programs that do not ask print exactly as
+         before" (`help buffered`, `tutorial Printing`). True on a terminal
+         only, after this.
+
+      A program driven through pipes by another (an editor, a test harness)
+      is not on the list: saved output is sent before every read of input.
+
+      To decide before building: whether there should be a way to turn it off
+      from outside the program, such as an environment variable, for case 1.
+
+      **Done when** the 3,000,000-line loop without `buffered` is within 10% of
+      the one with it when sent to `/dev/null`; output to a terminal is
+      write-for-write what it is today; SIGTERM, SIGHUP and an uncaught SIGINT
+      each leave a complete log, tested; cases 3 to 6 are in
+      `docs/Language-Reference/Terminal.md`; gates and the Pi pass.
+
 - [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
       Two separate things:
 
