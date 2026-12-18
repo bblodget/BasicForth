@@ -80,6 +80,31 @@ carry no such limit and run in parallel freely.
       0.2 s with `buffered`, Python 0.6 s. How it works and what must flush:
       `docs/Platform_Layer.md` §Buffered output.
 
+- [ ] `[ENGINE]` **`#` and `#s` in assembly. PLANNED 2026-12-17; the code
+      waits for Brandon's go-ahead.** Printing a number is most of what a
+      printing loop costs. Laptop, 3,000,000 lines of
+      `hi space dup . cr` with `buffered`, output to `/dev/null`: 232 ns a
+      line, of which 195 ns is `<# #s #>`. The same loop is 30 ns a line in C
+      and about 100 ns in Python with an 8 KB buffer.
+
+      `#` is some 35 word calls for each digit (26 ns a digit). The two
+      divisions in it are a small part: 3 ns each.
+
+      - Make `#` and `#s` primitives on both architectures, like `type` and
+        `emit`. Same results: any `base` from 2 to 36, the full double-cell
+        number. When the high cell is zero, one division a digit, not two.
+      - `<#`, `hold`, `holds`, `sign` and `#>` stay in Forth and keep working
+        with them: both use `hld` and the same buffer.
+      - Not an optimiser: nothing about how other words compile changes.
+
+      Not in this item: `hld` and the buffer are shared by every thread, so two
+      threads printing numbers at once can garble each other. True today.
+
+      **Done when** the loop above is measured again on the laptop and the Pi
+      and the figures are in `docs/Performance.md`; the pictured-output tests
+      pass unchanged; and new tests cover every base from 2 to 36, zero, the
+      largest double, and a number whose high cell is not zero.
+
 - [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
       Two separate things:
 
@@ -3780,6 +3805,38 @@ When it does reopen, the first move is the **registerized `loop`**, not the
 inliner: it is local to one construct, copies no machine code, needs no
 candidate table, and leaves `dis`'s annotation untouched. Smaller win, far
 smaller risk surface.
+
+- [ ] **Constants, variables and values pushed inline at the call site.**
+  *(Deferred with the rest of this section — recorded 2026-12-17.)*
+  A narrow case of the inliner below, and much the simplest: nothing is
+  copied, because the compiler already knows the number. Measured on the
+  laptop, 30×10^6 iterations, loop subtracted:
+
+      a number, `5`                 0.7 ns
+      reading a local               2.3 ns
+      a `constant`                 15 ns
+      a `variable`'s address       16 ns
+      reading a `value`            16 ns
+      `5 v !`, v a variable        25 ns
+
+  These still compile as a call to a stub that calls `forth_lit`, the form
+  that was removed for plain numbers on 2026-08-16. A reference would compile
+  instead to an immediate: the constant's value, the variable's address, or a
+  load from the value's cell.
+
+  To settle before building:
+  - The compiler has to know what kind of word it is. `value` is tagged in
+    Flags2 already; `constant`, `variable` and a plain `create` are not, and
+    `does>` would have to take the tag off again.
+  - What reads compiled calls to find which words a word uses (`dis`, and any
+    dependency scan) would stop seeing these references.
+  - A store stays slow when the cell is in the same cache line as code that is
+    running (`docs/Performance.md`, "Storing into a `value` vs a
+    `variable`"). Inlining removes the stub from the picture but not a
+    neighbouring definition; 25 ns was measured that way.
+
+  The evidence is a microbenchmark and a hello-world loop, so re-entry
+  condition 2 above is not met.
 
 - [ ] **Peephole inliner: open-code short primitives at the call site.**
   *(Deferred — see above.)*
