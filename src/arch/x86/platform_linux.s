@@ -580,9 +580,11 @@ die_send:
 9:  add $16, %rsp
     ret
 
-# die_clock ( -- )   Start the timer die_send relies on. SIGALRM is ours from
-# here on, whoever had it: the program is ending. No SA_RESTART, or the tick
-# would not end a write.
+# die_clock ( -- RAX=0, or non-zero if there is no timer )
+# Start the timer die_send relies on. SIGALRM is ours from here on, whoever had
+# it: the program is ending. No SA_RESTART, or the tick would not end a write.
+# Any step can be refused (a sandbox that filters system calls), and then
+# nothing bounds the send: the caller must not make it.
 die_clock:
     sub $SIGACT_SIZE, %rsp
     movq $0, die_late(%rip)
@@ -598,6 +600,8 @@ die_clock:
     mov $8, %r10
     mov $SYS_rt_sigaction, %eax
     syscall
+    test %rax, %rax
+    jnz 9f
     movq $(1 << (SIGALRM-1)), (%rsp)    # it may have come to us blocked
     mov $SIG_UNBLOCK, %edi
     mov %rsp, %rsi
@@ -605,6 +609,8 @@ die_clock:
     mov $8, %r10
     mov $SYS_rt_sigprocmask, %eax
     syscall
+    test %rax, %rax
+    jnz 9f
     movq $0, (%rsp)                 # itimerval: interval, then the first wait
     movq $DIE_TICK_US, 8(%rsp)
     movq $DIE_WAIT_S, 16(%rsp)
@@ -613,8 +619,8 @@ die_clock:
     mov %rsp, %rsi
     xor %edx, %edx
     mov $SYS_setitimer, %eax
-    syscall
-    add $SIGACT_SIZE, %rsp
+    syscall                         # RAX = 0, or why not
+9:  add $SIGACT_SIZE, %rsp
     ret
 
 # The tick. It only has to arrive: that ends the call the REPL thread is
@@ -656,8 +662,10 @@ die_handler:
     addl %ecx, out_pos(%rip)
     mov %rax, GREGS_RIP(%rbx)
 1:  call die_clock
-    call die_send
-    call platform_restore_term
+    test %rax, %rax
+    jnz 3f                          # no timer: what is saved is lost, as it
+    call die_send                   #   was before any of this, but we do end
+3:  call platform_restore_term
     mov %rbp, %rdi
     sub $SIGACT_SIZE, %rsp
     call .Lsig_default

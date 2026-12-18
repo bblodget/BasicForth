@@ -870,37 +870,63 @@ shutil.rmtree(ctroot, ignore_errors=True)
 # of a write, and block for the rest. So fill a terminal from this side until
 # it takes no more, read a little back to open some room, and then SIGTERM a
 # program that is holding saved output for it.
-import subprocess, tempfile
+import subprocess, tempfile, ctypes, platform
 ktmp = tempfile.mkdtemp()
 with open(os.path.join(ktmp, "k.fs"), "w") as f:
     f.write(': t buffered 600 0 do i . ." xxxxxxxx" cr loop ." saved" cr flush\n'
             '  600 0 do i . ." yyyyyyyy" cr loop begin again ; t\n')
-km, ks = pty.openpty()
-kp = subprocess.Popen(CMD + [os.path.join(ktmp, "k.fs")], stdin=subprocess.DEVNULL,
-                      stdout=ks, stderr=subprocess.DEVNULL)
-kbuf = b""; kend = time.time() + 60
-while b"saved" not in kbuf and time.time() < kend:
-    if select.select([km], [], [], 0.2)[0]:
-        kbuf += os.read(km, 65536)
-time.sleep(0.5)                # the second 600 lines are saved by now
-kfl = fcntl.fcntl(ks, fcntl.F_GETFL)
-fcntl.fcntl(ks, fcntl.F_SETFL, kfl | os.O_NONBLOCK)
-try:
-    while True:
-        os.write(ks, b"z" * 1024)
-except BlockingIOError:
-    pass
-fcntl.fcntl(ks, fcntl.F_SETFL, kfl)
-os.read(km, 1500)
-kt = time.time(); kp.send_signal(signal.SIGTERM)
-try:
-    krc = kp.wait(timeout=8)
-except subprocess.TimeoutExpired:
-    krc = "still running"; kp.kill(); kp.wait()
+
+def kill_at_full_terminal(preexec=None):
+    """-> (how it ended, seconds it took, whether it got as far as saving)"""
+    km, ks = pty.openpty()
+    kp = subprocess.Popen(CMD + [os.path.join(ktmp, "k.fs")], stdin=subprocess.DEVNULL,
+                          stdout=ks, stderr=subprocess.DEVNULL, preexec_fn=preexec)
+    kbuf = b""; kend = time.time() + 60
+    while b"saved" not in kbuf and time.time() < kend:
+        if select.select([km], [], [], 0.2)[0]:
+            kbuf += os.read(km, 65536)
+    time.sleep(0.5)            # the second 600 lines are saved by now
+    kfl = fcntl.fcntl(ks, fcntl.F_GETFL)
+    fcntl.fcntl(ks, fcntl.F_SETFL, kfl | os.O_NONBLOCK)
+    try:
+        while True:
+            os.write(ks, b"z" * 1024)
+    except BlockingIOError:
+        pass
+    fcntl.fcntl(ks, fcntl.F_SETFL, kfl)
+    os.read(km, 1500)
+    kt = time.time(); kp.send_signal(signal.SIGTERM)
+    try:
+        krc = kp.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        krc = "still running"; kp.kill(); kp.wait()
+    os.close(km); os.close(ks)
+    return krc, round(time.time() - kt, 2), b"saved" in kbuf
+
+kr = kill_at_full_terminal()
 report("a full terminal does not stop SIGTERM",
-       b"saved" in kbuf and krc == -signal.SIGTERM and time.time() - kt < 5,
-       (krc, round(time.time() - kt, 2), b"saved" in kbuf))
-os.close(km); os.close(ks)
+       kr[2] and kr[0] == -signal.SIGTERM and kr[1] < 5, kr)
+
+# The timer is what ends that write, so if the timer cannot be had the write
+# must not be made. A sandbox can refuse the call: do the same here, with a
+# filter that fails setitimer and lets everything else through. (Numbered for
+# the machine the filter runs on, which under qemu is the host.)
+def refuse_setitimer():
+    nr = {"x86_64": 38, "aarch64": 103}[platform.machine()]
+    filt = struct.pack("HBBI", 0x20, 0, 0, 0)               # A = system call number
+    filt += struct.pack("HBBI", 0x15, 0, 1, nr)             # setitimer?
+    filt += struct.pack("HBBI", 0x06, 0, 0, 0x00050000 | 1) #   fail it: EPERM
+    filt += struct.pack("HBBI", 0x06, 0, 0, 0x7fff0000)     # allow the rest
+    buf = ctypes.create_string_buffer(filt)
+    prog = struct.pack("HxxxxxxP", 4, ctypes.addressof(buf))
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    if libc.prctl(38, 1, 0, 0, 0) or \
+       libc.prctl(22, 2, ctypes.cast(ctypes.c_char_p(prog), ctypes.c_void_p).value, 0, 0):
+        os._exit(97)           # no filter, no test: fail rather than pass
+kr = kill_at_full_terminal(refuse_setitimer)
+report("nor does a full terminal with no timer to be had",
+       kr[2] and kr[0] == -signal.SIGTERM and kr[1] < 5, kr)
 shutil.rmtree(ktmp, ignore_errors=True)
 
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")

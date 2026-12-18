@@ -148,6 +148,8 @@ exit status is what it would have been.
   after, with a handler that has no SA_RESTART, so the tick ends whatever
   call is waiting. It repeats because one tick can land between the test of
   `die_late` and the call that follows.
+  If the timer cannot be started (a sandbox can refuse the call), nothing is
+  sent: what was saved is lost, and the program ends.
 - A worker that takes the signal passes it to the REPL thread, which owns the
   buffer.
 - `out_sigs` has a bit for each signal taken, set before the handler goes in
