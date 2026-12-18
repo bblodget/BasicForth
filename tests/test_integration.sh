@@ -7483,13 +7483,13 @@ assert_result "Arrays lesson table example"  \
     $'create days 31 , 28 , 31 , 30 , 31 , 30 , 31 , 31 , 30 , 31 , 30 , 31 ,\n: days-in ( month -- n ) 1- cells days + @ ;\n2 days-in .' \
     "28"
 
-# The shipped Strings lesson: opens with 11 steps, and its examples run.
+# The shipped Strings lesson: opens with 12 steps, and its examples run.
 strings_out=$(printf 'tutorial Strings\n' | BASICFORTH_PATH="$FORTH_LIB" \
     BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
-if [[ "$strings_out" == *"Text on the Stack"* && "$strings_out" == *"step 1/11"* ]]; then
-    printf "  ${GREEN}PASS${NC}  Strings lesson opens with 11 steps\n"; ((passed++))
+if [[ "$strings_out" == *"Text on the Stack"* && "$strings_out" == *"step 1/12"* ]]; then
+    printf "  ${GREEN}PASS${NC}  Strings lesson opens with 12 steps\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  Strings lesson opens with 11 steps\n"
+    printf "  ${RED}FAIL${NC}  Strings lesson opens with 12 steps\n"
     printf "    Got:      %s\n" "$(echo "$strings_out" | head -4)"; ((failed++))
 fi
 assert_contains "Strings lesson compare example" \
