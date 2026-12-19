@@ -1150,6 +1150,33 @@ parked here so they stay visible without pretending to be queue items.
     reserves, is not used anywhere in the ARM64 source.
   - It needs a Mac to test on; qemu on Linux cannot run a macOS program.
 
+  The order, if it leaves research: (1) split code from data on Linux,
+  where `mprotect` can enforce the same rule and the gates already run;
+  (2) build and run the suites on GitHub's ARM64 Mac runners, free for a
+  public repo; (3) hardware only when the port needs daily debugging: a
+  borrowed Mac first, then perhaps a used Mac mini.
+
+  Step 1 pays on Linux whether or not a Mac ever follows:
+  - *Speed.* A store into a cell in the same cache line as code that just
+    ran costs about 30 ns on x86 (`docs/Performance.md`, "Storing into a
+    `value` vs a `variable`"; the inline-constants item under Performance).
+    Measured again 2026-12-19, 200 million stores: `i v !` 6.4 s, the same
+    store with the address as a literal 0.27 s, `i w 0 + !` 6.0 s against
+    `i w 128 + !` 1.35 s. With data in its own region no variable sits
+    beside code.
+  - *Errors caught at the store.* A write past the end of a buffer lands on
+    other data, and with code read-only outside of compiling a stray store
+    into code faults at once, where today it breaks a word that fails later.
+  - *Code in ROM.* A bare-metal or microcontroller target wants code in
+    flash and data in RAM, which is the same split.
+  - *Hardening.* Systems that refuse writable-and-executable memory stop
+    being out of reach. `ld -N` is already gone (see that item under
+    Future / Hardening); this is the part of it that remains.
+
+  The cost: `here`, `,`, `create`, `does>`, `>body`, `marker`, `save` and
+  `see` all assume a body that follows its code. An `[ENGINE]` job on both
+  architectures, and a design conversation first.
+
 - **Terminal words for terminal games. DISCUSSED 2026-12-18, nothing agreed
   or built.** What a game that plays in the terminal runs into today, found
   while writing `tutorial Terminal`. Not needed for the first video. Each is
@@ -4583,6 +4610,12 @@ spread, so nothing below needs revisiting.
   differ harmlessly all the time (dirty trees, different tags).
 
 - [ ] Replace `ld -N` with `mprotect` on dict_space at startup
+  - **Half done (noted 2026-12-19).** `ld -N` went when the FFI made the
+    binary dynamically linked, and the dictionary is now made executable by
+    `mprotect` at startup. It is still writable and executable at once, with
+    code and data side by side, so the performance argument below stands.
+    What remains is splitting code from data: see "Windows and macOS" under
+    Bigger than a week.
   - Currently we use OMAGIC (`ld -N`) to make all segments RWX so compiled
     code in dict_space can execute.  The proper approach is to keep normal
     segment permissions and call `SYS_mprotect` on just the dict_space pages
