@@ -121,7 +121,7 @@ block (`base` 0, `sp0` 8, `handler` 16). Verified: local-exec TLS works in a
 `-nostartfiles -no-pie` dynamically linked binary on x86-64 and ARM64, each
 thread getting its own copy.
 
-A quiet bonus: a new thread's TLS block is initialised from the image in
+A quiet bonus: a new thread's TLS block is initialized from the image in
 `.tdata`, so a worker starts with `BASE` decimal and no live `CATCH` frame
 without the trampoline doing anything. Only `sp0` needs filling in.
 
@@ -211,7 +211,7 @@ channel the prompt-peek drains; a control loop receiving setpoints).
 ## Sequencing
 
 0. **Per-thread `base`/`sp0`/`handler` via TLS — DONE 2026-07-31.** No
-   threads involved; behaviour identical, covered by the existing suites.
+   threads involved; behavior identical, covered by the existing suites.
 1. **Trampoline + `thread`/`join` — DONE 2026-07-31.** Both arches, plus the
    `is_repl` gate on the CATCH snapshot. Seven integration tests, including
    the corruption regression. Proof tests pass: `depth` reads 0 inside a
@@ -220,7 +220,7 @@ channel the prompt-peek drains; a control loop receiving setpoints).
    Language Reference and a Threading topic page.
 3. **Worker stack fences — DONE 2026-08-01.** A `PROT_NONE` page below the
    data stack, between the two stacks, and above the return stack, via a new
-   `(prot-none)` primitive. Unfenced, the two stacks were neighbours: a return
+   `(prot-none)` primitive. Unfenced, the two stacks were neighbors: a return
    stack that overflowed walked into the data stack, and a data stack popped
    past empty read the return stack — wrong answers, no crash. No change to
    the fault path was needed: the SIGSEGV handler only *recovers* faults inside

@@ -515,7 +515,7 @@ packages, and a package's own files are neither.)
 This is derivable from the entry file's dep block, so it cannot be quietly
 wrong, and it points at documentation a reader already has: `help sdl3` says
 what that library can do. It is a *fact*, where a capability list is a
-judgement.
+judgment.
 
 **Why the capability list was dropped.** Earlier drafts had a `Uses:` line —
 `file-read`, `shell-out (piper)`, `ffi` — then a two-tier version separating
@@ -529,7 +529,7 @@ loads. But `(dlopen)` is in the dictionary from the start — measured
 call native code without appearing to need FFI at all. The same holds for
 everything else: `open-pipe`, `open-file`, `create-file` and `write-file` are
 all core words needing no `require`. So a declaration cannot be enforced, a
-`Standard Requires:` line cannot bound behaviour, and a scanner cannot see
+`Standard Requires:` line cannot bound behavior, and a scanner cannot see
 computed code.
 
 *It costs the thing the project is for.* BasicForth's pitch is a 1980s home
@@ -675,7 +675,7 @@ it: **the client builds the index locally when it updates**, caching it in
 `~/.basicforth/index`.
 
 One code path serves every source, a source's own CI-generated index becomes a
-pure optimisation, and a spoofing surface closes — a source can no longer
+pure optimization, and a spoofing surface closes — a source can no longer
 describe a package as one thing in an index while shipping another in the
 `.fs`.
 
@@ -747,7 +747,7 @@ create four topics in every user's `help`.
 
 **Installed lessons are the third, and the worst behaved.** Every `Tutorials`
 directory is scanned, and the *filename* is the lesson's name — there is no
-section to attribute it to, because the help system recognises a lessons
+section to attribute it to, because the help system recognizes a lessons
 directory by that exact basename. Measured 2026-08-19 with a package lesson
 called `Sound.md` beside the bundled one:
 
@@ -877,7 +877,7 @@ an expensive one to get wrong — see open question 6.
    a `readlink` per include, and nothing yet needs it. What is settled is that
    linking directories works today and makes the question moot.
 
-   (An earlier draft of this entry justified the behaviour by saying that
+   (An earlier draft of this entry justified the behavior by saying that
    resolving would break "a copy in the directory you are standing in still
    wins". That is wrong and worth recording as wrong: **beside-first beats
    CWD**, which is the whole point of the ordering — a package's own `art.fs`

@@ -2,7 +2,7 @@
 
 Names for the values a word was given, so you can stop juggling them on the
 stack. Three arguments is roughly where `rot swap over` stops being readable,
-and graphics and game code is full of `x y w h colour`.
+and graphics and game code is full of `x y w h color`.
 
 At a glance:
 

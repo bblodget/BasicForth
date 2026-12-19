@@ -12,7 +12,7 @@ environment variable; `help` is the front door.
 | `help <topic>` | ( "topic" -- ) | print the topic's **summary**: the page's preamble — title, short intro, and "At a glance" table |
 | `help <word>` | ( "word" -- ) | print that word's reference entries — every `## ` block naming it, on whatever pages document it |
 | `tutorials` | ( -- ) | list the interactive tutorials (start one with `tutorial <name>`) |
-| `apropos` | ( "keyword" -- ) | list the topics whose file contains `<keyword>` (case-insensitive), each labelled with its section |
+| `apropos` | ( "keyword" -- ) | list the topics whose file contains `<keyword>` (case-insensitive), each labeled with its section |
 
 ## Resolution
 

@@ -1,6 +1,6 @@
 # Loops
 
-Repetition comes in two flavours: **indefinite** loops (`begin …`) that run until
+Repetition comes in two flavors: **indefinite** loops (`begin …`) that run until
 a condition says stop, and **counted** loops (`do …`) that run over a range. All
 of these are **compile-only** structure words — use them inside a `:` definition.
 Examples wrap each in a short word you then run.

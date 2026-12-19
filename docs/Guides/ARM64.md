@@ -8,7 +8,7 @@ shapes the compiler ever emits.
 
 This is the reading guide, not an assembler tutorial. For the instruction
 set itself see `docs/ARM64_Quick_Reference.md` in the source tree, and
-`help dis` for the disassembler's own behaviour.
+`help dis` for the disassembler's own behavior.
 
 At a glance:
 
@@ -100,7 +100,7 @@ keep SP 16-byte aligned, which the ABI requires.
 Two practical consequences when reading a listing:
 
 - The first and last instructions are bookkeeping. **The word's actual
-  behaviour starts on line two.** An ARM64 definition is always four bytes
+  behavior starts on line two.** An ARM64 definition is always four bytes
   of prologue and eight of epilogue larger than its x86 twin, which is why
   the same source compiles to 32 bytes here and 27 there.
 - **Primitives usually have no prologue.** `dis dup` is three instructions
@@ -272,7 +272,7 @@ improvement on a real workload and was discarded.
 
 **A `b` where you expect a `ret`** means `does>`. `create` compiles a
 literal and a `ret`; attaching a `does>` overwrites that `ret` with a
-branch to the behaviour:
+branch to the behavior:
 
     bl   0x401958  \ lit
     f0 c8 45 00 00 00 00 00      \ literal: 0x45c8f0

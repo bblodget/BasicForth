@@ -181,7 +181,7 @@ of libraries that require each other settles instead of looping forever. The
 same guard stops a file that requires *itself*, which used to be easy to do by
 accident: name your own module `font.fs`, and a library requiring `font.fs`
 found yours instead of its own. Looking beside the loading file first prevents
-that now — a library gets its own neighbours — but the guard still matters for
+that now — a library gets its own neighbors — but the guard still matters for
 `require font.fs` typed at the prompt, where there is no loading file and the
 current directory really is first. The skip prints a line, because the
 library's words are then missing and you would otherwise meet that as an
@@ -302,7 +302,7 @@ it tried; `needs-lib` reports what you should do about it.
 
 ## wants-cmd ( "name" ccc -- )
 State that this file *uses* an external command but works without it. Same
-syntax as `needs-cmd`, opposite behaviour: it does not probe, does not print,
+syntax as `needs-cmd`, opposite behavior: it does not probe, does not print,
 and never stops the load.
 
     wants-cmd objdump         install binutils

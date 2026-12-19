@@ -169,7 +169,7 @@ now?":
                                    \ \ currently set by: :noname ." hi" ; is greet
 
 ## create ( "name" -- )   →   name: ( -- addr )
-Create a named entry whose run-time behaviour is to push the address of the space
+Create a named entry whose run-time behavior is to push the address of the space
 that follows it — the basis for arrays and buffers. Reserve space after it with
 `allot` (and fill with `,` / `c,`).
 

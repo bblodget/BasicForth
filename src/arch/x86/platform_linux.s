@@ -1173,7 +1173,7 @@ break_die:
 
 # platform_break_report ( -- )
 # A break reached the top with nothing to catch it. Put back what a program is
-# likely to have left changed on the terminal (colour, hidden cursor) and say
+# likely to have left changed on the terminal (color, hidden cursor) and say
 # what happened, on a line of its own. A running script ends here instead.
 .global platform_break_report
 platform_break_report:
@@ -1720,7 +1720,7 @@ platform_getenv:
 # One 64-bit value from the kernel's CSPRNG. RDX=0 on success; non-zero means
 # nothing was produced and RAX is meaningless.
 #
-# GRND_NONBLOCK: before the pool is initialised (very early boot) getrandom
+# GRND_NONBLOCK: before the pool is initialized (very early boot) getrandom
 # would otherwise BLOCK, and hanging at startup is worse than a weaker seed.
 # EAGAIN comes back instead and the caller falls back to the clock. An old
 # kernel without the call (pre-3.17) returns -ENOSYS through the same path.
@@ -2091,7 +2091,7 @@ platform_munmap:
 # platform_prot_none(addr, len) -> 0 or -errno
 # Make a page-aligned range unreadable and unwritable, so touching it faults.
 # Used to fence a worker thread's stacks: without it an overflowing worker
-# silently walks into the neighbouring stack instead of dying loudly.
+# silently walks into the neighboring stack instead of dying loudly.
 .global platform_prot_none
 platform_prot_none:
     mov $10, %rax                   # SYS_mprotect

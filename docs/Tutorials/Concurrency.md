@@ -165,7 +165,7 @@ and 5, step by 4.
     odds2  run2 .         \ 17983
     time p2
 
-Same answer, about half the time. The lesson generalises past primes: an even
+Same answer, about half the time. The lesson generalizes past primes: an even
 split of the *input* is not an even split of the *work*.
 
 ## Two more workers
@@ -226,7 +226,7 @@ Both of those come back in a moment. First, does it hold at scale? Type `next`.
 
 Ten times the work. The serial run grows to about a second, the four-thread
 run to about a quarter of that — the **ratio holds**, and thread setup matters
-even less than before. Bigger jobs parallelise better, which is the whole
+even less than before. Bigger jobs parallelize better, which is the whole
 reason to reach for threads at all.
 
 ## Sharing, and how to get it wrong

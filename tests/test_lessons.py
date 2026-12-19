@@ -54,7 +54,7 @@ CONFIG = {
             "Three monsters, three minds":        "runs the game until a key",
         },
         # The lesson's whole point at these two steps: a deferred word with no
-        # behaviour yet aborts, and the empty skeleton stops at the first gap.
+        # behavior yet aborts, and the empty skeleton stops at the first gap.
         "expect": ["greet: uninitialized deferred word",
                    "setup: uninitialized deferred word"],
     },
@@ -305,7 +305,7 @@ def example(fs):
 
     The exit CODE is deliberately not asserted — several examples are filters
     (`cat.fs`, `lines.fs`, `sort.fs`, …) that exit 2 with a usage message when
-    run without input, which is correct behaviour, not a failure. What this
+    run without input, which is correct behavior, not a failure. What this
     guards is that the file still loads and runs under the current core.
     """
     tmp = tempfile.mkdtemp(prefix="example-")

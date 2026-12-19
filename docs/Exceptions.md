@@ -27,7 +27,7 @@ idioms.
   reset to the prompt), first reporting `uncaught exception: n` — except for
   the standard codes -1 (`abort`) and -2 (`abort"`), which stay silent
   because any message was already printed, and -28 (Ctrl-C), which prints
-  `interrupted` and puts back the terminal's colour and cursor.
+  `interrupted` and puts back the terminal's color and cursor.
 - **Ctrl-C is `-28 throw`**, raised wherever the program happens to be. See
   Ctrl-C below.
 - `abort` **is** `-1 throw` and `abort"` throws `-2` (Forth 2012), so

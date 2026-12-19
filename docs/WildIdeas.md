@@ -83,7 +83,7 @@ Staging:
 
 - **Stage A — `SEE <word>`**: print the last captured source for a word.
   Read-only; lands with / just after SAVE since it reuses the log. **Done** (and
-  since generalised to any word via dictionary source metadata — see above).
+  since generalized to any word via dictionary source metadata — see above).
 - **Stage B — line editor + history**: **Done.** The REPL prompt is now an
   in-line editor (left/right arrows, Ctrl-A/Ctrl-E, mid-line insert/delete) with
   an up/down command-history ring. Implemented in Forth in `core.fs` behind a
@@ -265,7 +265,7 @@ missing is a second trampoline with a *different signature*, stacks that live
 across many calls rather than one per thread, and an FFI that can hand an
 address out as well as take one.
 
-**The reason to want it is a synthesiser, not fades.** Today every sound must
+**The reason to want it is a synthesizer, not fades.** Today every sound must
 have a length known before it starts: `tone` renders the whole thing up front
 (176 KB allocated, filled, queued, freed for two seconds at 44100). That is
 fine for a beep and useless for an instrument. SDL's
@@ -322,7 +322,7 @@ to call from any thread; **it does not say whether a callback already in flight
 finishes first**, so that cannot be assumed. Removing the timer as the first
 line of `snd-close` is necessary and not obviously sufficient.
 
-That is a point in the plain pump thread's favour, though a smaller one than
+That is a point in the plain pump thread's favor, though a smaller one than
 it first looks. With `thread` and `join` the ordering is at least *ours*: clear
 a stop flag, `join` the pump, then destroy the streams. But `join` is
 `( t -- result status )` and **it can fail** — a bad handle, or a pthread error
@@ -345,7 +345,7 @@ to test.
 `snd-pump` on another thread with identical races against `ch-fade` / `ch-put`
 / `ch-stop` on the main thread. A Forth pump thread needs no new assembly at
 all, since `thread` already ships. So: do fades that way if fades are the
-goal, and build `(c-callback)` when the synthesiser is.
+goal, and build `(c-callback)` when the synthesizer is.
 
 **The discipline a callback word must keep:** no `allocate`, no blocking, no
 dictionary writes, and no overstaying — it runs on someone else's real-time

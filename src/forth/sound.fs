@@ -475,7 +475,7 @@ create (ch-spec) 12 allot              \ scratch SDL_AudioSpec for ch-format!
             else
                 over swap -                        ( dur remaining )
                 i ch-vol@ swap rot */              \ read the volume EACH time so
-                i (ch-gain!)                       \ a mid-fade change is honoured
+                i (ch-gain!)                       \ a mid-fade change is honored
             then
         then
     loop ;

@@ -204,7 +204,7 @@ x86 under qemu, and are not what you want here:
     make                         # builds native (arm64)
     make run-test                # unit tests
     make run-integration         # expect 0 failures
-    make run-pty                 # terminal/editor behaviour
+    make run-pty                 # terminal/editor behavior
     make run-lessons             # replays every tutorial + examples/*.fs
 
 One thing that bites:

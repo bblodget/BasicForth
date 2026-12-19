@@ -861,7 +861,7 @@ Snake (Tutorials)
   entries opens with a `<Topic>:` header naming the page it came from —
   the place to `help` for the related words.
 - `apropos <keyword>` lists the topics whose file contains `<keyword>`
-  (case-insensitive substring match), each labelled with its section.
+  (case-insensitive substring match), each labeled with its section.
 - Long output pages a screenful at a time — space for the next page, `q` to stop.
 - On a terminal the pages are rendered: headings and `**bold**` come out bold,
   `*italic*` italic, `` `code` `` and the indented examples cyan. Piped output stays plain text,

@@ -198,7 +198,7 @@ before and after.
     two-lines type                \ Hello, newline, World
     two-lines drop 5 + c@ .       \ 10
 
-`text` honours an embedded newline, so a page of prose built this way is one
+`text` honors an embedded newline, so a page of prose built this way is one
 draw call. Follow with `align` before storing cells.
 
 ## nl, ( -- )

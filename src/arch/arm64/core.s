@@ -3163,7 +3163,7 @@ forth_interpret_line:
     B.EQ .Lil_err_return
     // On THIS route -- STATE 0 with a definition open, which is what the test
     // above newly reaches -- only the OUTERMOST interpret_line may abandon it.
-    // The STATE != 0 arm above deliberately keeps its pre-existing behaviour and
+    // The STATE != 0 arm above deliberately keeps its pre-existing behavior and
     // is NOT gated: a nested error while compiling still rolls back to the global
     // anchor and can take an outer definition with it. That is a real bug, filed
     // in TODO.md beside the swallowed-EVALUATE one, and not this change's to fix
@@ -6090,7 +6090,7 @@ local_store_tmpl:
 
 // ---------- frame build/release templates ----------
 // The frame used to be `n (lframe)` -- a LITERAL and a call, twice per
-// invocation, plus one more literal per uninitialised val. The count is known
+// invocation, plus one more literal per uninitialized val. The count is known
 // while {: is running, so none of it needed to travel at run time; a literal
 // costs 10.6 ns here (~19 cycles) because forth_lit reaches its operand through
 // its own return address and returns past it, mispredicting every time.
@@ -6125,8 +6125,8 @@ lframe_arg_tmpl:
     STR X11, [X10, #0]
 .equ LFRAME_ARG_LEN, . - lframe_arg_tmpl
 
-// One uninitialised local: zeroed rather than left dirty. The standard says
-// merely uninitialised; a store of XZR is cheaper than the push it replaces.
+// One uninitialized local: zeroed rather than left dirty. The standard says
+// merely uninitialized; a store of XZR is cheaper than the push it replaces.
 lframe_val_tmpl:
     STR XZR, [X10, #0]
 .equ LFRAME_VAL_LEN, . - lframe_val_tmpl
@@ -6389,7 +6389,7 @@ forth_lframe_comma:
     ADD X21, X21, #LFRAME_ARG_LEN
     ADD X25, X25, #1
     B .Llfc_args
-    // --- one store per uninitialised local
+    // --- one store per uninitialized local
 .Llfc_vals:
     MOV X25, X24                    // k = nargs
 .Llfc_valloop:
@@ -6669,7 +6669,7 @@ forth_thread_tramp:
     // ARM64 may reorder plain stores, so this is a store-RELEASE: it orders
     // the ior store before it, and a reader that sees 'finished' cannot see a
     // stale result. (join itself is safe either way -- pthread_join is a full
-    // synchronisation point -- but `threads` reads these fields live.)
+    // synchronization point -- but `threads` reads these fields live.)
     MOV X11, #2
     ADD X12, X10, #40
     STLR X11, [X12]
@@ -7983,7 +7983,7 @@ dict_space_end:
 // These three must read differently in each thread, so they live in thread-local
 // storage rather than .data: the linker assigns each an offset and TLS_ADDR
 // forms the address as TPIDR_EL0 + offset. No lock, no lookup — and glibc
-// allocates every thread's copy inside pthread_create, initialised from the
+// allocates every thread's copy inside pthread_create, initialized from the
 // image below. A new thread therefore starts life with BASE decimal and no live
 // CATCH frame, which is exactly right; its sp0 is filled in by the thread
 // trampoline.

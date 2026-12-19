@@ -87,7 +87,7 @@ an empty one, forces it on**; unset keeps the default, which is "on when stdin
 is a terminal".
 
 Useful when driving BasicForth from a script or a test harness that wants REPL
-behaviour without a terminal attached.
+behavior without a terminal attached.
 
 ## editing
 
