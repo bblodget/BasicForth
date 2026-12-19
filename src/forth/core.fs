@@ -2357,6 +2357,9 @@ variable (td-na)  variable (td-nu)         \ the row's name, for the prefix test
 : help ( ["name"] -- )
     parse-word                              ( c-addr u )
     (docs-path) nip 0= if  2drop ." (BASICFORTH_DOCS not set)" cr exit  then
+    \ A page sets its own bold and colors and ends each styled line with a
+    \ reset, so start from one: a color left on would only reach line one.
+    normal
     dup 0= if                               \ bare help: the topic listing
         2drop
         ['] (help-in) (each-dir)
@@ -2614,7 +2617,9 @@ variable (ts-any)                          \ printed any line of the wanted step
     \ the "## " headings, so the footer can show "step 7/24". The total is
     \ recorded only when EOF is reached (an I/O error or a pager quit that
     \ never gets there leaves the previous value).
-    (tty?) if page then
+    \ NORMAL first: a color or background the reader left on would otherwise
+    \ be what PAGE clears to, and would last until the first styled line.
+    normal  (tty?) if page then
     0 (pg-row) ! false (pg-quit) !  true (mk?) !    \ tutorials are markdown
     1 (ts-cur) !  false (ts-any) !
     (bl0) >r

@@ -970,6 +970,23 @@ for line, want in [(b"0 background", b"\x1b[40m"), (b"1 background", b"\x1b[44m"
            out.count(b"\x1b[") == 1 and want + b" ok" in out, out[-40:])
 send(fd, b"bye\r"); os.close(fd)
 
+# A help page and a tutorial step set their own bold and colors, and end each
+# styled line with a reset. So they start with one too: a background the
+# reader left on must not color the first line, or the screen a step clears.
+fd = spawn()
+send(fd, b"1 background\r", 0.4)
+out = send_until_done(fd, b"help background\r")
+at = out.find(b"Terminal:")
+report("help starts from normal, whatever was left on",
+       at > 0 and out.count(b"\x1b[0m", 0, at) == 1 and b"\x1b[4" not in out, out[max(at - 40, 0):at + 20])
+send(fd, b"1 background\r", 0.4)
+out = send(fd, b"tutorial Terminal\r", 1.5)
+shown = out.split(b"tutorial Terminal\r\n", 1)[-1]
+report("a tutorial step resets before it clears the screen",
+       b"\x1b[0m" in shown and b"\x1b[2J" in shown
+       and shown.index(b"\x1b[0m") < shown.index(b"\x1b[2J"), shown[:60])
+send(fd, b"end-tutorial\r"); send(fd, b"bye\r"); os.close(fd)
+
 # `tutorial Terminal` ends in words that wait on the keyboard, which the lesson
 # replay (test_lessons.py) cannot press: there the lesson only asks the reader
 # to type them. So type the lesson's own code here, taken from the file, and

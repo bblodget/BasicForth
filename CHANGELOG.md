@@ -31,6 +31,12 @@ the address of each character:
 It is not in the Forth standard, but most Forths have it under this name. See
 `help bounds`, or the new step "Walking a string" in `tutorial Strings`.
 
+### Fixed: a color left on no longer tints `help` or a tutorial step
+
+With a `color` or `background` still on, `help` printed its first line in it,
+and a tutorial step cleared the whole screen to it and then drew its text in
+bars of the normal color. Both now reset to `normal` first.
+
 ### New: `background`
 
 `background ( n -- )` sets the color behind the text, from the same sixteen
