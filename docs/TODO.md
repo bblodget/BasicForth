@@ -1104,6 +1104,42 @@ carry no such limit and run in parallel freely.
 Real features that need a design conversation before they are task-sized —
 parked here so they stay visible without pretending to be queue items.
 
+- **Terminal words for terminal games. DISCUSSED 2026-12-18, nothing agreed
+  or built.** What a game that plays in the terminal runs into today, found
+  while writing `tutorial Terminal`. Not needed for the first video. Each is
+  small alone; the order and the names are the design conversation. An
+  asteroids-type game is the target to judge them against.
+
+  1. **Cleanup after an abrupt stop.** Ctrl-C in the middle of a game leaves
+     the cursor hidden and the colors set. The prompt could put back
+     `cursor-on` and `normal` whenever it takes over.
+  2. **Characters above 127.** `emit` sends one byte, so `9608 emit` sends
+     0x88 and not a full block. The prompt, typed or piped, also drops any
+     character above 127, so `." ┌──┐"` works from a loaded file and not when
+     typed. Wanted: a word that sends a code point as UTF-8, and a prompt that
+     keeps what was typed. This is what opens up box drawing, block and
+     shade characters, and Braille.
+  3. **Color names.** `color` and `background` take 0 to 15 and nothing names
+     them. `graphics.fs` already defines `black white red green blue yellow
+     cyan magenta` as `$RRGGBB`, so the same names cannot simply be reused.
+  4. **More than 16 colors.** 256-color and true-color escapes.
+  5. **More named keys.** Only the arrows (129 to 132) and Escape (27) have
+     codes now. Missing: Home, End, Page Up and Down, Insert, Delete, the
+     function keys. A terminal does not report a key being let go, so
+     held-key steering needs a gamepad or a window; whether `pad.fs` works
+     with no window open is not checked.
+  6. **The alternate screen.** So a game leaves the scrollback as it found it.
+  7. **Frame pacing.** A word that waits out the rest of a frame, in place
+     of a fixed `ms` that ignores how long the drawing took.
+  8. **Notice of a resize.** `screen-width` and `screen-height` are right when
+     asked, but nothing tells a running program the window changed.
+  9. **The mouse.**
+  10. **Half-block pixels.** With item 2 and item 4, `▀` gives two pixels per
+      character cell: foreground is the upper one, background the lower. An
+      off-screen grid drawn to the screen once per frame makes a small
+      sprite display, moving by half a row vertically and still a whole
+      column sideways. Braille gives 2 by 4 dots per cell in one color.
+
 - **Package scopes: system-wide, and per-project.** Decided 2026-08-22 to ship
   **per-user only** for now, and to make the layering a deliberate design
   conversation rather than something that accretes. Nothing built today is
