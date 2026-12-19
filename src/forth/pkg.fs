@@ -36,7 +36,7 @@
 \
 \ THE MANIFEST IS THE AUTHORITY. Every link install creates is recorded in
 \ <root>/installed, with its target, and pkg-remove deletes only what that
-\ file authorises AND what still looks like it: a symlink, in the directory
+\ file authorizes AND what still looks like it: a symlink, in the directory
 \ install would have used, pointing where the record says. Either test alone
 \ is too weak. The manifest is plain text anything can edit, so trusting it
 \ alone would delete whatever it names; the shape rule alone is a heuristic
@@ -200,7 +200,7 @@ variable (pk-cloned)                        \ true: (pk-dir$) is a clone we made
 \ Text out of a package.info is somebody else's. Today it is a file on this
 \ machine; once sources exist it will be a manifest fetched from one. So it
 \ is printed with control characters replaced -- a description does not get
-\ to move the cursor or recolour the terminal.
+\ to move the cursor or recolor the terminal.
 : (pk-type) ( a u -- )
     0 ?do  dup i + c@  dup bl < over 127 = or if  drop [char] ?  then  emit  loop  drop ;
 
@@ -576,7 +576,7 @@ variable (pk-wfid)
     key dup emit cr  (lc) [char] y = ;
 
 \ Applying it. The manifest goes FIRST: from then on every link, made or not
-\ yet, is authorised -- so an install that dies halfway is undone by
+\ yet, is authorized -- so an install that dies halfway is undone by
 \ pkg-remove, which treats a recorded link that is not there as already gone.
 : (pk-apply-line) ( la lu -- )
     2dup (pk-line-kind) s" package" compare 0= if  2drop exit  then

@@ -2,7 +2,7 @@
 
 Reads game controllers through SDL's *gamepad* layer. SDL ships a mapping
 database covering hundreds of pads, plus native drivers for Xbox,
-DualShock/DualSense, Switch Pro and Steam controllers, and normalises every
+DualShock/DualSense, Switch Pro and Steam controllers, and normalizes every
 one of them to the same shape. An Xbox pad, a DualSense and a Switch Pro all
 answer the same words. It pulls in its own dependencies:
 
@@ -81,7 +81,7 @@ merge these with the left stick and hand back a direction instead.
 
 ## pad-lshoulder pad-rshoulder pad-lstick pad-rstick pad-back pad-start pad-guide ( -- b )
 The rest of the buttons: the two shoulder buttons, the two sticks *pressed in*
-as buttons, and the three centre buttons. `pad-guide` is the big logo button —
+as buttons, and the three center buttons. `pad-guide` is the big logo button —
 many pads report it, some swallow it, and a desktop environment may take it
 before you see it, so check `pad-has?` and never make it the only way to do
 something.
@@ -250,26 +250,26 @@ stick goes, a trigger that is a throttle rather than a button.
 Any axis reduced to a direction, with the dead zone applied. The right stick
 and the triggers have no d-pad to merge with, so they come through here:
 
-    pad-rightx pad-dir      \ -1, 0 or 1 — aim left, centre, right
+    pad-rightx pad-dir      \ -1, 0 or 1 — aim left, center, right
 
 ## pad-dx pad-dy ( -- -1|0|1 )
 The left hand as one answer, whether the player uses the d-pad or the left
-stick. This is what a grid game wants: `pad-dx` is −1 for left, 0 for centred,
+stick. This is what a grid game wants: `pad-dx` is −1 for left, 0 for centered,
 1 for right; `pad-dy` is −1 for up, 1 for down (positive downward, like the
 axis and like the screen).
 
 **When the two disagree, the d-pad wins.** Hold d-pad left while pushing the
 stick right and the answer is −1. A d-pad press is deliberate and
-unambiguous, where a stick can rest off centre, drift with wear, or be
+unambiguous, where a stick can rest off center, drift with wear, or be
 knocked. If the two were summed instead, a worn stick sitting at +9000 would
 silently cancel the player's genuine presses — the worst possible failure, and
 an invisible one. Both d-pad buttons down at once really is 0.
 
 ## pad-dead ( -- n )
-How far a stick must leave centre before it counts as pushed. A stick at rest
+How far a stick must leave center before it counts as pushed. A stick at rest
 does not read 0 — it jitters, and a worn one can sit some way off. The default
 8000 is the traditional XInput figure, about a quarter of full travel. Exactly
-`pad-dead` counts as pushed; anything nearer centre does not.
+`pad-dead` counts as pushed; anything nearer center does not.
 
 It is a value, so a tired controller can be tuned without editing anything:
 
@@ -303,7 +303,7 @@ The instance id is SDL's own, not a slot number: it names the device rather
 than the slot you happened to open it in.
 
 ## pad-map ( c-addr u -- )
-Teach SDL a controller it does not recognise. An unknown device opens as a raw
+Teach SDL a controller it does not recognize. An unknown device opens as a raw
 joystick but not as a gamepad, and `pad-open` refuses it rather than guessing
 at a layout. A mapping line — the community `gamecontrollerdb.txt` format —
 fixes that:

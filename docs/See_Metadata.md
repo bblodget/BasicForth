@@ -10,7 +10,7 @@ This is the "real fix" deferred from the session-log `SEE` MVP (see
 
 Let `see <word>` show the source of **any** file-loaded word — `core.fs`
 words, `include`d files, and words made by *custom defining words* — not just
-session-captured ones. Assembly primitives are labelled *primitive (assembly)*.
+session-captured ones. Assembly primitives are labeled *primitive (assembly)*.
 
 The current session-log `SEE` stays as-is for **unsaved REPL definitions** (it
 is the only thing that knows their text before `save`). The two mechanisms

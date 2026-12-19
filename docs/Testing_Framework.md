@@ -118,7 +118,7 @@ the whole file, which is what the `make` targets do.
 |--------------------|--------------------|---------------------------------|
 | `core.s`           | C harness (unit)   | 123 tests, both arches          |
 | Full binary        | Shell integration  | 1223 x86 / 1153 ARM64           |
-| Terminal behaviour | PTY harness        | 36 tests, both arches           |
+| Terminal behavior | PTY harness        | 36 tests, both arches           |
 | Lessons + examples | Replay harness     | 32 tests, both arches           |
 | `core.fs`          | Forth testbench    | Future                          |
 

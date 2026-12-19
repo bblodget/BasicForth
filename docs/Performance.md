@@ -220,7 +220,7 @@ Below a tight loop this is noise. 28 ns is nothing against a frame.
 The standard comparison set stops at `<` and `>`, so a Forth without `<=`
 makes you write `> 0=`. That is correct, and it is also two words where the
 processor already had the answer: the compare sets the flags, and `> 0=`
-throws away the one it wanted, materialises a flag in memory, then loads it
+throws away the one it wanted, materializes a flag in memory, then loads it
 back to invert it.
 
 Measured 2026-07-30, same laptop, 20×10^6 iterations, three runs each

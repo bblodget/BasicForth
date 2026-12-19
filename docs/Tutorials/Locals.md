@@ -214,7 +214,7 @@ with locals comes out several times larger. See for yourself —
 ## Two circles
 
 The word that makes the case on its own. Two circles collide when the distance
-between their centres is no more than the sum of their radii — six arguments,
+between their centers is no more than the sum of their radii — six arguments,
 and no stack comment needed:
 
     : hit? {: x1 y1 r1 x2 y2 r2 -- flag :}

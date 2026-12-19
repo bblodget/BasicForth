@@ -438,7 +438,7 @@ still the design in `docs/Package_Install.md`.
   `deps` report.
 
 - **Deletion is bounded twice.** `pkg-remove` deletes only what the manifest
-  authorises *and* what still has the shape install gives — a symlink, in the
+  authorizes *and* what still has the shape install gives — a symlink, in the
   directory install uses, pointing where the record says. Either alone is too
   weak: the manifest is editable text, and the shape rule alone would claim
   links made by hand. Every entry is checked before any is deleted, nothing is
@@ -535,7 +535,7 @@ it is far cheaper to fix before a package format is published.
       sudo make install                 # to /usr/local
       make install PREFIX=~/.local      # or somewhere needing no root
 
-  `make uninstall` removes it, `DESTDIR` is honoured for packagers.
+  `make uninstall` removes it, `DESTDIR` is honored for packagers.
 
 - **An installed binary needs no environment at all.** It derives where its
   files are from the path of the running binary — `<prefix>/bin/basicforth`
@@ -646,7 +646,7 @@ it is far cheaper to fix before a package format is published.
   yours — because the search began in the current directory. `core.fs` records
   this happening, with the library requiring *itself* until the data stack hit
   its guard page. Looking beside the loading file first means a library gets
-  its own neighbours. Typing `require font.fs` at the prompt still finds yours,
+  its own neighbors. Typing `require font.fs` at the prompt still finds yours,
   which is what you meant.
 
 ### Fixed: a file in your working directory could hide an installed package
@@ -1076,7 +1076,7 @@ The value is now built straight into an instruction. No call, no inline data.
   are purely pushed became immediates.
 - `dis` follows: a plain number now reads as the instruction it is, while a
   `constant`, `value`, `create` body or deferred word still has its data split
-  out and labelled. The `tutorial machine-code` step that taught this uses a
+  out and labeled. The `tutorial machine-code` step that taught this uses a
   constant for the demonstration now, because a plain number no longer hides
   anything.
 
@@ -1167,7 +1167,7 @@ The value is now built straight into an instruction. No call, no inline data.
 
 ### Added: `wants-cmd` / `wants-lib` — requirements a file can live without
 
-- Same syntax as `needs-cmd`/`needs-lib`, opposite behaviour: no probe, no
+- Same syntax as `needs-cmd`/`needs-lib`, opposite behavior: no probe, no
   message, and the load never stops. A soft requirement is a **declaration,
   not a check** — it exists to be read by `deps`.
 
@@ -1513,7 +1513,7 @@ whether to abandon that definition, and so did not:
 The next `:` was refused for the rest of the session unless you knew to type
 `] ;`, and the message named the word being defined rather than the one
 actually open. The identical typo one word to the left — `: foo nosuchword` —
-abandoned the definition cleanly, which is the behaviour both now share. The
+abandoned the definition cleanly, which is the behavior both now share. The
 compile-only path (`: foo [ if`) was the same bug one step worse: it jumped
 straight to the error return and never consulted `STATE` at all.
 
@@ -1533,7 +1533,7 @@ the outer line aborts too.
 Found by sweeping every `state` read on both architectures for the same
 confusion, which had already produced four bugs — three of them silent session
 wedges. Most reads turned out to be legitimate: an IMMEDIATE word choosing
-compile-vs-interpret behaviour is what `STATE` is *for*, and so is the locals
+compile-vs-interpret behavior is what `STATE` is *for*, and so is the locals
 lookup, since a local does not exist at compile time and must not resolve
 inside `[ ]`. The continuation prompt stays `STATE`-only on purpose — inside
 `[` you really are interpreting, and the line editor's scroll margin tracks it
@@ -1632,7 +1632,7 @@ the same way.
 ### Changed: the default piper voice is `en_US-libritts-high`
 
 - **The old default was the wrong thing to point people at.** It is trained on
-  the Blizzard Challenge 2013 Lessac data, whose licence restricts use to
+  the Blizzard Challenge 2013 Lessac data, whose license restricts use to
   "Research Purposes" and excludes "any commercial purpose" — while the
   workflow these pages recommend is to render a vocabulary once and *ship the
   WAVs*. Whatever one concludes about generated audio specifically, a default
@@ -1641,13 +1641,13 @@ the same way.
   (openslr.org/60), which is **CC BY 4.0**. Switched everywhere the old voice
   was named — `setup.sh`, `voice.fs`'s built-in template, three suite
   assertions and four documentation pages.
-- **A permissive dataset licence is not enough on its own, which is the trap
+- **A permissive dataset license is not enough on its own, which is the trap
   worth writing down.** Most piper voices are *fine-tuned from* the Lessac
   model, so the restriction travels into voices whose own dataset is
   perfectly free: `en_US-libritts_r-medium` advertises CC BY 4.0 and is
   "fine-tuned from English lessac medium". The first replacement chosen here
   was that voice, for exactly that reason. A voice is clear only if its
-  dataset licence *and* its training lineage are both clear, and the docs now
+  dataset license *and* its training lineage are both clear, and the docs now
   say so.
 - **The docs record where the terms are, and stop reasoning about how they
   combine.** Three things carry their own — the engine (`piper-tts`,
@@ -1729,7 +1729,7 @@ the same way.
   proxy; `help <word>` is the contract.
 - **12 raw SDL names** — 11 in `sdl3.fs` plus `SDL_INIT_GAMEPAD` in
   `pad.fs` — split by the existing rule (a name you pass to
-  something is API; a handle or internal enum is parenthesised). `sdl-width`,
+  something is API; a handle or internal enum is parenthesized). `sdl-width`,
   `sdl-height`, `sdl-event` and `sdl-error` are documented — the first two
   are what a game clamps against, and `sdl-event` is the buffer `pad.fs`
   itself reads offsets from. `sdl-win`, `sdl-ren`, `sdl-tex` and the five raw
@@ -1794,7 +1794,7 @@ the same way.
   older" as "up to date". Measured while building this: two of three
   back-to-back edits were skipped. Scripts write files back to back and people
   do not, which is exactly what would make it an hour lost to a phantom bug.
-- Deliberate behaviour change: a missing `src/forth/core.fs` is now a build
+- Deliberate behavior change: a missing `src/forth/core.fs` is now a build
   error rather than a silent skip. The binary cannot start without it, so the
   build had nothing to gain by continuing.
 - The binary is **not** made to depend on `core.fs`. It genuinely does not —
@@ -1858,7 +1858,7 @@ what made them worth fixing rather than merely correcting.
   than assumed, since a binary without it still starts and still evaluates
   `3 4 + .` from its built-in primitives.
 
-### Fixed: the lesson suite stopped recognising a missing libSDL3
+### Fixed: the lesson suite stopped recognizing a missing libSDL3
 
 The graphics and sound lessons are meant to SKIP where libSDL3 is absent, which
 under QEMU is always. The gate matched one literal string, `dlopen: cannot load
@@ -1940,7 +1940,7 @@ wording anywhere else.
   `6 rnd` were uniform before and after (χ²≈2.8, df=5). What was broken was
   anything launched in parallel, and anything reading a single random number at
   startup.
-- `GRND_NONBLOCK`, so an uninitialised pool early in boot returns a failure
+- `GRND_NONBLOCK`, so an uninitialized pool early in boot returns a failure
   rather than **blocking** — hanging at startup is worse than a weaker seed.
   A kernel without the call (pre-3.17) fails the same way, and both fall back
   to `ms@`. That fallback is the one path with no automated coverage: forcing
@@ -1980,7 +1980,7 @@ wording anywhere else.
 - Rewrapping to fit the spans left the paragraphs ragged at first — lines wrap
   on **source** width here (median 75, p90 78 across 2108 prose lines), and
   breaking early to keep a span whole left some rendered lines at 51 columns
-  beside neighbours at 77. Reflowed properly, with each span treated as one
+  beside neighbors at 77. Reflowed properly, with each span treated as one
   unbreakable token. A few lines stay short where a long span cannot fit
   beside anything.
 - **The docs were fixed, not the renderer.** Carrying span state across a
@@ -2008,7 +2008,7 @@ wording anywhere else.
   `BASICFORTH_EDITOR`, `BASICFORTH_DOCS` and `HOME`. Each is now one call.
   About 200 lines of assembly removed, and the OS knowledge lives in the
   platform layer, which is what it is for.
-- **Behaviour is unchanged, and that was checked rather than assumed.** The
+- **Behavior is unchanged, and that was checked rather than assumed.** The
   same matrix was run against binaries built before and after, on both
   architectures: all five `BASICFORTH_SESSION` states (unset / `0` / `1` /
   other / empty), plus `BASICFORTH_DOCS`, `HOME` and the library path.
@@ -2155,7 +2155,7 @@ wording anywhere else.
 ### Changed: `snd-vol` is now `tone-amp`
 
 - Both halves of the old name misled. `snd-` reads as device-wide, like its
-  neighbours `snd-open`, `snd-close`, `snd-wait`, `snd-channels` — but it
+  neighbors `snd-open`, `snd-close`, `snd-wait`, `snd-channels` — but it
   touches nothing except `tone` and `beep`. And `-vol` collided with the actual
   volume system, `ch-vol!` / `ch-vol@` / `snd-unity`, which is a *different
   quantity*: a gain of 0..256 applied to any audio on its way out, versus a
@@ -2173,7 +2173,7 @@ wording anywhere else.
 
 ### Documented: `>body` is for `create`d words only
 
-- No behaviour change — the reference page was wrong and the trap was
+- No behavior change — the reference page was wrong and the trap was
   undocumented. It said `>body` worked for "`create`d (or `variable`/
   `constant`)" words; **`constant` was never true**. A created word stores a
   *pointer* to its data field and `>body` follows it, but a `value`, `constant`
@@ -2267,7 +2267,7 @@ wording anywhere else.
   (`ev-pad-down`, `ev-pad-added`, …) for programs that want edges.
 - `pad-dx` / `pad-dy` fold the d-pad and the left stick into one −1/0/1 answer,
   which is what a grid game actually wants. **When the two disagree the d-pad
-  wins** — a worn stick resting off centre must never cancel a deliberate
+  wins** — a worn stick resting off center must never cancel a deliberate
   press. `pad-dead` (default 8000) is the dead zone, and a value, so a tired
   pad can be tuned at the prompt. `pad-dir` applies the same treatment to any
   axis, for the right stick and the triggers.
@@ -2291,7 +2291,7 @@ wording anywhere else.
 - With nothing plugged in every query answers 0 or false, so a game runs
   keyboard-only on a machine with no controller.
 - `pad-has?` / `pad-hasaxis?` ask whether a pad even has a control, since not
-  all of them do; `pad-map` teaches SDL a controller it does not recognise.
+  all of them do; `pad-map` teaches SDL a controller it does not recognize.
 - Hotplug works: `pad-update` (and `pads`) pump the event queue, which is where
   SDL detects devices arriving and leaving, and `pad?` reports whether a
   controller is still *attached* rather than merely opened. Re-opening a slot
@@ -2348,7 +2348,7 @@ wording anywhere else.
   RNG seed made 4 threads run 4x *slower* than 1, with no lock anywhere in
   sight), then **batching 32 throws into one 64-bit value** and counting them
   with `popcount` (~20x), and only then the threads themselves (~11x).
-- And a lesson in verifying an optimisation. The batched version passed a
+- And a lesson in verifying an optimization. The batched version passed a
   bit-exact check against a naive counter, and reproduced the mean and standard
   deviation exactly — while inflating the far tail by ~50%, the only region the
   program measures. xorshift64 is F2-linear, so 32 fields sliced out of one
@@ -2500,7 +2500,7 @@ wording anywhere else.
 - Also found this way: the reference audit only swept the CORE dictionary, so
   anything appearing after a `require` was invisible to it. `sound.fs` had
   `snd-dev` and `snd-stream` — raw SDL handles with undecorated, undocumented
-  names. They are `(parenthesised)` now, the format constants users actually
+  names. They are `(parenthesized)` now, the format constants users actually
   pass to `ch-format!` are documented, and a second audit covers the audio
   library tree. The other libraries have the same shape and are filed in
   `docs/TODO.md`.
@@ -2662,7 +2662,7 @@ wording anywhere else.
   — a successful join frees it.
 - **A worker's stacks are fenced.** A `PROT_NONE` page sits below the data
   stack, between the two stacks, and above the return stack. Without them the
-  two stacks were neighbours, and the failure was the quiet kind: a return
+  two stacks were neighbors, and the failure was the quiet kind: a return
   stack that overflowed walked into the data stack, and a data stack popped
   past empty read the return stack — wrong answers, no crash, nothing to
   debug. Now either overrun dies at once. This needed no change to the fault
@@ -2730,7 +2730,7 @@ wording anywhere else.
   allocates each thread's copy inside `pthread_create`. The rejected
   alternatives were a reserved register (31 scratch uses of `%r14` to audit)
   and `pthread_getspecific` (a function call inside `depth`).
-- A new thread's TLS block is initialised from `.tdata`, so a worker will start
+- A new thread's TLS block is initialized from `.tdata`, so a worker will start
   with `BASE` decimal and no live `CATCH` frame for free.
 - This lifts one restriction the threading design had planned to ship with:
   `BASE` need not be read-only in workers. It does **not** yet make
@@ -2846,7 +2846,7 @@ wording anywhere else.
   surfaces only as a runtime error. Now opens with `SDL_OpenAudioDevice` and
   binds each stream explicitly. Written up in `docs/Sound.md`.
 - 7 tests via SDL's dummy audio driver, each confirmed to fail when the
-  behaviour it covers is deliberately broken — including a regression guard
+  behavior it covers is deliberately broken — including a regression guard
   that bare `tone` still queues on the tone channel.
 
 ### Fixed: closing the window killed the sound
@@ -2861,7 +2861,7 @@ wording anywhere else.
 
   Nothing in the message points at Forth, at `sdl-close`, or at the fact that
   the two calls were minutes apart. Found while adding sound to a game.
-- Cause: `sdl-close` called **`SDL_Quit()`**, which ends *every* initialised
+- Cause: `sdl-close` called **`SDL_Quit()`**, which ends *every* initialized
   subsystem, not the one `sdl-open` started. `sound.fs` had it right all along
   — `snd-close` quits only `SDL_INIT_AUDIO` — so the asymmetry was one-sided.
 - **`tone`'s guard could not catch it.** It skips when `snd-stream` is zero,
@@ -3109,7 +3109,7 @@ wording anywhere else.
   assembled **right to left** — and it had only a reference page and a design
   doc, both written for someone who already knew what they were for. Thirteen
   short steps, no setup, every line typed at the prompt.
-- Scoped against its neighbours rather than repeating them: text (`."`,
+- Scoped against its neighbors rather than repeating them: text (`."`,
   `type`) stays in `tutorial Strings`, bases stay in `help numbers`, and this
   lesson spends one step on the base gotcha (`255 hex .` prints `FF`, and
   after `hex` the digits you *type* change meaning too).
@@ -3752,7 +3752,7 @@ wording anywhere else.
   definition aligns itself (verified on both architectures).
 - **Fixed: `help grab` rendered "(wh4 bytes)".** A bare intraword `*` in help
   prose is emphasis, not multiplication — `w*h*4` becomes `w<i>h</i>4` and a
-  lone `w*4` italicises the rest of the line. This is correct CommonMark (and
+  lone `w*4` italicizes the rest of the line. This is correct CommonMark (and
   GitHub renders the file the same way); the source was wrong. Four spots in
   `Graphics.md` are now backticked, and a new integration lint fails on any
   unbackticked intraword `*` in help prose, so it can't creep back.
@@ -4659,7 +4659,7 @@ wording anywhere else.
 ### `see` shows the source of any word via dictionary source-metadata
 - `see <word>` now shows the source of **any** word currently in force — from
   `core.fs`, any `include`d file, `session.fs`, or your interactive session —
-  read straight from the word's source file. Assembly primitives are labelled
+  read straight from the word's source file. Assembly primitives are labeled
   *`<name>` is a primitive (assembly)*; an unknown word reports *not found*.
 - Every compiled word's dictionary header gains a small 8-byte source-metadata
   block `(source-id, offset, length)`, stamped at **compile time** by the file
@@ -4758,7 +4758,7 @@ The interactive capture path below is unchanged.)*
   `core.fs` word, or one loaded from `session.fs`) now reports *defined, but no
   source captured* rather than the misleading *not found*.
 
-### Added: help-system sections (grouped `topics`, labelled `apropos`)
+### Added: help-system sections (grouped `topics`, labeled `apropos`)
 - Each directory in `BASICFORTH_DOCS` is now treated as a named **section** (its
   last path component). `topics` groups its listing under one header per section
   instead of printing a flat list, and `apropos` tags each hit with its section

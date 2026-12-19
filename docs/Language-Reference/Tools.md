@@ -234,7 +234,7 @@ is shown, so `help begin` prints all three `begin …` loop forms.
 List the interactive tutorials — start one with `tutorial <name>`.
 
 ## apropos ( "keyword" -- )
-List the topics whose text contains `<keyword>`, each labelled with its section.
+List the topics whose text contains `<keyword>`, each labeled with its section.
 
 ## Tutorials
 

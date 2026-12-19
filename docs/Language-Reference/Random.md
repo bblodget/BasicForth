@@ -69,7 +69,7 @@ Two cells rather than one because the failure could not be folded into the
 value: 0 is a legal random number, so a caller could not tell "unlucky" from
 "broken".
 
-It can fail. The call is non-blocking, so before the pool is initialised — very
+It can fail. The call is non-blocking, so before the pool is initialized — very
 early in boot — it returns a failure rather than waiting, and a kernel without
 `getrandom` (pre-3.17) fails the same way. Startup falls back to `ms@` on that
 path, which is why the clock is still in the picture at all.

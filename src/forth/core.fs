@@ -201,7 +201,7 @@
 \ S, appends the BYTES of a string at HERE — the third of `,` (a cell) and
 \ `c,` (a byte). No count is stored and nothing is aligned: it lays text down
 \ the way `c,` lays bytes, so a page of prose is one blob and `text` draws it
-\ in one call (it honours an embedded 10). NL, is that newline. Take HERE
+\ in one call (it honors an embedded 10). NL, is that newline. Take HERE
 \ before and after if the length is wanted; ALIGN before any cell that follows.
 : S,        ( c-addr u -- )  here over allot swap move ;
 : NL,       ( -- )  10 c, ;
@@ -861,7 +861,7 @@ variable (sp-end)                        \ write pointer while building a buffer
 \     end of a second load the peak was 3374 bytes against 3270 available. Here
 \     a second load has barely started and there is over 100 KB spare. The only
 \     non-primitive this needs is (sp-add), defined just above.
-\ The lessons directory, named ONCE. Its basename is behaviour rather than
+\ The lessons directory, named ONCE. Its basename is behavior rather than
 \ decoration -- the help system reads a docs directory's ROLE from it (see
 \ above). So the name is both a path appended to BASICFORTH_DOCS below and the
 \ test (lessons?) makes four times further down; deriving the second from the
@@ -973,7 +973,7 @@ variable (ud-took)                      \ did either setter take our block?
 \ HERE; the bytes above it keep whatever the forgotten definitions wrote, and a
 \ fresh session had always found that space clean (`here 16 dump` in the suite
 \ asserts exactly that). Restoring the invariant costs one line and is cheaper
-\ than auditing everything that ALLOTs without initialising.
+\ than auditing everything that ALLOTs without initializing.
 (user-dirs)
 here (-ud-)  here tuck -  erase         \ ( H1 ) ... ( H0 H1-H0 ) -- the heap stays
 \ Not idempotent: `include core.fs` in a running session runs the above a second
@@ -1202,11 +1202,11 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
         (save)  true exit
     then
     dup [char] n =  swap [char] N =  or if  true exit  then
-    ." (cancelled)" cr  false ;
+    ." (canceled)" cr  false ;
 
 \ BYE / BYE-CODE, guarded. The inner call is the assembly primitive — a new
 \ definition stays hidden until its `;`, so the name still finds the old one
-\ here. A cancelled exit just returns to the REPL.
+\ here. A canceled exit just returns to the REPL.
 : bye ( -- )  (dirty-guard) if  bye  then ;
 : bye-code ( n -- )  (dirty-guard) if  bye-code  then  drop ;
 
@@ -1270,7 +1270,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 \ SEE: print the source of the definition currently in force. A source lister,
 \ not a decompiler. File-loaded words are read from their source file via the
 \ per-word metadata; REPL-typed words from the capture log; primitives are
-\ labelled. (See the dispatch in `see` below, and docs/See_Metadata.md.)
+\ labeled. (See the dispatch in `see` below, and docs/See_Metadata.md.)
 variable (see-a)  variable (see-u)      \ the name SEE is searching for (for messages)
 variable (see-xt)                       \ the live word's xt (for the REPL session-log path)
 
@@ -1346,7 +1346,7 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
 \ per-word source metadata (find-meta): a file-loaded word (core.fs, session.fs,
 \ or any included file) is shown straight from its source file; a word typed at
 \ the REPL this session comes from the capture log; an assembly primitive is
-\ labelled as such. The live xt is matched, so a redefined or forgotten word
+\ labeled as such. The live xt is matched, so a redefined or forgotten word
 \ shows what is actually in force (or reports "not found").
 : see ( "name" -- )
     s" see" (msg-u) ! (msg-a) !  ' type (see-emit-xt) !   \ report as `see`, type source
@@ -1443,7 +1443,7 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
 \ (el-pre)/(el-pre-len): a one-line preload the interactive line editor can drop
 \ onto the next prompt. EDIT no longer uses it (it opens an external editor now,
 \ defined near EOF), but it stays as line-editor infrastructure — (edit-line)
-\ honours (el-pre-len) for any future inline-recall feature.
+\ honors (el-pre-len) for any future inline-recall feature.
 create (el-pre)  256 allot               \ preload text for the next (edit-line)
 variable (el-pre-len)  0 (el-pre-len) !  \ pending preload length; 0 = none
 
@@ -3632,7 +3632,7 @@ variable (bn-cut)
 
 \ ===== "beside the file doing the requiring" =====
 \ A file being loaded already knows where it is: (cur-src) is its source id and
-\ (source-path) hands back the absolutised path INCLUDED resolved it to. So a
+\ (source-path) hands back the absolutized path INCLUDED resolved it to. So a
 \ package can find its own parts with no engine support at all.
 \
 \ (here-path) is tried FIRST, ahead of the current directory. That order is not
@@ -3743,7 +3743,7 @@ variable (hp-scratch)
 \ the library of the same name and required itself.) So keep a second, separate
 \ record: the files currently BEING loaded. A load already in progress is
 \ skipped — which is also what a circular dependency wants — and only becomes
-\ "loaded" on completion, so the retry-after-failure behaviour is untouched.
+\ "loaded" on completion, so the retry-after-failure behavior is untouched.
 \ The skip says so, because it is not a no-op from where you are standing: the
 \ words that file would have defined are missing, and without the line you meet
 \ that as an unexplained `? name` somewhere further down.
@@ -3901,7 +3901,7 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
     then ;
 
 \ How many names came before `|`; -1 until one is seen. Everything after it is
-\ an UNINITIALISED local -- a name that takes nothing from the stack. Recording
+\ an UNINITIALIZED local -- a name that takes nothing from the stack. Recording
 \ the split as a count means the difference gives the number of them, with no
 \ second flag to keep in step.
 variable (loc-args)
@@ -3910,12 +3910,12 @@ variable (loc-args)
 \ counts, because both are known now, while {: is running and the user's
 \ definition is being compiled.
 \
-\ This used to POSTPONE a `0` push per uninitialised local and then
+\ This used to POSTPONE a `0` push per uninitialized local and then
 \ `n (lframe)`, so a frame cost two LITERALs plus one per val, each of them the
 \ engine's most expensive dispatch (10.6 ns on a Pi 400 -- see docs/Locals.md).
 \ (lframe,) writes the zeros straight into the val slots instead, so they cost
 \ a store each rather than a push and a copy. The standard says such locals are
-\ merely uninitialised; zeroing them turns "whatever was there" into something
+\ merely uninitialized; zeroing them turns "whatever was there" into something
 \ you can rely on, and now it is cheaper than not doing it.
 : (loc-frame!) ( -- )
     (loc-args) @ dup 0< if  drop (loc-count)  then   ( nargs )
@@ -3964,7 +3964,7 @@ variable (loc-args)
             2drop (loc-frame!) exit  then
         2dup s" --" compare 0= if                   \ the rest is a comment
             2drop (loc-skip) (loc-frame!) exit  then
-        2dup s" |" compare 0= if                    \ uninitialised from here
+        2dup s" |" compare 0= if                    \ uninitialized from here
             2drop
             (loc-args) @ 0< 0= if
                 ." {: only one | in a declaration" cr abort  then

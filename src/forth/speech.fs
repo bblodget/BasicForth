@@ -98,7 +98,7 @@ variable (sp-why-len)
 : (wave-chans)  ( w -- n )  16 + l@ ;
 : (wave-data)   ( w -- a )  24 + @ ;
 
-\ (dlopen)/(dlsym) rather than dlopen/dlsym: the parenthesised pair returns 0
+\ (dlopen)/(dlsym) rather than dlopen/dlsym: the parenthesized pair returns 0
 \ instead of aborting, which is what lets this whole word promise an ior. Each
 \ takes a NUL-terminated address, so every name goes through >z first -- and >z
 \ shares one scratch buffer, so each result is consumed before the next call.

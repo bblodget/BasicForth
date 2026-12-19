@@ -2907,7 +2907,7 @@ forth_interpret_line:
     jz .Lil_err_return
     # On THIS route -- STATE 0 with a definition open, which is what the test
     # above newly reaches -- only the OUTERMOST interpret_line may abandon it.
-    # The STATE != 0 arm above deliberately keeps its pre-existing behaviour and
+    # The STATE != 0 arm above deliberately keeps its pre-existing behavior and
     # is NOT gated: a nested error while compiling still rolls back to the global
     # anchor and can take an outer definition with it. That is a real bug, filed
     # in TODO.md beside the swallowed-EVALUATE one, and not this change's to fix
@@ -5722,7 +5722,7 @@ compile_local_store:
 # mispredicts the return-stack predictor. Measured on a Pi 400 (2026-08-15):
 # 10.6 ns per literal, and a frame of 1 cost the same 28 ns as a frame of 3 --
 # that flatness was the tell that the fixed part, not the copying, dominated.
-# Each uninitialised val cost a further literal to push its zero.
+# Each uninitialized val cost a further literal to push its zero.
 #
 # Emitted, for nargs arguments and ntotal-nargs vals:
 #
@@ -7266,7 +7266,7 @@ dict_space_end:
 # storage rather than .data: the linker assigns each an offset and the access is
 # %fs:<name>@tpoff, i.e. thread-pointer + offset. Same instruction count as a
 # RIP-relative global, no lock, no lookup — and glibc allocates every thread's
-# copy inside pthread_create, initialised from the image below. A new thread
+# copy inside pthread_create, initialized from the image below. A new thread
 # therefore starts life with BASE decimal and no live CATCH frame, which is
 # exactly right; its sp0 is filled in by the thread trampoline.
 .section .tdata,"awT",@progbits

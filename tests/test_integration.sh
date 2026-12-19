@@ -816,7 +816,7 @@ assert_result "a successful evaluate is untouched" \
 # and reloaded for the rest of the session — the edit-fix-reload cycle, broken
 # silently. The wrapper now pops that stack, declines to record a failed load,
 # and throws last of all.
-# Counted, not substring-matched: the wrong behaviour reports the error ONCE
+# Counted, not substring-matched: the wrong behavior reports the error ONCE
 # and then goes quiet, which a "does the message appear" test cannot see.
 rtr_dir="$(mktemp -d)"
 printf 'nosuchword\n'  > "$rtr_dir/broken.fs"
@@ -1182,7 +1182,7 @@ create art2 11 l, 22 l, 33 l, 44 l,
 assert_contains "gr l, blit-key on a typed table" "$GRP
 create art3 11 l, 22 l, 33 l, 44 l,
 : g s 22 art3 0 0 2 2 blit-key 0 0 p 1 0 p 1 1 p ; g"  "11 0 44"
-# stamp — 1-bit sprites drawn in a colour supplied at draw time. The bit
+# stamp — 1-bit sprites drawn in a color supplied at draw time. The bit
 # order is the thing most likely to be wrong, so the asymmetric pattern
 # %10000000 pins that column 0 is the HIGH bit (a mirrored implementation
 # would light column 7 instead). 0-bits must leave the background alone.
@@ -1193,7 +1193,7 @@ assert_contains "gr stamp 0-bits are transparent" "$GRP
 create bs2 %10100000 c,
 : g s blue 0 0 8 1 fill-rect  red bs2 0 0 8 1 stamp
   0 0 p 1 0 p 2 0 p ; g"                                   "16711680 255 16711680"
-assert_contains "gr stamp colour is per-call" "$GRP
+assert_contains "gr stamp color is per-call" "$GRP
 create bs3 %11000000 c,
 : g s red bs3 0 0 2 1 stamp  green bs3 0 1 2 1 stamp  0 0 p 0 1 p ; g" \
     "16711680 65280"
@@ -1267,7 +1267,7 @@ section "Fonts (text on a surface)"
 # and the data file selects itself. Rendering is verified by reading pixels
 # back -- no display.
 # Probe glyph is $DB (full block, all 128 bits set), so it fills its whole 8x16
-# cell in the draw colour -- lets us assert exact pixels without depending on
+# cell in the draw color -- lets us assert exact pixels without depending on
 # any letter's shape. Space (32) is all-zero, so it draws nothing.
 # Surface: 32x32, stride 128; helper p prints the pixel at (x,y).
 FNT="include $FORTH_LIB/font-terminus-8x16.fs
@@ -1278,8 +1278,8 @@ FNT="include $FORTH_LIB/font-terminus-8x16.fs
 # geometry constants
 assert_contains "font cell is 8x16"     "$FNT
 : g font-w . font-h . ; g"                             "8 16"
-# glyph draws in the given colour: the full block fills its cell top-left..bottom-right
-assert_contains "font glyph fills cell in colour" "$FNT
+# glyph draws in the given color: the full block fills its cell top-left..bottom-right
+assert_contains "font glyph fills cell in color" "$FNT
 : g s red \$DB 0 0 glyph  0 0 p  7 15 p ; g"           "16711680 16711680"
 # 0-bits are transparent: a space leaves the background untouched
 assert_contains "font space is transparent" "$FNT
@@ -1302,8 +1302,8 @@ assert_contains "font glyph clips off-screen" "$FNT
 # >glyph: consecutive characters are font-h bytes apart in the table
 assert_result "font >glyph stride is font-h" "$FNT
 : g [char] B >glyph  [char] A >glyph  - . ; g"         "16"
-# text with colour chosen per call: same bytes, two colours
-assert_contains "font colour is per call" "$FNT
+# text with color chosen per call: same bytes, two colors
+assert_contains "font color is per call" "$FNT
 create one \$DB c,
 : g s red one 1 0 0 text  green one 1 0 16 text  0 0 p  0 16 p ; g"  "16711680 65280"
 # font-scale (sticky, default 1): at 2x a full-block glyph fills a 16x32 cell,
@@ -1574,7 +1574,7 @@ if [[ "$FORTH" == *qemu* ]]; then
 elif ! "$LDCONFIG" -p 2>/dev/null | grep -q libSDL3; then
     printf "  ${YELLOW}SKIP${NC}  gamepad pad.fs (libSDL3 not installed)\n"
 else
-    # Dead zone: |n| < pad-dead is centre, |n| >= pad-dead is a direction. The
+    # Dead zone: |n| < pad-dead is center, |n| >= pad-dead is a direction. The
     # boundary pair 7999/8000 is the whole point — an off-by-one here makes a
     # pad feel subtly dead or subtly twitchy and no other test would notice.
     pad_dz=$(printf 'require pad.fs\n-32768 (dz) . -8001 (dz) . -8000 (dz) . -7999 (dz) . 0 (dz) . 7999 (dz) . 8000 (dz) . 32767 (dz) .\nbye\n' \
@@ -1586,7 +1586,7 @@ else
     fi
 
     # The d-pad wins over a contradicting stick. Order: dpad-left + stick hard
-    # right must be -1, NOT 0 and NOT +1 — a worn stick resting off centre must
+    # right must be -1, NOT 0 and NOT +1 — a worn stick resting off center must
     # never cancel a deliberate d-pad press. Both d-pad buttons down is 0.
     pad_mg=$(printf 'require pad.fs\n-1 0 30000 (merge) . 0 -1 -30000 (merge) . -1 -1 0 (merge) . 0 0 -30000 (merge) . 0 0 30000 (merge) . 0 0 100 (merge) .\nbye\n' \
         | SDL_VIDEODRIVER=dummy BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
@@ -2055,7 +2055,7 @@ else
         printf "  ${RED}FAIL${NC}  queueing during a running fade\n    Got: %q\n" "$ch_overlap"; ((failed++))
     fi
 
-    # A fade cancelled by ch-stop must not still be pending: if it is, the next
+    # A fade canceled by ch-stop must not still be pending: if it is, the next
     # sound played on that channel gets stopped by the stale deadline. ch-vol@
     # cannot see this -- a fade moves the GAIN, never the recorded volume -- so
     # the observable is whether a NEW sound survives being pumped past the old
@@ -3120,7 +3120,7 @@ rd_run ': q1 9 ;
 include quiet.fs'
 rd_expect "a file redefining a word typed at the prompt stays silent" '' '2  quiet-loaded'
 rd_run 'include meant.fs'
-rd_expect "(redef-quiet) is honoured inside a file"                 ''  'meant-loaded'
+rd_expect "(redef-quiet) is honored inside a file"                 ''  'meant-loaded'
 # Saving typed work to a module and loading it back: every word in the file
 # already exists, and none of it is news.
 rd_session=1
@@ -4349,7 +4349,7 @@ nd_abs=$(nd_load     "/nowhere"    abs.fs)
 nd_absmiss=$(nd_load "$nd_dir/bin" absmiss.fs)
 
 # An EMPTY PATH element means the current directory, in every position — this
-# is measured behaviour of /bin/sh, not a reading of the spec, and it matters
+# is measured behavior of /bin/sh, not a reading of the spec, and it matters
 # because the shell is what will actually run the command. PATH holds one more
 # element than it has colons, so "a:" and ":" and "" all end in an empty one
 # and a walk that stops when the characters run out never sees it.
@@ -5380,7 +5380,7 @@ assert_result "a prompt-level error keeps the stack" '1 2 3 nosuchword
 assert_result "a prompt-level compile-only error keeps the stack" '1 2 if
 .s'                                                                       "<2> 1 2"
 assert_result "[ ] at compile time still works" ": c9 [ 6 7 * ] literal ; c9 ."  "42"
-# These four pinned the pre-propagation behaviour: an error inside a nested
+# These four pinned the pre-propagation behavior: an error inside a nested
 # EVALUATE was swallowed, the outer line carried on, and `foo` got defined from
 # whatever survived. EVALUATE now throws, so the outer line aborts and `foo`
 # does not exist -- three of them flip from EXISTS to MISSING.
@@ -5391,12 +5391,12 @@ assert_result "[ ] at compile time still works" ": c9 [ 6 7 * ] literal ; c9 ." 
 # observation, opposite mechanism. On its own it would have read as confirmation
 # while proving nothing, so it now asserts the REPORT as well -- silence was
 # always the real symptom, and the dictionary probe alone cannot see it.
-# NOTE: the anchor behaviour it used to pin is NOT fixed, only made
+# NOTE: the anchor behavior it used to pin is NOT fixed, only made
 # unobservable. Do not read this passing as evidence that it changed.
 # The reported error is the definition-open guard, not the undefined word: with
 # `foo` open, the evaluated `: inner` cannot build a header and is refused
 # first, so `nosuchword` is never reached. What matters is that SOMETHING is
-# reported where the old behaviour printed ` ok` and moved on.
+# reported where the old behavior printed ` ok` and moved on.
 assert_result "a nested error while compiling aborts the line (and is reported)" \
     ': probe parse-name find if drop ." EXISTS" else 2drop ." MISSING" then cr ;
 : foo 1 [ s" : inner nosuchword" evaluate ] 2 + . ;
@@ -5759,7 +5759,7 @@ see_live=$( cd "$see_dir" && printf ': v 1 ;\nmarker -m\n: v 2 ;\n-m\nsee v\nbye
 # SEE of the earlier word reported "not found"). m1 is the non-last definition.
 see_multi=$( cd "$see_dir" && printf ': m1 1 ;  : m2 2 ;\nsee m1\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth 2>/dev/null | grep '^: m1' )
-# An assembly primitive (no source span in its metadata) is labelled as such,
+# An assembly primitive (no source span in its metadata) is labeled as such,
 # distinct from "not found".
 see_prim=$( cd "$see_dir" && printf 'see dup\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth 2>/dev/null )
@@ -7241,7 +7241,7 @@ fi
 # The same audit for the LIBRARY words, which the core sweep above cannot see:
 # they exist only after a `require`, so any library could add a public name
 # with no help entry and nothing would notice. Found that way -- snd-dev and
-# snd-stream were public-looking names for raw SDL handles. Parenthesised names
+# snd-stream were public-looking names for raw SDL handles. Parenthesized names
 # are internal by convention and skipped, as above.
 #
 # Both checks need libSDL3, since most of the libraries will not load without
@@ -7331,7 +7331,7 @@ fi
 
 # Markdown lint: a bare intraword asterisk in help prose is emphasis, not
 # multiplication — CommonMark (and our pager) turn "w*h*4" into "w<i>h</i>4",
-# eating the asterisks, and a lone "w*4" italicises the rest of the line.
+# eating the asterisks, and a lone "w*4" italicizes the rest of the line.
 # `help grab` shipped reading "(wh4 bytes)" until 2026-07-20. Wrap such text
 # in backticks. Skipped: indented lines (code blocks) and "#" headings, both
 # of which the renderer passes through verbatim; `...` spans are stripped
@@ -7535,7 +7535,7 @@ assert_contains "Sprites lesson frame-picking idiom" \
     "0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1"
 
 # The shipped Bitmaps lesson: opens with 19 steps, and its examples run. The
-# art and the colour-per-call payoff are pure Forth over an off-screen
+# art and the color-per-call payoff are pure Forth over an off-screen
 # surface, so they run everywhere (incl. QEMU) without SDL.
 bitmaps_out=$(printf 'tutorial Bitmaps\n' | BASICFORTH_PATH="$FORTH_LIB" \
     BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
@@ -7545,8 +7545,8 @@ else
     printf "  ${RED}FAIL${NC}  Bitmaps lesson opens with 19 steps\n"
     printf "    Got:      %s\n" "$(echo "$bitmaps_out" | head -4)"; ((failed++))
 fi
-# The lesson's alien, stamped in two colours from one piece of art.
-assert_contains "Bitmaps lesson one shape two colours" "$GRP
+# The lesson's alien, stamped in two colors from one piece of art.
+assert_contains "Bitmaps lesson one shape two colors" "$GRP
 : a-art %11000000 c, %01100000 c, ;
 create a a-art
 : g s red a 0 0 2 2 stamp  green a 0 3 2 2 stamp
@@ -8748,7 +8748,7 @@ fi
 # with a broken chain (it segfaulted). The file is included twice on purpose:
 # the second load adds no require sentinel, so LATEST is not shifted and
 # saved_latest lands squarely on the caller's open definition.
-# REWRITTEN 2026-08-16, and honestly labelled: the version before this one used
+# REWRITTEN 2026-08-16, and honestly labeled: the version before this one used
 # `include` for both loads, and `include` is the FORTH wrapper, which refuses
 # outright when a definition is open ("load it before, or after, the
 # definition"). The asm forth_included was therefore never reached from inside
@@ -8941,7 +8941,7 @@ go' \
 
 # A worker's stacks are fenced with PROT_NONE pages below the data stack,
 # between the two stacks, and above the return stack. Without them the two
-# stacks are neighbours: a return stack that overflows walks into the data
+# stacks are neighbors: a return stack that overflows walks into the data
 # stack, and a data stack popped past empty reads the return stack -- wrong
 # answers with no crash. Popping an empty stack and touching it must now die
 # loudly. Verified: unfenced, the line below prints SURVIVED-SILENTLY.
@@ -8954,7 +8954,7 @@ thr_status=$?
 # The REPL echoes its input, so a marker string appears in the output either
 # way -- the exit status is what distinguishes a fenced fault from surviving.
 if [ "$thr_status" -ne 0 ]; then
-    printf "  ${GREEN}PASS${NC}  a worker stack overrun faults instead of corrupting its neighbour\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  a worker stack overrun faults instead of corrupting its neighbor\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  worker stack overrun was not fenced (exit %s)\n" "$thr_status"; ((failed++))
 fi
@@ -9188,16 +9188,16 @@ assert_result "locals: is still works on a real defer" \
 d"                                                                             "42"
 
 # --- stage 3: | and -- , the rest of the Forth 2012 declaration ------------
-# `|` separates names taken from the stack from UNINITIALISED locals; `--`
+# `|` separates names taken from the stack from UNINITIALIZED locals; `--`
 # starts a stack comment ignored to `:}`. Without `|` an accumulator had to be
 # faked by pushing a 0 before `{:`, which reads like idiom but is really a
 # workaround -- and made the documented stack comment wrong, since the word
 # then took an argument it did not want.
-assert_result "locals: | gives an uninitialised local" \
+assert_result "locals: | gives an uninitialized local" \
               ": running ( n -- sum )  {: n | acc :}
     n 0 do  acc i +  to acc  loop  acc ;
 5 running . 10 running ."                                                      "10 45"
-assert_result "locals: an uninitialised local starts at zero" ": z {: | q :} q . ; z"  "0"
+assert_result "locals: an uninitialized local starts at zero" ": z {: | q :} q . ; z"  "0"
 assert_result "locals: -- is a comment inside the declaration" ": c {: a b -- sum :} a b + . ; 3 4 c"  "7"
 assert_result "locals: | and -- together"  ": d {: n | acc -- sum :} n acc + . ; 6 d"  "6"
 # The names after `--` are documentation, NOT locals: referring to one must
@@ -9697,7 +9697,7 @@ section "PKG (pkg-install / pkg-remove)"
 # =========================================================================
 # pkg.fs links a package checkout into the package root and records every
 # link it made, with its target, in <root>/installed. pkg-remove deletes only
-# what that record authorises AND what still looks like it -- a symlink, in
+# what that record authorizes AND what still looks like it -- a symlink, in
 # the directory install uses, pointing where the record says. Each of those
 # three conditions is broken deliberately below, because the manifest is a
 # plain text file and the shape rule alone would claim links made by hand.
@@ -10552,7 +10552,7 @@ else pkgi_fail "chip without a terminal" "$pks_out $pks_out2"; fi
 pks_out="$(pks_chip install gx --yes)|$(pks_chip -y install gx)|$(pks_chip remove nosuch)|$(pks_chip rollback gx)|$(pks_chip upgrade)|$(pks_chip packages gx)"
 if [[ "$pks_out" == *"gx installed."*"to use it in basicforth"*"[rc=0]|chip install: gx is already installed, from source test"*"chip upgrade moves it to a newer commit; chip remove takes it out"*"[rc=1]|chip remove: nosuch is not installed"*"[rc=1]|chip rollback: gx has no earlier version kept"*"[rc=1]|Nothing to upgrade.  (chip refresh fetches the latest lists.)"*"[rc=0]|gx                  test"*"  installed"*"[rc=0]" ]] \
    && [ "$(readlink "$pks_root/lib/gx")" = "$pks_root/packages/gx/$pks_sha1/src" ]; then
-    pkgi_pass "chip install and its neighbours: messages name chip commands, and a refusal exits 1"
+    pkgi_pass "chip install and its neighbors: messages name chip commands, and a refusal exits 1"
 else pkgi_fail "chip install" "$pks_out"; fi
 # an argument is data: it reaches the word as a string and is never run
 pks_out="$(pks_chip packages 'gx 6 7 * .')|$(pks_chip install 'gx 6 7 * .' --yes)"

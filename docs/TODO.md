@@ -91,7 +91,7 @@ carry no such limit and run in parallel freely.
       Decided along the way:
       - The buffer grew from 68 to 136 bytes. A double takes up to 128 binary
         digits, and the old size let `<# #s #>` write over `hld` and its
-        neighbours.
+        neighbors.
       - A `base` below 2 gives one `0` and a zero quotient. Base 1 used to run
         `#s` for ever.
       - Tests compare the primitives with the Forth definition they replaced,
@@ -242,7 +242,7 @@ carry no such limit and run in parallel freely.
       **MET** — unit 123/0, integration 1257/0, lessons 32/0, PTY 36/0.
 
       "The release binary" was the wrong phrase and is dropped. The suites do
-      not all run one artefact:
+      not all run one artifact:
 
       - `run-test` builds a **separate** binary — `test_basicforth.c` plus
         `test_helper_arm64.s` linked against `core.o`. It never runs
@@ -252,7 +252,7 @@ carry no such limit and run in parallel freely.
         files — all at the tag here.
 
       So what is verified is **the v0.17.0 tree on real ARM64, minus one test
-      file**, not a single shipped artefact. That is narrower than the original
+      file**, not a single shipped artifact. That is narrower than the original
       gate, which would have proven the tag good as shipped, tests included.
       It is the most that can be shown once the tag's own tests are the fault,
       and it is the part that decides whether the release is sound.
@@ -438,7 +438,7 @@ carry no such limit and run in parallel freely.
       Question 8 for the decoy measurement behind that.
 
       **Deletion is bounded TWICE, and a path must satisfy both.** (1) The
-      `installed` manifest authorises it — `install` recorded creating it and
+      `installed` manifest authorizes it — `install` recorded creating it and
       it still looks like what was recorded. (2) Its SHAPE permits it — one of
       the five forms `install` can ever produce for that package name. Neither
       is sufficient alone, and each looks adequate in isolation: the manifest
@@ -702,7 +702,7 @@ carry no such limit and run in parallel freely.
       Tagged `[ENGINE]` because it is **not** a documentation rename:
 
           src/forth/core.fs         4x  `s" Tutorial"` basename switches --
-                                        BEHAVIOURAL. A directory is recognised as
+                                        BEHAVIORAL. A directory is recognized as
                                         holding lessons by that exact name; miss
                                         one and lessons silently stop being found
           src/arch/*/main.s         the tmpl_docs template a derived install path
@@ -853,7 +853,7 @@ carry no such limit and run in parallel freely.
       **Known gaps:** a word from the 65th file onward is stamped `SrcId` 0
       and looks typed, so redefining it is quiet. Loading two copies of one
       library from different paths gives a line per word. Private
-      `(parenthesised)` names are not exempt, on purpose.
+      `(parenthesized)` names are not exempt, on purpose.
 
 - [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Not scheduled;
       measured 2026-12-14 to answer whether a name filter was worth building.
@@ -1056,7 +1056,7 @@ carry no such limit and run in parallel freely.
       Related but NOT settled, and deliberately not queued: whether the file
       words should be strict about extensions. Today `deps sdl3` works and
       `require sdl3` does not, which is an inconsistency — but the fix removes
-      working behaviour, so it wants a deliberate decision rather than a drive-by.
+      working behavior, so it wants a deliberate decision rather than a drive-by.
       The argument for strictness is one rule with no exceptions (`include`,
       `require`, `required`, `deps` all take a filename; extensions always;
       paths allowed), with package *names* living one layer up in
@@ -1141,7 +1141,7 @@ parked here so they stay visible without pretending to be queue items.
     as unbounded growth; a small fixed number of roots is a different thing, but
     the limits want re-measuring rather than inheriting.
 
-  Executables generalise cleanly and need no new rule: per-scope bin — system
+  Executables generalize cleanly and need no new rule: per-scope bin — system
   to `/usr/local/bin`, user to `~/.local/bin`, project to a `bin/` the project
   puts on PATH. Note the per-user choice does **not** follow BasicForth's own
   install prefix, and must not: a `/usr/local` install is shared by every user
@@ -1250,7 +1250,7 @@ parked here so they stay visible without pretending to be queue items.
       already fixed: the system can already tell the difference (`(def-open?)`
       exists and other paths gate on it), so a warning when `]` opens compile
       state with no definition would cost little. Deliberately NOT auto-fixed:
-      `]` is a standard word and someone may rely on the current behaviour.
+      `]` is a standard word and someone may rely on the current behavior.
       **Decided 2026-12-14: refuse.** `]` tests LATEST's `F_HIDDEN`, and with
       no definition open raises an interpret-mode error, `no definition is
       open: ]`, leaving the dictionary and the data stack as they were. Both
@@ -1343,7 +1343,7 @@ parked here so they stay visible without pretending to be queue items.
 - [x] **Crash sweep before v0.15.1 (2026-08-10).** Ran malformed and
   accidental-mistake inputs through both a file load and the prompt, asserting
   on signal rather than output. Three crash, all of them standard-UNDEFINED
-  behaviour where the fault comes from the CPU or libc, not from us:
+  behavior where the fault comes from the CPU or libc, not from us:
   `0 execute` (an integer as an xt), `0 @` (null dereference), `12345 free`
   (a pointer libc never allocated). None is reachable from well-formed code.
   Recorded so nobody re-investigates them as bugs. **Nothing was found in the
@@ -1458,7 +1458,7 @@ parked here so they stay visible without pretending to be queue items.
   2026-07-26 (below). The remaining "stack underflow" half was a
   MISDIAGNOSIS: `: v :noname 42 ; drop 5 ;` compiles `:noname` as a call (it
   is not immediate), `;` closes `v`, and the underflow is the following `drop`
-  on an empty stack — correct behaviour. `: v :noname 42 ;` alone leaves depth
+  on an empty stack — correct behavior. `: v :noname 42 ;` alone leaves depth
   0 and no error.
 
   What the entry was really masking: **`include` of any file that leaves items
@@ -1638,7 +1638,7 @@ parked here so they stay visible without pretending to be queue items.
   FIXED 2026-07-24 (branch require-cycle), as designed below: a "currently
   loading" list separate from the loaded sentinel, so a file already in progress
   is skipped and only becomes "loaded" on completion — the retry-after-failure
-  behaviour is untouched. Almost entirely core.fs (one primitive, below).
+  behavior is untouched. Almost entirely core.fs (one primitive, below).
   **The skip prints `require: <name> is already loading — skipped`**, against
   the original "clean no-op" plan: Brandon's live test showed why. The skip
   leaves the library's words undefined, so silence surfaces as an unexplained
@@ -1679,7 +1679,7 @@ parked here so they stay visible without pretending to be queue items.
     that a startup file requiring itself runs its body once, and the
     too-deep abort. They fail
     against the old core.fs (stack overflow), so they pin the bug, not just the
-    behaviour.
+    behavior.
 
   Original report:
 
@@ -1693,7 +1693,7 @@ parked here so they stay visible without pretending to be queue items.
   "currently loading" set distinct from "loaded" — if asked to load something
   already mid-load, skip it (a clean no-op), then promote to "loaded" on
   completion. Turns the stack overflow into, at worst, a plain `? word` for an
-  undefined name. Keep the retry-after-failure behaviour (a *failed* load must
+  undefined name. Keep the retry-after-failure behavior (a *failed* load must
   still be retryable), so track "loading" separately, do not just pre-mark
   "loaded". Own branch — this is `require` robustness, not a font issue.
   Mitigated meanwhile by naming libraries so they are unlikely to be shadowed
@@ -1723,7 +1723,7 @@ parked here so they stay visible without pretending to be queue items.
     stream and any fileid held in a library value. So the goal isn't
     "reload must preserve everything" — it's that reload shouldn't strand a
     resource with no way to reach or release it.
-  - Fix candidates: have `sdl3.fs`/`sound.fs` initialise handles only when
+  - Fix candidates: have `sdl3.fs`/`sound.fs` initialize handles only when
     unset, so a re-include doesn't clobber a live one (smallest, but per
     library); give `require` a "loaded, do not re-run" mark that survives
     rollback; or have reload carry forward pre-existing `value`s. Worth
@@ -1755,7 +1755,7 @@ parked here so they stay visible without pretending to be queue items.
     rule is easier to explain and to predict.
   - Fallout, all handled: the integration test asserting a bare `100 allot`
     is NOT captured was inverted (it is now, correctly); PTY block 8b, which
-    deliberately pinned the broken behaviour, now pins the fix; and the
+    deliberately pinned the broken behavior, now pins the fix; and the
     Sprites/Bitmaps lessons no longer justify the colon-word art idiom by
     "loose rows would vanish" — they justify it by the real remaining reason,
     that a named word can be retyped with `:e`. Bitmaps now teaches the loose
@@ -2107,7 +2107,7 @@ parked here so they stay visible without pretending to be queue items.
     (assembly)*; `0` (typed at the REPL, no file) falls back to the session
     capture log. New primitives `(find-meta)`/`(source-path)`; `platform_getcwd`
     + `make_absolute` keep paths re-openable after a CWD change. This supersedes
-    and retired the old post-load seeded text-parser (which recognised
+    and retired the old post-load seeded text-parser (which recognized
     definitions by defining word and so missed custom-defining-word words and had
     a rare redefinition wrong-source edge — both now gone). See
     docs/See_Metadata.md. Shipped v0.6.0.
@@ -2379,7 +2379,7 @@ docs/Graphics.md for the API.
   The "open-coding beats a call" claim held — a reference is 0.62 ns against
   2.24 ns for the `dup` it replaces — but the measurement found the FRAME
   costing 28 ns a call, flat in the number of locals, because its cell count
-  travelled as a `LITERAL`. Fixed (staging `115f09d`), and the literal itself
+  traveled as a `LITERAL`. Fixed (staging `115f09d`), and the literal itself
   the day after. A reference is still six instructions on ARM64 to x86's four,
   since finding LP takes four instructions there and one on x86; that is the
   one gap left, it is explained rather than open, and an X20 experiment to
@@ -2444,7 +2444,7 @@ docs/Graphics.md for the API.
     to Concurrency.md so `help threads` reaches the word, not the page.
   - [x] **Worker stack fences DONE 2026-08-01:** PROT_NONE pages below the
     data stack, between the stacks, and above the return stack, via a new
-    `(prot-none)` primitive. Unfenced the stacks were neighbours and an
+    `(prot-none)` primitive. Unfenced the stacks were neighbors and an
     overrun corrupted the other one silently.
   - Still to settle: **channels** (`chan`/`ch!`/`ch@`/`ch?`) as the blessed
     communication path — step 2; a thread-aware SIGSEGV handler (wanted for a
@@ -2556,7 +2556,7 @@ docs/Graphics.md for the API.
     proxy, `help <word>` is the contract.
   - **12 raw SDL names** (11 in `sdl3.fs`, plus `SDL_INIT_GAMEPAD` in
     `pad.fs`), split by the rule below. Documented: `sdl-width`,
-    `sdl-height`, `sdl-event`, `sdl-error`. Parenthesised: `(sdl-win)`,
+    `sdl-height`, `sdl-event`, `sdl-error`. Parenthesized: `(sdl-win)`,
     `(sdl-ren)`, `(sdl-tex)` and the five raw SDL enums.
   - **10 more the estimate never counted**, found by measuring every library
     rather than the two named: 3 in `fontcore.fs`, 5 in `threads.fs`, and the
@@ -2582,7 +2582,7 @@ docs/Graphics.md for the API.
 
   The rule applied, unchanged from the `snd-dev`/`snd-stream` case: a name a
   user is expected to pass to something is API and needs a `##` entry; a
-  handle or an internal enum is `(parenthesised)`.
+  handle or an internal enum is `(parenthesized)`.
 
   An earlier bug from the same session was already fixed: four entries used a
   `## a ( eff ) / b ( eff )` heading, so `help pad-closeall`,
@@ -2735,7 +2735,7 @@ docs/Graphics.md for the API.
   files` now documents the search order. Maintenance cost: the skip table
   needs an entry when a new lesson step blocks on a key.
 
-- **KNOWN BEHAVIOUR (recorded 2026-07-25, not a bug):** a multi-line
+- **KNOWN BEHAVIOR (recorded 2026-07-25, not a bug):** a multi-line
   definition whose FIRST line aborts leaves the following lines to be
   **interpreted**, not compiled — the abort ended compile state, so the body
   runs as commands. Usually that just prints `stack underflow`; found during
@@ -2917,7 +2917,7 @@ docs/Graphics.md for the API.
     filing.
   - Two shapes, roughly equal work: pass the reason in — `on-start ( boot? -- )`
     or a richer reason code (boot / load / reload) — or add a separate
-    `on-boot` that only fires from `(session-init)`. The flag generalises
+    `on-boot` that only fires from `(session-init)`. The flag generalizes
     better (a module can branch); the second name is easier to explain and
     keeps `on-start` zero-stack. Leaning **flag**, since `on-stop` may
     eventually want the same treatment (tearing down for an edit vs for `bye`).
@@ -3103,7 +3103,7 @@ docs/Graphics.md for the API.
   - Default stays "BasicForth"; sticky across `sdl-close` like `sdl-scale`.
     Then `examples/bounce.fs` and the lesson windows can title themselves.
 
-- [x] **Binary (1-bit) sprites + a draw colour — `stamp`.** Designed with
+- [x] **Binary (1-bit) sprites + a draw color — `stamp`.** Designed with
   Brandon 2026-07-20, SHIPPED in v0.12.0 (branch `binary-sprites`); this box
   was left unchecked by mistake and closed 2026-07-23. `stamp`, `row,` and the
   Bitmaps lesson are all live; `glyph`/`text` in `font-terminus-8x16.fs` now build on it. The
@@ -3112,10 +3112,10 @@ docs/Graphics.md for the API.
   as a word taking `n`, not a sticky value, so the two-composing-scales
   worry below never materialized for sprites). A sprite is a **monochrome
   bitmap** and
-  the colour is supplied at draw time: `stamp ( color src x y w h -- )`, with
+  the color is supplied at draw time: `stamp ( color src x y w h -- )`, with
   0-bits transparent. This is the TI-99/4A model — TMS9918 sprites are 1-bit
-  patterns with a per-sprite colour attribute — and TurboForth exposes it as
-  `SPRITE ( sprite# y x pattern colour -- )` with `SPRCOL`/`SPRPAT` to change
+  patterns with a per-sprite color attribute — and TurboForth exposes it as
+  `SPRITE ( sprite# y x pattern color -- )` with `SPRCOL`/`SPRPAT` to change
   either half independently.
   - **The authoring half already works, no new syntax needed.** `%` binary
     literals and `c,` give you the graph paper directly in the source:
@@ -3132,7 +3132,7 @@ docs/Graphics.md for the API.
     Row stride is `ceil(w/8)` bytes. Rows in plain reading order: do NOT copy
     TI's 16x16-from-four-8x8-characters column-major quirk, that's a VDP
     artifact. Since `stamp` takes `w h`, any size works.
-  - **Memory:** a 16x16 sprite is 32 bytes mono vs 1024 full-colour, 32x
+  - **Memory:** a 16x16 sprite is 32 bytes mono vs 1024 full-color, 32x
     smaller — a real win against a fixed dictionary, and it means art can
     live in the dictionary instead of needing `allocate`.
   - **Decided: no per-sprite scale initially.** TI's `CALL MAGNIFY` was a
@@ -3145,7 +3145,7 @@ docs/Graphics.md for the API.
     **non-breaking** addition later (a `value` defaulting to 1).
     **Trigger to add it: fonts** — re-authoring a whole font at 2x is not
     cheap, so if `text` wants big/small sizes, that is when it arrives.
-  - **Biggest payoff is fonts.** A 1-bit bitmap plus a colour IS a glyph; a
+  - **Biggest payoff is fonts.** A 1-bit bitmap plus a color IS a glyph; a
     96-char 8x8 font is 768 bytes. If this lands first, text rendering is a
     thin loop over `stamp` rather than a separate subsystem — worth doing
     before the font item below.
@@ -3617,14 +3617,14 @@ accumulating redefinitions. The original Steps 2–4 were re-planned as the
   `score.fs`. Writing it paid for itself twice: reading the replay
   transcript (not the pass/fail) caught a step that defined `on-start` and
   reloaded WITHOUT saving — the hook vanished, so the lesson would have
-  taught behaviour BasicForth does not have — and a step printing a
-  reloaded variable exposed the uninitialised-`variable` bug, fixed on its
+  taught behavior BasicForth does not have — and a step printing a
+  reloaded variable exposed the uninitialized-`variable` bug, fixed on its
   own branch (merge `3fe7970`).
   **`tutorial Printing` DONE 2026-07-26** (branch printing-lesson): 13 steps
   — `.`/`cr`/`space`/`spaces`/`emit`, `.r` columns, `u.0r` as a clock, the
   base gotcha, then pictured output introduced one word at a time (`<# #>`,
   `#s`, `hold`, `#`, `sign`, `holds`) building up to a `money` word printing
-  `$12.34`. Scoped against two neighbours: text (`."`, `type`) belongs to
+  `$12.34`. Scoped against two neighbors: text (`."`, `type`) belongs to
   `tutorial Strings`, bases to `help numbers`. Caught while replaying:
   **`[char]` is compile-only**, so the prompt-level examples need plain
   `char` — which turned into a teaching point, since the lesson already
@@ -3665,7 +3665,7 @@ accumulating redefinitions. The original Steps 2–4 were re-planned as the
   installs a DSP, its own stacks, and a `CATCH` wrapper. What is missing is a
   trampoline with a second signature, stacks that persist across many calls
   rather than one per thread, and an FFI that can hand an address *out*.
-  **The reason to want it is a synthesiser, not fades.** Every sound today must
+  **The reason to want it is a synthesizer, not fades.** Every sound today must
   have a length known before it starts, because `tone` renders the whole thing
   up front. `SDL_SetAudioStreamGetCallback` inverts that: SDL asks for bytes,
   you supply them from one small reused buffer — which makes endless notes,
@@ -3832,7 +3832,7 @@ the hunt starts in the feature, not the compiler. Optimizers want a stable,
 well-covered base underneath precisely so a regression tells you which
 layer moved. Building one now taxes the debugging of everything else.
 
-**The intent is a dedicated optimisation pass once the feature set settles**
+**The intent is a dedicated optimization pass once the feature set settles**
 (confirmed 2026-08-16), not a series of opportunistic tweaks. Two consequences
 worth acting on when it opens: start by reading what other Forths already do —
 see the Mecrisp item at the end of this section — and expect the items here to
@@ -3886,7 +3886,7 @@ smaller risk surface.
   - A store stays slow when the cell is in the same cache line as code that is
     running (`docs/Performance.md`, "Storing into a `value` vs a
     `variable`"). Inlining removes the stub from the picture but not a
-    neighbouring definition; 25 ns was measured that way.
+    neighboring definition; 25 ns was measured that way.
 
   The evidence is a microbenchmark and a hello-world loop, so re-entry
   condition 2 above is not met.
@@ -3969,16 +3969,16 @@ smaller risk surface.
     the same "what did I just compile" state, so whichever lands first should
     put that state somewhere the other can use rather than growing its own.
 
-- [ ] **Read other Forths' optimisers before starting the pass.**
+- [ ] **Read other Forths' optimizers before starting the pass.**
   **Mecrisp** (<https://mecrisp.sourceforge.net/>, Matthias Koch) is the one to
   study first: it compiles to native code on small targets and does constant
-  folding and peephole optimisation in a compiler that stays remarkably small,
-  which is the shape this project wants — not a separate optimising pass over an
+  folding and peephole optimization in a compiler that stays remarkably small,
+  which is the shape this project wants — not a separate optimizing pass over an
   IR, but a compiler that emits better code as it goes. Worth understanding what
   it folds, what it refuses to fold, and how it decides, before designing ours.
   Note the target difference when reading: Mecrisp-Stellaris is Cortex-M, where
   code size and flash matter more than branch prediction, so its trade-offs are
-  not automatically ours. gforth's `compile,`-time behaviour and CMForth are the
+  not automatically ours. gforth's `compile,`-time behavior and CMForth are the
   other obvious references.
 
 ### Measured 2026-08-15 on the Pi 400 — the literal is the engine's slowest step
@@ -4067,7 +4067,7 @@ spread, so nothing below needs revisiting.
   word: every number, `[']`, `postpone literal`. `forth_lit` finds its operand
   through its own return address and returns past it, so **every literal
   mispredicts the return-stack predictor** — that is where the 19 cycles go.
-  Emitting "materialise the immediate, bump DSP, store" instead removes the call
+  Emitting "materialize the immediate, bump DSP, store" instead removes the call
   entirely. **This is not the `lit`-cannot-be-inlined case noted above**: that
   rules out copying `lit`'s BODY into the caller, which really is impossible
   since the body depends on the return-address trick. Emitting a different
@@ -4077,7 +4077,7 @@ spread, so nothing below needs revisiting.
   value fitting a signed 32-bit immediate gets *smaller*, and only full 64-bit
   values grow ~4 bytes.
   **Scope the readers of compiled code FIRST.** `dis` decodes the current shape
-  by recognising `call lit` plus payload (it prints `\ literal: 3`), and
+  by recognizing `call lit` plus payload (it prints `\ literal: 3`), and
   anything else that walks compiled code will too — find them all before
   touching the emitter, or every word in the system decompiles wrongly. Same
   class as a message change breaking a consumer keyed to the old format.
@@ -4134,7 +4134,7 @@ spread, so nothing below needs revisiting.
   reference alone shows only 6x. Either the ARM64 store emitter has a
   pathological sequence (a redundant TLS read? a needless dependency chain?), or
   the row is an artifact of being the one measurement with no `drop` in it and
-  so no serialising call between iterations. Not diagnosed — the number is
+  so no serializing call between iterations. Not diagnosed — the number is
   recorded here rather than explained. Check the emitted bytes first, and
   re-measure with a `drop` in the loop to separate the two hypotheses before
   changing anything.
@@ -4151,11 +4151,11 @@ spread, so nothing below needs revisiting.
   fails by name if a library is not swept — see the `help`-coverage item for
   why asserting transitive coverage in a comment was not enough.
   The rule applied: a name a user is expected to pass to something is API and
-  needs a `##` entry; a handle or an internal SDL enum is `(parenthesised)`.
+  needs a `##` entry; a handle or an internal SDL enum is `(parenthesized)`.
 
 - [x] ~~**Sweep for `STATE`-only tests that mean "is a definition open".**~~
   DONE 2026-08-16. Every `state` read on both arches was classified. Most are
-  legitimate — an IMMEDIATE word choosing compile-vs-interpret behaviour is
+  legitimate — an IMMEDIATE word choosing compile-vs-interpret behavior is
   exactly what STATE is for, and so is the locals lookup, since a local does not
   exist at compile time and must NOT resolve inside `[ ]`.
   **Two were bugs, both in error paths that decide whether to abandon a
@@ -4175,7 +4175,7 @@ spread, so nothing below needs revisiting.
   **Considered and deliberately kept:** the continuation prompt is STATE-only,
   so `: foo [ ` shows `> ` rather than `... `. That is arguably correct — you
   really are interpreting — and the line editor's scroll margin tracks STATE the
-  same way, so changing one would desynchronise the pair.
+  same way, so changing one would desynchronize the pair.
   Original report follows.
 
 - [ ] ~~Sweep for `STATE`-only tests that mean "is a definition open".~~ Three
@@ -4208,7 +4208,7 @@ spread, so nothing below needs revisiting.
   `EVALUATE` should abort the whole line the way one at the top level does, and
   that means `EVALUATE` (and the `INCLUDED` path beside it) passing the status
   up rather than dropping it. Pinned by a test in the meantime, so the current
-  behaviour cannot change without someone noticing.
+  behavior cannot change without someone noticing.
 
   **The same nesting flaw exists on the compiling arm, and is older.** When
   `STATE` is non-zero the abort is not gated at all, so an error inside a
@@ -4232,7 +4232,7 @@ spread, so nothing below needs revisiting.
   `forth_included`'s unclosed-definition path compares LATEST against
   `incl_entry_latest` before dropping a partial header, so it never unlinks a
   definition inherited from the caller — a case that once segfaulted. Deleting
-  that comparison changes no observable behaviour, because the equality test at
+  that comparison changes no observable behavior, because the equality test at
   the top of `.Lincl_err_tail` short-circuits first, and it always can: since
   `build_header` refuses the included file's own `:` while a definition is
   open, the file cannot create a header of its own, so LATEST cannot diverge by
@@ -4263,7 +4263,7 @@ spread, so nothing below needs revisiting.
   file load, so it cannot distinguish the two, which is most of what the word
   is for. Forth 2012 says SOURCE-ID is 0 for the user input device, -1 for
   EVALUATE, and a file id when INCLUDED-ing.
-  Nothing depends on the broken behaviour today — both the `redefined` and the
+  Nothing depends on the broken behavior today — both the `redefined` and the
   locals shadow warning gate on the internal `cur_source_id`, now reachable
   from Forth as `(loading?)`. So this is a conformance gap rather than a live
   bug, but it is a trap: the obvious word for "am I loading a file" silently
@@ -4471,7 +4471,7 @@ spread, so nothing below needs revisiting.
 
   Reproduced exactly by pairing **main's binary with staging's core.fs**, so
   the diagnosis is certain. Cause: the owed-newline change (2026-07-28) split
-  one behaviour across both halves — `core.fs`'s line editor stopped emitting
+  one behavior across both halves — `core.fs`'s line editor stopped emitting
   the newline on Enter, and the binary took over paying it in `platform_emit`
   / `platform_write_fd`. Neither half is wrong alone; mixed versions mean
   *nobody* emits it.

@@ -211,9 +211,9 @@ Two consequences worth stating, because both are easy to design out and then
 rediscover as bugs:
 
 - **`packages/<name>/` is owned wholly by that package**, and that is what
-  makes cleanup recoverable. The manifest authorises the *directory*; anything
+  makes cleanup recoverable. The manifest authorizes the *directory*; anything
   inside it is ours by construction, so individual clones need no separate
-  authorisation. Three cases, and they are not the same:
+  authorization. Three cases, and they are not the same:
 
   - a `<sha>/` the manifest does not name — garbage from an interrupted
     cleanup; collect it in passing
@@ -247,7 +247,7 @@ taken there, it refuses and says what holds it.
 
 A path must satisfy **both** checks:
 
-1. **The `installed` manifest authorises it** — `install` recorded creating it,
+1. **The `installed` manifest authorizes it** — `install` recorded creating it,
    and it still matches what was recorded.
 2. **Its shape permits it** — one of the five forms `install` can produce:
 
@@ -261,7 +261,7 @@ Neither is sufficient alone: the manifest is a text file anything can edit, and
 a shape rule on its own is a path heuristic that would claim hand-made links.
 Anything failing either check aborts the whole operation, naming the entry —
 for the links and the command, where a path could belong to something else.
-Inside `packages/<name>/`, which the manifest authorises as a whole, a
+Inside `packages/<name>/`, which the manifest authorizes as a whole, a
 disagreement between manifest and disk is reconciled rather than fatal.
 
 A package name is a **validated identifier** — lowercase, digits, internal `-`,
