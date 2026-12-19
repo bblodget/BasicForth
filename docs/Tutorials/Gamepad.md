@@ -1,7 +1,7 @@
 # Gamepad — Reading a Game Controller
 
 Sixteen buttons and four axes, and a program that asks what they're doing
-right now. You'll open a controller, watch a stick lie about being centerd,
+right now. You'll open a controller, watch a stick lie about being centered,
 and end with the one word that turns all of it into "left, right, or neither".
 
 **Plug a controller in now if you have one.** If you haven't, keep going: every

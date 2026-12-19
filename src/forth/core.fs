@@ -1202,7 +1202,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
         (save)  true exit
     then
     dup [char] n =  swap [char] N =  or if  true exit  then
-    ." (cancelled)" cr  false ;
+    ." (canceled)" cr  false ;
 
 \ BYE / BYE-CODE, guarded. The inner call is the assembly primitive — a new
 \ definition stays hidden until its `;`, so the name still finds the old one

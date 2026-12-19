@@ -254,7 +254,7 @@ and the triggers have no d-pad to merge with, so they come through here:
 
 ## pad-dx pad-dy ( -- -1|0|1 )
 The left hand as one answer, whether the player uses the d-pad or the left
-stick. This is what a grid game wants: `pad-dx` is −1 for left, 0 for centerd,
+stick. This is what a grid game wants: `pad-dx` is −1 for left, 0 for centered,
 1 for right; `pad-dy` is −1 for up, 1 for down (positive downward, like the
 axis and like the screen).
 
