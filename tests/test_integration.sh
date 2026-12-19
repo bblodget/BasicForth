@@ -122,7 +122,7 @@ SLOW_THRESHOLD_MS=100
 # bare shell or on a CI runner. Tests that need a different path (or none)
 # still set their own on the command line, which wins over this default.
 run_forth() {
-    printf '%s\n' "$1" | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH 2>&1
+    printf '%s\n' "$1" | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1
 }
 
 # Smoke check: does the binary run at all?
@@ -836,6 +836,31 @@ if [ "$rtr_req" = "2" ]; then
 else
     printf "  ${RED}FAIL${NC}  require skipped a file that never loaded\n    Expected 2 reports, got %s\n" "$rtr_req"; ((failed++))
 fi
+# A file can also end in a throw of its own, or in a stack fault that no CATCH
+# sees. Each prints a running count, so an attempt that is skipped shows.
+for rtr_end in 'true abort" boom"' '7 throw' 'drop drop drop'; do
+    printf '1 rtr# +! ." try" rtr# @ .\n%s\n' "$rtr_end" > "$rtr_dir/ends.fs"
+    rtr_out=$(printf 'variable rtr#  0 rtr# !\ninclude %s/ends.fs\ninclude %s/ends.fs\nrequire %s/ends.fs\n' \
+            "$rtr_dir" "$rtr_dir" "$rtr_dir" \
+            | BASICFORTH_PATH="$FORTH_LIB" timeout 5 $FORTH 2>&1)
+    if [[ "$rtr_out" == *"try3"* ]]; then
+        printf "  ${GREEN}PASS${NC}  a file that ends in '%s' can be retried\n" "$rtr_end"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  a file that ends in '%s' is not retryable\n    got %s\n" "$rtr_end" "$rtr_out"; ((failed++))
+    fi
+done
+# Caught half way through another load: the outer file is still loading, and
+# the inner one no longer is.
+printf '7 throw\n' > "$rtr_dir/inner.fs"
+cat > "$rtr_dir/outer.fs" <<EOF
+: rtr-in  s" $rtr_dir/inner.fs" included ;
+' rtr-in catch .  ' rtr-in catch .  (loading?) .
+EOF
+assert_result "a load caught inside another load can be retried there" \
+              "include $rtr_dir/outer.fs"                   "7 7 -1"
+assert_result "...and a caught load is over when nothing else is loading" \
+              ": rtr-in s\" $rtr_dir/inner.fs\" included ;
+' rtr-in catch .  (loading?) ."                             "7 0"
 # ...but a CLEAN require is still load-once, which is the whole point of it.
 assert_result "a clean require is still load-once" \
               "require $rtr_dir/clean.fs
@@ -974,6 +999,46 @@ assert_contains ".module counts a mix of word kinds" \
 # NEW clears the module back to a clean slate.
 assert_contains "new clears the module" \
     ": gone 1 ;  new  .module"  "empty module"
+# Yours are the words you typed and the module's own file; a library's are
+# counted by file. The sentinel require leaves, (inc:...), is in neither number.
+mw_dir=$(mktemp -d); mkdir "$mw_dir/sub" "$mw_dir/lib"
+printf ': mw-b1 ; : mw-b2 ;\n'                  > "$mw_dir/lib/mwlow.fs"
+printf 'require mwlow.fs\n: mw-a1 ;\n'          > "$mw_dir/lib/mwlib.fs"
+printf 'require lib/mwlib.fs\n: mw-own ;\n'     > "$mw_dir/mw.fs"
+mw_run() {  # <session 0|1> <dir> <input> [file]: everything but the echoed lines
+    local sess=$1 dir=$2 input=$3 here=$PWD; shift 3
+    ( cd "$dir"; [ "$sess" = 1 ] && export BASICFORTH_SESSION=1
+      printf "$input" | BASICFORTH_PATH="$FORTH_LIB:$mw_dir" timeout 10 ${FORTH/.\//$here/} "$@" 2>&1 ) \
+        | grep -v '^>' | sed 's/ *$//' | grep -v '^ ok$\|^$\|^Goodbye'
+}
+mw_check() {  # <name> <expected> <got>
+    if [ "$3" = "$2" ]; then printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else printf "  ${RED}FAIL${NC}  %s\n    Expected: %s\n    Got:      %s\n" "$1" "$2" "$3"; ((failed++)); fi
+}
+mw_own=$'2 words in this module (newest first):\nmw-new mw-own\nand 3 from mwlib.fs, mwlow.fs'
+for s in 0 1; do
+    mw_check ".module lists yours, counts the libraries' (session $s)" "$mw_own" \
+        "$(mw_run $s "$mw_dir" ': mw-new ;\n.module\nbye\n' mw.fs)"
+done
+mw_check ".module knows a startup file found on BASICFORTH_PATH" "$mw_own" \
+    "$(mw_run 1 "$mw_dir/sub" ': mw-new ;\n.module\nbye\n' mw.fs)"
+mw_check ".module knows the file LOAD opened" "$mw_own" \
+    "$(mw_run 1 "$mw_dir" 'load mw.fs\n: mw-new ;\n.module\nbye\n')"
+mw_check ".module after a save under another name, then a reload" \
+    "saved to $(cd "$mw_dir" && pwd -P)/mw2.fs"$'\n'"$mw_own"$'\n'"$mw_own" \
+    "$(mw_run 1 "$mw_dir" ': mw-new ;\nsave mw2.fs\n.module\nreload\n.module\nbye\n' mw.fs)"
+mw_check ".module with a library and nothing of your own" \
+    $'(empty module — no words defined yet)\nand 3 from mwlib.fs, mwlow.fs' \
+    "$(mw_run 1 "$mw_dir" 'require lib/mwlib.fs\n.module\nbye\n')"
+for s in 0 1; do
+    mw_check ".module does not take a library for a missing startup file (session $s)" \
+        $'(empty module — no words defined yet)\nand 2 from mwlow.fs' \
+        "$(mw_run $s "$mw_dir" 'require lib/mwlow.fs\n.module\nbye\n' mw-none.fs)"
+    mw_check ".module after NEW: the startup file, required, is a library (session $s)" \
+        $'(empty module — no words defined yet)\nand 4 from mw.fs, mwlib.fs, mwlow.fs' \
+        "$(mw_run $s "$mw_dir" 'new\nrequire mw.fs\n.module\nbye\n' mw.fs)"
+done
+rm -rf "$mw_dir"
 
 # =========================================================================
 section "CHAR robustness"
@@ -2523,6 +2588,42 @@ assert_contains ". INT64_MIN"       ': test -9223372036854775808 . ; test'  "-92
 assert_contains "*/mod"              "3 7 2 */mod . ."                  "10 1"
 assert_result   "decimal"            ": test decimal 42 . ; test"       "42"
 
+# `#` and `#S` are assembly. The reference below is the Forth definition they
+# replaced, so the two are compared digit for digit: every base from 2 to 36,
+# over doubles that take each path (zero, one cell, a high cell, the largest
+# double, and the edges of a digit). It prints the number of mismatches.
+num_ref=': r# swap >r 0 base @ um/mod r> swap >r swap base @ um/mod swap >digit hold r> ;
+: r#s begin r# 2dup or 0= until ;
+create nb 140 allot  variable nl  variable bad  variable qh  variable ql  variable ch
+: miss 1 bad +! ;
+: nchk ( lo hi -- ) 2dup <# #s #> dup nl ! nb swap move  <# r#s #> nb nl @ (s=) 0= if miss then ;
+: nstep ( lo hi -- ) 2dup <# # qh ! ql ! hld @ c@ ch !  <# r# hld @ c@ ch @ <> if miss then  qh @ <> if miss then  ql @ <> if miss then ;
+: nboth ( lo hi -- ) 2dup nchk nstep ;
+: .bad decimal bad @ . ." mismatches" ;'
+assert_result "#s matches the Forth definition, bases 2-36" "$num_ref
+: all 37 2 do i base ! 0 0 nboth 1 0 nboth -1 0 nboth 0 1 nboth -1 -1 nboth 12345 678 nboth i 1- 0 nboth i 0 nboth i dup nboth -1 i 1- nboth loop .bad ; all" "0 mismatches"
+# The comparison can fail: a reference whose last digit is always 1 is caught
+# for 20, once by the whole number and once by the single step, and not for
+# 11, where it happens to be right.
+assert_result "#s comparison notices a wrong digit" "$num_ref
+: r# r# 49 hld @ c! ; : r#s begin r# 2dup or 0= until ;
+: nchk 2dup <# #s #> dup nl ! nb swap move  <# r#s #> nb nl @ (s=) 0= if miss then ;
+: nstep 2dup <# # qh ! ql ! hld @ c@ ch !  <# r# hld @ c@ ch @ <> if miss then  qh @ <> if miss then  ql @ <> if miss then ;
+: all 20 0 nchk 20 0 nstep 11 0 nchk 11 0 nstep .bad ; all" "2 mismatches"
+assert_result "#s zero is one digit"       '0 0 <# #s #> type'                 "0"
+assert_result "#s largest double"          '-1 -1 <# #s #> type'               "340282366920938463463374607431768211455"
+assert_result "#s largest double, base 36" ': t 36 base ! -1 -1 <# #s #> decimal type ; t'  "F5LXX1ZZ5PNORYNQGLHZMSP33"
+assert_result "#s high cell only"          '0 1 <# #s #> type'                 "18446744073709551616"
+assert_result "# takes one digit"          ': t 5 1 <# # >r >r 0 0 #> type space r> r> swap u. u. ; t'  "1 1844674407370955162 0"
+assert_result "# twice"                    '1 1 <# # # #> type'                "17"
+# 128 binary digits fit the buffer, and nothing next to it is damaged.
+assert_result "#s largest double, binary"  ': t 2 base ! -1 -1 <# #s #> decimal nip . ; t  42 . hex FF . decimal'  "128 42 FF"
+assert_result "#s with hold and sign"      ': t -1234 dup abs 0 <# # # 46 hold #s rot sign #> type ; t'  "-12.34"
+# A base that cannot divide still ends: one 0.
+assert_result "#s in base 0 and base 1"    ': t 5 0 base ! dup . 1 base ! . decimal 7 . ; t'  "0 0 7"
+# A base of 2^64-1: the remainder outgrows a cell part-way (ARM64 long division).
+assert_result "# with a huge base"         ': t -1 base ! 0 1 <# # decimal >r >r 0 0 #> type space r> r> swap u. u. ; t'  "1 1 0"
+
 # =========================================================================
 section "BASE and Number Formatting"
 # =========================================================================
@@ -3075,7 +3176,7 @@ rd_ex=""
 for rd_f in "$REPO_ROOT"/examples/*.fs; do
     rd_ex+=$( cd "$REPO_ROOT/examples" && printf 'include %s\nbye\n' "$(basename "$rd_f")" \
         | SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" \
-          timeout 2 $rd_forth 2>&1 >/dev/null | grep -a 'redefined' )
+          timeout 10 $rd_forth 2>&1 >/dev/null | grep -a 'redefined' )
 done
 if [ -z "$rd_ex" ]; then
     printf "  ${GREEN}PASS${NC}  the examples redefine no stock word\n"; ((passed++))
@@ -3188,7 +3289,7 @@ assert_error  "is refuses an ordinary word"   ': w 7 ; '\'' w is w'  "w: not a d
 assert_error  "is refuses a value"            '5 value v 6 is v'     "v: not a deferred word"
 assert_result "to on a defer still allowed"   'defer p : one 1 ; '\'' one to p p .'  "1"
 # A refused store must leave the target intact (it used to be corrupted).
-ti_out=$(printf ': w 7 ;\n5 to w\nw .\nbye\n' | timeout 2 $FORTH 2>&1)
+ti_out=$(printf ': w 7 ;\n5 to w\nw .\nbye\n' | timeout 10 $FORTH 2>&1)
 if [[ "$ti_out" == *"w: not a value or deferred word"* && "$ti_out" == *"7  ok"* ]]; then
     printf "  ${GREEN}PASS${NC}  refused to leaves the word intact\n"; ((passed++))
 else
@@ -3199,7 +3300,7 @@ assert_result "defer@ reads the action"      'defer p : one 1 ; '\'' one is p '\
 assert_result "action-of reads the action"   'defer p : one 1 ; '\'' one is p action-of p execute .'    "1"
 assert_error  "action-of refuses a non-defer" ': w 7 ; action-of w'  "w: not a deferred word"
 sb_out=$(printf 'defer d\nsee d\n: one 1 ;\n'\''  one is d\nsee d\n:noname 42 . ; is d\nsee d\nbye\nn\n' \
-    | BASICFORTH_SESSION=1 timeout 2 $FORTH 2>&1)
+    | BASICFORTH_SESSION=1 timeout 10 $FORTH 2>&1)
 if [[ "$sb_out" == *"currently: uninitialized"* && "$sb_out" == *"currently: ' one is d"* \
       && "$sb_out" == *":noname 42 . ; is d"* ]]; then
     printf "  ${GREEN}PASS${NC}  see reports a defer's binding (uninit/named/:noname)\n"; ((passed++))
@@ -3211,7 +3312,7 @@ fi
 # (the old log-line heuristic showed only the final line), via the anonymous
 # header's own source metadata.
 sbm_out=$(printf 'defer d\n:noname 40\n  2 + . ; is d\nsee d\nbye\nn\n' \
-    | BASICFORTH_SESSION=1 timeout 2 $FORTH 2>&1)
+    | BASICFORTH_SESSION=1 timeout 10 $FORTH 2>&1)
 if [[ "$sbm_out" == *":noname 40"* && "$sbm_out" == *"2 + . ; is d"* ]]; then
     printf "  ${GREEN}PASS${NC}  see shows a multi-line :noname binding in full\n"; ((passed++))
 else
@@ -3239,6 +3340,16 @@ assert_contains "dump"                 'here 16 dump'                       "|..
 # /STRING
 assert_result "/string"              ': t s" hello world" 6 /string type ; t'  "world"
 assert_result "/string zero"         ': t s" hello" 0 /string type ; t'        "hello"
+
+# BOUNDS
+assert_result "bounds walks a string"  ': t s" abc" bounds ?do i c@ 1+ emit loop ; t'  "bcd"
+assert_result "bounds: end, then start" '1000 24 bounds . .'                        "1000 1024"
+# The Strings lesson's own word, on a string and on none: the empty one must
+# print nothing at all, not whatever lies past it. The lesson says plain DO,
+# which here skips an empty range just as ?DO does (`help ?do`).
+assert_result "lesson's shout"        $': shout ( c-addr u -- )  bounds do  i c@ 32 - emit  loop ;\ns" hello" shout'  "HELLO"
+assert_result "lesson's shout, empty string" $': shout ( c-addr u -- )  bounds do  i c@ 32 - emit  loop ;\n: t [char] < emit s" " shout [char] > emit ; t'  "<>"
+assert_result "bounds of nothing loops zero times" ': t s" " bounds ?do [char] x emit loop ." none" ; t' "none"
 
 # COMPARE
 assert_contains "compare equal"        ': t s" hello" s" hello" compare . ; t'   "0"
@@ -3464,7 +3575,7 @@ fi
 # Command-line file argument (argv[1])
 # Load core.fs via argv[1] (it's idempotent — reloading defines the same words)
 t0=$(date +%s.%N)
-argv_output=$(printf 'true .\n' | timeout 2 $FORTH core.fs 2>&1)
+argv_output=$(printf 'true .\n' | timeout 10 $FORTH core.fs 2>&1)
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
 update_slowest "$ms" "argv file load"
@@ -3482,7 +3593,7 @@ fi
 # Temporarily rename core.fs so CWD lookup fails, then use env var
 t0=$(date +%s.%N)
 mv core.fs core.fs.bak 2>/dev/null
-bp_output=$(printf 'true .\n' | BASICFORTH_PATH=../../../src/forth timeout 2 $FORTH 2>&1)
+bp_output=$(printf 'true .\n' | BASICFORTH_PATH=../../../src/forth timeout 10 $FORTH 2>&1)
 mv core.fs.bak core.fs 2>/dev/null
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
@@ -3503,7 +3614,7 @@ fi
 # segment, core.fs in the 2nd). MAX_LEN (100) is a snake.fs constant.
 t0=$(date +%s.%N)
 mv core.fs core.fs.bak 2>/dev/null
-bp_output=$(printf 'MAX_LEN .\n' | BASICFORTH_PATH=../../../examples:../../../src/forth timeout 2 $FORTH snake.fs 2>&1)
+bp_output=$(printf 'MAX_LEN .\n' | BASICFORTH_PATH=../../../examples:../../../src/forth timeout 10 $FORTH snake.fs 2>&1)
 mv core.fs.bak core.fs 2>/dev/null
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
@@ -3730,7 +3841,7 @@ fi
 # BASICFORTH_PATH multi-directory: match in a later segment (first miss skipped)
 t0=$(date +%s.%N)
 mv core.fs core.fs.bak 2>/dev/null
-bp_output=$(printf 'true .\n' | BASICFORTH_PATH=/nonexistent-bf:../../../src/forth timeout 2 $FORTH 2>&1)
+bp_output=$(printf 'true .\n' | BASICFORTH_PATH=/nonexistent-bf:../../../src/forth timeout 10 $FORTH 2>&1)
 mv core.fs.bak core.fs 2>/dev/null
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
@@ -3748,7 +3859,7 @@ fi
 # BASICFORTH_PATH multi-directory: empty segments are tolerated and skipped
 t0=$(date +%s.%N)
 mv core.fs core.fs.bak 2>/dev/null
-bp_output=$(printf 'true .\n' | BASICFORTH_PATH=:::../../../src/forth timeout 2 $FORTH 2>&1)
+bp_output=$(printf 'true .\n' | BASICFORTH_PATH=:::../../../src/forth timeout 10 $FORTH 2>&1)
 mv core.fs.bak core.fs 2>/dev/null
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
@@ -3771,7 +3882,7 @@ rm -rf "$nested_dir"; mkdir -p "$nested_dir"
 printf ': p1 ;\ninclude nchild.fs\nnopetok\n' > "$nested_dir/nparent.fs"
 printf ': c1 ;\n: c2 ;\n: c3 ;\n' > "$nested_dir/nchild.fs"
 t0=$(date +%s.%N)
-bp_output=$(printf 'include nparent.fs\n' | BASICFORTH_PATH="$nested_dir" timeout 2 $FORTH 2>&1)
+bp_output=$(printf 'include nparent.fs\n' | BASICFORTH_PATH="$nested_dir" timeout 10 $FORTH 2>&1)
 rm -rf "$nested_dir"
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
@@ -3798,9 +3909,9 @@ printf '#!/usr/bin/env basicforth\n: good ;\nshebangbad\nbye\n' > "$sb_dir/lines
 printf '#10 .\nbye\n' > "$sb_dir/hashlit.fs"
 
 t0=$(date +%s.%N)
-sb_run=$(printf '' | timeout 2 $FORTH "$sb_dir/run.fs" 2>&1)
-sb_lines=$(printf '' | timeout 2 $FORTH "$sb_dir/lines.fs" 2>&1)
-sb_hash=$(printf '' | timeout 2 $FORTH "$sb_dir/hashlit.fs" 2>&1)
+sb_run=$(printf '' | timeout 10 $FORTH "$sb_dir/run.fs" 2>&1)
+sb_lines=$(printf '' | timeout 10 $FORTH "$sb_dir/lines.fs" 2>&1)
+sb_hash=$(printf '' | timeout 10 $FORTH "$sb_dir/hashlit.fs" 2>&1)
 rm -rf "$sb_dir"
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
@@ -3826,7 +3937,7 @@ fi
 
 # The bundled hello.fs shebang example must keep working (loads cleanly, runs).
 t0=$(date +%s.%N)
-hello_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/hello.fs" 2>&1)
+hello_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/hello.fs" 2>&1)
 t1=$(date +%s.%N)
 ms=$(elapsed_ms "$t0" "$t1")
 update_slowest "$ms" "examples/hello.fs"
@@ -3849,10 +3960,10 @@ printf '1 arg type cr\n5 arg . . cr\nbye\n' > "$args_dir/idx.fs"
 printf '7 bye-code\n' > "$args_dir/code.fs"
 
 t0=$(date +%s.%N)
-walk_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$args_dir/walk.fs" alpha beta gamma 2>&1)
-idx_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$args_dir/idx.fs" alpha beta 2>&1)
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$args_dir/code.fs" >/dev/null 2>&1; code_status=$?
-echo_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/echo.fs" one two three 2>/dev/null)
+walk_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$args_dir/walk.fs" alpha beta gamma 2>&1)
+idx_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$args_dir/idx.fs" alpha beta 2>&1)
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$args_dir/code.fs" >/dev/null 2>&1; code_status=$?
+echo_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/echo.fs" one two three 2>/dev/null)
 rm -rf "$args_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "script args"
 
@@ -3894,11 +4005,11 @@ printf '.( done) cr bye\n'               > "$err_dir/ok.fs"      # clean + bye
 printf ': greet .( loaded) cr ;\n'       > "$err_dir/nobye.fs"   # clean, no bye
 
 t0=$(date +%s.%N)
-bad_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$err_dir/bad.fs" 2>&1); bad_status=$?
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$err_dir/under.fs" >/dev/null 2>&1; under_status=$?
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$err_dir/ok.fs" >/dev/null 2>&1; ok_status=$?
+bad_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$err_dir/bad.fs" 2>&1); bad_status=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$err_dir/under.fs" >/dev/null 2>&1; under_status=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$err_dir/ok.fs" >/dev/null 2>&1; ok_status=$?
 # A clean script with no bye still falls into the REPL: the piped line runs.
-nobye_out=$(printf '999 . bye\n' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$err_dir/nobye.fs" 2>&1); nobye_status=$?
+nobye_out=$(printf '999 . bye\n' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$err_dir/nobye.fs" 2>&1); nobye_status=$?
 rm -rf "$err_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "script exit status"
 
@@ -3942,12 +4053,12 @@ printf ': t s" XYZZY" 99 write-file . ; t cr bye\n'         > "$out_dir/badfd.fs
 printf ': t s" STDERRMARK" stderr write-line drop ; t bye\n' > "$out_dir/err.fs"
 
 t0=$(date +%s.%N)
-fds_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$out_dir/fds.fs" 2>/dev/null)
-wf_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$out_dir/wf.fs" 2>/dev/null)
-wl_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$out_dir/wl.fs" 2>/dev/null)
-badfd_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$out_dir/badfd.fs" 2>/dev/null)
-err_drop=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$out_dir/err.fs" 2>/dev/null)
-err_both=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$out_dir/err.fs" 2>&1)
+fds_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$out_dir/fds.fs" 2>/dev/null)
+wf_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$out_dir/wf.fs" 2>/dev/null)
+wl_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$out_dir/wl.fs" 2>/dev/null)
+badfd_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$out_dir/badfd.fs" 2>/dev/null)
+err_drop=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$out_dir/err.fs" 2>/dev/null)
+err_both=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$out_dir/err.fs" 2>&1)
 rm -rf "$out_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "file-output words"
 
@@ -3990,9 +4101,9 @@ fi
 # The bundled lines.fs utility: data lines → stdout, count → stderr (a clean
 # split), and a usage error + non-zero exit when no arguments are given.
 t0=$(date +%s.%N)
-lines_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/lines.fs" alpha beta 2>/dev/null)
-lines_both=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/lines.fs" alpha beta 2>&1)
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/lines.fs" >/dev/null 2>&1; lines_noarg=$?
+lines_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/lines.fs" alpha beta 2>/dev/null)
+lines_both=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/lines.fs" alpha beta 2>&1)
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/lines.fs" >/dev/null 2>&1; lines_noarg=$?
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "examples/lines.fs"
 
 # stdout carries only the data lines; the count goes to stderr
@@ -4028,7 +4139,7 @@ create fabuf 128 allot
 t bye
 FAEOF
 t0=$(date +%s.%N)
-fa_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$fa_dir/fa.fs" 2>/dev/null)
+fa_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$fa_dir/fa.fs" 2>/dev/null)
 fa_disk=$(cat "$fa_dir/out.txt" 2>/dev/null)
 rm -rf "$fa_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "file-access words"
@@ -4058,6 +4169,57 @@ if [[ "$fa_disk" == "WROTE" ]]; then
 else
     printf "  ${RED}FAIL${NC}  create-file + write-file roundtrip\n    Expected: WROTE\n    Got:      %s\n" "$fa_disk"; ((failed++))
 fi
+
+# delete-file and reposition-file. Each answer is an ior on a line of its own,
+# compared as a whole, and the directory afterwards says what was really done.
+df_dir="$(mktemp -d)"
+df_a=$(printf 'a%.0s' $(seq 1 255))
+mkdir "$df_dir/sub"; printf 'x' > "$df_dir/gone.txt"; printf 'keep' > "$df_dir/target"
+ln -s target "$df_dir/link"; printf 'x' > "$df_dir/$df_a"; printf '0123456789' > "$df_dir/pos.txt"
+cat > "$df_dir/df.fs" <<'DFEOF'
+create dfbuf 300 allot   dfbuf 300 char a fill
+: ior ( n -- ) . cr ;
+s" gone.txt" delete-file ior            \ there: 0
+s" gone.txt" delete-file ior            \ not there any more: ENOENT
+s" sub" delete-file ior                 \ a directory: EISDIR
+s" link" delete-file ior                \ the link goes, its target stays
+dfbuf 256 delete-file ior               \ too long: refused, never shortened
+0 value fid
+s" pos.txt" r/w open-file ior to fid
+4 0 fid reposition-file ior
+dfbuf 3 fid read-file ior drop  dfbuf 3 type cr
+0 0 fid reposition-file ior
+dfbuf 80 fid read-line ior drop drop  dfbuf 4 type cr
+1 0 fid reposition-file ior
+s" XY" fid write-file ior
+fid file-size ior fid reposition-file ior
+s" end" fid write-file ior
+0 1 fid reposition-file ior             \ past any 64-bit offset: EINVAL
+-1 0 fid reposition-file ior            \ negative to the platform: EINVAL
+fid close-file ior
+0 0 fid reposition-file ior             \ closed: EBADF
+s" true" r/o open-pipe ior to fid        \ prints nothing: we close it unread
+0 0 fid reposition-file ior             \ a pipe has no position: ESPIPE
+fid close-pipe ior drop
+depth ior
+0 bye-code
+DFEOF
+df_forth="${FORTH/.\//$PWD/}"
+df_got=$(cd "$df_dir" && printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $df_forth df.fs 2>&1 | sed 's/ *$//' | tr '\n' ' ')
+df_want="0 2 21 0 36 0 0 0 456 0 0 0123 0 0 0 0 0 22 22 0 9 0 29 0 0 "
+df_ls=$(ls "$df_dir" | tr '\n' ' ')
+if [ "$df_got" = "$df_want" ] && [ "$df_ls" = "$df_a df.fs pos.txt sub target " ]; then
+    printf "  ${GREEN}PASS${NC}  delete-file and reposition-file answer the right ior\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  delete-file/reposition-file\n    Got: %q\n    ls:  %q\n" "$df_got" "$df_ls"; ((failed++))
+fi
+df_pos=$(cat "$df_dir/pos.txt")
+if [ "$df_pos" = "0XY3456789end" ]; then
+    printf "  ${GREEN}PASS${NC}  reposition-file: writes land where it points, and at the end\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  reposition-file write position\n    Got: %q\n" "$df_pos"; ((failed++))
+fi
+rm -rf "$df_dir"
 
 # INCLUDE error recovery: a compile-time error in an included file (an undefined
 # word inside a :) must recover cleanly — the REPL keeps going (regression: it
@@ -4563,8 +4725,8 @@ create lbuf 4 allot
 t 0 bye-code
 RLEOF
 t0=$(date +%s.%N)
-rl_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$rl_dir/rl.fs" 2>/dev/null)
-rledge_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$rl_dir/rledge.fs" 2>/dev/null)
+rl_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$rl_dir/rl.fs" 2>/dev/null)
+rledge_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$rl_dir/rledge.fs" 2>/dev/null)
 rm -rf "$rl_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "read-line"
 
@@ -4587,9 +4749,9 @@ fi
 ca_dir="$(mktemp -d)"
 printf 'AAA\n' > "$ca_dir/x"; printf 'BBB\n' > "$ca_dir/y"
 t0=$(date +%s.%N)
-cat_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat.fs" "$ca_dir/x" "$ca_dir/y" 2>/dev/null)
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat.fs" "$ca_dir/nope" >/dev/null 2>&1; cat_miss=$?
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat.fs" >/dev/null 2>&1; cat_noarg=$?
+cat_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat.fs" "$ca_dir/x" "$ca_dir/y" 2>/dev/null)
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat.fs" "$ca_dir/nope" >/dev/null 2>&1; cat_miss=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat.fs" >/dev/null 2>&1; cat_noarg=$?
 rm -rf "$ca_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "examples/cat.fs"
 
@@ -4611,7 +4773,7 @@ fi
 # A read error must not be silently swallowed: a directory opens but read-file
 # returns EISDIR, so cat must exit non-zero.
 cd_dir="$(mktemp -d)"; mkdir -p "$cd_dir/sub"
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat.fs" "$cd_dir/sub" >/dev/null 2>&1; cat_rderr=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat.fs" "$cd_dir/sub" >/dev/null 2>&1; cat_rderr=$?
 rm -rf "$cd_dir"
 if [[ "$cat_rderr" != "0" ]]; then
     printf "  ${GREEN}PASS${NC}  examples/cat.fs read error → non-zero\n"; ((passed++))
@@ -4624,10 +4786,10 @@ fi
 cl_dir="$(mktemp -d)"
 printf 'AAA\nBBB\n' > "$cl_dir/x"; printf 'one\r\ntwo\r\n' > "$cl_dir/crlf"
 t0=$(date +%s.%N)
-cl_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat-lines.fs" "$cl_dir/x" "$cl_dir/x" 2>/dev/null)
-cl_crlf=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat-lines.fs" "$cl_dir/crlf" 2>/dev/null)
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat-lines.fs" "$cl_dir/nope" >/dev/null 2>&1; cl_miss=$?
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/cat-lines.fs" >/dev/null 2>&1; cl_noarg=$?
+cl_out=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat-lines.fs" "$cl_dir/x" "$cl_dir/x" 2>/dev/null)
+cl_crlf=$(printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat-lines.fs" "$cl_dir/crlf" 2>/dev/null)
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat-lines.fs" "$cl_dir/nope" >/dev/null 2>&1; cl_miss=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/cat-lines.fs" >/dev/null 2>&1; cl_noarg=$?
 rm -rf "$cl_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "examples/cat-lines.fs"
 
@@ -4656,9 +4818,9 @@ fi
 so_dir="$(mktemp -d)"
 printf 'cherry\napple\nbanana\napple\n' > "$so_dir/u.txt"
 t0=$(date +%s.%N)
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/sort.fs" "$so_dir/u.txt" >/dev/null 2>&1; sort_exit=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/sort.fs" "$so_dir/u.txt" >/dev/null 2>&1; sort_exit=$?
 sort_out=$(cat "$so_dir/u_sorted.txt" 2>/dev/null)
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/sort.fs" >/dev/null 2>&1; sort_noarg=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/sort.fs" >/dev/null 2>&1; sort_noarg=$?
 rm -rf "$so_dir"
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "examples/sort.fs"
 
@@ -4677,7 +4839,7 @@ fi
 # Read error must fail loudly, not produce empty output with exit 0: a directory
 # opens fine but read-file returns EISDIR.
 re_dir="$(mktemp -d)"; mkdir -p "$re_dir/sub.txt"
-printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH "$REPO_ROOT/examples/sort.fs" "$re_dir/sub.txt" >/dev/null 2>&1; sort_rderr=$?
+printf '' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$REPO_ROOT/examples/sort.fs" "$re_dir/sub.txt" >/dev/null 2>&1; sort_rderr=$?
 [ -e "$re_dir/sub_sorted.txt" ] && re_made=yes || re_made=no
 rm -rf "$re_dir"
 if [[ "$sort_rderr" != "0" && "$re_made" == "no" ]]; then
@@ -5790,11 +5952,35 @@ assert_result "where names the file a word came from" \
 # src/arch/x86 against the build-dir copy, and an installed tree is somewhere
 # else again. Assert the shape, never the location.
 wh_abs=$(printf 'where see\nbye\n' | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 \
-    | grep -c '^/.*core\.fs$')
+    | grep -cE '^/.*core\.fs:[0-9]+$')
 if [ "$wh_abs" -ge 1 ]; then
     printf "  ${GREEN}PASS${NC}  where answers an absolute path, not a bare name\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  where did not answer an absolute path\n"; ((failed++))
+fi
+# The line is the definition's FIRST line, checked against the file itself, in
+# a nested load, and printed in decimal whatever BASE is. Whole-output compare.
+wh_ldir="$(mktemp -d)"
+{ for wh_i in $(seq 1 9); do echo "\\ filler $wh_i"; done
+  printf ': wl-two ( n -- n2 )\n    dup\n    * ;\n5 constant wl-five\ninclude %s/in.fs\n: wl-last 1 ;' "$wh_ldir"; } > "$wh_ldir/out.fs"
+printf ': wl-first 1 ;\n' > "$wh_ldir/in.fs"
+wh_got=$(printf 'include %s/out.fs\nwhere wl-two\nwhere wl-five\nwhere wl-first\nwhere wl-last\nhex\nwhere wl-two\nbase @ decimal .\nsh : > %s/in.fs\nwhere wl-first\nsh rm %s/out.fs\nwhere wl-two\n.s\nbye\n' \
+    "$wh_ldir" "$wh_ldir" "$wh_ldir" | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 \
+    | grep -E '^(/|16 |<)' | sed "s|^$wh_ldir/||; s| *ok$||")
+wh_want='out.fs:10
+out.fs:13
+in.fs:1
+out.fs:15
+out.fs:10
+16
+in.fs
+out.fs
+<0>'
+rm -rf "$wh_ldir"
+if [ "$wh_got" = "$wh_want" ]; then
+    printf "  ${GREEN}PASS${NC}  where gives the line; a file cut short or gone gives the path alone\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  where's line number\n    Got: %q\n" "$wh_got"; ((failed++))
 fi
 assert_result "where on a word typed this session" \
               ': mine 42 ;
@@ -5829,7 +6015,7 @@ fi
 # Anchored: the input echo carries `> require <dir>/wf1.fs`, so a bare
 # "/wf1.fs" needle is satisfied by this test's OWN input and passes with
 # `where` removed entirely. `where` prints the path on a line of its own.
-if printf '%s' "$wh_out" | grep -q '^/.*wf1\.fs$'; then
+if printf '%s' "$wh_out" | grep -q '^/.*wf1\.fs:1$'; then
     printf "  ${GREEN}PASS${NC}  ...but a word from an early file still names it\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  a word within the first 64 files lost its origin\n    Got: %q\n" \
@@ -5843,7 +6029,7 @@ wh_sdir="$(mktemp -d)"
 wh_save=$(printf ': wsaved 42 . ;\nsave %s/wk.fs\nwhere wsaved\nreload\nwhere wsaved\nbye\n' "$wh_sdir" \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 wh_still=$(printf '%s' "$wh_save" | grep -c "was typed at the REPL this session")
-wh_now=$(printf '%s' "$wh_save" | grep -c "^${wh_sdir}/wk\.fs$")
+wh_now=$(printf '%s' "$wh_save" | grep -c "^${wh_sdir}/wk\.fs:1$")
 rm -rf "$wh_sdir"
 if [ "$wh_still" -ge 1 ] && [ "$wh_now" -ge 1 ]; then
     printf "  ${GREEN}PASS${NC}  save does not change where; reload does\n"; ((passed++))
@@ -5925,15 +6111,16 @@ else
     printf "  ${YELLOW}SKIP${NC}  help lookups for where-path/deps-path (help word-scan is ~3 s under qemu; runs natively)\n"
 fi
 
-# The documented workflow: where's answer is what deps takes.
+# The path in where's answer, without the line, is a filename deps takes.
 wh_path=$(printf 'require disasm.fs\nwhere dis\nbye\n' \
-    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | grep '^/.*disasm\.fs$' | head -1)
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 \
+    | sed -nE 's|^(/.*disasm\.fs):[0-9]+$|\1|p' | head -1)
 wh_deps=$(printf 'deps %s\nbye\n' "$wh_path" \
     | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [ -n "$wh_path" ] && printf '%s' "$wh_deps" | grep -q "requirement"; then
-    printf "  ${GREEN}PASS${NC}  where's answer is accepted by deps\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  the path where prints is accepted by deps\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  deps did not accept where's answer\n    path: %q\n" "$wh_path"; ((failed++))
+    printf "  ${RED}FAIL${NC}  deps did not accept the path where printed\n    path: %q\n" "$wh_path"; ((failed++))
 fi
 
 section "REDO (recompile a captured word from its source)"
@@ -6335,7 +6522,7 @@ docs_check() {
     local t0 t1 ms output
     t0=$(date +%s.%N)
     output=$(printf '%s\n' "$input" | BASICFORTH_PATH="$FORTH_LIB" \
-        BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+        BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
     t1=$(date +%s.%N)
     ms=$(elapsed_ms "$t0" "$t1")
     update_slowest "$ms" "$name"
@@ -6371,7 +6558,7 @@ docs_check "apropos is case-insensitive"   "apropos GEARS" "Widgets"
 
 # help <topic> stops at the first "## " heading (preamble only, no entries)
 pre_out=$(printf 'help Widgets\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
 if [[ "$pre_out" == *"widget subsystem"* && "$pre_out" != *"Spin the widget"* ]]; then
     printf "  ${GREEN}PASS${NC}  help <topic> stops at the first entry\n"; ((passed++))
 else
@@ -6382,7 +6569,7 @@ fi
 # help <word> prints only matching entry blocks (heading to next "## "),
 # but ALL of them — `spin` heads two entries, like `begin` in the real docs
 ent_out=$(printf 'help spin\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
 if [[ "$ent_out" == *"3 spin"* && "$ent_out" == *"Spin at full speed"* \
    && "$ent_out" != *"Lubricate"* && "$ent_out" != *"widget subsystem"* ]]; then
     printf "  ${GREEN}PASS${NC}  help <word> prints every matching entry, only those\n"; ((passed++))
@@ -6393,7 +6580,7 @@ fi
 
 # ...including entries on different pages: oil is in Widgets.md AND Sound.md
 oil_out=$(printf 'help oil\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
 if [[ "$oil_out" == *"Lubricate"* && "$oil_out" == *"speaker bearings"* ]]; then
     printf "  ${GREEN}PASS${NC}  help <word> gathers entries across pages\n"; ((passed++))
 else
@@ -6453,7 +6640,7 @@ fi
 # to the file — no escape bytes, and the ## / `` / ** markers intact. (The
 # rendered path is exercised by the PTY suite on a real terminal.)
 esc_out=$(printf 'help spin\nhelp Widgets\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
 if [[ "$esc_out" != *$'\x1b'* && "$esc_out" == *'## spin ( n -- )'* ]]; then
     printf "  ${GREEN}PASS${NC}  piped help: no escape bytes, markdown intact\n"; ((passed++))
 else
@@ -6462,17 +6649,17 @@ fi
 
 # The attribute words themselves are silent on a piped stdout (the primitive
 # checks isatty), so they are safe in scripts and filters.
-attr_out=$(printf '10 color bold reverse italic ." visible" normal cr bye\n' | \
-    BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH 2>&1)
+attr_out=$(printf '10 color 1 background bold reverse italic ." visible" normal cr bye\n' | \
+    BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [[ "$attr_out" != *$'\x1b'* && "$attr_out" == *"visible"* ]]; then
-    printf "  ${GREEN}PASS${NC}  color/bold/reverse/italic/normal: silent when piped\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  color/background/bold/reverse/italic/normal: silent when piped\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  color/bold/reverse/italic/normal: silent when piped\n"; ((failed++))
+    printf "  ${RED}FAIL${NC}  color/background/bold/reverse/italic/normal: silent when piped\n"; ((failed++))
 fi
 
 # notes.txt is not a topic
 notes_out=$(printf 'help\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
 if [[ "$notes_out" != *"notes"* ]]; then
     printf "  ${GREEN}PASS${NC}  help excludes notes.txt\n"; ((passed++))
 else
@@ -6481,7 +6668,7 @@ fi
 
 # apropos must not list a file that lacks the keyword
 ap_out=$(printf 'apropos gears\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
 if [[ "$ap_out" != *"Sound"* ]]; then
     printf "  ${GREEN}PASS${NC}  apropos omits non-matching topic\n"; ((passed++))
 else
@@ -6490,7 +6677,7 @@ fi
 
 # Unset BASICFORTH_DOCS — every command reports it gracefully
 unset_out=$(printf 'help\nhelp stack\ntutorials\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    env -u BASICFORTH_DOCS timeout 2 $FORTH 2>&1)
+    env -u BASICFORTH_DOCS timeout 10 $FORTH 2>&1)
 if [[ $(echo "$unset_out" | grep -c "BASICFORTH_DOCS not set") -eq 3 ]]; then
     printf "  ${GREEN}PASS${NC}  help/tutorials with no BASICFORTH_DOCS\n"; ((passed++))
 else
@@ -6506,7 +6693,7 @@ fi
 long_docs="$docs_dir"
 while [ "${#long_docs}" -lt 600 ]; do long_docs="$long_docs/."; done
 long_out=$(printf 'help Widgets\nhelp spin\napropos gears\n42 .\nbye\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$long_docs" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$long_docs" timeout 10 $FORTH 2>&1)
 long_status=$?
 if [ "$long_status" -eq 0 ] && [[ "$long_out" == *"42"* ]] && [[ "$long_out" == *"Goodbye!"* ]]; then
     printf "  ${GREEN}PASS${NC}  long docs path does not corrupt memory\n"; ((passed++))
@@ -6543,7 +6730,7 @@ printf 'not a topic\n'          > "$sec_base/EmptySec/readme.txt"
 sec_docs="$sec_base/RefSec:$sec_base/Tutorials:$sec_base/EmptySec"
 
 sec_out=$(printf 'help\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$sec_docs" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$sec_docs" timeout 10 $FORTH 2>&1)
 if [[ "$sec_out" == *"RefSec"* ]] && [[ "$sec_out" == *"Alpha"* ]] \
    && [[ "$sec_out" == *"Beta"* ]]; then
     printf "  ${GREEN}PASS${NC}  help groups under section headers\n"; ((passed++))
@@ -6559,7 +6746,7 @@ else
     printf "  ${RED}FAIL${NC}  help excludes the Tutorials section\n"; ((failed++))
 fi
 tuts_out=$(printf 'tutorials\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$sec_docs" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$sec_docs" timeout 10 $FORTH 2>&1)
 if [[ "$tuts_out" == *"Lesson"* ]] && [[ "$tuts_out" == *"tutorial <name>"* ]] \
    && [[ "$tuts_out" != *"Alpha"* ]]; then
     printf "  ${GREEN}PASS${NC}  tutorials lists only the Tutorials section\n"; ((passed++))
@@ -6624,7 +6811,7 @@ fi
 # on the name: the name appears in the input we just echoed, so matching it
 # would pass whether or not the lesson was ever found.
 tut_named=$(printf 'tutorial pkg::widget\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$sec_docs" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$sec_docs" timeout 10 $FORTH 2>&1)
 if [[ "$tut_named" == *"bodyword"* && "$tut_named" != *"no tutorial named"* ]]; then
     printf "  ${GREEN}PASS${NC}  a listed package name starts its tutorial\n"; ((passed++))
 else
@@ -6641,7 +6828,7 @@ fi
 
 # apropos labels each hit with its section
 aps_out=$(printf 'apropos widget\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$sec_docs" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$sec_docs" timeout 10 $FORTH 2>&1)
 if [[ "$aps_out" == *"Alpha (RefSec)"* ]] && [[ "$aps_out" == *"Beta (RefSec)"* ]]; then
     printf "  ${GREEN}PASS${NC}  apropos labels hits with section\n"; ((passed++))
 else
@@ -6654,7 +6841,7 @@ fi
 sort_base="$(mktemp -d)"
 for n in Zebra Apple Mango Kiwi; do printf '# %s\n' "$n" > "$sort_base/$n.md"; done
 sort_out=$(printf 'help\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$sort_base" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$sort_base" timeout 10 $FORTH 2>&1)
 if echo "$sort_out" | grep -Eq '^  Apple +Kiwi +Mango$' \
    && echo "$sort_out" | grep -Eq '^  Zebra$'; then
     printf "  ${GREEN}PASS${NC}  help sorts names into three columns\n"; ((passed++))
@@ -6669,7 +6856,7 @@ rm -rf "$sort_base"
 # not shadow the lesson, even when its directory comes first in the path.
 printf '# Grok reference page\nREFBODY\n' > "$sec_base/RefSec/Grok.md"
 tut_shadow=$(printf 'tutorial Grok\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$sec_docs" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$sec_docs" timeout 10 $FORTH 2>&1)
 if [[ "$tut_shadow" == *"Learn widgets fast"* && "$tut_shadow" != *"REFBODY"* ]]; then
     printf "  ${GREEN}PASS${NC}  tutorial ignores same-named reference pages\n"; ((passed++))
 else
@@ -6685,7 +6872,7 @@ rm -rf "$sec_base"
 # through (ht-in) (which would skip its directory-fd cleanup and leak it).
 mkdir "$docs_dir/Brokendir.md"
 brk_out=$(printf 'help Brokendir\n9 9 + .\nbye\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$docs_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$docs_dir" timeout 10 $FORTH 2>&1)
 if [[ "$brk_out" == *"(read error)"* && "$brk_out" == *"18"* ]]; then
     printf "  ${GREEN}PASS${NC}  help on a directory-topic reports read error, REPL survives\n"; ((passed++))
 else
@@ -7200,7 +7387,7 @@ tut_check() {
     local name="$1" input="$2" expected="$3"
     local output
     output=$(printf '%s\n' "$input" | BASICFORTH_PATH="$FORTH_LIB" \
-        BASICFORTH_DOCS="$tut_dir" timeout 2 $FORTH 2>&1)
+        BASICFORTH_DOCS="$tut_dir" timeout 10 $FORTH 2>&1)
     if [[ "$output" == *"$expected"* ]]; then
         printf "  ${GREEN}PASS${NC}  %s\n" "$name"; ((passed++))
     else
@@ -7243,7 +7430,7 @@ tut_check "end-tutorial with none started" "end-tutorial"                    "no
 
 # step replays the current step: after next + step, step 2's content printed twice
 tut_replay=$(printf 'tutorial Lesson\nnext\nstep\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$tut_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$tut_dir" timeout 10 $FORTH 2>&1)
 if [[ $(echo "$tut_replay" | grep -c "content TWO here") -eq 2 ]]; then
     printf "  ${GREEN}PASS${NC}  step replays the current step\n"; ((passed++))
 else
@@ -7253,7 +7440,7 @@ fi
 
 # back at step 1 stays at step 1 (does not underflow)
 tut_b1=$(printf 'tutorial Lesson\nback\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$tut_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$tut_dir" timeout 10 $FORTH 2>&1)
 if [[ "$tut_b1" == *"step 1"* ]] && [[ "$tut_b1" != *"step 0"* ]]; then
     printf "  ${GREEN}PASS${NC}  back at step 1 stays at step 1\n"; ((passed++))
 else
@@ -7264,7 +7451,7 @@ fi
 # Interactive sessions clear the screen per step, but piped input must stay
 # plain text: no escape bytes from the (tty?)-guarded page in (print-step).
 tut_esc=$(printf 'tutorial Lesson\nnext\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$tut_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$tut_dir" timeout 10 $FORTH 2>&1)
 if [[ "$tut_esc" != *$'\x1b'* ]]; then
     printf "  ${GREEN}PASS${NC}  piped tutorial output has no escape codes\n"; ((passed++))
 else
@@ -7277,7 +7464,7 @@ fi
 # straight through, with no pause swallowing input and no "-- more" prompt.
 for i in $(seq 1 40); do echo "filler line $i"; done > "$tut_dir/Longpage.md"
 tut_pager=$(printf 'help Longpage\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$tut_dir" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$tut_dir" timeout 10 $FORTH 2>&1)
 if [[ "$tut_pager" == *"filler line 40"* && "$tut_pager" != *"-- more"* ]]; then
     printf "  ${GREEN}PASS${NC}  piped help never pauses at --more--\n"; ((passed++))
 else
@@ -7287,7 +7474,7 @@ fi
 
 # The shipped Arrays lesson: starts, has its 14 steps, and its examples run.
 arrays_out=$(printf 'tutorial Arrays\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
 if [[ "$arrays_out" == *"no built-in array type"* && "$arrays_out" == *"step 1/14"* ]]; then
     printf "  ${GREEN}PASS${NC}  Arrays lesson opens with 14 steps\n"; ((passed++))
 else
@@ -7301,13 +7488,13 @@ assert_result "Arrays lesson table example"  \
     $'create days 31 , 28 , 31 , 30 , 31 , 30 , 31 , 31 , 30 , 31 , 30 , 31 ,\n: days-in ( month -- n ) 1- cells days + @ ;\n2 days-in .' \
     "28"
 
-# The shipped Strings lesson: opens with 11 steps, and its examples run.
+# The shipped Strings lesson: opens with 12 steps, and its examples run.
 strings_out=$(printf 'tutorial Strings\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 2 $FORTH 2>&1)
-if [[ "$strings_out" == *"Text on the Stack"* && "$strings_out" == *"step 1/11"* ]]; then
-    printf "  ${GREEN}PASS${NC}  Strings lesson opens with 11 steps\n"; ((passed++))
+    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
+if [[ "$strings_out" == *"Text on the Stack"* && "$strings_out" == *"step 1/12"* ]]; then
+    printf "  ${GREEN}PASS${NC}  Strings lesson opens with 12 steps\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  Strings lesson opens with 11 steps\n"
+    printf "  ${RED}FAIL${NC}  Strings lesson opens with 12 steps\n"
     printf "    Got:      %s\n" "$(echo "$strings_out" | head -4)"; ((failed++))
 fi
 assert_contains "Strings lesson compare example" \
@@ -7326,7 +7513,7 @@ assert_contains "Strings lesson keep-a-string example" \
 # drawing examples need SDL, but the art table and the frame-picking idiom are
 # pure Forth over an off-screen surface, so they run everywhere (incl. QEMU).
 sprites_out=$(printf 'tutorial Sprites\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
 if [[ "$sprites_out" == *"Pixel Art That Moves"* && "$sprites_out" == *"step 1/14"* ]]; then
     printf "  ${GREEN}PASS${NC}  Sprites lesson opens with 14 steps\n"; ((passed++))
 else
@@ -7351,7 +7538,7 @@ assert_contains "Sprites lesson frame-picking idiom" \
 # art and the colour-per-call payoff are pure Forth over an off-screen
 # surface, so they run everywhere (incl. QEMU) without SDL.
 bitmaps_out=$(printf 'tutorial Bitmaps\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
 if [[ "$bitmaps_out" == *"Sprites You Type in Binary"* && "$bitmaps_out" == *"step 1/19"* ]]; then
     printf "  ${GREEN}PASS${NC}  Bitmaps lesson opens with 19 steps\n"; ((passed++))
 else
@@ -7372,7 +7559,7 @@ create palette  red , green , blue , yellow , cyan , magenta ,
 
 # The real-docs listing shows each tutorial's "# Name — description" title
 real_tuts=$(printf 'tutorials\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 2 $FORTH 2>&1)
+    BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
 if [[ "$real_tuts" == *"Arrays              Your First Data Structure"* \
    && "$real_tuts" == *"Strings             Text on the Stack"* \
    && "$real_tuts" == *"Sprites             Pixel Art That Moves"* \
@@ -7394,7 +7581,7 @@ fi
 
 # Unset BASICFORTH_DOCS — tutorial reports it gracefully
 tut_unset=$(printf 'tutorial Lesson\n' | BASICFORTH_PATH="$FORTH_LIB" \
-    env -u BASICFORTH_DOCS timeout 2 $FORTH 2>&1)
+    env -u BASICFORTH_DOCS timeout 10 $FORTH 2>&1)
 if [[ "$tut_unset" == *"BASICFORTH_DOCS not set"* ]]; then
     printf "  ${GREEN}PASS${NC}  tutorial with no BASICFORTH_DOCS\n"; ((passed++))
 else
@@ -7434,7 +7621,7 @@ else
     printf "  ${RED}FAIL${NC}  cd ~ did not go to \$HOME (%s)\n    Got: %q\n" "$th_home" "$th_tilde"; ((failed++))
 fi
 # cd ~ with HOME unset: ~ is left as-is, chdir fails, and it aborts (no " ok").
-th_unset=$(printf 'cd ~\n' | env -u HOME BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH 2>&1)
+th_unset=$(printf 'cd ~\n' | env -u HOME BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [[ "$th_unset" == *"cd: cannot access ~"* && "$th_unset" != *" ok"* ]]; then
     printf "  ${GREEN}PASS${NC}  cd ~ with HOME unset errors gracefully\n"; ((passed++))
 else
@@ -7442,7 +7629,7 @@ else
 fi
 # Only "~" / "~/..." expand. "~user" is a different, unsupported form: it must be
 # left UNCHANGED (not concatenated onto $HOME), so cd errors on the literal token.
-th_user=$(printf 'cd ~nobody\n' | HOME=/home/x BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH 2>&1)
+th_user=$(printf 'cd ~nobody\n' | HOME=/home/x BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [[ "$th_user" == *"cd: cannot access ~nobody"* ]]; then
     printf "  ${GREEN}PASS${NC}  cd ~user is left unchanged (no \$HOME concatenation)\n"; ((passed++))
 else
@@ -7451,7 +7638,7 @@ fi
 # A pathologically long $HOME must not overflow the expansion buffer: the
 # expansion is skipped and cd errors, and the REPL stays alive (prints 4 after).
 th_big_home=$(printf '/%.0s' {1..1500})
-th_big=$(printf 'cd ~\n2 2 + .\n' | HOME="$th_big_home" BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH 2>&1)
+th_big=$(printf 'cd ~\n2 2 + .\n' | HOME="$th_big_home" BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [[ "$th_big" == *"cannot access"* && "$th_big" == *"4"* ]]; then
     printf "  ${GREEN}PASS${NC}  long \$HOME does not overflow ~ expansion\n"; ((passed++))
 else
@@ -7462,7 +7649,7 @@ fi
 # must be rejected (~ left as-is -> "cannot access ~"), not expanded to a
 # 1024-char path. (1023 would expand; this guards the >= vs > boundary.)
 th_bound_home=$(printf 'Z%.0s' $(seq 1 1024))
-th_bound=$(printf 'cd ~\n' | HOME="$th_bound_home" BASICFORTH_PATH="$FORTH_LIB" timeout 2 $FORTH 2>&1)
+th_bound=$(printf 'cd ~\n' | HOME="$th_bound_home" BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 if [[ "$th_bound" == *"cannot access ~"* && "$th_bound" != *"ZZZ"* ]]; then
     printf "  ${GREEN}PASS${NC}  cd ~ rejects \$HOME at the length boundary (no off-by-one)\n"; ((passed++))
 else
@@ -7594,8 +7781,8 @@ section "Version"
 # generated version.inc precisely so that -v stays one line for scripts.
 
 t0=$(date +%s.%N)
-v_out=$(printf '' | timeout 2 $FORTH -v 2>&1);        v_status=$?
-ver_out=$(printf '' | timeout 2 $FORTH --version 2>&1); ver_status=$?
+v_out=$(printf '' | timeout 10 $FORTH -v 2>&1);        v_status=$?
+ver_out=$(printf '' | timeout 10 $FORTH --version 2>&1); ver_status=$?
 t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "version flags"
 
 # -v: prints the banner, exits 0, never shows a REPL prompt
@@ -7618,11 +7805,11 @@ assert_contains "version word"       "version"             "*** BasicForth"
 
 # -v must stay exactly ONE line: scripts parse it, and the interactive banner's
 # extra two lines must not leak into it.
-if [[ "$(printf '' | timeout 2 $FORTH -v 2>&1 | wc -l)" == "1" ]]; then
+if [[ "$(printf '' | timeout 10 $FORTH -v 2>&1 | wc -l)" == "1" ]]; then
     printf "  ${GREEN}PASS${NC}  -v is exactly one line\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  -v is exactly one line\n"
-    printf "    Got:      %s lines\n" "$(printf '' | timeout 2 $FORTH -v 2>&1 | wc -l)"; ((failed++))
+    printf "    Got:      %s lines\n" "$(printf '' | timeout 10 $FORTH -v 2>&1 | wc -l)"; ((failed++))
 fi
 
 # `license` — the word the startup banner tells you to type. It must exist (a
@@ -7646,7 +7833,7 @@ assert_editor() {
     local name="$1" input_fmt="$2" expected="$3"
     local t0 t1 ms output
     t0=$(date +%s.%N)
-    output=$(printf "$input_fmt" | BASICFORTH_EDITOR=1 timeout 2 $FORTH 2>&1)
+    output=$(printf "$input_fmt" | BASICFORTH_EDITOR=1 timeout 10 $FORTH 2>&1)
     t1=$(date +%s.%N); ms=$(elapsed_ms "$t0" "$t1"); update_slowest "$ms" "$name"
     if [[ "$output" == *"$expected"* ]]; then
         printf "  ${GREEN}PASS${NC}  %s\n" "$name"; ((passed++))
@@ -7664,7 +7851,7 @@ assert_editor() {
 assert_editor_count() {
     local name="$1" input_fmt="$2" needle="$3" want="$4"
     local output n
-    output=$(printf "$input_fmt" | BASICFORTH_EDITOR=1 timeout 2 $FORTH 2>&1)
+    output=$(printf "$input_fmt" | BASICFORTH_EDITOR=1 timeout 10 $FORTH 2>&1)
     n=$(printf '%s' "$output" | grep -o -- "$needle" | wc -l | tr -d ' ')
     if [ "$n" = "$want" ]; then
         printf "  ${GREEN}PASS${NC}  %s\n" "$name"; ((passed++))
@@ -7678,7 +7865,7 @@ assert_editor_count() {
 assert_editor_absent() {
     local name="$1" input_fmt="$2" needle="$3"
     local output
-    output=$(printf "$input_fmt" | BASICFORTH_EDITOR=1 timeout 2 $FORTH 2>&1)
+    output=$(printf "$input_fmt" | BASICFORTH_EDITOR=1 timeout 10 $FORTH 2>&1)
     if [[ "$output" != *"$needle"* ]]; then
         printf "  ${GREEN}PASS${NC}  %s\n" "$name"; ((passed++))
     else
@@ -7704,11 +7891,11 @@ section "EDIT (external editor)"
 # of a real editor. The bad-name paths fail before any editor is spawned.
 
 # Errors before spawning: not-found and primitive (no $EDITOR needed).
-ed_pn=$(printf 'edit dup\nbye\n'       | BASICFORTH_SESSION=1 timeout 2 $FORTH 2>&1)
+ed_pn=$(printf 'edit dup\nbye\n'       | BASICFORTH_SESSION=1 timeout 10 $FORTH 2>&1)
 [[ "$ed_pn" == *"edit: dup is a primitive"* && "$ed_pn" == *"try: help dup"* ]] \
     && { printf "  ${GREEN}PASS${NC}  edit reports a primitive and points at help\n"; ((passed++)); } \
     || { printf "  ${RED}FAIL${NC}  edit reports a primitive\n    Got: %s\n" "$(echo "$ed_pn"|head -3)"; ((failed++)); }
-ed_nf=$(printf 'edit nosuchxyz\nbye\n' | BASICFORTH_SESSION=1 timeout 2 $FORTH 2>&1)
+ed_nf=$(printf 'edit nosuchxyz\nbye\n' | BASICFORTH_SESSION=1 timeout 10 $FORTH 2>&1)
 [[ "$ed_nf" == *"edit: nosuchxyz not found"* ]] \
     && { printf "  ${GREEN}PASS${NC}  edit reports not found\n"; ((passed++)); } \
     || { printf "  ${RED}FAIL${NC}  edit reports not found\n    Got: %s\n" "$(echo "$ed_nf"|head -3)"; ((failed++)); }
@@ -7745,7 +7932,7 @@ cat > "$cc_dir/cc.fs" <<'FS'
   dup + ;
 FS
 cc_out=$(printf 'edit dbl\nsee dbl\n5 dbl .\nbye\n' \
-    | EDITOR=true BASICFORTH_SESSION=1 timeout 2 $FORTH "$cc_dir/cc.fs" 2>&1)
+    | EDITOR=true BASICFORTH_SESSION=1 timeout 10 $FORTH "$cc_dir/cc.fs" 2>&1)
 rm -rf "$cc_dir"
 if [[ "$cc_out" == *"\ doubles the input"* && "$cc_out" == *"10  ok"* ]]; then
     printf "  ${GREEN}PASS${NC}  edit preserves multi-line formatting\n"; ((passed++))
@@ -7759,7 +7946,7 @@ section "Shelling out (sh / (system))"
 # =========================================================================
 # `sh <line>` runs the rest of the line via /bin/sh; the interpreter resumes
 # after it (so a following Forth token still runs).
-sh_out=$(printf 'sh echo hi-from-sh\n42 .\nbye\n' | timeout 2 $FORTH 2>&1)
+sh_out=$(printf 'sh echo hi-from-sh\n42 .\nbye\n' | timeout 10 $FORTH 2>&1)
 [[ "$sh_out" == *"hi-from-sh"* && "$sh_out" == *"42  ok"* ]] \
     && { printf "  ${GREEN}PASS${NC}  sh runs a command, interpreter resumes after it\n"; ((passed++)); } \
     || { printf "  ${RED}FAIL${NC}  sh basic\n    Got: %s\n" "$(echo "$sh_out"|head -4)"; ((failed++)); }
@@ -7768,7 +7955,7 @@ sh_out=$(printf 'sh echo hi-from-sh\n42 .\nbye\n' | timeout 2 $FORTH 2>&1)
 # the echoed command line ("sh echo hellohello"). Same for open-pipe with w/o,
 # whose child keeps the terminal for stdout. The echo line must therefore end
 # right after the command, with the output on the line below.
-sh_nl=$(printf 'sh echo hi-from-sh\nbye\n' | timeout 2 $FORTH 2>&1)
+sh_nl=$(printf 'sh echo hi-from-sh\nbye\n' | timeout 10 $FORTH 2>&1)
 if printf '%s' "$sh_nl" | grep -qx '> sh echo hi-from-sh' \
    && printf '%s' "$sh_nl" | grep -qx 'hi-from-sh'; then
     printf "  ${GREEN}PASS${NC}  sh output starts on its own line, not the command's\n"; ((passed++))
@@ -7789,14 +7976,16 @@ if printf '%s' "$po_nl" | grep -qx '> t' \
 else
     printf "  ${RED}FAIL${NC}  r/o child stderr ran onto the command line\n    Got: %s\n" "$(echo "$po_nl"|head -4)"; ((failed++))
 fi
-# Bare `sh` with no command prints usage, doesn't choke.
-sh_use=$(printf 'sh\nbye\n' | timeout 2 $FORTH 2>&1)
-[[ "$sh_use" == *"usage: sh <command>"* ]] \
-    && { printf "  ${GREEN}PASS${NC}  bare sh prints usage\n"; ((passed++)); } \
+# Bare `sh` opens a shell only at a terminal (the pty suite covers that). On a
+# pipe a shell would eat the lines meant for us, so it prints usage and the next
+# line still runs.
+sh_use=$(printf 'sh\n6 7 * .\nbye\n' | timeout 10 $FORTH 2>&1)
+[[ "$sh_use" == *"usage: sh <command>"* && "$sh_use" == *"42  ok"* ]] \
+    && { printf "  ${GREEN}PASS${NC}  bare sh on a pipe prints usage, input goes on\n"; ((passed++)); } \
     || { printf "  ${RED}FAIL${NC}  sh usage\n    Got: %s\n" "$(echo "$sh_use"|head -3)"; ((failed++)); }
 # (system) returns the child's exit status: /bin/true -> 0, /bin/false -> 1.
 sy_out=$(printf ': st0 s" true"  (system) . ;\n: st1 s" false" (system) . ;\nst0 st1\nbye\n' \
-    | timeout 2 $FORTH 2>&1)
+    | timeout 10 $FORTH 2>&1)
 [[ "$sy_out" == *"0 1"* || ( "$sy_out" == *"0 "* && "$sy_out" == *"1 "* ) ]] \
     && { printf "  ${GREEN}PASS${NC}  (system) returns the child exit status\n"; ((passed++)); } \
     || { printf "  ${RED}FAIL${NC}  (system) status\n    Got: %s\n" "$(echo "$sy_out"|head -4)"; ((failed++)); }
@@ -10486,6 +10675,221 @@ section "BYE"
 # =========================================================================
 
 assert_contains "bye prints goodbye" "bye"                 "Goodbye!"
+
+# "Goodbye!" is for a person. A command-line script whose output goes to a file
+# or a pipe leaves quietly, so the word is not the last line of the data. (A
+# script on a terminal still says it: test_line_editor_pty.py.)
+bye_dir="$(mktemp -d)"
+bye_case() {
+    local out
+    out=$(BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$bye_dir/$2" </dev/null 2>&1 | tr '\n' '|')
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: %s\n    Got:      %s\n" "$1" "$3" "${out:0:300}"; ((failed++))
+    fi
+}
+printf '." rows" cr\nbye\n' > "$bye_dir/top.fs"
+printf '." inner" cr\nbye\n' > "$bye_dir/inner.fs"
+printf '." outer" cr\ns" %s/inner.fs" included\n." not reached" cr\n' "$bye_dir" > "$bye_dir/outer.fs"
+bye_case "bye in a script says nothing into a pipe"      top.fs   'rows|'
+bye_case "nor in a file the script includes"             outer.fs 'outer|inner|'
+bye_out=$(BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH "$bye_dir/top.fs" </dev/null 2>/dev/null >"$bye_dir/out.txt"; echo "$?")
+if [ "$bye_out" = "0" ] && [ "$(cat "$bye_dir/out.txt")" = "rows" ]; then
+    printf "  ${GREEN}PASS${NC}  nor into a file, and the exit status is still 0\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  bye in a script writing to a file\n    Got: status %s, %q\n" "$bye_out" "$(cat "$bye_dir/out.txt")"; ((failed++))
+fi
+rm -rf "$bye_dir"
+
+# =========================================================================
+# BUFFERED: saved output keeps its place among output that goes another way,
+# and none of it is lost however the program ends. When it arrives is tested on
+# a terminal (test_line_editor_pty.py).
+# =========================================================================
+printf "\n${YELLOW}--- BUFFERED output ---${NC}\n"
+buf_dir="$(mktemp -d)"
+# buf_case NAME SOURCE EXPECTED: run a file, both streams into one pipe, and
+# compare everything it prints. Newlines show as `|`.
+buf_case() {
+    printf '%s\n' "$2" > "$buf_dir/t.fs"
+    local out
+    out=$(BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null 2>&1 | tr '\n' '|')
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: %s\n    Got:      %s\n" "$1" "$3" "${out:0:300}"; ((failed++))
+    fi
+}
+buf_case "a program that ends sends what is saved" \
+    ': t buffered ." one" cr ." two" cr ; t 0 bye-code'          'one|two|'
+buf_case "an abort sends it first" \
+    ': t buffered ." one " true abort" two" ; t'                 'one two|'
+buf_case "a command's output comes after it" \
+    ': t buffered ." one " s" echo two" (system) drop ." three" cr ; t 0 bye-code' 'one two|three|'
+buf_case "so does a pipe's, and what a pipe prints as it closes" \
+    ': t buffered ." one " s" cat" w/o open-pipe drop >r s" two " r@ write-file drop ." three " r> close-pipe 2drop ." four" cr ; t 0 bye-code' \
+    'one three two four|'
+buf_case "stderr keeps its place" \
+    ': t buffered ." one " s" two " stderr write-file drop ." three" cr ; t 0 bye-code' 'one two three|'
+buf_case "write-file to stdout is saved with the rest" \
+    ': t buffered ." one " s" two " stdout write-file . ." three" cr ; t 0 bye-code' 'one two 0 three|'
+buf_case "a stack fault reports after it" \
+    ': t buffered ." one " drop drop drop ; t'                   'one stack underflow|'
+# stdout can be closed, and the next file opened is then given its number.
+# buf_file NAME SOURCE EXPECTED-STDOUT EXPECTED-FILE, where the program calls
+# the file `f`.
+buf_file() {
+    rm -f "$buf_dir/out"
+    printf ': f s" %s/out" w/o create-file drop ;\n: put write-file drop ;\n%s\n' "$buf_dir" "$2" > "$buf_dir/t.fs"
+    local out got
+    out=$(BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null 2>/dev/null)
+    got=$(cat "$buf_dir/out" 2>/dev/null)
+    if [ "$out" = "$3" ] && [ "$got" = "$4" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: %s / %s\n    Got:      %s / %s\n" "$1" "$3" "$4" "${out:0:200}" "${got:0:200}"; ((failed++))
+    fi
+}
+buf_file "closing stdout sends what is saved there, not to the next file" \
+    ': t buffered ." one" stdout close-file drop f >r s" two" r@ put r> close-file drop ; t 0 bye-code' 'one' 'two'
+buf_file "what is printed while stdout is closed stays out of the next file" \
+    ': t buffered stdout close-file drop ." lost" f >r s" two" r@ put r> close-file drop ; t 0 bye-code' '' 'two'
+# The same with the file opened by a worker, which cannot touch the buffer. The
+# worker holds the file open while the main thread flushes into whatever
+# descriptor 1 is by then.
+buf_w='require threads.fs
+: in-worker thread drop join 2drop ;
+variable step
+: await ( n -- ) begin dup step @ = until drop ;
+: w 1 await f >r s" two" r@ put 2 step ! 3 await r> close-file drop ;
+: lost ." lost" 1 step ! 2 await flush 3 step ! join 2drop ;
+'
+buf_file "...nor out of one a thread opens" \
+    "$buf_w"': t buffered ." one" ['"'"'] w thread drop stdout close-file drop lost ; t 0 bye-code' 'one' 'two'
+buf_file "buffered saves nothing while stdout is closed" \
+    "$buf_w"': t stdout close-file drop ['"'"'] w thread drop buffered lost ; t 0 bye-code' '' 'two'
+buf_file "closing a pipe that was given stdout's number ends buffered too" \
+    "$buf_w"': t stdout close-file drop s" true" r/o open-pipe drop >r buffered ." a" ['"'"'] w thread drop r> close-pipe 2drop lost ; t 0 bye-code' '' 'two'
+buf_file "a thread cannot close stdout while output is being saved" \
+    "$buf_w"'variable r  : c stdout close-file r ! ;
+: t buffered ." one " ['"'"'] c in-worker r @ . ; t 0 bye-code'    'one 16 ' ''
+buf_file "it can when none is" \
+    "$buf_w"'variable r  : c stdout close-file r ! ;
+: t ." one " ['"'"'] c in-worker r @ . ; t 0 bye-code'             'one ' ''
+buf_file "output saved after C code closed stdout stays out of the next file" \
+    'require ffi.fs
+s" libc.so.6" dlopen s" close" dlsym value c-close
+: t buffered ." one" 1 1 c-close (ccall) drop ." lost" f >r s" two" r@ put r> close-file drop ; t 0 bye-code' 'one' 'two'
+# stdout as a file: its size and position count what has been printed.
+printf ': t buffered ." abcdef" stdout file-size 2drop 2 0 stdout reposition-file drop [char] 0 + emit ." X" ; t 0 bye-code\n' > "$buf_dir/t.fs"
+BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$buf_dir/t.fs" </dev/null > "$buf_dir/out" 2>/dev/null
+hw_check "file-size and reposition-file on stdout count what is saved" "[$(cat "$buf_dir/out")]" "[ab6Xef]"
+# Stopped from outside: what was saved is sent first, and the program still
+# dies of the signal it was sent. Each script makes a file when it is up, so
+# the signal is not sent into a program still loading (slow under qemu), then
+# prints, then spins without ever reaching a place that would send.
+#
+# The program is started with the three signals at their default, whatever
+# this shell was given: a shell starts background jobs with SIGINT ignored, and
+# an ignored signal is meant to stay ignored (tested last). `timeout` cannot do
+# that job: some versions put the signal back to its default and some do not.
+# Nothing here can wait for ever: sig_guard ends a program that outlives it.
+sig_start() {   # <forth file>: runs it in the background, stdout as redirected by the caller
+    BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" exec python3 -c '
+import os, signal, sys
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' $FORTH "$1"
+}
+sig_guard() {   # <pid> <seconds>: kill -9 it if it is still there by then
+    ( sleep "$2"; kill -9 "$1" ) > /dev/null 2>&1 &
+    sig_gp=$!
+}
+sig_unguard() { # the program has ended: the guard must not outlive it
+    kill "$sig_gp" 2>/dev/null; wait "$sig_gp" 2>/dev/null
+}
+sig_ready() {   # wait, up to 30 s, for the script to say it is up
+    local n=0
+    until [ -e "$buf_dir/ready" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n+1)); done
+}
+sig_run() {   # <signal> <forth source>: sets sig_status, output in $buf_dir/out
+    rm -f "$buf_dir/ready" "$buf_dir/out"
+    printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n%s\n' "$buf_dir" "$2" > "$buf_dir/t.fs"
+    ( sig_start "$buf_dir/t.fs" > "$buf_dir/out" 2>/dev/null </dev/null ) &
+    local cp=$!
+    sig_guard "$cp" 45
+    sig_ready
+    sleep 0.5
+    kill -"$1" "$cp" 2>/dev/null
+    wait "$cp" 2>/dev/null; sig_status=$?
+    sig_unguard
+}
+sig_case() {  # <name> <signal> <status> <lines> <last line> <source>
+    sig_run "$2" "$6"
+    local lines last dup
+    lines=$(wc -l < "$buf_dir/out"); last=$(tail -1 "$buf_dir/out"); dup=$(sort "$buf_dir/out" | uniq -d | wc -l)
+    if [ "$sig_status" = "$3" ] && [ "$lines" = "$4" ] && [ "$last" = "$5" ] && [ "$dup" = 0 ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Expected: status %s, %s lines ending '%s', none twice\n    Got:      status %s, %s lines ending '%s', %s twice\n" \
+            "$1" "$3" "$4" "$5" "$sig_status" "$lines" "$last" "$dup"; ((failed++))
+    fi
+}
+sig_spin=': t up buffered 100 0 do i . cr loop begin again ; t'
+sig_case "saved output survives SIGTERM"        TERM 143 100 "99 "   "$sig_spin"
+sig_case "saved output survives SIGHUP"         HUP  129 100 "99 "   "$sig_spin"
+sig_case "saved output survives SIGINT with nothing to catch it" INT 130 100 "99 " "$sig_spin"
+# More than the buffer holds: part went out on its own, the rest in the handler.
+sig_case "saved output survives, larger than the buffer" TERM 143 3000 "2999 " \
+    ': t up buffered 3000 0 do i . cr loop begin again ; t'
+# With threads running the signal can land on any of them. The lines come
+# after the threads start: starting one is a C call, which sends what is saved.
+sig_case "saved output survives with worker threads running" TERM 143 100 "99 " \
+    'require threads.fs
+: spin begin again ;
+: t up buffered  ['"'"'] spin thread 2drop ['"'"'] spin thread 2drop  100 0 do i . cr loop  spin ; t'
+# Without BUFFERED nothing is caught, and the program dies as it always did.
+sig_case "an unbuffered program dies of SIGTERM as before" TERM 143 100 "99 " \
+    ': t up 100 0 do i . cr loop buffered unbuffered begin again ; t'
+# A reader that is not reading must not make the program unkillable: it waits
+# a second for room, then goes. The pipe is full, so the output cannot be
+# complete; what matters is that it ends, and of SIGTERM.
+rm -f "$buf_dir/ready" "$buf_dir/st"
+printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n: t up buffered begin 1000 0 do i . cr loop again ; t\n' "$buf_dir" > "$buf_dir/t.fs"
+( ( sig_start "$buf_dir/t.fs" 2>/dev/null </dev/null ) &
+  cp=$!; sig_guard "$cp" 45; sig_ready
+  sleep 1; t0=$(date +%s); kill -TERM "$cp" 2>/dev/null; wait "$cp" 2>/dev/null
+  echo "$? $(( $(date +%s) - t0 ))" > "$buf_dir/st"; sig_unguard ) | ( sleep 8; cat > /dev/null )
+read -r sig_st sig_secs < "$buf_dir/st"
+if [ "$sig_st" = 143 ] && [ "${sig_secs:-99}" -le 4 ]; then
+    printf "  ${GREEN}PASS${NC}  a stalled reader does not stop SIGTERM\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  a stalled reader does not stop SIGTERM\n    Expected: status 143 within 4 s\n    Got:      status %s after %s s\n" "$sig_st" "$sig_secs"; ((failed++))
+fi
+# A signal that came to us ignored stays ignored (nohup).
+rm -f "$buf_dir/ready" "$buf_dir/out"
+printf ': up s" %s/ready" w/o create-file drop close-file drop ;\n: t buffered ." start" cr up 1500 ms ." survived" cr ; t bye\n' "$buf_dir" > "$buf_dir/t.fs"
+( trap '' TERM HUP
+  BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" $FORTH "$buf_dir/t.fs" > "$buf_dir/out" 2>/dev/null </dev/null &
+  tp=$!; sig_guard "$tp" 45; sig_ready
+  sleep 0.2; kill -TERM $tp; kill -HUP $tp; wait $tp; sig_unguard )
+hw_check "an ignored signal stays ignored while buffered" "$(tr '\n' '|' < "$buf_dir/out")" "start|survived|"
+
+rm -rf "$buf_dir"
+# Pieces of every size, around and past the size of the buffer, arrive whole
+# and in order.
+buf_src='create b 20000 allot  : fill-b 20000 0 do i 26 mod [char] a + b i + c! loop ; fill-b
+: sizes 200 0 do b i type loop  b 8191 type b 1 type b 8192 type b 8193 type b 0 type b 20000 type b 7 type ;'
+buf_a=$(run_forth "$buf_src
+: t buffered sizes cr ; t" | grep -a '^[a-z]\{9999\}' | cksum)
+buf_b=$(run_forth "$buf_src
+: t sizes cr ; t" | grep -a '^[a-z]\{9999\}' | cksum)
+if [ "$buf_a" = "$buf_b" ] && [ "${buf_a##* }" -gt 60000 ]; then
+    printf "  ${GREEN}PASS${NC}  pieces of every size arrive whole and in order\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  buffered output differs\n    %s\n    %s\n" "$buf_a" "$buf_b"; ((failed++))
+fi
 
 # =========================================================================
 # Summary

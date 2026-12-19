@@ -12,7 +12,7 @@
 #   e.g. ./test_line_editor_pty.py ./src/arch/x86/basicforth
 #        ./test_line_editor_pty.py qemu-aarch64-static ./src/arch/arm64/basicforth
 
-import pty, os, sys, select, time, struct, fcntl, termios
+import pty, os, re, sys, select, signal, time, struct, fcntl, termios
 
 if len(sys.argv) < 2:
     print("usage: test_line_editor_pty.py <forth-command...>")
@@ -413,7 +413,35 @@ report("list q quits mid-program", ": a9 9 ;" not in after_q,
 report("prompt is live after quitting the pager", "3  ok" in still_live,
        "got: %r" % still_live)
 
-# 12) chip, the shell front door to pkg.fs: on a terminal a question waits for
+# 12) Bare `sh` opens $SHELL on the terminal, and exit comes back with the stack
+#     intact. The directory has a space in it, and the link a name of its own: the
+#     message must show that name, and the shell must be that program.
+import shutil, tempfile
+sroot = tempfile.mkdtemp(prefix="bf sub shell-")
+slink = os.path.join(sroot, "my-shell")
+os.symlink("/bin/sh", slink)
+old_shell = os.environ.get("SHELL")
+for val, want in ((slink, "my-shell"), ("", "sh")):
+    os.environ["SHELL"] = val
+    fd = spawn()
+    send(fd, b"20 3\r")
+    start = send(fd, b"sh\r", 1.0).decode(errors="replace")
+    inside = send(fd, b'echo "[$0]" $((40+2))\r', 0.6).decode(errors="replace")
+    back = send(fd, b"exit\r", 0.6) + send(fd, b"* .\r", 0.4)
+    back = back.decode(errors="replace")
+    send(fd, b"bye\r"); os.close(fd)
+    label = "SHELL=%s" % (want if val else "(empty)")
+    report("bare sh names the shell it starts, " + label,
+           "Starting a %s sub-shell; type exit to return" % want in start, start)
+    report("bare sh runs that shell, " + label,
+           "[%s] 42" % (val or "/bin/sh") in inside, inside)
+    report("exit returns to the prompt with the stack intact, " + label,
+           "60  ok" in back, back)
+if old_shell is None: del os.environ["SHELL"]
+else: os.environ["SHELL"] = old_shell
+shutil.rmtree(sroot, ignore_errors=True)
+
+# 13) chip, the shell front door to pkg.fs: on a terminal a question waits for
 #     a key, where the pipe suite can only show it going unanswered.
 import shutil
 croot = tempfile.mkdtemp(prefix="bf-chip-")
@@ -461,6 +489,546 @@ report("chip on a terminal takes y and installs",
        "Install? (y/n) y" in out and "cp installed." in out and rc == 0
        and os.path.islink(os.path.join(croot, "root", "lib", "cp")), out)
 shutil.rmtree(croot, ignore_errors=True)
+
+# 14) Ctrl-C. It stops the program and not BasicForth, and a program may CATCH
+#     it as -28. Every step waits for what it expects instead of for a fixed
+#     time, since a loop printing under qemu is slow to drain. None of the
+#     awaited text is ever typed: "interrupted", -28 and the sums come from the
+#     program, and KEPT is checked by its length, printed as a number.
+CTRL_C = b"\x03"
+ctroot = tempfile.mkdtemp(prefix="bf-ctrl-c-")
+
+class Session:
+    """BasicForth on a terminal 100 columns wide."""
+    def __init__(self, *args):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.execvp(CMD[0], CMD + list(args)); os._exit(1)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", 24, 100, 0, 0))
+        self.status = None
+    def until(self, want, timeout=30.0):
+        """Read until `want` shows up. Returns the tail that was read."""
+        out = b""; end = time.time() + timeout
+        while want not in out and time.time() < end:
+            r, _, _ = select.select([self.fd], [], [], 0.1)
+            if not r:
+                continue
+            try:
+                d = os.read(self.fd, 65536)
+            except OSError:
+                break
+            if not d:
+                break
+            out = (out + d)[-200000:]
+        self.ok = want in out
+        self.last = out[-300:]
+        return self.ok
+    def keys(self, data):
+        os.write(self.fd, data)
+    def run(self, line, want=b" ok\r\n> "):
+        self.keys(line + b"\r")
+        return self.until(want)
+    def stop(self, want=b"interrupted\r\n> ", after=0.3):
+        time.sleep(after)               # let the program get going
+        self.keys(CTRL_C)
+        return self.until(want)
+    def alive(self, text=b"20 22 + .", want=b"42  ok"):
+        """The prompt answers, and what was defined earlier is still there."""
+        return self.run(text, want) and self.run(b"kept .", b"7531  ok")
+    def ended(self, timeout=10.0):
+        """Wait for the process to end; its exit code, or -signal."""
+        end = time.time() + timeout
+        while time.time() < end:
+            pid, st = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                return os.waitstatus_to_exitcode(st)
+            drain(self.fd, 0.1)
+        return None
+    def close(self):
+        try:
+            os.kill(self.pid, 9); os.waitpid(self.pid, 0)
+        except (OSError, ChildProcessError):
+            pass
+        os.close(self.fd)
+
+def ctrl_c_file(name, text):
+    path = os.path.join(ctroot, name)
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+# The first session is started with SIGINT ignored, as a shell leaves it for
+# anything run in the background. The terminal's Ctrl-C has to work all the same.
+old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+t = Session(); t.until(b"> ")
+signal.signal(signal.SIGINT, old_int)
+for l in (b": kept 7500 31 + ;",
+          b": hello  begin .\" Hi \" again ;",
+          b": quiet  begin again ;",
+          b": play  ['] hello catch  dup -28 = if  drop 1234 4321 + .  else  throw  then ;",
+          b": deaf  begin  ['] quiet catch drop  again ;"):
+    t.run(l)
+t.run(b"hello", b"Hi Hi Hi")
+report("ctrl-c stops a printing loop", t.stop(after=0) and t.alive(), t.last)
+t.keys(b"quiet\r")
+report("ctrl-c stops a silent loop", t.stop() and t.alive(), t.last)
+t.keys(b"key drop\r")
+report("ctrl-c stops a program waiting for a key", t.stop() and t.alive(), t.last)
+t.keys(b"600000 ms\r")
+report("ctrl-c stops a program that sleeps", t.stop() and t.alive(), t.last)
+t.run(b"play", b"Hi Hi Hi")
+report("a program can catch ctrl-c as -28", t.stop(b"5555  ok\r\n> ", 0)
+       and t.alive(), t.last)
+t.keys(b"deaf\r"); time.sleep(0.3)
+t.keys(CTRL_C); time.sleep(1.0)
+caught_one = b"interrupted" not in drain(t.fd, 0.3)
+t.keys(CTRL_C); time.sleep(0.1)
+t.keys(CTRL_C)
+report("two quick ctrl-c's beat a program that catches everything",
+       caught_one and t.until(b"interrupted\r\n> ") and t.alive(), t.last)
+
+# At the prompt it gives up the line, and leaves the stack alone.
+t.run(b"11 22")
+t.keys(b"33 44 half typed"); t.until(b"typed")
+report("ctrl-c at the prompt drops the line and keeps the stack",
+       t.stop(b"^C\r\n> ") and t.run(b"depth . + .", b"2 33  ok")
+       and t.alive(), t.last)
+t.run(b"5")
+t.run(b": broken  if", b"... ")
+report("ctrl-c in an open definition abandons it",
+       t.stop(b"^C\r\n> ") and t.run(b"broken", b"? broken")
+       and t.run(b"depth .", b"1  ok") and t.run(b"drop") and t.alive(), t.last)
+
+# Half way through compiling, caught and not: nothing half built survives.
+t.run(b": spin  begin again ; immediate")
+t.run(b": load1  s\" : half 1 spin ;\" evaluate ;")
+t.run(b": load2  ['] load1 catch . ;")
+t.keys(b"load1\r")
+report("ctrl-c inside a definition being loaded, uncaught",
+       t.stop() and t.run(b"half", b"? half") and t.alive(), t.last)
+t.keys(b"load2\r")
+report("ctrl-c inside a definition being loaded, caught",
+       t.stop(b"-28  ok\r\n> ") and t.run(b"half", b"? half") and t.alive(),
+       t.last)
+
+# A child process has the terminal: the key is the child's, not ours.
+t.keys(b"sh sleep 600\r")
+report("ctrl-c in a shell command ends the command only",
+       t.stop(b" ok\r\n> ", 1.0) and t.alive(), t.last)
+t.run(b"require shellutil.fs")
+t.run(b": cap  (cmd0) s\" sleep 600\" (cmd+)  (cmd-line1) ;")
+stopped = True
+for i in range(10):                     # more than there are pipe slots
+    t.keys(b"cap\r")
+    stopped = t.stop(after=0.4) and stopped
+t.run(b": cap2  (cmd0) s\" echo $((40+3))\" (cmd+)  (cmd-line1) drop  (cmd-ln) swap type cr ;")
+report("ctrl-c while reading from a command leaks no pipes",
+       stopped and t.run(b"cap2", b"43\r\n") and t.alive(), t.last)
+
+# C code cannot be stopped part way: the break waits for it to return.
+t.run(b"require ffi.fs")
+t.run(b"s\" libc.so.6\" dlopen s\" usleep\" dlsym constant usleep")
+t.run(b": naps  begin  2000 1 usleep (ccall) drop  again ;")
+t.keys(b"naps\r")
+report("ctrl-c stops a loop of C calls", t.stop() and t.alive(), t.last)
+
+# A worker thread spinning beside the REPL must not swallow the signal.
+t.run(b"require threads.fs")
+t.run(b"' quiet thread 2drop")
+t.keys(b"key drop\r")
+report("ctrl-c reaches the program past a busy worker",
+       t.stop() and t.alive(), t.last)
+t.close()
+
+# A C call that never returns: the break cannot be delivered, so a press says
+# what another one will do, and the one after that does it.
+t = Session(); t.until(b"> ")
+t.run(b"require threads.fs")
+t.run(b": quiet  begin again ;")
+t.keys(b"' quiet thread drop join\r"); time.sleep(1.0)
+t.keys(CTRL_C); time.sleep(0.8)
+report("ctrl-c in a stuck C call warns first",
+       t.stop(b"unsaved work is lost", 0) and t.ended(0.5) is None, t.last)
+t.keys(CTRL_C)
+report("...and then ends BasicForth", t.ended() == -2)
+t.close()
+
+# ON-START: the loop a file starts by itself can be stopped, and the session
+# behind it is complete (the file is current, so RELOAD knows what to read).
+boot = ctrl_c_file("boot.fs", ": kept 7500 31 + ;\n"
+                   ": on-start  begin .\" Hi \" again ;\n")
+t = Session(boot); t.until(b"Hi Hi Hi")
+report("ctrl-c stops a loop started by on-start",
+       t.stop(after=0) and t.alive(), t.last)
+t.run(b"reload", b"Hi Hi Hi")
+report("...and again after reload",
+       t.stop(b"interrupted\r\n ok\r\n> ", 0) and t.alive(), t.last)
+t.close()
+
+# A file that runs its program while it loads is a script: it dies of SIGINT,
+# unless it catches.
+t = Session(ctrl_c_file("top.fs", ": go  begin .\" Hi \" again ;\ngo\n"))
+t.until(b"Hi Hi Hi"); t.keys(CTRL_C)
+report("ctrl-c ends a script", t.ended() == -2)
+t.close()
+t = Session(ctrl_c_file("top2.fs", ": go  begin .\" Hi \" again ;\n"
+                        "' go catch negate 2 + bye-code\n"))
+t.until(b"Hi Hi Hi"); t.keys(CTRL_C)
+report("a script can catch ctrl-c", t.ended() == 30)
+t.close()
+
+# A load cut short leaves nothing behind that stops the file, once corrected,
+# from loading again. The retry must print a sum: "already loading -- skipped"
+# would also come back with a clean prompt.
+part = os.path.join(ctroot, "part.fs")
+inc = b"include " + part.encode()
+t = Session(); t.until(b"> ")
+t.run(b": kept 7500 31 + ;")
+t.run(b": inc  s\" " + part.encode() + b"\" included ;")
+t.run(b": inc2  ['] inc catch .  (loading?) . ;")
+for name, line, quick, want in (
+        ("ctrl-c", inc, False, b"interrupted\r\n> "),
+        ("two quick ctrl-c's", inc, True, b"> "),
+        ("a caught ctrl-c", b"inc2", False, b"-28 0  ok\r\n> ")):
+    ctrl_c_file("part.fs", ": spin  begin again ;\nspin\n")
+    t.keys(line + b"\r"); time.sleep(0.5)
+    t.keys(CTRL_C)
+    if quick:
+        time.sleep(0.05); t.keys(CTRL_C)
+    stopped = t.until(want)
+    ctrl_c_file("part.fs", "600 60 + 6 + .\n")
+    report("a file stopped by %s can be loaded again" % name,
+           stopped and t.run(inc, b"666") and t.alive(), t.last)
+t.close()
+
+# Any instruction can be the one interrupted. A loop that interprets, defines,
+# copies and frames locals is stopped over and over at whatever moment it has
+# reached, caught and uncaught by turns, and must leave a working system.
+t = Session(); t.until(b"> ")
+for l in (b": kept 7500 31 + ;", b"create buf 4000 allot",
+          b": loc  {: a b :} a b + ;", b"variable h  variable l"):
+    t.run(l)
+for l in (b": work  begin  here h !  (latest@) l !  buf buf 8 + 3000 move",
+          b"  s\" 1 2 + drop\" evaluate  s\" : w1 1 2 + ;\" evaluate",
+          b"  s\" create w2 5 , 7 constant w3 8 value w4 defer w5\" evaluate"):
+    t.run(l, b"... ")
+t.run(b"  3 4 loc drop  h @ l @ (restore-dict)  again ;")
+t.run(b": work2  ['] work catch drop ;")
+bad = ""
+for i in range(60):
+    caught = i % 2
+    t.keys(b"work2\r" if caught else b"work\r")
+    time.sleep(0.02 + (i * 7 % 23) / 500.0)
+    t.keys(CTRL_C)
+    if not t.until(b"> "):
+        bad = "no prompt after break %d: %r" % (i, t.last); break
+    if i % 10 == 9 and not (t.run(b": w6 20 22 + ; w6 .", b"42  ok")
+                            and t.run(b"depth .", b"0  ok") and t.alive()):
+        bad = "broken after break %d: %r" % (i, t.last); break
+report("60 breaks at arbitrary moments leave a working system", not bad, bad)
+t.close()
+
+# 15. buffered output. What matters is WHEN a piece of output arrives, which
+# only a reader on the other end can see. `idle` waits without asking the system
+# for anything, so nothing is sent on its account.
+def arrivals(s, marks, timeout=20.0):
+    """When each mark was first seen, in seconds; None for one that never was."""
+    out = b""; seen = {}; end = time.time() + timeout
+    while len(seen) < len(marks) and time.time() < end:
+        r, _, _ = select.select([s.fd], [], [], 0.1)
+        if r:
+            try:
+                out += os.read(s.fd, 65536)
+            except OSError:
+                break
+        for m in marks:
+            if m in out and m not in seen:
+                seen[m] = time.time()
+    s.last = out[-300:]
+    return [seen.get(m) for m in marks]
+
+def gap(s, line, keys=None):
+    """Seconds from `held` to `done`. `keys` are typed once `held` is here."""
+    s.keys(line + b"\r")
+    if keys:
+        t0 = arrivals(s, [b"held"])[0]
+        time.sleep(0.4); s.keys(keys)
+        t1 = arrivals(s, [b"done", b"ok\r\n> "])[0]
+    else:
+        t0, t1, _ = arrivals(s, [b"held", b"done", b"ok\r\n> "])
+    return None if t0 is None or t1 is None else t1 - t0
+
+t = Session(); t.until(b"> ")
+for l in (b"require ffi.fs",
+          b": idle ( ms -- )  ms@ + begin ms@ over > until drop ;",
+          b"variable p  variable n  0 n !",
+          b"s\" libc.so.6\" dlopen s\" getpid\" dlsym value getpid"):
+    t.run(l)
+for name, words, early in (
+        ("nothing sends it",        b"",                               False),
+        ("cr does not send it",     b"cr 3 3 at-xy",                   False),
+        ("a caught throw does not", b"['] boom catch drop",            False),
+        ("flush sends it",          b"flush",                          True),
+        ("unbuffered sends it",     b"unbuffered",                     True),
+        ("key? sends it",           b"key? drop",                      True),
+        ("ms sends it",             b"1 ms",                           True),
+        ("stderr output sends it",  b"s\" !\" stderr write-file drop", True),
+        ("a C call sends it",       b"0 getpid (ccall) drop",          True),
+        ("open-pipe sends it",      b"s\" true\" r/o open-pipe drop p !", True),
+        ("a full buffer sends it",  b"9000 0 do [char] x emit loop",   True)):
+    t.run(b": boom 5 throw ;")
+    t.run(b": t1  buffered .\" held\" " + words + b" 600 idle .\" done\" ;")
+    g = gap(t, b"t1")
+    report("buffered: " + name, g is not None and (g > 0.3) == early,
+           "gap %r %r" % (g, t.last))
+for name, words, keys in (
+        ("key",       b"key drop",                       b"k"),
+        ("accept",    b"pad 10 accept drop",             b"ab\r"),
+        ("read-file", b"pad 1 stdin read-file 2drop",    b"k\r")):
+    t.run(b": t1  buffered .\" held\" " + words + b" .\" done\" ;")
+    g = gap(t, b"t1", keys)
+    report("buffered: %s sends it before waiting" % name,
+           g is not None and g > 0.3, "gap %r %r" % (g, t.last))
+t.run(b": t1  buffered unbuffered .\" held\" 600 idle .\" done\" ;")
+g = gap(t, b"t1")
+report("unbuffered goes back to printing at once", g and g > 0.3, t.last)
+t.run(b": on  buffered ;"); t.run(b"on")
+t.run(b": t1  .\" held\" 600 idle .\" done\" ;")
+g = gap(t, b"t1")
+report("buffered ends at the prompt", g and g > 0.3, t.last)
+t.run(b"require threads.fs")
+t.run(b": w  .\" held\" 600 idle ;")
+t.run(b": t1  buffered ['] w thread drop join 2drop .\" done\" ;")
+g = gap(t, b"t1")
+report("a worker's output is not saved up", g and g > 0.3, t.last)
+
+# Ctrl-C at any instruction, the write included, loses nothing and repeats
+# nothing. The signal is sent directly: typed, it makes the terminal throw away
+# output of its own. One number can be missing per break, counted but not yet
+# printed when the break came.
+t.run(b": count  buffered begin 1 n +! cr n @ . again ;")
+bad = ""; last = 0; lines = 0
+for i in range(60):
+    t.keys(b"count\r"); time.sleep(0.01 + (i * 7 % 23) / 1000.0)
+    buf = b""
+    stop_at = time.time() + 0.02 + (i * 5 % 11) / 1000.0
+    while time.time() < stop_at:
+        if select.select([t.fd], [], [], 0.002)[0]:
+            buf += os.read(t.fd, 65536)
+    os.kill(t.pid, signal.SIGINT)
+    end = time.time() + 20
+    while b"interrupted\r\n" not in buf and time.time() < end:
+        if select.select([t.fd], [], [], 0.1)[0]:
+            buf += os.read(t.fd, 65536)
+    nums = [int(x) for x in re.findall(rb"\n(\d+)", buf)]
+    for k, v in enumerate(nums):
+        if not (v == last + 1 or (k == 0 and v == last + 2)):
+            bad = "break %d: %d came after %d" % (i, v, last); break
+        last = v
+    lines += len(nums)
+    if bad or b"interrupted" not in buf:
+        bad = bad or "break %d: no prompt %r" % (i, buf[-200:]); break
+    drain(t.fd, 0.02)
+report("60 breaks neither lose nor repeat buffered output",
+       not bad and lines > 1000, bad or "only %d lines" % lines)
+t.close()
+
+# A caught Ctrl-C in the middle of `buffered` or `unbuffered` must not leave the
+# system believing that output is being saved when none is: a worker could then
+# never close stdout. The exit code is the ior of that close, plus 40.
+#
+# The break can also land while buffering really is on, and then it stays on
+# and "busy" (16) is the right answer. So each run shows which it was: `held`
+# arrives with `done` if output is being saved, 400 ms ahead of it if not.
+flip = ctrl_c_file("flip.fs", """require threads.fs
+variable r
+: c  stdout close-file r ! ;
+: idle ( ms -- )  ms@ + begin ms@ over > until drop ;
+: flip  ." Hi Hi Hi"  begin buffered unbuffered again ;
+: go  ['] flip catch drop  ." held" 400 idle ." done"
+      ['] c thread drop join 2drop  r @ 40 + bye-code ;
+go
+""")
+runs = []
+for i in range(12):
+    t = Session(flip); t.until(b"Hi Hi Hi")
+    time.sleep(0.05 + (i * 5 % 7) / 1000.0)
+    t.keys(CTRL_C)
+    t0, t1 = arrivals(t, [b"held", b"done"])
+    # None: a marker never came, so the run proves nothing and must not pass.
+    saving = None if t0 is None or t1 is None else t1 - t0 < 0.2
+    runs.append((t.ended(), saving)); t.close()
+report("a ctrl-c caught inside buffered leaves stdout free to close, or saving",
+       all(r in ((40, False), (56, True)) for r in runs), runs)
+shutil.rmtree(ctroot, ignore_errors=True)
+
+# A buffered program that is killed sends what it saved first. That send must
+# not be able to wait for ever, or `kill` stops working. A pipe that is full
+# says so, and the program gives up after a second (the integration suite
+# tests that). A terminal is the hard case: it can say it has room, take part
+# of a write, and block for the rest. So fill a terminal from this side until
+# it takes no more, read a little back to open some room, and then SIGTERM a
+# program that is holding saved output for it.
+import subprocess, tempfile, ctypes, platform
+ktmp = tempfile.mkdtemp()
+with open(os.path.join(ktmp, "k.fs"), "w") as f:
+    f.write(': t buffered 600 0 do i . ." xxxxxxxx" cr loop ." saved" cr flush\n'
+            '  600 0 do i . ." yyyyyyyy" cr loop begin again ; t\n')
+
+def kill_at_full_terminal(preexec=None):
+    """-> (how it ended, seconds it took, whether it got as far as saving)"""
+    km, ks = pty.openpty()
+    kp = subprocess.Popen(CMD + [os.path.join(ktmp, "k.fs")], stdin=subprocess.DEVNULL,
+                          stdout=ks, stderr=subprocess.DEVNULL, preexec_fn=preexec)
+    kbuf = b""; kend = time.time() + 60
+    while b"saved" not in kbuf and time.time() < kend:
+        if select.select([km], [], [], 0.2)[0]:
+            kbuf += os.read(km, 65536)
+    time.sleep(0.5)            # the second 600 lines are saved by now
+    kfl = fcntl.fcntl(ks, fcntl.F_GETFL)
+    fcntl.fcntl(ks, fcntl.F_SETFL, kfl | os.O_NONBLOCK)
+    try:
+        while True:
+            os.write(ks, b"z" * 1024)
+    except BlockingIOError:
+        pass
+    fcntl.fcntl(ks, fcntl.F_SETFL, kfl)
+    os.read(km, 1500)
+    kt = time.time(); kp.send_signal(signal.SIGTERM)
+    try:
+        krc = kp.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        krc = "still running"; kp.kill(); kp.wait()
+    os.close(km); os.close(ks)
+    return krc, round(time.time() - kt, 2), b"saved" in kbuf
+
+kr = kill_at_full_terminal()
+report("a full terminal does not stop SIGTERM",
+       kr[2] and kr[0] == -signal.SIGTERM and kr[1] < 5, kr)
+
+# The timer is what ends that write, so if the timer cannot be had the write
+# must not be made. A sandbox can refuse the call: do the same here, with a
+# filter that fails setitimer and lets everything else through. (Numbered for
+# the machine the filter runs on, which under qemu is the host.)
+def refuse_setitimer():
+    nr = {"x86_64": 38, "aarch64": 103}[platform.machine()]
+    filt = struct.pack("HBBI", 0x20, 0, 0, 0)               # A = system call number
+    filt += struct.pack("HBBI", 0x15, 0, 1, nr)             # setitimer?
+    filt += struct.pack("HBBI", 0x06, 0, 0, 0x00050000 | 1) #   fail it: EPERM
+    filt += struct.pack("HBBI", 0x06, 0, 0, 0x7fff0000)     # allow the rest
+    buf = ctypes.create_string_buffer(filt)
+    prog = struct.pack("HxxxxxxP", 4, ctypes.addressof(buf))
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    if libc.prctl(38, 1, 0, 0, 0) or \
+       libc.prctl(22, 2, ctypes.cast(ctypes.c_char_p(prog), ctypes.c_void_p).value, 0, 0):
+        os._exit(97)           # no filter, no test: fail rather than pass
+kr = kill_at_full_terminal(refuse_setitimer)
+report("nor does a full terminal with no timer to be had",
+       kr[2] and kr[0] == -signal.SIGTERM and kr[1] < 5, kr)
+shutil.rmtree(ktmp, ignore_errors=True)
+
+# `bye` in a command-line script keeps quiet when its output goes to a file or
+# a pipe (test_integration.sh). On a terminal there is a person to say it to.
+btmp = tempfile.mkdtemp()
+with open(os.path.join(btmp, "b.fs"), "w") as f:
+    f.write('." rows" cr\nbye\n')
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(CMD[0], CMD + [os.path.join(btmp, "b.fs")]); os._exit(1)
+out = b""; end = time.time() + 20
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(fd, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        out += d
+os.close(fd)
+_, st = os.waitpid(pid, 0)
+out = out.decode(errors="replace")
+report("bye in a script still says goodbye on a terminal",
+       "rows" in out and "Goodbye!" in out and st == 0, (out, st))
+shutil.rmtree(btmp, ignore_errors=True)
+
+# `background` is `color` for what is behind the text: the same sixteen, sent
+# as 40-47 and, for the bright half, the three-digit 100-107. Out-of-range
+# numbers go to the nearest end, as `color`'s do, and `color` is as it was.
+fd = spawn()
+for line, want in [(b"0 background", b"\x1b[40m"), (b"1 background", b"\x1b[44m"),
+                   (b"6 background", b"\x1b[43m"), (b"7 background", b"\x1b[47m"),
+                   (b"8 background", b"\x1b[100m"), (b"12 background", b"\x1b[101m"),
+                   (b"15 background", b"\x1b[107m"), (b"-3 background", b"\x1b[40m"),
+                   (b"99 background", b"\x1b[107m"), (b"3 color", b"\x1b[36m"),
+                   (b"12 color", b"\x1b[91m"), (b"normal", b"\x1b[0m")]:
+    out = send(fd, line + b"\r", 0.6)
+    report("%s sends %s" % (line.decode(), want[1:].decode()),
+           out.count(b"\x1b[") == 1 and want + b" ok" in out, out[-40:])
+send(fd, b"bye\r"); os.close(fd)
+
+# A help page and a tutorial step set their own bold and colors, and end each
+# styled line with a reset. So they start with one too: a background the
+# reader left on must not color the first line, or the screen a step clears.
+fd = spawn()
+send(fd, b"1 background\r", 0.4)
+out = send_until_done(fd, b"help background\r")
+at = out.find(b"Terminal:")
+report("help starts from normal, whatever was left on",
+       at > 0 and out.count(b"\x1b[0m", 0, at) == 1 and b"\x1b[4" not in out, out[max(at - 40, 0):at + 20])
+send(fd, b"1 background\r", 0.4)
+out = send(fd, b"tutorial Terminal\r", 1.5)
+shown = out.split(b"tutorial Terminal\r\n", 1)[-1]
+report("a tutorial step resets before it clears the screen",
+       b"\x1b[0m" in shown and b"\x1b[2J" in shown
+       and shown.index(b"\x1b[0m") < shown.index(b"\x1b[2J"), shown[:60])
+send(fd, b"end-tutorial\r"); send(fd, b"bye\r"); os.close(fd)
+
+# `tutorial Terminal` ends in words that wait on the keyboard, which the lesson
+# replay (test_lessons.py) cannot press: there the lesson only asks the reader
+# to type them. So type the lesson's own code here, taken from the file, and
+# then run those words with real keys.
+with open(os.path.join(REPO_ROOT, "docs", "Tutorials", "Terminal.md")) as f:
+    tt_code = [l[4:].rstrip("\n") for l in f
+               if l.startswith("    ") and l.strip()]
+fd = spawn()
+tt_bad = b""
+for l in tt_code:
+    out = send(fd, l.encode() + b"\r", 0.3)
+    if b"? " in out.split(b"\r\n", 1)[-1]:
+        tt_bad += out
+drain(fd, 1.0)
+report("terminal lesson: its code types in cleanly", len(tt_code) > 30 and not tt_bad, tt_bad[-200:])
+out = send(fd, b"pause\r", 0.6)
+report("terminal lesson: pause waits for a key", b"press a key" in out and b" ok" not in out, out)
+out = send(fd, b"x", 0.6)
+report("terminal lesson: and goes on once it has one", b" ok" in out and b"\x1b[?25h" in out, out)
+send(fd, b"codes\r", 0.4)
+out = send(fd, b"a", 0.3) + send(fd, UP, 0.3) + send(fd, LEFT, 0.3) + send(fd, b"q", 0.6)
+report("terminal lesson: codes prints each key's code",
+       b"97 129 132 113  ok" in out, out)
+out = send(fd, b"slide\r", 1.0)
+report("terminal lesson: slide moves by itself",
+       out.count(b"*") > 5 and b" ok" not in out.split(b"slide\r\n", 1)[-1], out[-80:])
+out = send(fd, b"z", 0.8)
+report("terminal lesson: until a key, which it takes",
+       b" ok" in out and b"z" not in out.replace(b"\x1b[", b""), out[-80:])
+send(fd, b"steer\r", 0.6)
+for k in (RIGHT, RIGHT, DOWN):
+    send(fd, k, 0.2)
+send(fd, UP * 9 + LEFT * 15, 0.6)          # far past the corner: it stops there
+send(fd, RIGHT + DOWN + DOWN, 0.4)
+send(fd, b"q", 0.6)
+out = send(fd, b"col @ . row @ .\r", 0.6)
+report("terminal lesson: steer follows the arrows and stays inside", b"1 2  ok" in out, out)
+send(fd, b"sketch\r", 0.6)
+out = send(fd, DOWN + RIGHT, 0.4) + send(fd, b"q", 0.6)
+report("terminal lesson: sketch colors its trail and ends normal",
+       out.count(b"@") >= 2 and b"\x1b[3" in out and out.rstrip().endswith(b"\x1b[0m ok\r\n>"), out[-80:])
+send(fd, b"bye\r"); os.close(fd)
 
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

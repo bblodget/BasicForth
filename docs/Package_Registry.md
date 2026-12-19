@@ -286,11 +286,12 @@ parsing words.
 filename is work:
 
         > where dis
-        disasm.fs
-        > deps disasm.fs
+        /usr/local/share/basicforth/forth/disasm.fs:300
+        > word-deps dis
 
-`where` reads the per-word source metadata `see` already uses, so it answers
-with exactly the argument the file words want. It is also the honest answer to
+`where` reads the per-word source metadata `see` already uses, and prints the
+file and line. `where-path` returns the path alone, which is the argument the
+file words want, and `word-deps` hands it to `deps`. It is also the honest answer to
 *"am I running my working copy or the installed one?"* — the question that
 bites everyone who develops a package they have also installed.
 
@@ -628,8 +629,8 @@ never switches sources behind your back.
 
 BasicForth never speaks HTTP. Fetching is `git clone` / `git pull`, shelled out
 through `shellutil.fs`, which already provides quoted command composition,
-`(cmd-run)`, `(cmd-open)` capture and `(sh-rm)`. There is no `delete-file` or
-`mkdir` primitive, so `cp`, `rm` and `mkdir -p` shell out the same way.
+`(cmd-run)`, `(cmd-open)` capture and `(sh-rm)`. `cp`, `rm` and `mkdir -p`
+shell out the same way.
 
 **No assembly work is required for any of this.** The one engine-level piece
 the whole arc needs is the user package directories above; everything else is

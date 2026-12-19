@@ -26,7 +26,10 @@ idioms.
 - Uncaught non-zero `throw` behaves like `abort` always has (clear stacks,
   reset to the prompt), first reporting `uncaught exception: n` — except for
   the standard codes -1 (`abort`) and -2 (`abort"`), which stay silent
-  because any message was already printed.
+  because any message was already printed, and -28 (Ctrl-C), which prints
+  `interrupted` and puts back the terminal's colour and cursor.
+- **Ctrl-C is `-28 throw`**, raised wherever the program happens to be. See
+  Ctrl-C below.
 - `abort` **is** `-1 throw` and `abort"` throws `-2` (Forth 2012), so
   `catch` traps every `abort" ..."` guard in core.fs and the libraries.
   Deviation from the standard: our `abort"` prints its message at throw
@@ -46,10 +49,10 @@ A `handler` global holds the return-stack address of the innermost live
 exception frame (0 = none). `catch` pushes a frame on the return stack and
 links it: the previous handler (chain link), the data-stack pointer, and the
 interpreter's input-source + file-error context (`source_addr`/`source_len`/
-`>in`/`source-id`, `il_rsp`/`il_sp`, and the INCLUDED error-reporting
-globals) — exactly the state `evaluate` and `included` save in their own
+`>in`/`source-id`, `il_rsp`/`il_sp`, whether a file is loading, and the
+INCLUDED error-reporting globals) — exactly the state `evaluate` and `included` save in their own
 frames and restore cooperatively on normal return, which a throw unwinds
-past. `throw` sets the return-stack pointer to `handler`, pops the frame
+past. It also holds LATEST, which only a -28 looks at (below). `throw` sets the return-stack pointer to `handler`, pops the frame
 back into the globals, and returns — landing in `catch`'s caller.
 
 Because a stale handler pointing into an abandoned return stack would be
@@ -65,6 +68,52 @@ memory corruption, every path that abandons the return stack maintains it:
 
 Frames are pushed with `STP` pairs on ARM64, keeping SP 16-byte aligned.
 
+## Ctrl-C
+
+The terminal turns Ctrl-C into SIGINT. `sigint_handler` (platform_linux.s)
+does not unwind anything: it changes the interrupted context's program counter
+to `break_entry` (core.s) and returns, and `break_entry` joins `throw` with
+-28. A loop therefore pays nothing for being stoppable, and `catch`, the source
+restore and the uncaught path are the ones every other throw uses.
+
+It is installed only when stdin is a terminal, so a script fed through a pipe
+dies of SIGINT as it always did. So does a file that is still loading from the
+command line, unless it has a `catch` armed.
+
+Stopping at *any* instruction is safe because of what each piece keeps true:
+
+- **The stacks** come from the `catch` frame, or are reset. Nothing the
+  interrupted code had in a register is used, except HERE and LATEST.
+- **HERE and LATEST** live in registers, so the engine must not borrow those
+  registers for anything else on the REPL thread. The one place that does
+  (`platform_popen`) holds breaks off.
+- **A word being built is HIDDEN** until its last instruction clears the flag.
+  If the break finds LATEST hidden, the definition can never be finished and is
+  dropped. When something catches, that applies only to a definition opened
+  since the `catch`, which is what LATEST in the frame is for.
+
+Four places cannot be stopped where they stand:
+
+| Where | What happens |
+|-------|--------------|
+| A child process has the terminal (`sh`, `edit`) | Ignored here: the key was for the child |
+| The REPL is reading a line | `platform_key` returns 3; the line, and a definition still open, are dropped; the stack is kept |
+| C code, or a stretch with `break_hold` set | Noted in `break_pending`; `break_check`, on the way back from every C call, raises it |
+| Another thread took the signal | Passed on to the REPL thread |
+
+Code counts as C when the program counter is outside the program's own image,
+which contains the dictionary.
+
+A program that catches everything in a loop would be impossible to stop, so a
+second press within half a second skips its handlers. If a C call never
+returns, a later press prints a warning and the next one ends the process.
+
+Catch-all handlers in our own code must let -28 through: `(pk-up-name)` and
+`(pk-refresh-line)` in pkg.fs carry on after a failure, but not after this one.
+
+Not cleaned up, as with any throw: open files, windows, worker threads, and the
+mapping of a file whose load was cut short.
+
 ## Interactions and limits
 
 - **Guard faults are not throws.** A stack underflow/overflow or SIGSEGV
@@ -74,9 +123,12 @@ Frames are pushed with `STP` pairs on ARM64, keeping SP 16-byte aligned.
 - **Interpreter errors are not throws** (v1): an undefined word inside an
   `evaluate` reports `? word` and makes `evaluate` return normally, as
   before — the outer `catch` sees 0.
-- A throw out of an `included` file stops the load; the file's mmap and fd
-  are not cleaned up (same class as the fault-time include leak already on
-  the books — a fault-time cleanup registry would fix both).
+- A throw out of an `included` file stops the load, and the file can be loaded
+  again: `included` catches it, takes the file off the list of files being
+  loaded, and throws it on. A fault skips that, so the next `included` clears
+  the list when nothing is loading. The file's mmap and fd are not cleaned up
+  (same class as the fault-time include leak already on the books — a
+  fault-time cleanup registry would fix both).
 - Codes: use positive numbers (or -1/-2 via `abort`/`abort"`) for your own
   errors; the standard reserves the rest of the negative range.
 
@@ -88,7 +140,8 @@ test helpers. Integration tests (`CATCH / THROW` section): uncaught-throw
 report + session survival, silent uncaught `abort`, `abort"` trapped as -2,
 nested catch with rethrow, throw across `evaluate` and across `included`
 (input source restored — the rest of the line runs), and an error inside a
-caught `evaluate` leaving the outer handler armed.
+caught `evaluate` leaving the outer handler armed. Ctrl-C needs a terminal, so
+its tests are in `tests/test_line_editor_pty.py` (section 14).
 
 ## Scope / next
 

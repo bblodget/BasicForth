@@ -257,7 +257,7 @@ variable (rw-acc)  variable (rw-n)
     8 = if  (rw-acc) @ c,  0 (rw-acc) !  0 (rw-n) !  then ;
 : row, ( c-addr u -- )
     0 (rw-acc) !  0 (rw-n) !
-    over + swap ?do  i c@ (rw-on?) (rw-bit)  loop
+    bounds ?do  i c@ (rw-on?) (rw-bit)  loop
     (rw-n) @ ?dup if                       \ left-align a partial last byte
         8 swap -  (rw-acc) @ swap lshift  c,
         0 (rw-acc) !  0 (rw-n) !

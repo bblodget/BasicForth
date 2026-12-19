@@ -174,9 +174,8 @@ touching ibus: start with the input method disabled —
 XMODIFIERS=@im=none basicforth
 ```
 
-To escape the frozen session: Ctrl+C won't work (raw mode), so
-`pkill basicforth` from another terminal, then `reset` if the echo
-looks odd.
+To escape the frozen session, press Ctrl-C until it exits: it warns you first,
+because the stuck C call cannot be stopped and unsaved work is lost.
 
 **"Application is not responding" dialogs** (historical): the window
 manager pings each window and SDL only answers while events are being

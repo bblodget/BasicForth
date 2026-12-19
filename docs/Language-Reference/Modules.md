@@ -58,20 +58,28 @@ Re-read the current file from disk — the edit/compile/run loop (`-session` the
 re-load the current module file).
 
 ## .module ( -- )
-List just the words **you** have defined — your module — everything added on top
-of `core.fs` (a `load`ed file or anything `include`d at the REPL), newest first,
-with a count. The BASIC `LIST`: *"what have I built?"*
+List just the words **you** have defined — the ones you typed and the ones in the
+module's own file — newest first, with a count. The BASIC `LIST`: *"what have I
+built?"*
+
+Words from any other file, whether you or the module loaded it, are counted on a
+last line and not listed, so a library does not bury your program.
 
     \ : sq dup * ;   variable n   .module
     \ 2 words in this module (newest first):
     \ n sq
+
+    \ 11 words in this module (newest first):
+    \ try-score load-best save-best best add-line ...
+    \ and 81 from disasm.fs, shellutil.fs
 
 ## uses ( "name" -- )
 List the module words whose source mentions `<name>` as a whole token
 (case-insensitive) — a grep over your own definitions, handy before renaming
 something. It reads each word's source the way `see` does — from the interactive
 capture log for words you typed, or from the file for words loaded via a startup
-argument, `load`, or `include` — so it covers everything `.module` lists.
+argument, `load`, or `include` — so it covers everything `.module` lists, and the
+words of other files that `.module` only counts.
 `<name>`'s own defining line is not counted. A `:noname … ; is x` group that
 is the current action of a deferred word is scanned too, reported as
 `(:noname is x)`; superseded groups are skipped, and so is the binding group

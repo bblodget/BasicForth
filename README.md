@@ -70,28 +70,35 @@ and project phases.
 
 ## Status
 
-**v0.23.0** — **a file that redefines a word says so.** Loading a file that
-replaces a word from somewhere else prints one line and carries on:
+**v0.24.0** — **Ctrl-C stops the program, not BasicForth.** An endless loop
+gives you the prompt back, with everything you defined:
 
-    dice.fs:14: redefined seed (was built in)
-    mylib.fs:52: redefined sq (was in math.fs)
+    > : hello  begin ." Hello, World! " again ;  ok
+    > hello
+    Hello, World! Hello, World! Hello, World!
+    interrupted
+    >
 
-The note goes to stderr, once per session for each one. A file's own words, a
-reload and words typed at the prompt are not reported this way.
+At the prompt it gives up the line you were typing; `bye` or Ctrl-D exits. A
+program can catch it, as code -28.
 
-**`pad` in `pad.fs` is now `pad-use`.** The old name replaced the standard
-`pad` buffer in any program that loaded the library. A program that calls
-`<n> pad` to choose a controller must change to `<n> pad-use`.
+**Output can be `buffered`.** A program that prints a lot saves its output up
+and sends it in large pieces: a printing loop runs about eight times as fast,
+and a game's frame arrives whole. `flush` sends what is saved and `unbuffered`
+goes back. What is saved survives `kill`, `timeout` and a closed terminal.
 
-**`]` with no definition open is refused.** It used to switch to compile mode
-with nothing to compile into, and what followed was lost.
+**Printing a number is six to seven times as fast.**
 
-**`source-id` is right inside a file, and after an error.**
+**The terminal has a lesson.** `tutorial Terminal` covers color, position and
+keys, and ends with a character you steer with the arrow keys. `background`
+is new, to pair with `color`.
 
-**Every push is tested on x86-64 and ARM64** by GitHub Actions.
+**Also new:** `bounds`, `tutorial Files`, `delete-file`, `reposition-file`,
+and bare `sh`. `bye` in a script no longer writes `Goodbye!` into a file or a
+pipe.
 
-Builds on v0.22.0, which brought `chip`, the packaging commands from a shell.
-123 unit tests + 1375 integration tests + 41 PTY tests + 32 lesson replays.
+Builds on v0.23.0, in which a file that redefines a word says so.
+123 unit tests + 1438 integration tests + 115 PTY tests + 34 lesson replays.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:
@@ -118,12 +125,15 @@ What works today:
 - Double-cell arithmetic: `S>D`, `UM*`, `M*`, `UM/MOD`, `SM/REM`, `FM/MOD`, `D+`, `D-`, `D.`
 - Pictured numeric output: `<# # #S #> HOLD SIGN`, `BASE`, `HEX`, `DECIMAL`, `BINARY`
 - Formatted output: `.` (base-aware), `U.`, `.R`, `U.R`, `U.0R` (zero-padded)
-- String words: `TYPE`, `S"`, `."`, `COUNT`, `COMPARE`, `CMOVE`, `/STRING`, `-TRAILING`
+- String words: `TYPE`, `S"`, `."`, `COUNT`, `COMPARE`, `CMOVE`, `/STRING`, `-TRAILING`, `BOUNDS`
 - Exceptions: `CATCH`, `THROW` (Forth 2012) — `ABORT`/`ABORT"` are catchable
 - System: `ABORT`, `ABORT"`, `QUIT`, `>NUMBER`, `SOURCE`, `>IN`, `EVALUATE`, `INCLUDED`, `INCLUDE`
 - Facility: `KEY?`, `MS`, `MS@`, `PAGE`, `AT-XY`, `CURSOR-OFF`, `CURSOR-ON`, `SCREEN-WIDTH`, `SCREEN-HEIGHT`
+- Text attributes: `COLOR`, `BACKGROUND`, `BOLD`, `ITALIC`, `REVERSE`, `NORMAL`
+- Buffered output: `BUFFERED`, `UNBUFFERED`, `FLUSH`
 - File access: `OPEN-FILE`, `CREATE-FILE`, `CLOSE-FILE`, `READ-FILE`, `READ-LINE`,
-  `WRITE-FILE`, `WRITE-LINE`, `FILE-SIZE`, `RENAME-FILE` (methods `R/O W/O R/W BIN`)
+  `WRITE-FILE`, `WRITE-LINE`, `FILE-SIZE`, `REPOSITION-FILE`, `RENAME-FILE`,
+  `DELETE-FILE` (methods `R/O W/O R/W BIN`)
 - Dynamic memory (ANS MEMORY): `ALLOCATE`, `FREE`, `RESIZE`
 - Modules: `SAVE <name>` / `LOAD <name>` / `NEW` / `RELOAD` / `USES`
   (named source-replay files) and `MARKER` dictionary restore points;

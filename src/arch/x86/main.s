@@ -196,6 +196,15 @@ _start:
     call platform_write_fd
 .Lcore_loaded:
 
+    # With a terminal on stdin, Ctrl-C interrupts the running program rather
+    # than ending BasicForth. Installed before the command-line file loads.
+    xor %edi, %edi
+    call platform_isatty
+    test %rax, %rax
+    jz .Lno_break
+    call platform_break_init
+.Lno_break:
+
     # If argv[1] was given, load it as a Forth source file
     cmpq $2, start_argc(%rip)
     jl .Lno_cmdline_file
@@ -258,6 +267,27 @@ _start:
     call platform_write
 .Lno_banner:
 
+    # Resolve once whether the line editor engages. BASICFORTH_EDITOR overrides
+    # the default: =0 forces off, any other value forces on; unset → the editor
+    # engages only when stdin is an interactive terminal (so piped/redirected
+    # stdin uses forth_accept and script loading / integration tests are
+    # unchanged). Decided before the session starts: that runs the file's
+    # ON-START, and a Ctrl-C there comes straight to repl_loop.
+    cmpq $2, editor_env(%rip)
+    je .Linput_off
+    cmpq $1, editor_env(%rip)
+    je .Linput_on
+    xor %edi, %edi                  # STDIN
+    call platform_isatty
+    mov %rax, input_interactive(%rip)
+    jmp .Linput_done
+.Linput_on:
+    movq $1, input_interactive(%rip)
+    jmp .Linput_done
+.Linput_off:
+    movq $0, input_interactive(%rip)
+.Linput_done:
+
     # ---- Interactive session: capture, seeded from the startup file if any ----
     # On when BASICFORTH_SESSION forces it on, or stdin is a terminal. A file
     # argument no longer disables it: we drop to the REPL with capture on and the
@@ -307,28 +337,14 @@ _start:
     call *%rax
 .Lsession_decided:
 
-    # Resolve once whether the line editor engages. BASICFORTH_EDITOR overrides
-    # the default: =0 forces off, any other value forces on; unset → the editor
-    # engages only when stdin is an interactive terminal (so piped/redirected
-    # stdin uses forth_accept and script loading / integration tests are
-    # unchanged).
-    cmpq $2, editor_env(%rip)
-    je .Linput_off
-    cmpq $1, editor_env(%rip)
-    je .Linput_on
-    xor %edi, %edi                  # STDIN
-    call platform_isatty
-    mov %rax, input_interactive(%rip)
-    jmp .Linput_done
-.Linput_on:
-    movq $1, input_interactive(%rip)
-    jmp .Linput_done
-.Linput_off:
-    movq $0, input_interactive(%rip)
-.Linput_done:
 
 .global repl_loop
 repl_loop:
+    movq $1, at_prompt(%rip)            # no program running: see sigint_handler
+    movq $0, break_hold(%rip)
+    call platform_unbuffered            # BUFFERED lasts until the prompt
+    movq $0, cur_source_id(%rip)        # no file either: a load that faulted
+                                        #   never put this back
     # If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED
     # propagate) threw out of a nested load, recovery lands here with
     # script_running still set — the clean-completion path clears it first.
@@ -386,6 +402,11 @@ repl_loop:
 .Lprompt_show:
     call platform_write
 
+    movq $0, break_pending(%rip)        # a press the program outran: it has
+    movq $0, break_force(%rip)          #   ended, so there is nothing to stop
+    movq $0, break_key(%rip)
+    movq $0, break_last(%rip)
+
     # Read a line ( c-addr max -- count ). When stdin is interactive and the
     # line-editor hook (slot 3) is registered, use it; otherwise fall back to the
     # plain asm forth_accept (piped input, and the window before core.fs runs).
@@ -404,6 +425,8 @@ repl_loop:
 .Lrepl_accept:
     call forth_accept               # ( c-addr max -- count )
 .Lrepl_have_line:
+    cmpq $0, prompt_broken(%rip)
+    jne repl_broken
     # Enter printed no newline; one is owed. The next write to stdout pays it
     # (platform_linux.s), so output and errors still start on a fresh line
     # while a silent line keeps its ` ok` up here on the command line.
@@ -428,7 +451,9 @@ repl_loop:
     add $CELL, %r15
 
     # Interpret the line
+    movq $0, at_prompt(%rip)            # a program may run: Ctrl-C stops it
     call forth_interpret_line
+    movq $1, at_prompt(%rip)
     test %rax, %rax
     jnz repl_error
 
@@ -479,6 +504,25 @@ repl_error:
 
 repl_empty:
     add $CELL, %r15                 # drop 0 count
+    jmp repl_loop
+
+# Ctrl-C at the prompt: give up the line, and with it a definition that is
+# still open, since the line was part of it. Otherwise the stack is untouched.
+repl_broken:
+    add $CELL, %r15                 # drop the count
+    movq $0, prompt_broken(%rip)
+    movq $0, pending_nl(%rip)
+    lea break_msg(%rip), %rsi
+    mov $break_len, %rdx
+    call platform_write
+    testb $F_HIDDEN, 8(%r12)
+    jz repl_loop
+    call drop_partial_header
+    mov colon_dsp(%rip), %r15       # and what it had on the stack
+    movq $0, state(%rip)
+    movq $0, locals_count(%rip)
+    movq $0, do_depth(%rip)
+    movq $0, leave_count(%rip)
     jmp repl_loop
 
 repl_bye:
@@ -720,6 +764,8 @@ prompt_msg: .ascii "> "
 .equ prompt_len, . - prompt_msg
 cont_prompt_msg: .ascii "... "
 .equ cont_prompt_len, . - cont_prompt_msg
+break_msg:  .ascii "^C\n"
+.equ break_len, . - break_msg
 ok_msg:     .ascii " ok\n"
 .equ ok_len, . - ok_msg
 err_msg:    .ascii "? "
@@ -784,6 +830,7 @@ cap_line_len:
     .quad 0
 # Non-zero while the startup script (argv[1]) is executing; an error during that
 # window exits non-zero instead of dropping into the REPL. Only main.s uses it.
+.global script_running
 script_running:
     .quad 0
 # Non-zero when stdin is an interactive terminal (resolved once at startup). The

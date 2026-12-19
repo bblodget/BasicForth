@@ -308,7 +308,8 @@ basicforth game.fs level1.txt        # game.fs is the script
 
 `bye-code ( n -- )` exits with status `n` (visible to the shell as `$?`)
 and prints nothing, so a utility's output is not corrupted. Plain `bye`
-prints `Goodbye!` and exits 0, for interactive use.
+exits 0 and says `Goodbye!`, except in a script whose output goes to a file
+or a pipe, where it says nothing.
 
 ```forth
 matched? if  0 bye-code  else  1 bye-code  then
@@ -373,7 +374,9 @@ the ANS File-Access wordset:
 | `read-file` | ( c-addr u1 fileid -- u2 ior ) | read up to u1 bytes; u2 = actual, 0 at end of file |
 | `read-line` | ( c-addr u1 fileid -- u2 flag ior ) | read one line (≤ u1 chars); newline not stored; flag false only at end of file |
 | `file-size` | ( fileid -- ud ior ) | size in bytes, as a double |
+| `reposition-file` | ( ud fileid -- ior ) | the next read or write starts at byte ud |
 | `rename-file` | ( c-addr1 u1 c-addr2 u2 -- ior ) | rename/replace file1 → file2 (atomic) |
+| `delete-file` | ( c-addr u -- ior ) | delete a file (not a directory) |
 
 Every operation returns an `ior` (`0` success, else the positive `errno`).
 A typical read-a-whole-file-in-chunks loop:
@@ -566,8 +569,16 @@ tick score W
 ```
 
 It's the BASIC `LIST` — *"what have I built so far?"* — and it counts every kind
-of definition (`:`, `variable`, `constant`, `defer`, …). Anything you `load` or
-`include` counts as part of your module too.
+of definition (`:`, `variable`, `constant`, `defer`, …). The module's own file
+counts too, when you start with one or `load` it. Words from other files, such as
+a library you `require`, are only counted:
+
+```
+> .module
+11 words in this module (newest first):
+try-score load-best save-best best add-line count-lines count-line show buf must fid
+and 81 from disasm.fs, shellutil.fs
+```
 
 ### Finding references (`uses`)
 
@@ -890,6 +901,8 @@ tutorial — one topic, ten minutes; a *project* builds a whole program):
   and the loop/index idiom, in about ten minutes.
 - `tutorial Strings` — text as an address/length pair: `s"`, `type`, slicing,
   comparing, and keeping a copy in your own buffer.
+- `tutorial Files` — write lines to a file, read them back, add to the end, and
+  keep a best score that is still there the next time you start.
 - `tutorial Snake` — learn the language *bottom-up*, one small word at a time,
   until the last word is the whole game. Finished program: `examples/snake-mini.fs`.
 - `tutorial Chase` — learn to *design* a game *top-down*: sketch the whole shape
@@ -946,6 +959,10 @@ shell command:
 > sh git status
 ```
 
+With no command, `sh` opens your own shell; type `exit` to come back to
+BasicForth. The built-in words only look around, so this is also the way to move,
+copy or delete files.
+
 `sh` goes through `/bin/sh -c`, so pipes, globs, and `$VARS` all work, and the
 whole line is the command (no single-word path limit). Output goes to the
 terminal and nothing is captured to your module. The underlying primitive,
@@ -979,6 +996,17 @@ previous lines from the command history, which you can edit before pressing
 Enter. A line wider than the terminal **scrolls sideways** instead of wrapping.
 **Ctrl-D** on an empty line exits like a typed `bye` — including the save-first
 prompt when there's unsaved work.
+
+**Ctrl-C** stops a running program and returns to the prompt. Everything you
+defined is still there, so an endless loop costs nothing:
+
+```forth
+: hello  begin ." Hello, World! " again ;
+hello                       \ press Ctrl-C
+```
+
+At the prompt it gives up the line you were typing. It does not exit: use `bye`
+or Ctrl-D. A program can catch it to clean up after itself (`help catch`).
 
 A `:` definition can span several lines; while one is open the prompt becomes
 `... ` until `;` closes it. **`edit <word>`** opens an existing definition in your

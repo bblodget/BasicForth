@@ -162,8 +162,8 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | Word | Stack effect                                    | Layer | Status | Notes                   |
 |------|-------------------------------------------------|-------|--------|-------------------------|
 | <#   | ( -- )                                          | forth | (x)    | Begin number conversion  |
-| #    | ( ud1 -- ud2 )                                  | forth | (x)    | Convert one digit        |
-| #S   | ( ud1 -- ud2 )                                  | forth | (x)    | Convert remaining digits |
+| #    | ( ud1 -- ud2 )                                  | asm   | (x)    | Convert one digit        |
+| #S   | ( ud1 -- ud2 )                                  | asm   | (x)    | Convert remaining digits |
 | #>   | ( xd -- c-addr u )                              | forth | (x)    | End number conversion    |
 | HOLD | ( char -- )                                     | forth | (x)    | Insert char in output    |
 | SIGN | ( n -- )                                        | forth | (x)    | Insert minus if negative |
@@ -292,6 +292,7 @@ commonly useful ones:
 |-----------|--------------------------------|--------|-------------------------|
 | -TRAILING | ( c-addr u1 -- c-addr u2 )    | (x)    | core.fs                 |
 | /STRING   | ( c-addr u n -- c-addr+n u-n ) | (x)    | core.fs                 |
+| BOUNDS    | ( addr u -- addr+u addr )     | (x)    | core.fs (common usage, not in the standard) |
 | BLANK     | ( c-addr u -- )                | (x)    | core.fs                 |
 | CMOVE     | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
 | CMOVE>    | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
@@ -348,7 +349,7 @@ Words not in the standard, specific to BasicForth's goals:
 
 | Word        | Stack effect      | Layer | Status | Notes                                  |
 |-------------|-------------------|-------|--------|----------------------------------------|
-| BYE         | ( -- )            | asm   | (x)    | Print "Goodbye!", restore terminal, exit |
+| BYE         | ( -- )            | asm   | (x)    | Print "Goodbye!" (not from a script writing to a file or pipe), restore terminal, exit |
 | .S          | ( -- )            | asm   | (x)    | Print stack non-destructively          |
 | INCLUDED    | ( c-addr u -- )   | asm   | (x)    | Load and interpret a Forth source file |
 | INCLUDE     | ( "name" -- )     | asm   | (x)    | Parse filename and load it (INCLUDE foo.fs) |

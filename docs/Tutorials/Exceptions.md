@@ -128,6 +128,33 @@ The old bluntness and the new wordset are one mechanism: `abort` *is*
 That's why an uncaught -1 or -2 prints no "uncaught exception" line —
 their story was already told (or, for plain `abort`, deliberately silent).
 
+## Ctrl-C is a throw too
+
+Ctrl-C stops a running program. Try it on a loop that never ends:
+
+    : chatter ( -- )  begin ." Hello " again ;
+    chatter            \ press Ctrl-C: interrupted
+
+It arrives as a throw with code **-28**, so a program can catch it and have
+the last word:
+
+    : polite ( -- )  ['] chatter catch
+        dup -28 = if  drop cr ." Goodbye!" cr  else  throw  then ;
+    polite             \ press Ctrl-C: Goodbye!
+
+## Letting Ctrl-C through
+
+`polite` checks for -28 and throws everything else, so a real error still
+gets reported.
+
+`tidy`, the word that cleaned up and rethrew, needs no check at all: it cleans
+up after any throw. A game written that way closes its window when you press
+Ctrl-C too.
+
+A loop that catches *everything* and carries on would swallow Ctrl-C as well.
+Press it twice quickly and you get the prompt back, whatever the program
+catches.
+
 ## What catch does not undo
 
 `catch` restores the *stacks* — it does not rewind the world. Stores,

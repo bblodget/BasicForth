@@ -90,6 +90,91 @@ Implementation: stores the character byte on the stack (in the padding area
 of the saved frame), passes a pointer to that byte to the write syscall.
 Pays any owed newline first (see below).
 
+### Buffered output
+
+`platform_buffered`, `platform_unbuffered` and `platform_flush` back the words
+of the same names. All three take and return nothing. Off, which is the
+default, every write is its own syscall. On, bytes for fd 1 collect in
+`out_buf` (8 KB) and `platform_flush` writes them; a piece too big for the
+buffer is written directly after a flush.
+
+**Anything that waits, hands the terminal to someone else, or ends the process
+must flush first:**
+
+- `platform_key`, `platform_key_ready`, `platform_ms`, and `platform_read_file`
+  on fd 0
+- `platform_close_file`, `platform_seek`, `platform_fstat` and
+  `platform_read_file` on fd 1, which can be a file
+- `platform_system`, `platform_popen`, `platform_pclose`
+- `(ccall)`, `(ccallf)`, `(ccallf>f)` and `(dlopen)`, in core.s
+- writes to fd 2, through either path
+- `platform_exit`, the guard page reports, a crash, and dying of Ctrl-C
+- the REPL loop, which also turns buffering off
+
+`platform_flush` is one load and a branch when there is nothing to send. It
+keeps the argument registers, so it can go at the top of a routine: on x86-64
+it clobbers only RAX, RCX and R11; on ARM64 it keeps X0-X7. `pay_and_flush`
+pays the owed newline as well.
+
+Only the REPL thread saves up (`is_repl`), so there is no lock. A worker's
+output is written at once, and its calls to the three routines do nothing.
+
+Ctrl-C can take the thread out of any instruction and not come back, so each
+step leaves the buffer true. Bytes are copied before they are counted, and
+`out_len` and `out_pos` are cleared by one 8-byte store. One gap is left: the
+kernel has taken the bytes but `out_pos` does not say so yet. A signal that
+arrives during the write lands exactly there, so `sigint_handler` recognises
+the stretch from `.Lflush_ret` to `.Lflush_kept` and does the counting itself.
+
+A signal that ends the process would take the saved bytes with it. So while
+buffering is on, SIGTERM, SIGHUP and SIGINT go to `die_handler`, which sends
+what is saved, puts the default back and raises the same signal again: the
+exit status is what it would have been.
+
+- Only a signal still at its default is taken, and it is given back when
+  buffering ends. One that arrived ignored stays ignored, and one somebody
+  else handles stays theirs: Ctrl-C when there is a prompt, or a C library's
+  own handler. A program that never buffers is never touched.
+- The three are blocked while the handler runs. `timeout` sends its signal
+  twice, and the second must wait for the send.
+- The send is `die_send`, not `platform_flush`. A reader that has stopped
+  reading must not make the program unkillable, so the send is bounded twice.
+  It asks for room first (`poll`) and gives up after one second without any;
+  that also sees a reader that has gone, where writing would kill the process
+  with SIGPIPE instead. And because room is not a promise (a terminal with a
+  little room takes part of a write and blocks for the rest, and a thread can
+  fill a pipe between the question and the write), `die_clock` starts a timer
+  before the first piece: SIGALRM after one second and every quarter second
+  after, with a handler that has no SA_RESTART, so the tick ends whatever
+  call is waiting. It repeats because one tick can land between the test of
+  `die_late` and the call that follows.
+  If the timer cannot be started (a sandbox can refuse the call), nothing is
+  sent: what was saved is lost, and the program ends.
+- A worker that takes the signal passes it to the REPL thread, which owns the
+  buffer.
+- `out_sigs` has a bit for each signal taken, set before the handler goes in
+  and cleared after it comes out, so a Ctrl-C part-way through leaves nothing
+  worse than a bit with no handler behind it.
+
+A program can close stdout, and the next file any thread opens is then given
+fd 1. Output saved for a closed stdout would end up in that file, so none is:
+
+- `platform_close_file` on fd 1 sends what is saved and turns buffering off.
+  `platform_pclose` closes through it, since a pipe can be given fd 1.
+- `platform_buffered` does nothing while fd 1 is closed.
+- A worker cannot send the REPL thread's buffer, so while buffering is on its
+  `platform_close_file` on fd 1 returns -EBUSY.
+- The last two can happen at the same moment, so each side says what it is about
+  to do (`out_want`, `out_closing`) before it looks at the other, with a full
+  barrier between. One of them always sees the other. A Ctrl-C can end
+  `platform_buffered` after it has said so; `sigint_handler` takes it back.
+
+C code can close fd 1 without asking us. For that case `.Lopen_at` empties the
+buffer when the REPL thread is handed fd 1.
+
+An error while flushing drops what was saved. `write-file` to `stdout`
+therefore reports success for bytes it has only saved.
+
 ### The owed newline (`pending_nl`)
 
 Pressing Enter prints no newline. The input paths — `forth_accept` and the
@@ -187,7 +272,7 @@ modified settings:
 | ECHO (c_lflag)   | ON               | **OFF**  | We echo manually via EMIT                              |
 | IXON (c_iflag)   | ON               | **OFF**  | Free Ctrl+S and Ctrl+Q for use as input                |
 | ICRNL (c_iflag)  | ON               | **ON**   | Let terminal convert CR to NL — we only deal with NL   |
-| ISIG (c_lflag)   | ON               | **ON**   | Keep Ctrl+C working (sends SIGINT)                     |
+| ISIG (c_lflag)   | ON               | **ON**   | Keep Ctrl+C working (sends SIGINT; see Exceptions.md)  |
 | VMIN (c_cc)      | —                | **1**    | read() blocks until at least 1 character               |
 | VTIME (c_cc)     | —                | **0**    | No timeout — wait forever                              |
 
@@ -276,7 +361,8 @@ Restore the terminal and exit with status 0.
 | **Syscall**  | exit_group(0) — SYS_exit_group #94 | exit_group(0) — SYS_exit_group #231 |
 
 A thin wrapper: sets status 0 and jumps to `platform_exit`. Backs the Forth
-word `BYE`, which prints "Goodbye!" before calling it.
+word `BYE`, which prints "Goodbye!" before calling it (a command-line script
+whose output is not a terminal skips the message).
 
 ### platform_write_fd
 
@@ -381,6 +467,30 @@ by `SAVE` to swap a freshly written temp file over `session.fs`.
 | **Input**    | X0=old, X1=old_len, X2=new, X3=new_len       | RDI=old, RSI=old_len, RDX=new, RCX=new_len   |
 | **Output**   | X0 = 0, or negative errno                    | RAX = 0, or negative errno                   |
 | **Syscall**  | renameat(AT_FDCWD, old, AT_FDCWD, new) #38   | renameat(AT_FDCWD, old, AT_FDCWD, new) #264  |
+
+### platform_delete
+
+Remove a file's name with `unlinkat`. Backs `DELETE-FILE`. A path over 255
+bytes is refused with `-ENAMETOOLONG`, not clamped to the scratch buffer as the
+opens clamp it: a clamped path names a different file. A directory answers
+`-EISDIR`.
+
+|              | ARM64                              | x86-64                             |
+|--------------|------------------------------------|-------------------------------------|
+| **Input**    | X0 = path, X1 = len                | RDI = path, RSI = len              |
+| **Output**   | X0 = 0, or negative errno          | RAX = 0, or negative errno         |
+| **Syscall**  | unlinkat(AT_FDCWD, path, 0) #35    | unlinkat(AT_FDCWD, path, 0) #263   |
+
+### platform_seek
+
+Set an open file's read/write position, in bytes from the start. Backs
+`REPOSITION-FILE`.
+
+|              | ARM64                              | x86-64                             |
+|--------------|------------------------------------|-------------------------------------|
+| **Input**    | X0 = fd, X1 = offset               | RDI = fd, RSI = offset             |
+| **Output**   | X0 = new offset, or negative errno | RAX = new offset, or negative errno |
+| **Syscall**  | lseek(fd, offset, SEEK_SET) #62    | lseek(fd, offset, SEEK_SET) #8     |
 
 ### platform_system
 
@@ -644,15 +754,16 @@ Set a text attribute from a semantic code.
 
 Codes: 0–15 = foreground color in the VGA/QBasic palette (full 16, mapped
 through an 8-entry VGA→ANSI table, +60 for the bright half), 16 = bold on,
-17 = reverse video on, 18 = reset all attributes, 19 = italic on; unknown
-codes are ignored.
+17 = reverse video on, 18 = reset all attributes, 19 = italic on, 20–35 =
+background color (the same palette and table, +10: ANSI 40–47 and 100–107);
+unknown codes are ignored.
 Emits the matching ANSI SGR sequence (`ESC[{n}m`) via `platform_write` — but
 only when stdout is a terminal (checked with `platform_isatty`), so piped or
 redirected output never contains escape bytes. `platform_exit` requests a
 reset before leaving so no session can exit with attributes stuck on. On a
 future bare metal platform, the same codes would set VGA attribute bytes or
 framebuffer text style. Exposed to Forth as `(attr!)`; the user words are
-`color` / `bold` / `reverse` / `normal` / `italic` in core.fs.
+`color` / `background` / `bold` / `reverse` / `normal` / `italic` in core.fs.
 
 ### platform_screen_width
 

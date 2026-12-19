@@ -41,6 +41,8 @@ TIMEOUT = 90 if len(CMD) == 1 else 420
 #              Every skip is printed, so coverage never shrinks silently.
 #   expect   — error text the lesson deliberately teaches. Anything NOT listed
 #              here is a failure; keep this list short and specific.
+#   exact    — {output line: how many times it must appear}, for a message the
+#              lesson defines itself, which ERROR_RE does not know.
 #   env      — extra environment (the graphics lessons need a video driver).
 DUMMY = {"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
 CONFIG = {
@@ -55,6 +57,14 @@ CONFIG = {
         # behaviour yet aborts, and the empty skeleton stops at the first gap.
         "expect": ["greet: uninitialized deferred word",
                    "setup: uninitialized deferred word"],
+    },
+    "Exceptions": {
+        "skip": {"Ctrl-C is a throw too": "loops until Ctrl-C is pressed"},
+    },
+    "Files": {
+        # The lesson's own checker, `must`, fires once on purpose. A second
+        # time is a file operation that really failed.
+        "exact": {"file trouble": 1},
     },
     "Graphics": {
         "env": DUMMY,
@@ -196,6 +206,22 @@ def steps(path):
     return [(h, c) for h, c in out if c]
 
 
+def bad_resumes(path, name):
+    """Steps that say `tutorial <this lesson> <n>` with an n not their own.
+
+    A lesson that has the reader quit names its own step to come back to, and
+    adding a step above it would leave the number wrong. The opening text is
+    step 1, so the first heading is step 2.
+    """
+    bad, n = [], 1
+    for line in open(path, encoding="utf-8"):
+        n += line.startswith("## ")
+        for m in re.findall(r"\btutorial %s (\d+)" % re.escape(name), line):
+            if int(m) != n:
+                bad.append((int(m), n))
+    return bad
+
+
 def run(lines, env_extra, cwd):
     env = dict(os.environ)
     env.update({"BASICFORTH_PATH": LIB, "BASICFORTH_SESSION": "1",
@@ -254,10 +280,18 @@ def lesson(md):
         detail = "        timed out after %ds — a step is blocking" % TIMEOUT
     elif rc != 0:
         detail = "        exit %s (a crash, not a Forth error)" % rc
+    miscounts = [(want, n, out.splitlines().count(want))
+                 for want, n in cfg.get("exact", {}).items()
+                 if out.splitlines().count(want) != n]
+    for want, n, got in miscounts:
+        detail += "\n        ! %r printed %d times, expected %d" % (want, got, n)
+    resumes = bad_resumes(os.path.join(LESSONS, md), name)
+    for said, n in resumes:
+        detail += "\n        ! step %d says `tutorial %s %d`" % (n, name, said)
     for err, src in hits[:8]:
         detail += "\n        ! %-42s after: %s" % (err[:42], src[:42])
     report("%s (%d steps, %d lines)" % (name, ran, len(lines)),
-           rc == 0 and not hits, detail)
+           rc == 0 and not hits and not miscounts and not resumes, detail)
     for head, why in skips.items():
         print("        skipped: %s — %s" % (head, why))
 

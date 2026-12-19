@@ -179,17 +179,32 @@ platform_isatty:
 # Standalone ESC (no following bytes) returns 27.
 .global platform_key
 platform_key:
+    call platform_flush         # about to wait: show what led up to it
     sub $16, %rsp               # allocate buffer on stack
+    # From here to the syscall a Ctrl-C at the prompt is sent to .Lkey_break by
+    # the handler. Testing the flag inside that window leaves no gap between
+    # the test and the read for one to be lost in.
+.Lkey_window:
+    cmpq $0, break_key(%rip)
+    jne .Lkey_break
     mov $SYS_read, %rax
     mov $STDIN, %rdi
     lea 8(%rsp), %rsi          # buffer
     mov $1, %rdx               # count = 1
+.Lkey_syscall:
     syscall
     test %rax, %rax             # EOF? (read returned 0)
     jle .Lkey_eof
     movzbl 8(%rsp), %edi       # char in RDI
     cmp $27, %edi               # ESC?
     je .Lkey_esc
+    add $16, %rsp
+    ret
+
+.Lkey_break:
+    movq $0, break_key(%rip)
+    movq $1, prompt_broken(%rip)
+    mov $3, %edi                # what Ctrl-C would have typed
     add $16, %rsp
     ret
 
@@ -291,12 +306,473 @@ pay_pending_nl:
     mov $STDOUT, %rdi
     lea nl_byte(%rip), %rsi
     mov $1, %rdx
-    mov $SYS_write, %rax
-    syscall
+    call out_bytes
     pop %rdx
     pop %rsi
     pop %rdi
 .Lpay_done:
+    ret
+
+# ---------- Buffered output ----------
+# Output goes out as it is printed unless a program says BUFFERED; then what it
+# prints to stdout collects in out_buf. platform_flush sends it, and everything
+# that waits, hands the terminal to someone else, or ends the program calls
+# that first. Only the REPL thread saves up, so the buffer needs no lock.
+#
+# A Ctrl-C can take this thread out of any instruction here and never come
+# back, so each step leaves the buffer true: bytes are copied before they are
+# counted, and one store empties it. The gap that leaves -- written, but not
+# yet counted as sent -- is closed by sigint_handler, between .Lflush_ret and
+# .Lflush_kept.
+.equ OUT_MAX, 8192
+.equ EINTR,   4
+.equ EBUSY,   16
+.equ SYS_fcntl, 72
+.equ SYS_sched_yield, 24
+.equ F_GETFD, 1
+
+.bss
+.align 8
+out_on:     .space 8                # non-zero: the program said BUFFERED
+out_want:   .space 8                # non-zero: it is on, or about to be
+out_closing: .space 8               # workers inside a close of stdout
+out_len:    .space 4                # bytes in out_buf...
+out_pos:    .space 4                #   ...and how many of them are sent
+out_buf:    .space OUT_MAX
+.text
+
+# platform_buffered ( -- )   Start saving up. Nothing happens in a worker, nor
+# while stdout is closed: what was saved would go to whatever file any thread
+# opened next, because that file is given stdout's number.
+#
+# A worker may be closing stdout at this moment. Each side announces itself
+# (out_want here, out_closing in platform_close_file) BEFORE it looks for the
+# other, with a full barrier between, so they cannot both miss: the worker backs
+# off, or this waits for the close to finish and then finds stdout closed.
+# out_want is set whenever out_on is; sigint_handler puts it right if a Ctrl-C
+# ends this between the two.
+.global platform_buffered
+platform_buffered:
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    mov $1, %eax
+    xchg %rax, out_want(%rip)       # xchg is a full barrier
+3:  cmpq $0, out_closing(%rip)
+    je 4f
+    mov $SYS_sched_yield, %eax
+    syscall
+    jmp 3b
+4:  mov $SYS_fcntl, %eax
+    mov $STDOUT, %edi
+    mov $F_GETFD, %esi
+    syscall
+    test %rax, %rax
+    js 2f
+    movq $1, out_on(%rip)
+    jmp out_sigs_on
+1:  ret
+2:  jmp platform_unbuffered
+
+# platform_unbuffered ( -- )   Send what is saved and go back to printing at once.
+.global platform_unbuffered
+platform_unbuffered:
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    call platform_flush
+    movq $0, out_on(%rip)
+    call out_sigs_off
+    movq $0, out_want(%rip)         # last: a worker may close stdout from here
+1:  ret
+
+# ---------- Saved output and the signals that end a program ----------
+# kill, timeout and a closed terminal end a program where it stands, and what
+# it had saved would go with it. So while output is being saved, SIGTERM,
+# SIGHUP and SIGINT are caught: die_handler sends what is saved and then dies
+# of the same signal, so whoever started the program sees what it always saw.
+#
+# Only a signal still at its default is taken. One that came to us ignored
+# (nohup) stays ignored, and one somebody else catches stays theirs: Ctrl-C
+# when there is a prompt, or a C library with a handler of its own. All three
+# are given back when saving ends, so a program that never says BUFFERED is
+# never touched.
+#
+# out_sigs has a bit for each signal taken. The bit is set BEFORE the handler
+# goes in and cleared AFTER it comes out, so a Ctrl-C that ends either routine
+# part-way leaves at worst a bit with nothing behind it, and out_sigs_off
+# looks before it gives anything back.
+.equ SIGHUP,        1
+.equ SIGTERM,       15
+.equ DIE_MASK,      (1 << (SIGHUP-1)) | (1 << (SIGINT-1)) | (1 << (SIGTERM-1))
+.equ SIGACT_SIZE,   160             # room for the kernel's struct (152), kept 16-aligned
+.equ SYS_poll,      7
+.equ POLLOUT,       4
+.equ DIE_WAIT_MS,   1000            # how long a send may wait for room
+.equ DIE_PIECE,     4096            # PIPE_BUF: a pipe with room takes this whole
+
+.bss
+.align 8
+out_sigs:   .space 8
+.text
+
+# out_sigs_on ( -- )   Clobbers RAX/RCX/R11 only.
+out_sigs_on:
+    push %rdi
+    push %rsi
+    push %rdx
+    push %r10
+    mov $SIGTERM, %edi
+    call .Lsig_take
+    mov $SIGHUP, %edi
+    call .Lsig_take
+    mov $SIGINT, %edi
+    call .Lsig_take
+    pop %r10
+    pop %rdx
+    pop %rsi
+    pop %rdi
+    ret
+
+# out_sigs_off ( -- )   Clobbers RAX/RCX/R11 only.
+out_sigs_off:
+    cmpq $0, out_sigs(%rip)
+    je 1f
+    push %rdi
+    push %rsi
+    push %rdx
+    push %r10
+    mov $SIGTERM, %edi
+    call .Lsig_give
+    mov $SIGHUP, %edi
+    call .Lsig_give
+    mov $SIGINT, %edi
+    call .Lsig_give
+    pop %r10
+    pop %rdx
+    pop %rsi
+    pop %rdi
+1:  ret
+
+# RDI = signal (kept: the kernel preserves it across a syscall).
+.Lsig_take:
+    sub $SIGACT_SIZE, %rsp
+    xor %esi, %esi
+    mov %rsp, %rdx                  # what it is set to now
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    test %rax, %rax
+    jnz 9f
+    cmpq $0, (%rsp)                 # SIG_DFL?
+    jne 9f
+    btsq %rdi, out_sigs(%rip)
+    lea die_handler(%rip), %rax
+    mov %rax, (%rsp)
+    movq $(SA_SIGINFO | SA_RESTORER), 8(%rsp)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 16(%rsp)
+    # All three are held off while the handler runs. `timeout` sends its
+    # signal twice, a moment apart, and the second must wait for the send; and
+    # a Ctrl-C must not have sigint_handler pull this thread out of it.
+    movq $DIE_MASK, 24(%rsp)
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+9:  add $SIGACT_SIZE, %rsp
+    ret
+
+.Lsig_give:
+    btq %rdi, out_sigs(%rip)
+    jnc 9f
+    sub $SIGACT_SIZE, %rsp
+    xor %esi, %esi
+    mov %rsp, %rdx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    test %rax, %rax
+    jnz 8f
+    lea die_handler(%rip), %rax
+    cmp %rax, (%rsp)                # still ours?
+    jne 8f
+    call .Lsig_default
+8:  add $SIGACT_SIZE, %rsp
+    btrq %rdi, out_sigs(%rip)
+9:  ret
+
+# Set signal RDI to its default. The caller has SIGACT_SIZE bytes of scratch
+# just above the return address.
+.Lsig_default:
+    movq $0, 8(%rsp)                # SIG_DFL
+    movq $SA_RESTORER, 16(%rsp)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 24(%rsp)
+    movq $0, 32(%rsp)
+    lea 8(%rsp), %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    ret
+
+# die_send ( -- )   Send what is saved, from a handler that is about to end
+# the program. Not platform_flush: that waits as long as it takes, and a
+# program that cannot be killed while its reader is not reading is worse than
+# one that loses the end of its output.
+#
+# Two things bound it. poll asks whether there is room, and gives up after
+# DIE_WAIT_MS; that also sees a reader that has gone away, where writing would
+# kill us with SIGPIPE in place of the signal we were sent. But room is not a
+# promise: a terminal with a little room takes part of a write and blocks for
+# the rest, and a thread can fill a pipe between the question and the write.
+# So die_clock starts a timer first, and its tick ends whatever call is
+# waiting. It keeps ticking, because one tick can land between the test of
+# die_late and the call that follows it.
+.equ SIGALRM,           14
+.equ SYS_rt_sigprocmask, 14
+.equ SYS_setitimer,     38
+.equ SIG_UNBLOCK,       1
+.equ DIE_WAIT_S,        1           # the first tick...
+.equ DIE_TICK_US,       250000      #   ...and each one after it
+
+.bss
+.align 8
+die_late:   .space 8                # the timer has gone off: stop sending
+.text
+
+die_send:
+    sub $16, %rsp
+1:  cmpq $0, die_late(%rip)
+    jne 9f
+    movl out_len(%rip), %edx
+    movl out_pos(%rip), %eax
+    sub %eax, %edx
+    jbe 9f
+    movabs $((POLLOUT << 32) | STDOUT), %rax    # pollfd: fd, events; revents 0
+    mov %rax, (%rsp)
+    mov %rsp, %rdi
+    mov $1, %esi
+    mov $DIE_WAIT_MS, %edx
+    mov $SYS_poll, %eax
+    syscall
+    cmp $1, %rax
+    jne 9f
+    cmpw $POLLOUT, 6(%rsp)          # room, and nothing else to report
+    jne 9f
+    cmpq $0, die_late(%rip)
+    jne 9f
+    movl out_len(%rip), %edx
+    movl out_pos(%rip), %eax
+    sub %eax, %edx
+    cmp $DIE_PIECE, %edx
+    jbe 2f
+    mov $DIE_PIECE, %edx
+2:  lea out_buf(%rip), %rsi
+    add %rax, %rsi
+    mov $STDOUT, %edi
+    mov $SYS_write, %eax
+    syscall
+    test %rax, %rax
+    jle 9f                          # an error, or the tick (EINTR)
+    addl %eax, out_pos(%rip)
+    jmp 1b
+9:  add $16, %rsp
+    ret
+
+# die_clock ( -- RAX=0, or non-zero if there is no timer )
+# Start the timer die_send relies on. SIGALRM is ours from here on, whoever had
+# it: the program is ending. No SA_RESTART, or the tick would not end a write.
+# Any step can be refused (a sandbox that filters system calls), and then
+# nothing bounds the send: the caller must not make it.
+die_clock:
+    sub $SIGACT_SIZE, %rsp
+    movq $0, die_late(%rip)
+    lea die_alarm(%rip), %rax
+    mov %rax, (%rsp)
+    movq $(SA_SIGINFO | SA_RESTORER), 8(%rsp)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 16(%rsp)
+    movq $0, 24(%rsp)
+    mov $SIGALRM, %edi
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigaction, %eax
+    syscall
+    test %rax, %rax
+    jnz 9f
+    movq $(1 << (SIGALRM-1)), (%rsp)    # it may have come to us blocked
+    mov $SIG_UNBLOCK, %edi
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigprocmask, %eax
+    syscall
+    test %rax, %rax
+    jnz 9f
+    movq $0, (%rsp)                 # itimerval: interval, then the first wait
+    movq $DIE_TICK_US, 8(%rsp)
+    movq $DIE_WAIT_S, 16(%rsp)
+    movq $0, 24(%rsp)
+    xor %edi, %edi                  # ITIMER_REAL
+    mov %rsp, %rsi
+    xor %edx, %edx
+    mov $SYS_setitimer, %eax
+    syscall                         # RAX = 0, or why not
+9:  add $SIGACT_SIZE, %rsp
+    ret
+
+# The tick. It only has to arrive: that ends the call the REPL thread is
+# waiting in. If another thread was given it, pass it on.
+die_alarm:
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    movq $1, die_late(%rip)
+    ret
+1:  mov $SYS_getpid, %rax
+    syscall
+    mov %rax, %rdi
+    mov %rax, %rsi
+    mov $SIGALRM, %edx
+    mov $SYS_tgkill, %rax
+    syscall
+    ret
+
+# Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
+die_handler:
+    push %rbx
+    push %rbp
+    mov %rdx, %rbx                  # RBX = ucontext
+    mov %rdi, %rbp                  # RBP = signal
+    cmpq $0, %fs:is_repl@tpoff
+    je .Ldie_forward                # the buffer belongs to the REPL thread
+    # Caught between a flush's write and the count of it? Count it here, or
+    # the same bytes would go out twice. (sigint_handler does the same.)
+    mov GREGS_RIP(%rbx), %rdx
+    lea .Lflush_ret(%rip), %rax
+    cmp %rax, %rdx
+    jb 1f
+    lea .Lflush_kept(%rip), %rax
+    cmp %rax, %rdx
+    jae 1f
+    mov GREGS_RAX(%rbx), %rcx
+    test %rcx, %rcx
+    jle 1f
+    addl %ecx, out_pos(%rip)
+    mov %rax, GREGS_RIP(%rbx)
+1:  call die_clock
+    test %rax, %rax
+    jnz 3f                          # no timer: what is saved is lost, as it
+    call die_send                   #   was before any of this, but we do end
+3:  call platform_restore_term
+    mov %rbp, %rdi
+    sub $SIGACT_SIZE, %rsp
+    call .Lsig_default
+    add $SIGACT_SIZE, %rsp
+    mov $SYS_getpid, %rax
+    syscall
+    mov %rax, %rdi
+    mov %rbp, %rsi
+    mov $SYS_kill, %rax             # held off until this handler returns,
+    syscall                         #   and then the default ends the program
+    jmp 2f
+.Ldie_forward:
+    mov $SYS_getpid, %rax           # the REPL is the first thread: tid == pid
+    syscall
+    mov %rax, %rdi
+    mov %rax, %rsi
+    mov %rbp, %rdx
+    mov $SYS_tgkill, %rax
+    syscall
+2:  pop %rbp
+    pop %rbx
+    ret
+
+# platform_flush ( -- )   Send what is saved. Clobbers RAX/RCX/R11 only.
+# An error drops the rest, as it would have for a direct write.
+.global platform_flush
+platform_flush:
+    cmpl $0, out_len(%rip)
+    je .Lflush_none
+    cmpq $0, %fs:is_repl@tpoff
+    je .Lflush_none
+    push %rdi
+    push %rsi
+    push %rdx
+.Lflush_more:
+    movl out_len(%rip), %edx
+    movl out_pos(%rip), %eax
+    sub %eax, %edx
+    jbe .Lflush_empty
+    lea out_buf(%rip), %rsi
+    add %rax, %rsi
+    mov $STDOUT, %edi
+    mov $SYS_write, %eax
+    syscall
+.Lflush_ret:
+    test %rax, %rax
+    jle .Lflush_err
+    addl %eax, out_pos(%rip)
+.Lflush_kept:
+    jmp .Lflush_more
+.Lflush_err:
+    cmp $-EINTR, %rax
+    je .Lflush_more
+.Lflush_empty:
+    movq $0, out_len(%rip)          # out_len and out_pos together
+    pop %rdx
+    pop %rsi
+    pop %rdi
+.Lflush_none:
+    ret
+
+# flush_if_stdout ( RDI=fd )   The same, when the call about to be made is on
+# stdout itself: closing it, or asking where it is. Clobbers RAX/RCX/R11 only.
+flush_if_stdout:
+    cmp $STDOUT, %rdi
+    je platform_flush
+    ret
+
+# Settle the line and the buffer, before something else writes to the terminal.
+pay_and_flush:
+    call pay_pending_nl
+    jmp platform_flush
+
+# out_bytes ( RSI=buffer RDX=length -- RAX=bytes taken or -errno )
+# Bytes for stdout: saved if this thread is saving up, else written now.
+out_bytes:
+    cmpq $0, out_on(%rip)
+    je .Lout_now
+    cmpq $0, %fs:is_repl@tpoff
+    je .Lout_now
+    cmp $OUT_MAX, %rdx
+    ja .Lout_big                    # would never fit
+    movl out_len(%rip), %eax
+    add %rdx, %rax
+    cmp $OUT_MAX, %rax
+    jbe .Lout_fits
+    call platform_flush
+.Lout_fits:
+    push %rdi
+    push %rsi
+    movl out_len(%rip), %eax
+    lea out_buf(%rip), %rdi
+    add %rax, %rdi
+    mov %rdx, %rcx
+    cld
+    rep movsb
+    addl %edx, out_len(%rip)
+    pop %rsi
+    pop %rdi
+    mov %rdx, %rax
+    ret
+.Lout_big:
+    call platform_flush
+.Lout_now:
+    mov $STDOUT, %edi
+    mov $SYS_write, %eax
+    syscall
     ret
 
 # Write one character to stdout.
@@ -309,11 +785,9 @@ platform_emit:
     pop %rdi
     sub $16, %rsp               # allocate buffer on stack
     movb %dil, 8(%rsp)         # store char byte
-    mov $SYS_write, %rax
-    mov $STDOUT, %rdi           # fd = 1
     lea 8(%rsp), %rsi          # buf
     mov $1, %rdx               # count = 1
-    syscall
+    call out_bytes
     add $16, %rsp
     ret
 
@@ -326,7 +800,12 @@ platform_write_fd:
     cmp $STDOUT, %rdi           # only stdout owes a newline; a write to a FILE
     jne .Lwfd_go                #   must not push a stray byte to the terminal
     call pay_pending_nl
+    jmp out_bytes
 .Lwfd_go:
+    cmp $STDERR, %rdi           # the same screen: keep the two in order
+    jne 1f
+    call platform_flush
+1:
     mov $SYS_write, %rax
     syscall
     ret
@@ -343,7 +822,7 @@ platform_write:
 # and a warning must not land on the command line the user just typed.
 .global platform_write_err
 platform_write_err:
-    call pay_pending_nl
+    call pay_and_flush
     mov $STDERR, %rdi
     mov $SYS_write, %rax
     syscall
@@ -355,9 +834,10 @@ platform_write_err:
 .global platform_exit
 platform_exit:
     push %rdi                   # preserve status across the calls below
-    call pay_pending_nl         # don't hand the shell a half-finished line
+    call pay_and_flush          # don't hand the shell a half-finished line
     mov $18, %rdi               # reset text attributes (tty only; no escape
     call platform_text_attr     # bytes reach a piped/redirected stdout)
+    call platform_flush
     call platform_restore_term
     pop %rdi
     mov $SYS_exit_group, %rax
@@ -386,6 +866,7 @@ platform_bye:
 .equ GREGS_R12,  72              # UC_MCONTEXT_GREGS + 4*8  (REG_R12=4)
 .equ GREGS_R13,  80              # UC_MCONTEXT_GREGS + 5*8  (REG_R13=5)
 .equ GREGS_R15,  96              # UC_MCONTEXT_GREGS + 7*8  (REG_R15=7)
+.equ GREGS_RAX, 144              # UC_MCONTEXT_GREGS + 13*8 (REG_RAX=13)
 .equ GREGS_RSP, 160              # UC_MCONTEXT_GREGS + 15*8 (REG_RSP=15)
 .equ GREGS_RIP, 168              # UC_MCONTEXT_GREGS + 16*8 (REG_RIP=16)
 
@@ -496,6 +977,225 @@ sa_restorer_trampoline:
     mov $15, %rax               # SYS_rt_sigreturn
     syscall
 
+# ---------- Ctrl-C ----------
+# SIGINT becomes a THROW (THROW_BREAK in core.s) in the program it interrupts.
+# The handler does not unwind anything itself: it points the interrupted
+# context at break_entry and returns, and the kernel resumes there.
+#
+# Four places cannot be stopped where they stand:
+#   - a child process has the terminal: the key was meant for the child.
+#   - the REPL is reading a line: the line is dropped, nothing is thrown.
+#   - C code (anything outside this program's own image), or a stretch that
+#     set break_hold: noted in break_pending, answered at break_check.
+#   - another thread took the signal: passed on to the REPL thread.
+
+.equ SIGINT,        2
+.equ SA_RESTART,    0x10000000
+.equ SYS_getpid,    39
+.equ SYS_kill,      62
+.equ SYS_clock_gettime, 228
+.equ SYS_tgkill,    234
+.equ BREAK_QUICK_MS, 500        # two presses closer than this are "quick"
+.equ BREAK_REPEAT_MS, 150       # closer than this is a key held down
+
+# platform_break_init ( -- )
+# Install the handler. The caller decides whether to: without a terminal on
+# stdin there is no prompt to return to, and SIGINT keeps its default. With one
+# it is installed even if SIGINT came to us ignored, which is what a shell does
+# to anything it starts in the background.
+.global platform_break_init
+platform_break_init:
+    lea sigact(%rip), %rsi
+    lea sigint_handler(%rip), %rax
+    mov %rax, (%rsi)
+    # SA_RESTART: a press that is only noted must not make a read or a wait
+    # fail with EINTR.
+    movq $(SA_SIGINFO | SA_RESTART | SA_RESTORER), 8(%rsi)
+    lea sa_restorer_trampoline(%rip), %rax
+    mov %rax, 16(%rsi)
+    movq $0, 24(%rsi)               # mask: 8 bytes are all the kernel reads
+    mov $SYS_rt_sigaction, %rax
+    mov $SIGINT, %rdi
+    xor %edx, %edx
+    mov $8, %r10
+    syscall
+    ret
+
+# Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
+sigint_handler:
+    push %rbx
+    push %rbp
+    mov %rdx, %rbx                  # RBX = ucontext
+    cmpq $0, in_child(%rip)
+    jne .Lint_done
+    cmpq $0, %fs:is_repl@tpoff
+    je .Lint_forward
+    # Caught between a flush's write and the count of it? Count it here, and
+    # resume after, or the same bytes would go out twice.
+    mov GREGS_RIP(%rbx), %rdx
+    lea .Lflush_ret(%rip), %rax
+    cmp %rax, %rdx
+    jb 7f
+    lea .Lflush_kept(%rip), %rax
+    cmp %rax, %rdx
+    jae 7f
+    mov GREGS_RAX(%rbx), %rcx
+    test %rcx, %rcx
+    jle 7f
+    addl %ecx, out_pos(%rip)
+    mov %rax, GREGS_RIP(%rbx)
+7:  cmpq $0, at_prompt(%rip)
+    jne .Lint_prompt
+
+    # A script with no CATCH of its own dies of it, as any command does.
+    cmpq $0, script_running(%rip)
+    je 1f
+    cmpq $0, %fs:handler@tpoff
+    je .Lint_die
+1:
+    sub $16, %rsp
+    mov $SYS_clock_gettime, %rax
+    mov $1, %rdi                    # CLOCK_MONOTONIC
+    mov %rsp, %rsi
+    syscall
+    imulq $1000, (%rsp), %rbp
+    mov 8(%rsp), %rax
+    xor %edx, %edx
+    mov $1000000, %rcx
+    div %rcx
+    add %rax, %rbp                  # RBP = now, in ms
+    add $16, %rsp
+    mov %rbp, %rcx
+    sub break_last(%rip), %rcx      # RCX = ms since the last press that counted
+
+    cmpq $0, break_hold(%rip)
+    jne .Lint_defer
+    mov GREGS_RIP(%rbx), %rdx       # in our own image (the dictionary is in
+    lea __executable_start(%rip), %rax      # .bss, so it counts) or in C?
+    cmp %rax, %rdx
+    jb .Lint_defer
+    lea _end(%rip), %rax
+    cmp %rax, %rdx
+    jae .Lint_defer
+
+    mov %rbp, break_last(%rip)
+    cmp $BREAK_QUICK_MS, %rcx
+    jae 2f
+    movq $1, break_force(%rip)
+    # The interrupted code never resumes. If that was the middle of BUFFERED or
+    # UNBUFFERED, out_want is still set with nothing being saved.
+2:  cmpq $0, out_on(%rip)
+    jne 8f
+    movq $0, out_want(%rip)
+8:  lea break_entry(%rip), %rax
+    mov %rax, GREGS_RIP(%rbx)
+    jmp .Lint_done
+
+.Lint_defer:
+    cmpq $0, break_warned(%rip)     # told once already: this one means it,
+    je 6f                           #   unless it is only the key repeating
+    cmp $BREAK_REPEAT_MS, %rcx
+    jb .Lint_done
+    jmp .Lint_die
+6:  cmp $BREAK_QUICK_MS, %rcx
+    jae 3f
+    movq $1, break_force(%rip)
+    movq $1, break_pending(%rip)
+    jmp .Lint_done
+3:  mov %rbp, break_last(%rip)
+    cmpq $0, break_pending(%rip)
+    jne 4f
+    movq $1, break_pending(%rip)
+    jmp .Lint_done
+    # An earlier press is still waiting for C to return. It may never, and then
+    # leaving is the only way out -- but that loses unsaved work, so say so
+    # before doing it.
+4:  movq $1, break_warned(%rip)
+    mov $SYS_write, %rax
+    mov $STDOUT, %rdi
+    lea msg_busy(%rip), %rsi
+    mov $msg_busy_len, %rdx
+    syscall
+    jmp .Lint_done
+
+.Lint_prompt:
+    mov GREGS_RIP(%rbx), %rcx
+    lea .Lkey_window(%rip), %rax
+    cmp %rax, %rcx
+    jb 5f
+    lea .Lkey_syscall(%rip), %rax   # SA_RESTART rewinds to the syscall itself
+    cmp %rax, %rcx
+    ja 5f
+    lea .Lkey_break(%rip), %rax
+    mov %rax, GREGS_RIP(%rbx)
+    jmp .Lint_done
+5:  movq $1, break_key(%rip)        # not reading yet: platform_key will see it
+    jmp .Lint_done
+
+.Lint_forward:
+    mov $SYS_getpid, %rax           # the REPL is the first thread: tid == pid
+    syscall
+    mov %rax, %rdi
+    mov %rax, %rsi
+    mov $SIGINT, %rdx
+    mov $SYS_tgkill, %rax
+    syscall
+    jmp .Lint_done
+
+.Lint_die:
+    call break_die                  # delivered when this handler returns
+.Lint_done:
+    pop %rbp
+    pop %rbx
+    ret
+
+# End the process by SIGINT itself rather than with an exit code, so the shell
+# that started it knows it was interrupted (and stops its own loop).
+break_die:
+    call platform_flush
+    call platform_restore_term
+    lea sigact(%rip), %rsi
+    movq $0, (%rsi)                 # SIG_DFL
+    movq $SA_RESTORER, 8(%rsi)
+    movq $0, 24(%rsi)
+    mov $SYS_rt_sigaction, %rax
+    mov $SIGINT, %rdi
+    xor %edx, %edx
+    mov $8, %r10
+    syscall
+    mov $SYS_getpid, %rax
+    syscall
+    mov %rax, %rdi
+    mov $SIGINT, %rsi
+    mov $SYS_kill, %rax
+    syscall
+    ret
+
+# platform_break_report ( -- )
+# A break reached the top with nothing to catch it. Put back what a program is
+# likely to have left changed on the terminal (colour, hidden cursor) and say
+# what happened, on a line of its own. A running script ends here instead.
+.global platform_break_report
+platform_break_report:
+    cmpq $0, script_running(%rip)
+    je 1f
+    call break_die
+1:  cmpq $0, pending_nl(%rip)       # nothing printed since Enter: the owed
+    jne 2f                          #   newline is the fresh line we want
+    mov $'\n', %rdi
+    call platform_emit
+2:  mov $STDOUT, %rdi
+    call platform_isatty
+    test %rax, %rax
+    jz 3f
+    lea msg_unstyle(%rip), %rsi
+    mov $msg_unstyle_len, %rdx
+    call platform_write             # pays an owed newline
+3:  lea msg_int(%rip), %rsi
+    mov $msg_int_len, %rdx
+    call platform_write
+    ret
+
 # SIGSEGV signal handler
 # Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
 sigsegv_handler:
@@ -543,6 +1243,7 @@ sigsegv_handler:
 
 .Lsig_unknown:
     # Not our guard page — re-raise default SIGSEGV
+    call platform_flush         # the last thing it printed may say why
     # Reset handler to SIG_DFL (0) and re-raise
     lea sigact(%rip), %rsi
     movq $0, (%rsi)             # handler = SIG_DFL
@@ -561,9 +1262,9 @@ sigsegv_handler:
     # Print "stack underflow\n". These two messages write with a raw syscall
     # rather than platform_write, so they must pay the owed newline themselves
     # or they land on the command line (`> dropstack underflow`). Safe from a
-    # signal handler: pay_pending_nl only touches a global and write(2), and
+    # signal handler: pay_and_flush only touches globals and write(2), and
     # leaves RBX (the ucontext pointer) alone.
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_underflow(%rip), %rsi
@@ -573,7 +1274,7 @@ sigsegv_handler:
 
 .Lsig_overflow:
     # Print "stack overflow\n" (see the note above about the owed newline)
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_overflow(%rip), %rsi
@@ -585,7 +1286,7 @@ sigsegv_handler:
     # LP went back above lp0: a frame was torn down that was never set up. That
     # is an engine bug, not a program one, so say so rather than implying the
     # user did something -- there is no Forth code that can cause it.
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_lunderflow(%rip), %rsi
@@ -594,7 +1295,7 @@ sigsegv_handler:
     jmp .Lsig_recover
 
 .Lsig_loverflow:
-    call pay_pending_nl
+    call pay_and_flush
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
     lea msg_loverflow(%rip), %rsi
@@ -641,6 +1342,12 @@ sigsegv_handler:
 
 # ---------- Signal Handler Messages ----------
 .section .rodata
+msg_unstyle:    .ascii "\033[0m\033[?25h"
+.equ msg_unstyle_len, . - msg_unstyle
+msg_int:        .ascii "interrupted\n"
+.equ msg_int_len, . - msg_int
+msg_busy:       .ascii "\nstill busy -- Ctrl-C again quits BasicForth, unsaved work is lost\n"
+.equ msg_busy_len, . - msg_busy
 msg_underflow:  .ascii "stack underflow\n"
 .equ msg_underflow_len, . - msg_underflow
 msg_overflow:   .ascii "stack overflow\n"
@@ -671,6 +1378,16 @@ term_is_raw:
 sigact:
     .space 152
 
+# Ctrl-C state private to this file (the rest is in core.s)
+.global break_last
+break_last:                         # when the last press counted, in ms
+    .space 8
+.global break_key
+break_key:                          # a press at the prompt, not yet read
+    .space 8
+in_child:                           # a child process has the terminal
+    .space 8
+
 # File I/O scratch buffers
 .align 8
 path_scratch:
@@ -685,11 +1402,13 @@ stat_buf:
 
 .equ SYS_close,   3
 .equ SYS_fstat,   5
+.equ SYS_lseek,   8
 .equ SYS_mmap,    9
 .equ SYS_munmap,  11
 .equ SYS_getcwd,  79
 .equ SYS_chdir,   80
 .equ SYS_openat,  257
+.equ SYS_unlinkat, 263
 .equ SYS_renameat, 264
 .equ SYS_readlinkat, 267
 .equ SYS_faccessat, 269
@@ -755,7 +1474,15 @@ fam_flags: .quad O_RDONLY, O_WRONLY, O_RDWR
     mov %r8, %rdx              # flags
     mov %r9, %r10             # mode
     syscall
-    ret
+    # Handed descriptor 1? Then C code closed stdout (platform_close_file ends
+    # the saving), and anything saved since was printed to nowhere. It must not
+    # turn up in this file.
+    cmp $STDOUT, %rax
+    jne 1f
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    movq $0, out_len(%rip)      # out_len and out_pos together
+1:  ret
 
 # platform_open_file_mode ( RSI=path RDX=len R8=fam -- RAX=fd )
 # Open an existing file by abstract fam. Out-of-range fam fails like a
@@ -827,6 +1554,41 @@ platform_rename:
     syscall
     ret
 
+# platform_delete ( RDI=path RSI=len -- RAX=0 or -errno )
+# Remove a file's name with unlinkat(). A path too long for the scratch buffer
+# is refused, not clamped as the opens do: a clamped path names another file,
+# and this call would remove it. A directory answers -EISDIR.
+.global platform_delete
+platform_delete:
+    cmp $255, %rsi
+    ja .Ldel_long
+    mov %rsi, %rcx              # count = len
+    mov %rdi, %rsi              # src = path
+    lea path_scratch(%rip), %rdi
+    cld
+    rep movsb
+    movb $0, (%rdi)             # null terminate
+    # unlinkat(AT_FDCWD, path_scratch, 0)
+    mov $SYS_unlinkat, %rax
+    mov $AT_FDCWD, %rdi
+    lea path_scratch(%rip), %rsi
+    xor %edx, %edx
+    syscall
+    ret
+.Ldel_long:
+    mov $-36, %rax              # -ENAMETOOLONG
+    ret
+
+# platform_seek ( RDI=fd RSI=offset -- RAX=new offset or -errno )
+# Set the read/write position, counted in bytes from the start of the file.
+.global platform_seek
+platform_seek:
+    call flush_if_stdout
+    xor %edx, %edx              # whence = SEEK_SET
+    mov $SYS_lseek, %rax
+    syscall
+    ret
+
 # platform_system ( RDI=NUL-terminated command string -- RAX=status )
 # Run "/bin/sh -c <cmd>", wait for it, and return the child's exit status
 # (0-255), or -1 on a fork/exec failure. Restores the terminal to cooked mode
@@ -836,11 +1598,12 @@ platform_rename:
 .global platform_system
 platform_system:
     push %rbx
+    movq $1, in_child(%rip)         # Ctrl-C belongs to the child until it ends
     mov %rdi, %rbx                  # save cmd ptr (callee-saved across restore_term)
     # The child writes to fd 1 itself, so none of our write paths run and the
     # owed newline would never be paid -- its first line would land on the
     # command line. Settle it before handing the terminal over.
-    call pay_pending_nl
+    call pay_and_flush
     call platform_restore_term      # terminal → cooked for the child
     # build argv = ["/bin/sh", "-c", cmd, NULL]
     lea sh_path(%rip), %rax
@@ -874,10 +1637,12 @@ platform_system:
     movl sys_wstatus(%rip), %eax    # WEXITSTATUS: (status >> 8) & 0xff
     sarl $8, %eax
     movzbl %al, %eax
+    movq $0, in_child(%rip)
     pop %rbx
     ret
 .Lsys_fail:
     mov $-1, %rax
+    movq $0, in_child(%rip)
     pop %rbx
     ret
 
@@ -995,6 +1760,9 @@ platform_random:
 # lazily on the next interactive read.
 .global platform_popen
 platform_popen:
+    # Held: R12/R13 are borrowed below, and stopping between the fork and the
+    # table entry would lose track of the child.
+    movq $1, break_hold(%rip)
     push %rbx
     push %r12
     push %r13
@@ -1022,7 +1790,7 @@ platform_popen:
     # The cost is one newline on a line that captures silently, and pending_nl
     # is set once per input line, so it is one line break at worst -- the same
     # price any line pays for producing output. Mashed-up error text is worse.
-    call pay_pending_nl
+    call pay_and_flush
     call platform_restore_term      # terminal → cooked for the child
     lea pipe_fds(%rip), %rdi
     xor %esi, %esi                  # flags = 0
@@ -1101,7 +1869,9 @@ platform_popen:
     pop %r13
     pop %r12
     pop %rbx
-    ret
+    movq $0, break_hold(%rip)
+    ret                             # a press noted here waits: the caller needs
+                                    #   the fd to close the pipe
 
 # platform_pclose ( RDI=fd -- RAX=exit status or -errno )
 # Close our end of the pipe (a W/O child sees EOF on its stdin), reap the
@@ -1111,6 +1881,8 @@ platform_popen:
 # the only correct way to finish a pipe.
 .global platform_pclose
 platform_pclose:
+    call platform_flush             # the child may print as it finishes
+    movq $1, break_hold(%rip)       # the child must be reaped once begun
     push %rbx
     mov %rdi, %rbx                  # fd
     lea pipe_tab(%rip), %r10
@@ -1129,8 +1901,11 @@ platform_pclose:
     jmp .Lpc_ret
 .Lpc_found:
     mov %rbx, %rdi
-    mov $SYS_close, %rax
-    syscall                         # close before waiting: child sees EOF
+    push %r10
+    call platform_close_file        # close before waiting: child sees EOF.
+    pop %r10                        #   Through there, as the pipe can have
+    cmp $-EBUSY, %rax               #   been given stdout's number
+    je .Lpc_ret
     mov 8(%r10), %rdi               # child pid
     movq $0, 8(%r10)                # free the slot
     lea sys_wstatus(%rip), %rsi
@@ -1145,12 +1920,14 @@ platform_pclose:
     movzbl %al, %eax
 .Lpc_ret:
     pop %rbx
+    movq $0, break_hold(%rip)
     ret
 
 # platform_fstat ( RDI=fd -- RAX=size )
 # Returns file size via fstat, or a negative errno if the fstat syscall fails.
 .global platform_fstat
 platform_fstat:
+    call flush_if_stdout
     mov $SYS_fstat, %rax
     # RDI already = fd
     lea stat_buf(%rip), %rsi
@@ -1357,6 +2134,23 @@ platform_dlsym:
 # platform_close_file ( RDI=fd -- RAX=0 or -errno )
 .global platform_close_file
 platform_close_file:
+    cmp $STDOUT, %rdi
+    jne 2f
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    call platform_unbuffered        # nothing may be saved for a closed stdout
+    jmp 2f
+    # A worker cannot send what the REPL thread has saved, so it may not close
+    # stdout while there is saving. See platform_buffered for the order here.
+1:  lock incq out_closing(%rip)
+    mov $-EBUSY, %rax
+    cmpq $0, out_want(%rip)
+    jne 3f
+    mov $SYS_close, %rax
+    syscall
+3:  lock decq out_closing(%rip)
+    ret
+2:
     mov $SYS_close, %rax
     syscall
     ret
@@ -1365,6 +2159,10 @@ platform_close_file:
 # Single read() of up to count bytes. RAX is 0 at end of file.
 .global platform_read_file
 platform_read_file:
+    cmp $STDOUT, %rdi               # waiting on the terminal, or reading back
+    ja 1f                           #   what was printed; not any other file
+    call platform_flush
+1:
     mov $SYS_read, %rax
     syscall
     ret
@@ -1389,6 +2187,7 @@ platform_getdents:
 # Uses ioctl(FIONREAD) to check bytes available.
 .global platform_key_ready
 platform_key_ready:
+    call platform_flush
     sub $16, %rsp                   # allocate space for count
     movq $0, (%rsp)                 # zero it
     mov $SYS_ioctl, %rax
@@ -1410,6 +2209,7 @@ platform_key_ready:
 # Sleep for the given number of milliseconds using nanosleep.
 .global platform_ms
 platform_ms:
+    call platform_flush
     sub $32, %rsp                   # timespec: tv_sec(8), tv_nsec(8)
     # tv_sec = ms / 1000
     mov %rdi, %rax
@@ -1596,11 +2396,12 @@ platform_cursor_on:
 # attribute mechanism (ANSI SGR here; a framebuffer target would set hardware
 # attributes). Codes: 0-15 = foreground color (VGA/QBasic palette, full 16),
 # 16 = bold on, 17 = reverse video on, 18 = reset all attributes, 19 = italic
-# on. NO-OP when stdout is not a terminal, so piped/redirected output never
-# contains escape bytes. Unknown codes are ignored.
+# on, 20-35 = background color (the same palette). NO-OP when stdout is not a
+# terminal, so piped/redirected output never contains escape bytes. Unknown
+# codes are ignored.
 .global platform_text_attr
 platform_text_attr:
-    cmp $19, %rdi
+    cmp $35, %rdi
     ja .Lattr_done                  # unknown code: ignore
     push %rdi
     mov $STDOUT, %rdi
@@ -1611,25 +2412,40 @@ platform_text_attr:
     sub $16, %rsp
     movb $0x1b, (%rsp)              # build ESC [ ... m on the stack
     movb $'[', 1(%rsp)
-    cmp $16, %rdi
+    xor %esi, %esi                  # foreground: nothing to add
+    cmp $20, %rdi
+    jb 3f
+    sub $20, %rdi                   # background: the same color, 10 further on
+    mov $10, %esi
+    jmp 4f
+3:  cmp $16, %rdi
     jae .Lattr_mode
-    # Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97
-    lea vga_ansi_fg(%rip), %rax
+    # Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97; as a
+    # background 40-47 and 100-107.
+4:  lea vga_ansi_fg(%rip), %rax
     mov %rdi, %rcx
     and $7, %rcx
     movzbl (%rax,%rcx), %eax        # base ANSI code 30-37
+    add %esi, %eax
     cmp $8, %rdi
     jb 1f
-    add $60, %eax                   # bright variant 90-97
-1:  mov $10, %ecx                   # two decimal digits
+    add $60, %eax                   # bright variant
+1:  lea 2(%rsp), %rsi               # where the digits go
+    cmp $100, %eax
+    jb 2f
+    movb $'1', (%rsi)               # 100-107: a third digit in front
+    inc %rsi
+    sub $100, %eax
+2:  mov $10, %ecx                   # two decimal digits
     xor %edx, %edx
     div %ecx                        # EAX = tens, EDX = ones
     add $'0', %al
     add $'0', %dl
-    movb %al, 2(%rsp)
-    movb %dl, 3(%rsp)
-    movb $'m', 4(%rsp)
-    mov $5, %edx
+    movb %al, (%rsi)
+    movb %dl, 1(%rsi)
+    movb $'m', 2(%rsi)
+    lea 3(%rsi), %rdx
+    sub %rsp, %rdx                  # length
     jmp .Lattr_write
 .Lattr_mode:
     # 16/17/18/19 -> ESC[1m bold / ESC[7m reverse / ESC[0m reset / ESC[3m italic

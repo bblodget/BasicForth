@@ -7,7 +7,7 @@ inspecting words, browsing the docs, running tutorials, and shelling out.
 At a glance:
 
     see <name>     ( "name" -- )      show a word's source
-    where <name>   ( "name" -- )      which file a word came from
+    where <name>   ( "name" -- )      which file and line a word came from
     where-path     ( c-addr u -- c-addr u true | false )  ...as a string
     word-deps <nm> ( "name" -- )      what the word's file requires
     dis <name>     ( "name" -- )      show a word's machine code (require disasm.fs)
@@ -17,6 +17,7 @@ At a glance:
     version        ( -- )             print the build version line
     license        ( -- )             print the copyright and warranty notice
     sh <command>   ( "cmd<eol>" -- )  run a shell command
+    sh             ( -- )             open a shell; exit returns here
     (system)       ( c-addr u -- status )  run a command, return its status
 
     Browsing the docs (BASICFORTH_DOCS):
@@ -45,23 +46,29 @@ See docs/See.md.
     \ : sq dup * ;   see sq      \ : sq dup * ;
 
 ## where ( "name" -- )
-Print the path of the file a word was loaded from — the question `see` answers
-on its way to printing source, asked on its own. Use it when you want the
-filename rather than the text, typically to hand to `deps`:
+Print the file a word was loaded from and the line its definition starts on,
+in the same `path:line` form as a load error. `see` shows the definition;
+`where` is for reading what surrounds it, in `more` or your editor:
 
-    require disasm.fs
-    where dis
-    \ /usr/local/share/basicforth/forth/disasm.fs
-    deps /usr/local/share/basicforth/forth/disasm.fs
+    require pad.fs
+    where pad-use
+    \ /usr/local/share/basicforth/forth/pad.fs:308
+    more /usr/local/share/basicforth/forth/pad.fs
+
+A word that takes a filename wants the path without the `:308`. For `deps`
+there is a shorter way: `word-deps pad-use`.
 
 The answer is the full path, not the bare name, because a checkout and an
 installed tree can both hold a `disasm.fs` and only the path says which one is
-in force. `deps` accepts a path, so the answer is still exactly what the file
-words want.
+in force.
 
-The same four cases as `see`: a word from a file gives its path, an assembly
-primitive says so, a word typed this session says so, and an undefined name
-reports `not found`.
+The line is worked out from the file as it is now. If the file has changed
+since it was loaded, the line can be out of date until you load it again, and
+if the file is gone or now too short, `where` prints the path alone.
+
+The same four cases as `see`: a word from a file gives its path and line, an
+assembly primitive says so, a word typed this session says so, and an
+undefined name reports `not found`.
 
 `where` reports where the definition **in force** came from, not where a copy
 of its text exists. `save` writes a file; it does not make that file the word's
@@ -72,7 +79,7 @@ origin, because nothing has loaded it. `reload` does:
     save work.fs
     where hello       \ where: hello was typed at the REPL this session
     reload
-    where hello       \ /home/you/work.fs
+    where hello       \ /home/you/work.fs:1
 
 A word can also come from a file BasicForth can no longer name. Source ids come
 from a 64-entry table, and once it is full every later file is stamped with the
@@ -85,7 +92,7 @@ mistakable for something else, and `where` says that instead of guessing:
 
 ## where-path ( c-addr u -- c-addr u true | false )
 `where` for programs: takes a word's name as a string and **returns** the path
-rather than printing it, so you can build on it.
+rather than printing it, with no line number, so you can build on it.
 
 Only a file-loaded word has a path. A primitive, a word typed this session, an
 undefined name, and a word from past the 64-file table all answer `false` —
@@ -188,10 +195,18 @@ The complete text ships as `LICENSE` in the source distribution.
 Run Linux programs from the prompt. See `docs/Shelling_Out.md`, and
 `help shell` for the built-in `ls` / `cat` / `cd` family.
 
-## sh ( "command<eol>" -- )
+## sh ( "[command]<eol>" -- )
 Run the rest of the line as a shell command (`/bin/sh -c`), the way you'd type it
 at a terminal — `sh ls -la`, `sh git status`. Output goes to the terminal; it's
 transient, so nothing is captured to the module.
+
+**Bare `sh` opens a shell** — your `$SHELL`, or `/bin/sh` — for when you have
+several files to move around. Type `exit` to come back; your words and the stack
+are as you left them. A `cd` made in there ends with it: use the built-in `cd`
+to move BasicForth itself.
+
+    sh mv old.txt new.txt     \ one command
+    sh                        \ a whole shell, until you type exit
 
 ## (system) ( c-addr u -- status )
 The primitive `sh` is built on: run a command string via `/bin/sh -c` and return

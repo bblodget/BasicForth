@@ -56,6 +56,8 @@
 // Forth 2012 leaves -256..-4095 to the implementation. The magnitude stays
 // inside CMN's 12-bit immediate, so the uncaught test needs no scratch load.
 .equ THROW_INTERP,  -260
+// Ctrl-C: the Forth 2012 code for "user interrupt".
+.equ THROW_BREAK,   -28
 
 // DROP_PARTIAL_HEADER — after an abort, LATEST can be a HALF-BUILT definition:
 // `:` built the header on an earlier input line, so the per-line recovery
@@ -952,12 +954,13 @@ forth_fill32:
 // Load a shared library by NUL-terminated name/path. 0 on failure.
 .global forth_dlopen
 forth_dlopen:
-    LDR X0, [X19]
     STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    LDR X0, [X19]
     BL platform_dlopen
     LDP X29, X30, [SP], #16
     STR X0, [X19]
-    RET
+    B break_check
 
 // (dlsym) ( handle zaddr -- fnptr )
 // Resolve a symbol in an open library. 0 on failure.
@@ -970,7 +973,7 @@ forth_dlsym:
     BL platform_dlsym
     LDP X29, X30, [SP], #16
     STR X0, [X19]
-    RET
+    B break_check
 
 // (ccall) ( arg1 .. argN nargs fnptr -- ret )
 // Call a C function through the AAPCS64 ABI with up to 6 integer/pointer args.
@@ -982,6 +985,7 @@ forth_dlsym:
 forth_ccall:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
+    BL platform_flush        // the C function may print for itself, or wait
     LDR X9, [X19]            // fnptr (top)
     LDR X10, [X19, #CELL]    // nargs
     ADD X19, X19, #(2*CELL)  // pop fnptr + nargs; args remain
@@ -1014,7 +1018,37 @@ forth_ccall:
     BLR X9
     STR X0, [X19, #-CELL]!        // push the C return value
     LDP X29, X30, [SP], #16
+    // falls through: a Ctrl-C that landed inside the C function is due now
+
+// ---------- break_check ----------
+// Ctrl-C cannot stop C code part way through: the library may hold a lock or
+// be halfway through an update. The handler records it instead, and every path
+// back from C ends here. Only the REPL thread answers; a worker's C call must
+// not take a break meant for the program at the prompt.
+.global break_check
+break_check:
+    ADR X9, break_pending
+    LDR X9, [X9]
+    CBNZ X9, .Lbc_pending
     RET
+.Lbc_pending:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBNZ X9, break_entry
+    RET
+
+// BUFFERED ( -- )   UNBUFFERED ( -- )   FLUSH ( -- )
+// Whether output to stdout is saved up, and when it goes. See "Buffered output"
+// in platform_linux.s.
+.global forth_buffered
+forth_buffered:
+    B platform_buffered
+.global forth_unbuffered
+forth_unbuffered:
+    B platform_unbuffered
+.global forth_flush
+forth_flush:
+    B platform_flush
 
 // (ccallf) ( iarg1..iargN farg1..fargM nint nfloat fnptr -- ret )
 // Like (ccall), but some parameters are 32-bit floats. AAPCS64 fills separate
@@ -1037,6 +1071,7 @@ forth_ccall:
 forth_ccallf:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
+    BL platform_flush
     STR X23, [SP, #-16]!
     MOV X23, #0                 // integer return
     B .Lccallf_common
@@ -1044,6 +1079,7 @@ forth_ccallf:
 forth_ccallf_f:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
+    BL platform_flush
     STR X23, [SP, #-16]!
     MOV X23, #1                 // float return
 .Lccallf_common:
@@ -1134,7 +1170,7 @@ forth_ccallf_f:
 1:  STR X0, [X19, #-CELL]!      // push the C return value
     LDR X23, [SP], #16
     LDP X29, X30, [SP], #16
-    RET
+    B break_check
 
 // >f32 ( n d -- bits )
 // The IEEE-754 single-precision bit pattern of n/d, as an integer. This is the
@@ -1201,6 +1237,10 @@ forth_accept:
     CMP X0, #10
     B.EQ .Laccept_done
 
+    // Ctrl-C at the prompt (see platform_key): give up the line
+    CMP X0, #3
+    B.EQ .Laccept_break
+
     // Check for BS (8) or DEL (127)
     CMP X0, #8
     B.EQ .Laccept_bs
@@ -1235,6 +1275,12 @@ forth_accept:
     MOV X0, #8
     BL platform_emit
     B .Laccept_loop
+
+.Laccept_break:
+    ADR X9, prompt_broken           // a plain 3 from a pipe is only a control
+    LDR X9, [X9]                    //   character, ignored like the others
+    CBZ X9, .Laccept_loop
+    MOV X25, #0
 
 .Laccept_done:
     // Do NOT echo the newline — record that one is owed, so the next thing
@@ -1713,12 +1759,23 @@ forth_dot_s:
 
 // ---------- BYE (Forth-level) ----------
 // ( -- )
-// Restore terminal and exit.
+// Restore terminal and exit. "Goodbye!" is for a person: a command-line script
+// whose output is not going to a terminal (a file, a pipe) leaves quietly, so
+// the word does not end up in the data.
 .global forth_bye
 forth_bye:
+    ADRP X9, script_running
+    ADD  X9, X9, :lo12:script_running
+    LDR X9, [X9]
+    CBZ X9, .Lbye_say               // typed, or piped in: say it
+    MOV X0, #1                      // fd 1 = stdout
+    BL platform_isatty
+    CBZ X0, .Lbye_quiet
+.Lbye_say:
     ADR X0, bye_msg
     MOV X1, #bye_len
     BL platform_write
+.Lbye_quiet:
     B platform_bye
 
 .section .rodata
@@ -4335,12 +4392,13 @@ forth_value:
     MOV X1, X21
     BL platform_flush_icache
 
-    // Clear HIDDEN flag, tag Flags2 as a value
+    // Tag Flags2 as a value, then clear HIDDEN. HIDDEN goes last: it is
+    // what says the word is unfinished if a Ctrl-C arrives here.
+    MOV W9, #T_VALUE
+    STRB W9, [X22, #9]
     LDRB W9, [X22, #8]
     AND W9, W9, #~F_HIDDEN
     STRB W9, [X22, #8]
-    MOV W9, #T_VALUE
-    STRB W9, [X22, #9]
 
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
@@ -4562,12 +4620,13 @@ forth_defer:
     MOV X1, X21
     BL platform_flush_icache
 
-    // Clear HIDDEN flag, tag Flags2 as a deferred word
+    // Tag Flags2 as a deferred word, then clear HIDDEN. HIDDEN goes last: it is
+    // what says the word is unfinished if a Ctrl-C arrives here.
+    MOV W9, #T_DEFER
+    STRB W9, [X22, #9]
     LDRB W9, [X22, #8]
     AND W9, W9, #~F_HIDDEN
     STRB W9, [X22, #8]
-    MOV W9, #T_DEFER
-    STRB W9, [X22, #9]
 
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -4796,9 +4855,10 @@ forth_at_xy:
 // ---------- (ATTR!) ----------
 // (attr!) ( n -- )
 // Semantic text-attribute request: 0-15 = foreground color (VGA/QBasic
-// palette), 16 = bold, 17 = reverse, 18 = reset, 19 = italic. The platform layer maps the
-// code (ANSI SGR on Linux) and emits nothing when stdout is not a terminal.
-// User-facing words COLOR / BOLD / REVERSE / NORMAL / ITALIC are defined in core.fs.
+// palette), 16 = bold, 17 = reverse, 18 = reset, 19 = italic, 20-35 = background
+// color. The platform layer maps the code (ANSI SGR on Linux) and emits nothing
+// when stdout is not a terminal. User-facing words COLOR / BACKGROUND / BOLD /
+// REVERSE / NORMAL / ITALIC are defined in core.fs.
 .global forth_text_attr
 forth_text_attr:
     STP X29, X30, [SP, #-16]!
@@ -5282,6 +5342,46 @@ forth_rename_file:
     LDP X29, X30, [SP], #16
     RET
 
+// DELETE-FILE ( c-addr u -- ior )  remove the named file.
+.global forth_delete_file
+forth_delete_file:
+    STP X29, X30, [SP, #-16]!
+    LDR X0, [X19, #CELL]            // c-addr
+    LDR X1, [X19], #CELL            // u; pop it, TOS slot ← ior
+    BL platform_delete              // X0 = 0 or -errno
+    NEG X0, X0
+    STR X0, [X19]                   // ior = 0 or errno
+    LDP X29, X30, [SP], #16
+    RET
+
+// REPOSITION-FILE ( ud fileid -- ior )  the next read or write starts at byte ud.
+// The platform takes a signed 64-bit offset, so a ud with a high cell can name
+// no position: EINVAL, the answer lseek itself gives for a negative offset.
+.global forth_reposition_file
+forth_reposition_file:
+    STP X29, X30, [SP, #-16]!
+    LDR X0, [X19]                   // fileid
+    LDR X9, [X19, #CELL]            // ud-hi
+    LDR X1, [X19, #2*CELL]          // ud-lo
+    ADD X19, X19, #2*CELL           // pop 2; TOS slot ← ior
+    CBNZ X9, .Lrepos_range
+    BL platform_seek                // X0 = new offset or -errno
+    CMP X0, #0
+    B.LT .Lrepos_err
+    STR XZR, [X19]                  // ior = 0
+    LDP X29, X30, [SP], #16
+    RET
+.Lrepos_err:
+    NEG X0, X0
+    STR X0, [X19]                   // ior = errno
+    LDP X29, X30, [SP], #16
+    RET
+.Lrepos_range:
+    MOV X0, #22                     // EINVAL
+    STR X0, [X19]
+    LDP X29, X30, [SP], #16
+    RET
+
 // GETENV ( c-addr u -- c-addr2 u2 )  the environment value named by c-addr/u.
 // Length 0 means there is nothing to use; the ADDRESS then says which kind of
 // nothing — 0 for unset, a real pointer for a variable set to the empty string.
@@ -5391,7 +5491,7 @@ forth_pclose:
     BL platform_pclose
     LDR X30, [SP], #16
     STR X0, [X19]
-    RET
+    B break_check
 
 // (tty?) ( -- f )  true when stdin is a terminal. Gates the dirty-guard prompt:
 // an interactive session asks before discarding unsaved work; pipes and scripts
@@ -5804,6 +5904,96 @@ forth_hld:
     ADR X9, hld
     STR X9, [X19, #-CELL]!
     RET
+
+// # ( ud1 -- ud2 )  Divide the double ud1 by BASE and HOLD the remainder as a
+// digit: 0-9, then A-Z. ud2 is the quotient. One digit of pictured output.
+//
+// #S ( ud -- 0 0 )  Repeat # until the quotient is zero: at least one digit.
+//
+// Both leave the stack depth alone and write the digit BEFORE moving HLD, so
+// a Ctrl-C that abandons one part-way leaves nothing half-updated. Only
+// caller-saved registers are used, and the helper is reached by a plain
+// branch and returns through X15, so X30 is never disturbed.
+//
+// A BASE below 2 cannot divide. It gives one '0' and a zero quotient, so #S
+// always ends.
+.global forth_sharp
+forth_sharp:
+    TLS_ADDR X9, base
+    LDR X11, [X9]                   // X11 = BASE
+    ADR X0, hld
+    LDR X1, [X0]                    // X1 = HLD
+    LDP X10, X9, [X19]              // X10 = high cell, X9 = low cell
+    ADR X15, 1f
+    B sharp_digit
+1:  STP X10, X9, [X19]
+    STR X1, [X0]
+    RET
+
+.global forth_sharp_s
+forth_sharp_s:
+    TLS_ADDR X9, base
+    LDR X11, [X9]
+    ADR X0, hld
+    LDR X1, [X0]
+    LDP X10, X9, [X19]
+    ADR X15, 1f
+0:  B sharp_digit
+1:  ORR X12, X10, X9
+    CBNZ X12, 0b
+    STP X10, X9, [X19]              // both zero
+    STR X1, [X0]
+    RET
+
+// sharp_digit (internal): one digit of X10:X9 (high:low) in base X11, stored
+// at --X1. X10:X9 becomes the quotient. Returns to X15. Clobbers X12-X14, X2.
+sharp_digit:
+    CMP X11, #2
+    B.LO .Lsharp_nobase
+    MOV X13, #0                     // remainder so far
+    CBZ X10, .Lsharp_low            // high cell zero: one division
+    UDIV X12, X10, X11              // 0:high / base
+    MSUB X13, X12, X11, X10         // remainder < base
+    MOV X10, X12                    // quotient high
+    CBNZ X13, .Lsharp_long
+.Lsharp_low:
+    UDIV X12, X9, X11
+    MSUB X13, X12, X11, X9
+    MOV X9, X12
+.Lsharp_store:
+    CMP X13, #10
+    B.LO 2f
+    ADD X13, X13, #7                // 10 -> 'A'
+2:  ADD X13, X13, #48
+    STRB W13, [X1, #-1]
+    SUB X1, X1, #1
+    BR X15
+.Lsharp_long:
+    // X13:X9 / X11 with X13 < X11: no 128-by-64 divide on this machine, so
+    // shift and subtract, one quotient bit a turn.
+    MOV X14, #64
+    MOV X12, #0
+3:  LSR X2, X13, #63                // the bit shifted out of the remainder
+    LSL X13, X13, #1
+    ORR X13, X13, X9, LSR #63
+    LSL X9, X9, #1
+    LSL X12, X12, #1
+    CBNZ X2, 4f                     // carried out: certainly >= base
+    CMP X13, X11
+    B.LO 5f
+4:  SUB X13, X13, X11
+    ORR X12, X12, #1
+5:  SUBS X14, X14, #1
+    B.NE 3b
+    MOV X9, X12
+    B .Lsharp_store
+.Lsharp_nobase:
+    MOV X10, #0
+    MOV X9, #0
+    MOV W13, #48
+    STRB W13, [X1, #-1]
+    SUB X1, X1, #1
+    BR X15
 
 // UNUSED ( -- u )  Return number of free bytes in dictionary space.
 .global forth_unused
@@ -6534,12 +6724,13 @@ forth_catch:
     // Frame: locals pointer. The one place a saved LP is unavoidable -- every
     // other release is a compile-time add of a known frame size, but THROW
     // unwinds past an arbitrary number of frames and cannot know how many.
-    // It costs a whole PAIR here: SP must stay 16-byte aligned, so the second
-    // slot is padding. Pushed deepest, so the two THROW paths (worker and
+    // It costs a whole PAIR here, since SP must stay 16-byte aligned; the second
+    // slot holds LATEST, so that a Ctrl-C can tell a definition opened since
+    // from one that was already open. Pushed deepest, so the two THROW paths (worker and
     // REPL) converge on it at .Lthrow_frame.
     TLS_ADDR X10, lp
     LDR X10, [X10]
-    STP X10, XZR, [SP, #-16]!
+    STP X10, X22, [SP, #-16]!
     // The snapshot below is the interpreter's input source and error context --
     // process-wide globals. A worker never interprets (it runs compiled words
     // only), so it has nothing to save, and restoring its snapshot on THROW
@@ -6573,12 +6764,15 @@ forth_catch:
     ADR X11, file_line_num
     LDR X11, [X11]
     STP X10, X11, [SP, #-16]!       // frame: cur_source_id, file_line_num
+    ADR X10, in_load
+    LDR X10, [X10]
+    STP X10, XZR, [SP, #-16]!       // frame: in_load (+ padding)
     ADR X11, cur_line_off
     LDR X11, [X11]
     B .Lcatch_link
 .Lcatch_no_source:
     STP XZR, X19, [SP, #-16]!       // no source to save, but DSP still must be
-    SUB SP, SP, #64                 //   reserved, never read (THROW discards)
+    SUB SP, SP, #80                 //   reserved, never read (THROW discards)
     MOV X11, XZR
 .Lcatch_link:
     TLS_ADDR X12, handler
@@ -6590,9 +6784,8 @@ forth_catch:
     LDR X10, [SP]                   // normal return: unlink the frame,
     TLS_ADDR X11, handler
     STR X10, [X11]
-    ADD SP, SP, #112                //   discard the snapshot (globals are live)
-                                    //   -- 112, not 96: the frame gained the
-                                    //   saved-LP pair
+    ADD SP, SP, #128                //   discard the snapshot (globals are live)
+                                    //   with the saved-LP/LATEST pair above it
     LDP X29, X30, [SP], #16
     STR XZR, [X19, #-CELL]!         // report success
     RET
@@ -6630,6 +6823,7 @@ print_line_error:
 forth_throw:
     LDR X9, [X19], #CELL            // n
     CBZ X9, .Lthrow_noop
+throw_x9:                           // break_entry joins here, with n in X9
     TLS_ADDR X10, handler
     LDR X11, [X10]
     CBZ X11, .Lthrow_uncaught
@@ -6641,6 +6835,9 @@ forth_throw:
     CBZ X14, .Lthrow_no_source
     ADR X10, cur_line_off
     STR X13, [X10]                  // restore input source + error context
+    LDP X12, X13, [SP], #16
+    ADR X10, in_load                // is a file loading? As it was at CATCH
+    STR X12, [X10]
     LDP X12, X13, [SP], #16
     ADR X10, cur_source_id
     STR X12, [X10]
@@ -6666,12 +6863,33 @@ forth_throw:
     STR X12, [X10]
     B .Lthrow_frame
 .Lthrow_no_source:
-    ADD SP, SP, #64                 // four reserved pairs, never written
+    ADD SP, SP, #80                 // five reserved pairs, never written
     LDP X12, X19, [SP], #16         // the DSP still comes back
 .Lthrow_frame:
-    LDP X12, X13, [SP], #16         // saved LP (+ its padding): releases every
+    LDP X12, X13, [SP], #16         // saved LP and LATEST. LP releases every
     TLS_ADDR X10, lp                //   frame opened inside the caught word
     STR X12, [X10]
+    CMN X9, #-THROW_BREAK
+    B.NE .Lthrow_pushn
+    // A Ctrl-C can land half way through a definition the caught word was
+    // loading or evaluating. Nothing will finish it, so drop it. One that was
+    // already open when CATCH ran belongs to whoever opened it.
+    CMP X22, X13
+    B.EQ .Lthrow_pushn
+    LDRB W10, [X22, #8]
+    TST W10, #F_HIDDEN
+    B.EQ .Lthrow_pushn
+    MOV X21, X22                    // DROP_PARTIAL_HEADER, without its X9
+    LDR X22, [X22]
+    ADR X10, state
+    STR XZR, [X10]
+    ADR X10, locals_count
+    STR XZR, [X10]
+    ADR X10, do_depth
+    STR XZR, [X10]
+    ADR X10, leave_count
+    STR XZR, [X10]
+.Lthrow_pushn:
     LDP X29, X30, [SP], #16         // CATCH's frame record
     STR X9, [X19, #-CELL]!          // push n
 .Lthrow_noop:
@@ -6683,6 +6901,11 @@ forth_throw:
     B.EQ .Lthrow_reset
     CMN X9, #-THROW_INTERP          // EVALUATE/INCLUDED already reported it
     B.EQ .Lthrow_reset
+    CMN X9, #-THROW_BREAK           // Ctrl-C that nothing caught
+    B.NE .Lthrow_report
+    BL platform_break_report        // says so; a running script ends here
+    B .Lthrow_reset
+.Lthrow_report:
     MOV X20, X9                     // n survives platform_write in X20
     ADR X0, msg_uncaught
     MOV X1, #msg_uncaught_len
@@ -6714,6 +6937,42 @@ forth_throw:
     TLS_ADDR X9, handler
     STR XZR, [X9]                   // no live frames on a reset stack
     B repl_loop
+
+// ---------- break_entry ----------
+// Where a Ctrl-C re-enters Forth: the signal handler points the interrupted
+// program here, or break_check jumps here on the way back from C. From then on
+// it is an ordinary THROW, so CATCH sees THROW_BREAK and can clean up.
+// Any register but X21/X22 (HERE/LATEST) may hold anything; THROW takes the
+// stacks from the CATCH frame, or resets them.
+.global break_entry
+break_entry:
+    ADR X9, break_pending
+    STR XZR, [X9]
+    ADR X9, break_warned
+    STR XZR, [X9]
+    ADR X9, break_force             // pressed twice quickly: go to the prompt
+    LDR X10, [X9]                   //   whatever the program catches
+    CBZ X10, 1f
+    STR XZR, [X9]
+    TLS_ADDR X9, handler
+    STR XZR, [X9]
+1:  // `;` clears HIDDEN and then STATE. Between the two the word is finished
+    // but the compiler still looks busy: complete the second half.
+    LDRB W9, [X22, #8]
+    TST W9, #F_HIDDEN
+    B.NE 2f
+    ADR X9, state
+    STR XZR, [X9]
+    ADR X9, locals_count
+    STR XZR, [X9]
+2:  MOV X9, #THROW_BREAK
+    B throw_x9
+
+// (interrupted) ( -- )  Say that Ctrl-C stopped something, as THROW does when
+// nothing catches it, for a caller that did catch it and carries on.
+.global forth_interrupted
+forth_interrupted:
+    B platform_break_report
 
 // ABORT ( i*x -- ) ( R: j*x -- )  Forth 2012 exception ext: ABORT is -1
 // THROW, so a CATCH intercepts it; uncaught it resets to the REPL as before.
@@ -7524,7 +7783,9 @@ DEFWORD dict_forth_path_st, "(forth-path!)", forth_forth_path_store, dict_forth_
 DEFWORD dict_docs_path_st, "(docs-path!)", forth_docs_path_store, dict_forth_path_st
 DEFWORD dict_file_size,   "file-size",    forth_file_size,   dict_docs_path_st
 DEFWORD dict_rename_file, "rename-file",  forth_rename_file, dict_file_size
-DEFWORD dict_getenv,      "getenv",       forth_getenv,      dict_rename_file
+DEFWORD dict_delete_file, "delete-file",  forth_delete_file, dict_rename_file
+DEFWORD dict_reposition_file, "reposition-file", forth_reposition_file, dict_delete_file
+DEFWORD dict_getenv,      "getenv",       forth_getenv,      dict_reposition_file
 DEFWORD dict_entropy,     "entropy",      forth_entropy,     dict_getenv
 DEFWORD dict_mmap_anon,   "(mmap-anon)",  forth_mmap_anon,   dict_entropy
 DEFWORD dict_munmap,      "(munmap)",     forth_munmap,      dict_mmap_anon
@@ -7587,7 +7848,13 @@ DEFWORD dict_loc_clear,   "(loc-clear)",  forth_loc_clear,   dict_loc_count
 DEFWORD dict_loc_max,     "(loc-max)",    forth_loc_max,     dict_loc_clear
 DEFWORD dict_dstack_size, "(dstack-size)", forth_dstack_size, dict_loc_max
 DEFWORD dict_thr_rsize,   "(thread-rsize)", forth_thread_rsize, dict_dstack_size
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_thr_rsize
+DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
+DEFWORD dict_buffered,    "buffered",     forth_buffered,    dict_interrupted
+DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
+DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
+DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
+DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_sharp_s
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -7798,6 +8065,25 @@ colon_dsp:                          // DSP at start of : for control-flow balanc
     .quad 0
 redef_quiet:                        // one-shot: skip the next "redefined" warning
     .quad 0                         // (set by :e, whose whole job is redefinition)
+// Ctrl-C. Set by the signal handler (platform_linux.s), answered here.
+.global break_pending
+break_pending:                      // arrived somewhere that could not stop
+    .quad 0
+.global break_hold
+break_hold:                         // non-zero: do not stop here, set pending
+    .quad 0
+.global break_force
+break_force:                        // second press in quick succession: the
+    .quad 0                         //   program's own CATCH is bypassed
+.global break_warned
+break_warned:                       // "still busy" has been said once
+    .quad 0
+.global at_prompt
+at_prompt:                          // the REPL itself is running, not a program
+    .quad 0
+.global prompt_broken
+prompt_broken:                      // the line being typed was given up
+    .quad 0
 .global saved_latest
 saved_latest:                       // LATEST before current : for error recovery
     .quad 0
@@ -7900,7 +8186,8 @@ hld:                                // Current HOLD pointer for pictured numeric
 .global source_id
 source_id:                          // Input source identifier (0=keyboard, -1=EVALUATE)
     .quad 0
-.equ PAD_SIZE, 68                   // 64 binary digits + sign + padding
+.equ PAD_SIZE, 136                  // a double in binary (128 digits) + sign + padding;
+                                    // `<#` and `#>` in core.fs carry the same number
 .global pad
 pad:
     .space PAD_SIZE

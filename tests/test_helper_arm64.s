@@ -54,6 +54,18 @@ init_engine:
 platform_emit:
     RET
 
+.global platform_buffered
+platform_buffered:
+    RET
+
+.global platform_unbuffered
+platform_unbuffered:
+    RET
+
+.global platform_flush
+platform_flush:
+    RET
+
 .global platform_key
 platform_key:
     MOV X0, #0
@@ -184,6 +196,16 @@ platform_dlsym:
 .global platform_rename
 platform_rename:
     MOV X0, #0                      // return 0 (success)
+    RET
+
+.global platform_delete
+platform_delete:
+    MOV X0, #0                      // return 0 (success)
+    RET
+
+.global platform_seek
+platform_seek:
+    MOV X0, X1                      // return the offset asked for
     RET
 
 .global platform_system
@@ -417,4 +439,13 @@ forth_version_str:
 .balign 8
 .global pending_nl
 pending_nl: .quad 0
+// forth_bye reads it (main.s owns the real one): never a command-line script here.
+.global script_running
+script_running: .quad 0
 .text
+
+// What an uncaught Ctrl-C prints (platform_linux.s). No terminal here.
+.global platform_break_report
+platform_break_report:
+    RET
+

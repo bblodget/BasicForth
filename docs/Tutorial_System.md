@@ -109,7 +109,9 @@ end of the title, a blank, a `-` or a `:`. Comparing bytes alone truncated
 mid-word: `A.md` titled `# Amazing Things` listed as `mazing Things`.
 
 Each step is shown on a **cleared screen** (interactive sessions only — piped
-input gets plain text with no escape codes). Your experiments between steps
+input gets plain text with no escape codes). Text attributes are reset first,
+as by `normal`, so a color or background left on from an experiment does not
+tint the step. Your experiments between steps
 scroll away when you type `next`, but their *effects* persist: the words you
 defined are still there. The clear also keeps the display clean after a step
 has you run something that draws with `at-xy` (like the Chase game itself).
@@ -138,6 +140,10 @@ exist, BasicForth says so rather than failing silently.
   a game, waits on a key) needs an entry in that file's skip table **with a
   reason**, which the run prints — coverage never shrinks silently. Errors the
   lesson deliberately demonstrates go in the same table's `expect` list.
+  A third way, when only *running* a word needs the keyboard: put the
+  definition in the block and ask for the run in prose ("Type `steer`"), so
+  the definition is still compiled by the replay, and drive the word with
+  real keys in `tests/test_line_editor_pty.py`, as `tutorial Terminal` does.
 - **Give the file a descriptive, prefix-free name** (`Arrays`, `Snake` — not
   `01-arrays`) and open it with a `# <Name> — <what you'll learn>` title:
   that line *is* the description shown by `tutorials` (which sorts names

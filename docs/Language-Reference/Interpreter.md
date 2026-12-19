@@ -163,6 +163,18 @@ losing control to the REPL:
 The final `throw` re-raises a non-zero code after the cleanup — and is a
 no-op for the normal 0.
 
+**Ctrl-C** arrives as code -28, so `game` above also closes its window when you
+stop it that way. A program can act on it:
+
+    : play-on  ['] play catch
+        dup -28 = if  drop ." Thanks for playing!"  else  throw  then ;
+
+Uncaught, it prints `interrupted` and you are back at the prompt. Pressing it
+twice quickly goes to the prompt whatever the program catches. It cannot stop a
+C library part way: the break waits for the call to return, and if the call
+never does, Ctrl-C warns you and the next one ends BasicForth. Worker threads
+keep running.
+
 ## throw ( n -- )
 If n is non-zero, jump back to the nearest enclosing `catch`, which returns
 n; the stacks and input source are restored to their state at that `catch`.
@@ -170,12 +182,12 @@ n; the stacks and input source are restored to their state at that `catch`.
 enclosing `catch`, non-zero n resets to the REPL like `abort`, reporting
 `uncaught exception: n` first — except for the standard codes -1 (`abort`)
 and -2 (`abort"`), which stay silent because their message, if any, was
-already printed.
+already printed, and -28 (Ctrl-C), which prints `interrupted`.
 
     : must-fit ( n -- )  10 > if 1 throw then ;
     : try  ['] must-fit catch if ." too big" cr then ;
 
-Codes are yours to define, but keep to positive numbers or the two standard
+Codes are yours to define, but keep to positive numbers or the three standard
 negatives above — the standard reserves the rest of the negative range.
 `catch` restores the *stacks*, not the world: files, devices, and allocated
 memory opened by the aborted word are still open (clean up like `game`
@@ -211,6 +223,10 @@ Leave BasicForth, restoring the terminal. If the session has unsaved work,
 the dirty-guard asks first. A session with no file, in which all you typed
 that would be saved is `require <file>` lines, is not unsaved work. (Scripts that need an exit *status* use
 `bye-code` — `help scripting`.)
+
+`bye` says `Goodbye!` as it goes. A script run from the command line with its
+output sent to a file or a pipe leaves without it, so the file holds only what
+the script printed.
 
     bye               \ Goodbye!
 

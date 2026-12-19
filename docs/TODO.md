@@ -54,6 +54,124 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **Ctrl-C returns to the prompt — DONE 2026-12-16.** It is `-28 throw`,
+      so a program can catch it; uncaught it prints `interrupted`. How it works
+      and what it cannot stop: `docs/Exceptions.md` §Ctrl-C.
+
+- [ ] **`stop` — a prompt in the middle of a running word. PROPOSED
+      2026-12-15, not agreed.** For debugging: print the stack, take lines
+      until an empty one, then carry on with whatever is on the stack. Forth
+      only, no assembly. `.s key drop` is what works now, and it cannot take
+      input.
+
+      From a prototype: an error at the inner prompt left junk on the stack, so
+      the stack must be put back after `catch`. It also needs a way to abandon
+      the program, and must do nothing when input is not a terminal. Not
+      `pause`, which is the traditional multitasking word. Single-stepping is a
+      separate, larger job: words are native calls, so it needs a compile mode
+      that puts a check before each one.
+
+      **Done when** `: avg + stop 2/ ;` can be inspected, changed, continued
+      and abandoned, and a typo at its prompt leaves the stack as it was.
+
+- [x] `[ENGINE]` **`buffered`, `unbuffered` and `flush` — DONE 2026-12-17.** A
+      program can save up its output; printing stays immediate unless it asks.
+      300,000 lines of `hi space 1+ dup . cr` on the laptop: 1.6 s before,
+      0.2 s with `buffered`, Python 0.6 s. How it works and what must flush:
+      `docs/Platform_Layer.md` §Buffered output.
+
+- [x] `[ENGINE]` **`#` and `#s` in assembly. DONE 2026-12-17.** Number
+      printing was most of what a printing loop cost: 3,000,000 lines of
+      `hi space dup . cr` with `buffered`, output to `/dev/null`, took 231 ns a
+      line on the laptop, 197 ns of it `<# #s #>` (some 35 word calls a digit).
+      Both are primitives now, on both architectures: 61 ns a line on the
+      laptop (28 ns to convert), and 826 → 298 ns on the Pi 400. Figures and
+      method in `docs/Performance.md`.
+
+      Decided along the way:
+      - The buffer grew from 68 to 136 bytes. A double takes up to 128 binary
+        digits, and the old size let `<# #s #>` write over `hld` and its
+        neighbours.
+      - A `base` below 2 gives one `0` and a zero quotient. Base 1 used to run
+        `#s` for ever.
+      - Tests compare the primitives with the Forth definition they replaced,
+        digit for digit, in every base from 2 to 36.
+
+      Still true, and not part of this: `hld` and the buffer are shared by
+      every thread, so two threads printing numbers at once can garble each
+      other.
+
+- [x] `[ENGINE]` **Saved output survives being stopped from outside, and
+      scripts are told about `buffered`. DONE 2026-12-18.** While a program
+      is `buffered`, SIGTERM, SIGHUP and SIGINT (when nothing else catches it)
+      send what is saved and then end the program by the same signal, so the
+      exit status is unchanged. `help buffered` and the Scripting page say
+      that a script writing a lot to a file or pipe should start with
+      `buffered`. Design in `docs/Platform_Layer.md`, §Buffered output.
+
+      Decided along the way:
+      - The signals are taken only while `buffered` is on, and only if still
+        at their default. Taking them at startup would have stopped SDL
+        turning SIGTERM into its quit event, and would have overridden
+        `nohup`.
+      - The send in the handler has one second and then gives up. Otherwise
+        a reader that has stopped reading (`prog | less`) would make the
+        program impossible to `kill`. Asking for room first is not enough: a
+        nearly full terminal says yes and then blocks. A timer ends the
+        write.
+      - `timeout` sends its signal twice. The first version put the default
+        back before sending and lost everything to the second one.
+
+      DONE 2026-12-18: `bye` in a command-line script says nothing when
+      `stdout` is not a terminal, so `Goodbye!` no longer ends up in a file
+      the script's output is sent to. Typed, piped in, or on a terminal, it
+      still says it.
+
+      **Decided 2026-12-18, not to do: saving up by default when `stdout` is
+      not a terminal**, and a `--buffered` flag. C, Python and gforth do the
+      first, and without it the loop above is slow unless the program asks.
+      But one word gets it, and the default would cost every program:
+      - a run watched through a pipe or `tail -f` shows text 8 KB at a time
+        unless it waits with `ms` or `key`; a loop that keeps time by polling
+        `ms@` never does. For a robot's log, at once is the safer default.
+      - a worker thread's line can land ahead of a main line printed first.
+      - a file reached a second way (`/dev/stdout` opened again) goes out of
+        step.
+      - `type` from a bad address ends the run with a memory fault, where
+        unsaved `type` prints nothing and carries on.
+      - the suites capture through pipes and would need reworking.
+      The flag would do only what `buffered` on a script's first line does.
+      The command line takes `-v` and `--version` and nothing else today.
+
+- [x] `[ENGINE]` **`background ( n -- )` — DONE 2026-12-18.** The color
+      behind the text, from the same sixteen as `color`; `normal` resets it.
+      `(attr!)` codes 20–35, sent as ANSI 40–47 and 100–107. Silent when
+      `stdout` is not a terminal, like the other attribute words.
+
+- [x] **`tutorial Terminal` — DONE 2026-12-18.** Fourteen steps: the
+      attribute words, `page`, `at-xy`, the screen's size, `key`, `key?`,
+      and a character steered with the arrow keys. The words that wait on
+      the keyboard are asked for in prose, so the replay compiles their
+      definitions without running them; the PTY suite types the lesson's
+      code and drives them with real keys.
+
+- [x] `[ENGINE]` **`bounds ( addr u -- addr+u addr )` — DONE 2026-12-18.**
+      `over + swap`, under its usual name. Common usage, not in the standard.
+
+- [ ] `[ENGINE]` **File buffering, and `flush-file`. An idea, not planned.**
+      Two separate things:
+
+      - `write-file` and `write-line` make one system call each, so a program
+        that writes many small pieces to a file pays what `emit` paid before
+        `buffered`. Saving them up needs a buffer for each open file, sent by
+        `close-file`, by a read or a reposition on the same file, and at exit.
+      - `flush-file ( fileid -- ior )` is the standard word. It would send that
+        buffer and then `fsync`, so the data is on the disk and survives a
+        power cut. That part is useful without buffering: a robot's log when
+        the battery is pulled. On `stdout` it would do what `flush` does.
+
+      Open: whether files are buffered always, as in C, or only when asked.
+
 - [x] **Run the ARM64 hardware suites against v0.17.0 — DONE 2026-08-29.**
       **At the tag, the criterion FAILED: integration 1255/2** on the Pi in a
       bare shell (`HEAD == v0.17.0`, banner `v0.17.0`, not dirty). Unit 123/0,
@@ -957,25 +1075,31 @@ carry no such limit and run in parallel freely.
 
 ### Bigger than a week
 
-- [ ] **View a word's source file, not just its definition.** Raised
-      2026-08-22. `see <word>` shows the definition; sometimes you want the
-      whole file it lives in. `where-path` (shipped 2026-08-22) is the
-      substrate — it hands back a filename a file-opening word can take — so
-      this is now a question of the *viewer*, not of finding the file.
-      Open: read-only or the real editor? `edit` already opens `$VISUAL`, but
-      pointing it at `core.fs` invites editing a file you did not mean to
-      change, and the module system has opinions about which file a session
-      owns. A pager (`more` exists) is the cautious first move.
-      Done when: from a word name you can read its whole file, and it is
-      obvious whether what you are looking at can be modified.
+- [x] **View a word's source file, not just its definition. CLOSED 2026-12-15:
+      no viewer, `where` gives the line instead.** Raised 2026-08-22, to read
+      what surrounds a definition. `see` already prints the definition from
+      its file, and `more` pages a whole file, so the missing piece was where
+      in the file to look. `where pad-use` now prints `<path>/pad.fs:308`.
+      Included files stay outside `edit`: an installed library is replaced by
+      the next `make install` or `chip upgrade`, and words compiled against
+      the old version would keep using it until everything was reloaded.
+      Cost: `where`'s answer is no longer pasted whole into `deps` or `more`,
+      which want the path without the line. `where-path` still returns the
+      path alone, and `word-deps <name>` covers `deps`.
 
-- [ ] **A `Files` lesson.** Moved out of the v0.17.0 bucket 2026-08-22 — a
-      lesson is a fresh-context job (step sizing, replay behaviour and prose
-      voice held at once) and deferring it beat starting it the day before a
-      release. First item for the next one.
-      Done when: `tutorial Files` replays green under `make run-lessons` on both
-      arches and no step pages.
-      Detail: §Module System / Forth-as-Shell, use-testing queue.
+- [x] **`[ENGINE]` `delete-file` and `reposition-file`. DONE 2026-12-15.** Found
+      missing while outlining the `Files` lesson, which needs both: to add to a
+      file, and to clean up after itself. Still missing from the standard
+      File-Access set: `file-position`, `resize-file`, `include-file`.
+      The libraries that delete through `rm -f` (`shellutil.fs`, `pkg.fs`,
+      `edit`'s temp file) were left as they are.
+
+- [x] **A `Files` lesson. DONE 2026-12-15.** `tutorial Files`, 16 steps, from
+      `create-file` to a best score that survives `bye`. The fileid lives in a
+      `variable`, not a `value`: a `to` typed at the prompt is saved with the
+      module, so `drop to fid` ran again on load and underflowed. No step
+      pages at 24 rows. `tests/test_lessons.py` gained an `exact` count, so a
+      file error the lesson did not plan fails the suite.
 
 Real features that need a design conversation before they are task-sized —
 parked here so they stay visible without pretending to be queue items.
@@ -3214,8 +3338,8 @@ docs/Graphics.md for the API.
 Navigate and inspect the filesystem from the REPL — hop to another directory
 and list or read a file without leaving BasicForth. Most infrastructure already
 exists; only `chdir` is a new syscall. See `docs/WildIdeas.md` for the full
-write-up. Read-only + navigation first; filesystem mutators (`mkdir`/`rm`/`cp`/
-`touch`) are deferred as a separate, riskier class.
+write-up. Read-only + navigation only; filesystem mutators (`mkdir`/`rm`/`cp`/
+`touch`) are left to the shell, through `sh`.
 
 - [x] `chdir` platform primitive
   - New syscall wrapper: `SYS_chdir` (80 on x86-64, 49 on ARM64), stubbed in
@@ -3244,7 +3368,10 @@ write-up. Read-only + navigation first; filesystem mutators (`mkdir`/`rm`/`cp`/
     Manual section; `platform_chdir`/`platform_getcwd` added to Platform_Layer.md;
     Persistence.md updated for the session.fs startup-dir pin. Documented limit:
     `parse-word` path tokens can't contain spaces in v1.
-- [ ] **Design note — rewrite over `sh`, or remove? (2026-07-20)** Question:
+- [x] **Decided 2026-12-15: keep them native, and add no mutators.** The
+    built-in words look around; changing files is the shell's job. Bare `sh`
+    now opens `$SHELL` for that, and `help shell` states the rule. The original
+    note, **rewrite over `sh`, or remove? (2026-07-20)** Question:
     now that `sh` exists, should ls/cat/pwd/cd/etc. shell out to the system
     tools, or be dropped entirely (use `sh` directly)? **Leaning KEEP-NATIVE.**
     These are raw-syscall (getdents/getcwd/chdir/read), so they work with **no
@@ -3368,8 +3495,8 @@ accumulating redefinitions. The original Steps 2–4 were re-planned as the
   and the `(save-impl)` indirection and seed-extent records went with it.
   Dropped the 3 compact tests; fixed the stale ?DO-vs-DO asm comments (both
   arches emit identical code — equal bounds zero-trip for both).
-- [ ] **Stage 5: `module <file>` + ownership** — `.module` filters by
-  SrcId, foreign-word refusal with a hint, dependency edits splice into
+- [ ] **Stage 5: `module <file>` + ownership** — (`.module` filtering by
+  SrcId is done, 2026-12-15) foreign-word refusal with a hint, dependency edits splice into
   their own file (one reload propagates through the `include` chain).
 - [ ] **Stage 6 (gated on use testing): auto-sync** — the file stays in
   sync as you type; explicit `save` and the dirty-guard retire;
@@ -3731,6 +3858,38 @@ When it does reopen, the first move is the **registerized `loop`**, not the
 inliner: it is local to one construct, copies no machine code, needs no
 candidate table, and leaves `dis`'s annotation untouched. Smaller win, far
 smaller risk surface.
+
+- [ ] **Constants, variables and values pushed inline at the call site.**
+  *(Deferred with the rest of this section — recorded 2026-12-17.)*
+  A narrow case of the inliner below, and much the simplest: nothing is
+  copied, because the compiler already knows the number. Measured on the
+  laptop, 30×10^6 iterations, loop subtracted:
+
+      a number, `5`                 0.7 ns
+      reading a local               2.3 ns
+      a `constant`                 15 ns
+      a `variable`'s address       16 ns
+      reading a `value`            16 ns
+      `5 v !`, v a variable        25 ns
+
+  These still compile as a call to a stub that calls `forth_lit`, the form
+  that was removed for plain numbers on 2026-08-16. A reference would compile
+  instead to an immediate: the constant's value, the variable's address, or a
+  load from the value's cell.
+
+  To settle before building:
+  - The compiler has to know what kind of word it is. `value` is tagged in
+    Flags2 already; `constant`, `variable` and a plain `create` are not, and
+    `does>` would have to take the tag off again.
+  - What reads compiled calls to find which words a word uses (`dis`, and any
+    dependency scan) would stop seeing these references.
+  - A store stays slow when the cell is in the same cache line as code that is
+    running (`docs/Performance.md`, "Storing into a `value` vs a
+    `variable`"). Inlining removes the stub from the picture but not a
+    neighbouring definition; 25 ns was measured that way.
+
+  The evidence is a microbenchmark and a hello-world loop, so re-entry
+  condition 2 above is not met.
 
 - [ ] **Peephole inliner: open-code short primitives at the call site.**
   *(Deferred — see above.)*

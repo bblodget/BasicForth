@@ -68,6 +68,21 @@ input; `emit` goes the other way:
 Inside a definition, use `[char]` instead (it compiles the code as a
 literal — `char` would try to read at the wrong time).
 
+## Walking a string
+
+To do something with *every* character you need a loop, and `bounds` sets
+one up. It turns the pair into the end address and the start address, which
+is just what `do` wants:
+
+    : shout ( c-addr u -- )  bounds do  i c@ 32 - emit  loop ;
+    s" hello" shout            \ HELLO
+    s" " shout                 \ (nothing)
+
+Inside the loop `i` is not a count, it is the *address* of each character in
+turn. `c@` fetches the character there, and since characters are numbers,
+taking 32 away from a small letter gives its capital. An empty string has no
+characters, so the loop does not run at all.
+
 ## Comparing
 
 `compare` takes two strings and returns 0 when they're equal, so the

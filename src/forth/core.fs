@@ -49,22 +49,12 @@
 
 \ Pictured numeric output
 \ Builds strings right-to-left in PAD buffer.
-: <#        pad 68 + hld ! ;
+: <#        pad 136 + hld ! ;
 : HOLD      hld @ 1- dup hld ! c! ;
 : SIGN      0< if 45 hold then ;
 : >DIGIT    ( n -- char ) dup 10 < if 48 + else 10 - 65 + then ;
-: #         ( ud-lo ud-hi -- qd-lo qd-hi )
-            \ Step 1: divide ud-hi by BASE (using 0:ud-hi as double)
-            swap >r               ( ud-hi                R: ud-lo )
-            0 base @ um/mod       ( rem-hi quot-hi       R: ud-lo )
-            \ Step 2: divide (rem-hi:ud-lo) by BASE
-            r> swap >r            ( rem-hi ud-lo         R: quot-hi )
-            swap base @ um/mod    ( rem quot-lo          R: quot-hi )
-            \ rem is the digit, convert and HOLD
-            swap >digit hold      ( quot-lo              R: quot-hi )
-            r> ;                  ( qd-lo qd-hi )
-: #S        begin # 2dup or 0= until ;
-: #>        2drop hld @ pad 68 + over - ;
+\ `#` and `#S` are primitives (core.s): one digit is some 35 word calls here.
+: #>        2drop hld @ pad 136 + over - ;
 
 \ Double-cell helpers
 : DNEGATE   ( d-lo d-hi -- d-lo' d-hi' )
@@ -244,6 +234,10 @@
 
 \ String words (17)
 : /STRING   ( c-addr u n -- c-addr+n u-n ) rot over + -rot - ;
+\ BOUNDS turns a string (or any address and size) into DO's limit and start,
+\ so the loop's index is each address in turn. Not in the standard, but in
+\ common use under this name with this meaning.
+: BOUNDS    ( addr u -- addr+u addr ) over + swap ;
 : CMOVE     ( c-addr1 c-addr2 u -- )
             dup 0 > if 0 do over i + c@ over i + c! loop 2drop
             else drop 2drop then ;
@@ -639,6 +633,7 @@ variable (session-on)                   \ true only after (session-init) ran —
 variable (hook-busy)                    \ an ON-START/ON-STOP hook is running; declared
                                         \ here because (capture-reset) clears it (see
                                         \ (mod-hook), below, for what it guards)
+variable (dp-mode)                      \ nonzero: dep words report, do not act
 variable (boot?)                        \ this load STARTS the program (boot or LOAD)
                                         \ rather than re-running it; read by BOOTING?
                                         \ and cleared once ON-START has had it —
@@ -783,6 +778,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     false (cap-keep) !                  \ ...and a KEEP that never reached (capture-line)
     false (hook-busy) !                 \ ...and a hook that faulted past its CATCH
     false (boot?) !                     \ ...and a boot flag a faulted load never retired
+    false (dp-mode) !                   \ ...and a dep scan that never finished
     state @ if  drop exit  then         \ mid-definition: keep pending AND a :e arm
     false (ce-armed) !                  \ a :e whose definition errored is disarmed
     (pend) cell+ @ if  (pend) (buf-reset)  then
@@ -1012,6 +1008,22 @@ variable (path-a-len)  variable (path-b-len)
     s" .new" (path-b) r@ + swap cmove     \ path-b += ".new"
     r> 4 + (path-b-len) ! ;
 
+\ The file the module's words were loaded from, for .MODULE. Not (cur-file):
+\ SAVE <name> changes that one, and the words already loaded keep the old file.
+create (mod-path) (cf-max) allot
+variable (mod-path-len)                  \ 0 = the module was not loaded from a file
+variable (mod-src1)                      \ the startup file's source id; 0 = none named
+: (mod-path!) ( c-addr u -- )
+    (cf-max) min  dup (mod-path-len) !  (mod-path) swap cmove ;
+\ The startup file is loaded before (session-init) runs, and is the first file
+\ loaded after core.fs. Its recorded path is the one to trust: it may have been
+\ found on BASICFORTH_PATH, where (cur-file) supposes the current directory. A
+\ startup file that does not exist yet recorded nothing, which leaves 0.
+: (mod-startup!) ( -- )  (mod-src1) @ (source-path) (mod-path!) ;
+\ INCLUDED asks this before each load. If the startup file has no path by then,
+\ it was not there to load, and its id would go to the file about to be loaded.
+: (mod-src1?) ( -- )  (mod-src1) @ (source-path) nip 0= if  0 (mod-src1) !  then ;
+
 \ (seed-log): reset the log + SEE index, then load the current file's bytes into
 \ the log so SAVE rewrites it cumulatively. Empty when there is no current file
 \ (a fresh session) or the file does not exist yet (a new file).
@@ -1053,7 +1065,8 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 \ (mod-hook): run the module's <name> word, if it has one.
 \ Errors are CAUGHT, not propagated: a broken hook must not abort the reload that
 \ is trying to rebuild the module — that would leave you with neither the old
-\ module nor the new one. It reports and carries on.
+\ module nor the new one. It reports and carries on. Ctrl-C in a hook ends the
+\ hook the same way.
 \ (hook-busy) holds for the whole dynamic extent of the hook body, so a hook that
 \ itself reloads (an ON-START calling RELOAD, say) finds the inner hooks
 \ suppressed instead of recursing forever. A hook that faults past the CATCH — a
@@ -1069,6 +1082,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
     true (hook-busy) !
     catch                               ( 0 | n )
     false (hook-busy) !
+    dup -28 = if  drop  (interrupted)  exit  then   \ Ctrl-C, not an error
     ?dup if
         ." error in " (mh-a) @ (mh-u) @ type ."  hook: " . cr
     then ;
@@ -1100,7 +1114,8 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 \ restore point, marks the session active, sets the current file, seeds the log.
 : (session-init) ( c-addr u -- )
     true (session-on) !                 \ mark this run as an interactive session
-    dup if  (set-cur-file)  else  2drop  0 (cur-file-len) !  then
+    0 (mod-path-len) !
+    dup if  (set-cur-file) (mod-startup!)  else  2drop  0 (cur-file-len) !  then
     (seed-log)
     true (boot?) !                      \ the session starts here: BOOTING? is true
     (start-hook) ;                      \ the startup file has already loaded (see
@@ -1213,6 +1228,8 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
                                         \ log already mirrors the file — a later
                                         \ SAVE rewrites the file it read, never
                                         \ a stale image of the previous module
+    (cur-file@) (mod-path!)             \ before the load: it may not come back
+    0 (mod-src1) !                      \ the startup file is no longer the module
     (cur-file@) (included?)             ( ior )
     if  ." load error in " (cur-file@) type ."  — module may be incomplete" cr
         false (boot?) !  exit  then     \ no ON-START runs, so retire it here
@@ -1235,7 +1252,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 : new ( -- )
     (dirty-guard) 0= if  exit  then     \ unsaved work: ask before discarding
     -session
-    0 (cur-file-len) !
+    0 (cur-file-len) !  0 (mod-path-len) !  0 (mod-src1) !
     (seed-log) ;                        \ no current file → empties the log + SEE index
 
 \ RELOAD: refresh the current module from disk (edit-on-disk loop) — forget the
@@ -1353,11 +1370,11 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
     (see-file)  (see-post) ;
 
 \ WHERE — which file did this word come from?  Same question `see` answers on
-\ the way to printing source, asked on its own: `see` shows you the text, and
-\ that is a lot to read when all you wanted was the filename to hand to `deps`.
-\ The four cases are `see`'s four, and the answer is the FULL path — `deps`
-\ takes one, and since `make install` a checkout and an installed tree both
-\ hold a `disasm.fs`, so a bare name cannot say which one is in force.
+\ the way to printing source, asked on its own: `see` shows you the text, WHERE
+\ the file and line it sits on, to open in `more` or an editor.
+\ The four cases are `see`'s four, and the answer is the FULL path: since
+\ `make install` a checkout and an installed tree both hold a `disasm.fs`, so
+\ a bare name cannot say which one is in force.
 \
 \ srcid 0 is the subtle case. It normally means "typed at the REPL", but
 \ src_register answers 0 once its 64-entry table is full, so a word from the
@@ -1367,10 +1384,7 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
 \ question, not an answer. Saying so beats naming the wrong origin.
 : (src-full?) ( -- flag )  64 (source-path) nip 0<> ;
 
-\ (where-src) is the shared lookup: WHERE reports the srcid, WHERE-PATH turns
-\ it into a filename. Splitting them is what lets a caller COMPOSE -- `deps`
-\ already factors into (dp-run), which takes a string, so a word that wires the
-\ two together needs nothing new from either side.
+\ (where-src) is WHERE-PATH's lookup: a name to the srcid it came from.
 : (where-src) ( c-addr u -- srcid true | false )
     (find-meta)                              ( xt off len srcid flag )
     0= if  2drop 2drop  false exit  then     ( xt off len srcid )
@@ -1390,21 +1404,41 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
     (source-path) dup 0= if  2drop false exit  then
     true ;
 
+\ (src-line): the 1-based line that byte `off` of a source file sits on. A
+\ word's recorded offset is the start of its definition's first line, so this is
+\ where the definition begins. The file is read now, as SEE reads it, so after
+\ an edit on disk the answer is stale until a reload. False when the file cannot
+\ be read or no longer reaches that far; WHERE then prints the path alone.
+: (src-line) ( off srcid -- line true | false )
+    (source-path) r/o open-file if  2drop false exit  then
+    (sf-fid) !  dup (sf-off) !  1+ (sf-need) !
+    (sf-need) @ allocate if
+        drop  (sf-fid) @ close-file drop  false exit  then
+    (sf-buf) !  (sf-read)  (sf-fid) @ close-file drop
+    (sf-got) @ (sf-need) @ < if  (sf-buf) @ free drop  false exit  then
+    1  (sf-off) @ 0 ?do  (sf-buf) @ i + c@ 10 = if  1+  then  loop
+    (sf-buf) @ free drop  true ;
+
+\ Prints path:line, the form load errors and the `redefined` note use.
 : where ( "name" -- )
     s" where" (msg-u) ! (msg-a) !
     parse-word dup 0= if  2drop (msg:) ." needs a word name" cr exit  then
     (see-u) !  (see-a) !
-    (see-a) @ (see-u) @ (where-src) 0= if
+    (see-a) @ (see-u) @ (find-meta) 0= if    ( xt off len srcid )
+        2drop 2drop
         (msg:) (see-a) @ (see-u) @ type ."  not found" cr exit  then
-    dup 65535 = if  drop
+    nip rot drop                             ( off srcid )
+    dup 65535 = if  2drop
         (msg:) (see-a) @ (see-u) @ type ."  is a primitive (assembly)" cr exit  then
-    dup 0= if  drop
+    dup 0= if  2drop
         (msg:) (see-a) @ (see-u) @ type
         (src-full?) if
             ."  came from a file this run cannot name"
             cr (msg:) ." the source table is full (64 files)" cr exit  then
         ."  was typed at the REPL this session" cr exit  then
-    (source-path) type cr ;
+    dup (source-path) type
+    (src-line) if                            ( line )   \ decimal whatever BASE is
+        ." :"  base @ >r  decimal 0 .r  r> base !  then  cr ;
 
 \ (el-pre)/(el-pre-len): a one-line preload the interactive line editor can drop
 \ onto the next prompt. EDIT no longer uses it (it opens an external editor now,
@@ -1644,6 +1678,9 @@ variable (el-hpos)                    \ browse cursor within one edit
         \ thing written pays it, so a line that prints nothing keeps its ` ok`
         \ on the command line (docs/Outer_Interpreter.md).
         dup 10 = if  drop  (el-end)  (hist-add) (el-len) @ exit  then
+        \ Ctrl-C (platform_key reports it as 3): give up the line. The REPL
+        \ prints the ^C and drops a definition that was still open.
+        dup 3 = if  drop  (el-end)  0 exit  then
         \ Ctrl-D on an empty line (no definition open) submits "bye", so the
         \ exit everyone's fingers expect goes through the dirty guard exactly
         \ like a typed bye — y saves, n discards, anything else cancels back
@@ -1838,11 +1875,13 @@ variable (tn-fw)                           \ field width for the column layout
 \ --- text attributes ---
 \ COLOR sets the foreground from the 16-color QBasic/VGA palette (0 black,
 \ 1 blue, 2 green, 3 cyan, 4 red, 5 magenta, 6 brown, 7 white; 8-15 the
-\ bright variants); BOLD and REVERSE turn one attribute on; NORMAL resets
+\ bright variants) and BACKGROUND sets what is behind the text from the same
+\ palette; BOLD and REVERSE turn one attribute on; NORMAL resets
 \ everything. The (attr!) primitive emits nothing when stdout is not a
 \ terminal, so these words are safe anywhere — piped output never contains
 \ escape bytes.
 : color ( n -- ) 0 max 15 min (attr!) ;
+: background ( n -- ) 0 max 15 min 20 + (attr!) ;
 : bold ( -- ) 16 (attr!) ;
 : reverse ( -- ) 17 (attr!) ;
 : normal ( -- ) 18 (attr!) ;
@@ -2318,6 +2357,9 @@ variable (td-na)  variable (td-nu)         \ the row's name, for the prefix test
 : help ( ["name"] -- )
     parse-word                              ( c-addr u )
     (docs-path) nip 0= if  2drop ." (BASICFORTH_DOCS not set)" cr exit  then
+    \ A page sets its own bold and colors and ends each styled line with a
+    \ reset, so start from one: a color left on would only reach line one.
+    normal
     dup 0= if                               \ bare help: the topic listing
         2drop
         ['] (help-in) (each-dir)
@@ -2575,7 +2617,9 @@ variable (ts-any)                          \ printed any line of the wanted step
     \ the "## " headings, so the footer can show "step 7/24". The total is
     \ recorded only when EOF is reached (an I/O error or a pager quit that
     \ never gets there leaves the previous value).
-    (tty?) if page then
+    \ NORMAL first: a color or background the reader left on would otherwise
+    \ be what PAGE clears to, and would last until the first styled line.
+    normal  (tty?) if page then
     0 (pg-row) ! false (pg-quit) !  true (mk?) !    \ tutorials are markdown
     1 (ts-cur) !  false (ts-any) !
     (bl0) >r
@@ -2685,32 +2729,74 @@ defer (step-val?)                          \ ( a u -- n true | false ) value-nam
 \ It walks the dictionary chain (newest-first: link at offset 0, flags+len at
 \ offset 8 with the length in the low 5 bits, name at offset 9) from LATEST back
 \ to (sw-mark) — the dictionary head captured when core.fs finished loading.
-\ Everything past that mark is your module (a LOADed file or anything INCLUDEd
-\ at the REPL counts too).
+\
+\ A word past that mark is yours if you typed it or if it is in the module's own
+\ file. The rest came from files that file (or you) loaded; one REQUIRE can bring
+\ in hundreds, so those are counted on a last line and not listed. The load-once
+\ sentinels, (inc:<file>), are nobody's words and are not counted at all.
 variable (sw-mark)                          \ LATEST at end of core.fs (module start)
 
 : (sw-name) ( nt -- c-addr u )              \ name slice of a dictionary entry
     dup 10 +  swap 8 + c@ 31 and ;
+: (s=) ( a1 u1 a2 u2 -- f )                 \ exact string equality
+    rot 2dup <> if  2drop 2drop  false exit  then
+    drop                                     ( a1 a2 u )
+    0 ?do  over i + c@  over i + c@  <> if  2drop  false unloop exit  then  loop
+    2drop true ;
+: (nt-meta) ( nt -- off len srcid )          \ source-metadata fields of a header
+    dup 8 + c@ 31 and 10 + 7 + -8 and +      ( cp-addr )
+    dup 16 + l@  over 14 + w@  rot 12 + w@ ;
 : (sw-anon?) ( nt -- f )                    \ :noname entry (empty name)?
     8 + c@ 31 and 0= ;
 : (sw-end?) ( nt -- nt f )                  \ true when nt is the boundary or chain end
     dup (sw-mark) @ =  over 0= or ;
-: (sw-count) ( -- n )
-    0 (latest@)
+variable (sw-own)                           \ source id of the module's own file, or 0
+: (sw-own!) ( -- )
+    0 (sw-own) !  1
+    begin  dup (source-path) dup while       ( id c-addr u )
+        (mod-path) (mod-path-len) @ (s=) if  (sw-own) !  exit  then
+        1+
+    repeat  2drop drop ;
+\ Where a module word came from: 0 = yours, else the id of the file that brought
+\ it, or -1 for an entry .MODULE leaves out (a :noname, a load-once sentinel).
+: (sw-src) ( nt -- srcid | 0 | -1 )
+    dup (sw-anon?) if  drop -1 exit  then
+    dup (sw-name) 5 min s" (inc:" (s=) if  drop -1 exit  then
+    (nt-meta) nip nip                        ( srcid )
+    dup (sw-own) @ = if  drop 0  then ;
+: (sw-count) ( srcid -- n )
+    >r  0 (latest@)
     begin (sw-end?) 0= while
-        dup (sw-anon?) 0= if  swap 1+ swap  then  @  repeat  drop ;
-: (sw-list) ( -- )
+        dup (sw-src) r@ = if  swap 1+ swap  then  @  repeat  drop  r> drop ;
+: (sw-list) ( -- )                           \ your words, by name
     (latest@)
     begin (sw-end?) 0= while
-        dup (sw-anon?) 0= if  dup (sw-name) type space  then  @  repeat  drop  cr ;
+        dup (sw-src) 0= if  dup (sw-name) type space  then  @  repeat  drop  cr ;
+: (sw-others) ( -- n )                       \ words that other files brought in
+    0 (latest@)
+    begin (sw-end?) 0= while
+        dup (sw-src) 0> if  swap 1+ swap  then  @  repeat  drop ;
+: (sw-files) ( -- )                          \ the files they came from, in load order
+    false 1                                  ( any? id )
+    begin  dup (source-path) dup while       ( any? id c-addr u )
+        2 pick (sw-count) if
+            3 pick if  ." , "  then  (basename) type  nip true swap
+        else  2drop  then
+        1+
+    repeat  2drop 2drop ;
 
 : .module ( -- )
-    (sw-count) ?dup 0= if
-        ." (empty module — no words defined yet)" cr exit
+    \ with piped input (session-init) never ran to record the startup file
+    (session-on) @ 0=  (mod-path-len) @ 0=  and if  (mod-startup!)  then
+    (sw-own!)
+    0 (sw-count) ?dup if
+        dup .  1 = if ." word" else ." words" then
+        ."  in this module (newest first):" cr
+        (sw-list)
+    else
+        ." (empty module — no words defined yet)" cr
     then
-    dup .  1 = if ." word" else ." words" then
-    ."  in this module (newest first):" cr
-    (sw-list) ;
+    (sw-others) ?dup if  ." and " .  ." from " (sw-files) cr  then ;
 
 \ ===== USES : which module words reference a given word =====
 \ `uses <word>` lists the module words whose source mentions <word> as a whole
@@ -2800,9 +2886,6 @@ variable (uf-srcid)  variable (uf-buf)  variable (uf-len)
         @
     repeat
     2drop  false ;
-: (nt-meta) ( nt -- off len srcid )          \ source-metadata fields of a header
-    dup 8 + c@ 31 and 10 + 7 + -8 and +      ( cp-addr )
-    dup 16 + l@  over 14 + w@  rot 12 + w@ ;
 : (nt-src) ( nt -- c-addr u true | false )   \ a header's recorded source (log/file)
     dup (nt-meta)                            ( nt off len srcid )
     dup 0= if                                \ REPL word: source from the capture log
@@ -2990,12 +3073,28 @@ variable (ev-d0)                            \ stack depth before the re-evaluati
 \ the exit status is discarded (call (system) yourself if you want it). `sh` runs
 \ a transient command, so nothing is captured to the module. See
 \ docs/Shelling_Out.md.
-: sh ( "command<eol>" -- )
+\
+\ Bare `sh` opens an interactive shell instead: the user's $SHELL, or /bin/sh.
+\ The message names the program actually started, so the two fallbacks (here and
+\ in the command string) must agree; both treat an empty $SHELL as unset.
+\ Only at a terminal: with piped input the shell would swallow the lines meant
+\ for us, so there it prints the usage line.
+: (shell-name) ( -- c-addr u )
+    s" SHELL" getenv  dup 0= if  2drop  s" /bin/sh"  then  (basename) ;
+: (sub-shell) ( -- )
+    ." Starting a " (shell-name) type
+    ."  sub-shell; type exit to return to BasicForth." cr
+    \ An empty IFS stands in for quotes, which s" cannot hold: it keeps a
+    \ path with a space in one piece.
+    s" IFS=; exec ${SHELL:-/bin/sh}" (system) drop ;
+: sh ( "[command]<eol>" -- )
     10 parse                                 ( c-addr u )   \ the rest of the input line
     begin  dup 0> if  over c@ bl =  else  false  then  while
         1 /string                            \ trim leading spaces left after "sh"
     repeat
-    dup 0= if  2drop  ." usage: sh <command>" cr exit  then
+    dup 0= if
+        2drop  (tty?) if  (sub-shell)  else  ." usage: sh <command>" cr  then  exit
+    then
     (system) drop ;
 
 \ ===== Pipes: run a command and capture its output (or feed its input) =====
@@ -3066,11 +3165,6 @@ create (em-cmd) (cf-max) 64 + allot          \ "editor '<path>'" command line
     (sp-add)                                 \ the path
     s" '" (sp-add)
     (em-cmd)  (sp-end) @ over -  (system) drop ;
-: (s=) ( a1 u1 a2 u2 -- f )                 \ exact string equality
-    rot 2dup <> if  2drop 2drop  false exit  then
-    drop                                     ( a1 a2 u )
-    0 ?do  over i + c@  over i + c@  <> if  2drop  false unloop exit  then  loop
-    2drop true ;
 variable (ed-pre)  variable (ed-pu)          \ temp-file image before the editor ran
 : (edit-cycle) ( src-a src-u -- new-a new-u true | false )   \ the temp-file round trip
     \ Shared by `edit` and `define`; messages report via the (msg:) prefix.
@@ -3727,6 +3821,10 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
     (def-open?) if
         ." include: a definition is still open — load it before, or after, "
         ." the definition" cr  2drop exit  then
+    (mod-src1?)
+    \ Nothing is loading, yet names are still on the list: a load ended by a
+    \ stack fault, or by Ctrl-C twice, which no CATCH sees. Start clean.
+    (loading?) 0= if  0 (ldg-n) !  then
     (ldg-n) @ >r                            \ mark, to pop this file off below
     (ldg-n) @ 0= if  (ldg-seed)  then       \ started by main.s, not by us
     2dup (ldg-loading?) if                  \ a cycle: this file is mid-load
@@ -3741,7 +3839,11 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
     \ is safe; two variables would not be.
     2dup >r >r
     (here-path)                              \ beside the requiring file first
-    (included?)                             \ the assembly INCLUDED does the work
+    \ The assembly INCLUDED does the work. CATCH, because the file can end in a
+    \ throw of its own -- ABORT", Ctrl-C -- and it must come off the loading
+    \ stack then too. Re-raise the code as it came.
+    ['] (included?) catch ?dup if           ( i*x n )
+        r> r> 2drop  r> (ldg-n) !  throw  then
     r> r>                                   \ ( ior c-addr u )
     (inc-opened?) 0= if
         r> (ldg-n) !                        \ pop before leaving through the ABORT,
@@ -4036,7 +4138,6 @@ variable (nl-a)  variable (nl-u)  variable (nl-h)
 \ the reporting branch: same parse, same probe, a printed line instead of a
 \ throw. One piece of code answers both "can this file load" and "why not",
 \ which is the whole reason DEPS reads the block rather than a summary of it.
-variable (dp-mode)                          \ nonzero: report, do not act
 variable (dp-hard)                          \ is the requirement being reported a hard one?
 variable (dp-quiet)                         \ counting pass: probe, print nothing
 variable (dp-top)                           \ scanning the file the user named?
@@ -4400,6 +4501,12 @@ variable (dp-du)
     ." word-deps: " type ."  came from no file you can inspect" cr
     ." (a primitive, typed this session, or undefined -- try `where`)" cr ;
 
+\ .MODULE: a file named on the command line loads next, so it gets the next free
+\ source id. ARGC is read here because NEXT-ARG can count it down later.
+: (mod-src1!) ( -- )
+    argc @ 2 < if  0 (mod-src1) !  exit  then
+    1 begin  dup (source-path) nip while  1+  repeat  (mod-src1) ! ;
+(mod-src1!)
 (latest@) (sw-mark) !                       \ .MODULE boundary: LATEST at end of core.fs
 (session-mark!)                             \ -session/new/load restore point: HERE+LATEST
                                             \ here, so they forget the whole module (keep last!)

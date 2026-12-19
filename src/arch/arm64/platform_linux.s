@@ -197,17 +197,35 @@ platform_isatty:
 .global platform_key
 platform_key:
     STP X29, X30, [SP, #-32]!      // 32 bytes: LR + scratch space
-    // Read one byte
+    BL platform_flush              // about to wait: show what led up to it
+    // Read one byte. From here to the syscall a Ctrl-C at the prompt is sent
+    // to .Lkey_break by the handler. Testing the flag inside that window
+    // leaves no gap between the test and the read for one to be lost in.
+.Lkey_window:
+    ADR X9, break_key
+    LDR X9, [X9]
+    CBNZ X9, .Lkey_break
     MOV X0, #STDIN
     ADD X1, SP, #16                 // buffer in stack scratch
     MOV X2, #1
     MOV X8, #SYS_read
+.Lkey_syscall:
     SVC #0
     CMP X0, #0
     B.LE .Lkey_eof
     LDRB W0, [SP, #16]
     CMP W0, #27                     // ESC?
     B.EQ .Lkey_esc
+    LDP X29, X30, [SP], #32
+    RET
+
+.Lkey_break:
+    ADR X9, break_key
+    STR XZR, [X9]
+    ADR X9, prompt_broken
+    MOV X10, #1
+    STR X10, [X9]
+    MOV X0, #3                      // what Ctrl-C would have typed
     LDP X29, X30, [SP], #32
     RET
 
@@ -294,9 +312,7 @@ platform_emit:
     STRB W0, [SP, #8]          // store char byte in stack padding area
     ADD X1, SP, #8             // X1 = pointer to the char
     MOV X2, #1                 // count = 1
-    MOV X0, #STDOUT            // fd = 1
-    MOV X8, #SYS_write
-    SVC #0
+    BL out_bytes
     LDR X30, [SP], #16
     RET
 
@@ -324,12 +340,534 @@ pay_pending_nl:
     STP X2, X30, [SP, #16]
     ADR X1, nl_byte
     MOV X2, #1
-    MOV X0, #STDOUT
-    MOV X8, #SYS_write
-    SVC #0
+    BL out_bytes
     LDP X2, X30, [SP, #16]
     LDP X0, X1, [SP], #32
 .Lpay_done:
+    RET
+
+// ---------- Buffered output ----------
+// Output goes out as it is printed unless a program says BUFFERED; then what it
+// prints to stdout collects in out_buf. platform_flush sends it, and everything
+// that waits, hands the terminal to someone else, or ends the program calls
+// that first. Only the REPL thread saves up, so the buffer needs no lock.
+//
+// A Ctrl-C can take this thread out of any instruction here and never come
+// back, so each step leaves the buffer true: bytes are copied before they are
+// counted, and one store empties it. The gap that leaves -- written, but not
+// yet counted as sent -- is closed by sigint_handler, between .Lflush_ret and
+// .Lflush_kept.
+.equ OUT_MAX, 8192
+.equ EINTR,   4
+.equ EBUSY,   16
+.equ SYS_fcntl, 25
+.equ SYS_sched_yield, 124
+.equ F_GETFD, 1
+
+.bss
+.align 3
+out_on:     .space 8                // non-zero: the program said BUFFERED
+out_want:   .space 8                // non-zero: it is on, or about to be
+out_closing: .space 8               // workers inside a close of stdout
+out_len:    .space 4                // bytes in out_buf...
+out_pos:    .space 4                //   ...and how many of them are sent
+out_buf:    .space OUT_MAX
+.text
+
+// platform_buffered ( -- )   Start saving up. Nothing happens in a worker, nor
+// while stdout is closed: what was saved would go to whatever file any thread
+// opened next, because that file is given stdout's number.
+//
+// A worker may be closing stdout at this moment. Each side announces itself
+// (out_want here, out_closing in platform_close_file) BEFORE it looks for the
+// other, with a full barrier between, so they cannot both miss: the worker
+// backs off, or this waits for the close to finish and then finds stdout
+// closed. out_want is set whenever out_on is; sigint_handler puts it right if
+// a Ctrl-C ends this between the two.
+.global platform_buffered
+platform_buffered:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, out_want
+    MOV X10, #1
+    STR X10, [X9]
+    DMB ISH
+3:  ADR X9, out_closing
+    LDAR X10, [X9]
+    CBZ X10, 4f
+    MOV X8, #SYS_sched_yield
+    SVC #0
+    B 3b
+4:
+    MOV X0, #STDOUT
+    MOV X1, #F_GETFD
+    MOV X8, #SYS_fcntl
+    SVC #0
+    TBNZ X0, #63, 2f
+    ADR X9, out_on
+    MOV X10, #1
+    STR X10, [X9]
+    B out_sigs_on
+1:  RET
+2:  B platform_unbuffered
+
+// platform_unbuffered ( -- )   Send what is saved and go back to printing at once.
+.global platform_unbuffered
+platform_unbuffered:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    ADR X9, out_on
+    STR XZR, [X9]
+    BL out_sigs_off
+    LDP X29, X30, [SP], #16
+    ADR X9, out_want
+    STLR XZR, [X9]                  // last: a worker may close stdout from here
+1:  RET
+
+// ---------- Saved output and the signals that end a program ----------
+// kill, timeout and a closed terminal end a program where it stands, and what
+// it had saved would go with it. So while output is being saved, SIGTERM,
+// SIGHUP and SIGINT are caught: die_handler sends what is saved and then dies
+// of the same signal, so whoever started the program sees what it always saw.
+//
+// Only a signal still at its default is taken. One that came to us ignored
+// (nohup) stays ignored, and one somebody else catches stays theirs: Ctrl-C
+// when there is a prompt, or a C library with a handler of its own. All three
+// are given back when saving ends, so a program that never says BUFFERED is
+// never touched.
+//
+// out_sigs has a bit for each signal taken. The bit is set BEFORE the handler
+// goes in and cleared AFTER it comes out, so a Ctrl-C that ends either routine
+// part-way leaves at worst a bit with nothing behind it, and out_sigs_off
+// looks before it gives anything back.
+.equ SIGHUP,        1
+.equ SIGTERM,       15
+.equ DIE_MASK,      (1 << (SIGHUP-1)) | (1 << (2-1)) | (1 << (SIGTERM-1))   // 2 = SIGINT
+.equ SIGACT_SIZE,   160             // room for the kernel's struct, 16-aligned
+.equ SYS_ppoll,     73
+.equ POLLOUT,       4
+.equ DIE_WAIT_S,    1               // how long a send may wait for room
+.equ DIE_PIECE,     4096            // PIPE_BUF: a pipe with room takes this whole
+
+.bss
+.align 3
+out_sigs:   .space 8
+.text
+
+// out_sigs_on ( -- )   Keeps X0-X8. Uses X9-X13.
+out_sigs_on:
+    STP X29, X30, [SP, #-64]!
+    STP X0, X1, [SP, #16]
+    STP X2, X3, [SP, #32]
+    STR X8, [SP, #48]
+    MOV X12, #SIGTERM
+    BL .Lsig_take
+    MOV X12, #SIGHUP
+    BL .Lsig_take
+    MOV X12, #SIGINT
+    BL .Lsig_take
+    LDR X8, [SP, #48]
+    LDP X2, X3, [SP, #32]
+    LDP X0, X1, [SP, #16]
+    LDP X29, X30, [SP], #64
+    RET
+
+// out_sigs_off ( -- )   Keeps X0-X8. Uses X9-X13.
+out_sigs_off:
+    ADR X9, out_sigs
+    LDR X9, [X9]
+    CBZ X9, 1f
+    STP X29, X30, [SP, #-64]!
+    STP X0, X1, [SP, #16]
+    STP X2, X3, [SP, #32]
+    STR X8, [SP, #48]
+    MOV X12, #SIGTERM
+    BL .Lsig_give
+    MOV X12, #SIGHUP
+    BL .Lsig_give
+    MOV X12, #SIGINT
+    BL .Lsig_give
+    LDR X8, [SP, #48]
+    LDP X2, X3, [SP, #32]
+    LDP X0, X1, [SP, #16]
+    LDP X29, X30, [SP], #64
+1:  RET
+
+// X12 = signal (kept). X13 = the bit for it.
+.Lsig_take:
+    SUB SP, SP, #SIGACT_SIZE
+    MOV X0, X12
+    MOV X1, #0
+    MOV X2, SP                      // what it is set to now
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    CBNZ X0, 9f
+    LDR X9, [SP]
+    CBNZ X9, 9f                     // not SIG_DFL
+    MOV X13, #1
+    LSL X13, X13, X12
+    ADR X9, out_sigs
+    LDR X10, [X9]
+    ORR X10, X10, X13
+    STR X10, [X9]
+    ADR X9, die_handler
+    STR X9, [SP]
+    MOV X9, #0x04                   // SA_SIGINFO
+    STR X9, [SP, #8]
+    // All three are held off while the handler runs. `timeout` sends its
+    // signal twice, a moment apart, and the second must wait for the send; and
+    // a Ctrl-C must not have sigint_handler pull this thread out of it.
+    MOV X9, #DIE_MASK
+    STR X9, [SP, #16]
+    MOV X0, X12
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+9:  ADD SP, SP, #SIGACT_SIZE
+    RET
+
+.Lsig_give:
+    MOV X13, #1
+    LSL X13, X13, X12
+    ADR X9, out_sigs
+    LDR X10, [X9]
+    TST X10, X13
+    B.EQ 9f
+    SUB SP, SP, #SIGACT_SIZE
+    MOV X0, X12
+    MOV X1, #0
+    MOV X2, SP
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    CBNZ X0, 8f
+    LDR X9, [SP]
+    ADR X10, die_handler
+    CMP X9, X10                     // still ours?
+    B.NE 8f
+    STP XZR, XZR, [SP]              // SIG_DFL, no flags
+    STR XZR, [SP, #16]
+    MOV X0, X12
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+8:  ADD SP, SP, #SIGACT_SIZE
+    ADR X9, out_sigs
+    LDR X10, [X9]
+    BIC X10, X10, X13
+    STR X10, [X9]
+9:  RET
+.ltorg
+
+// die_send ( -- )   Send what is saved, from a handler that is about to end
+// the program. Not platform_flush: that waits as long as it takes, and a
+// program that cannot be killed while its reader is not reading is worse than
+// one that loses the end of its output.
+//
+// Two things bound it. ppoll asks whether there is room, and gives up after
+// DIE_WAIT_S; that also sees a reader that has gone away, where writing would
+// kill us with SIGPIPE in place of the signal we were sent. But room is not a
+// promise: a terminal with a little room takes part of a write and blocks for
+// the rest, and a thread can fill a pipe between the question and the write.
+// So die_clock starts a timer first, and its tick ends whatever call is
+// waiting. It keeps ticking, because one tick can land between the test of
+// die_late and the call that follows it.
+.equ SIGALRM,           14
+.equ SYS_setitimer,     103
+.equ SYS_rt_sigprocmask, 135
+.equ SIG_UNBLOCK,       1
+.equ DIE_TICK_US,       250000      // each tick after the first (DIE_WAIT_S)
+
+.bss
+.align 3
+die_late:   .space 8                // the timer has gone off: stop sending
+.text
+
+die_send:
+    SUB SP, SP, #32                 // [SP] pollfd, [SP+16] timespec
+1:  ADR X9, die_late
+    LDR X9, [X9]
+    CBNZ X9, 9f
+    ADR X9, out_len
+    LDR W10, [X9]
+    LDR W11, [X9, #4]               // out_pos
+    SUBS W12, W10, W11
+    B.LS 9f
+    MOV X9, #STDOUT
+    MOVK X9, #POLLOUT, LSL #32      // pollfd: fd, events; revents 0
+    STR X9, [SP]
+    MOV X9, #DIE_WAIT_S             // the kernel may count this down: set each time
+    STP X9, XZR, [SP, #16]
+    MOV X0, SP
+    MOV X1, #1
+    ADD X2, SP, #16
+    MOV X3, #0
+    MOV X4, #8
+    MOV X8, #SYS_ppoll
+    SVC #0
+    CMP X0, #1
+    B.NE 9f
+    LDRH W9, [SP, #6]
+    CMP W9, #POLLOUT                // room, and nothing else to report
+    B.NE 9f
+    ADR X9, die_late
+    LDR X9, [X9]
+    CBNZ X9, 9f
+    ADR X9, out_len
+    LDR W10, [X9]
+    LDR W11, [X9, #4]
+    SUB W2, W10, W11
+    CMP W2, #DIE_PIECE
+    B.LS 2f
+    MOV W2, #DIE_PIECE
+2:  ADR X1, out_buf
+    ADD X1, X1, X11
+    MOV X0, #STDOUT
+    MOV X8, #SYS_write
+    SVC #0
+    CMP X0, #0
+    B.LE 9f                         // an error, or the tick (EINTR)
+    ADR X9, out_pos
+    LDR W10, [X9]
+    ADD W10, W10, W0
+    STR W10, [X9]
+    B 1b
+9:  ADD SP, SP, #32
+    RET
+
+// die_clock ( -- X0=0, or non-zero if there is no timer )
+// Start the timer die_send relies on. SIGALRM is ours from here on, whoever had
+// it: the program is ending. No SA_RESTART, or the tick would not end a write.
+// Any step can be refused (a sandbox that filters system calls), and then
+// nothing bounds the send: the caller must not make it.
+die_clock:
+    SUB SP, SP, #SIGACT_SIZE
+    ADR X9, die_late
+    STR XZR, [X9]
+    ADR X9, die_alarm
+    STR X9, [SP]
+    MOV X9, #0x04                   // SA_SIGINFO
+    STR X9, [SP, #8]
+    STR XZR, [SP, #16]
+    MOV X0, #SIGALRM
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    CBNZ X0, 9f
+    MOV X9, #(1 << (SIGALRM-1))     // it may have come to us blocked
+    STR X9, [SP]
+    MOV X0, #SIG_UNBLOCK
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigprocmask
+    SVC #0
+    CBNZ X0, 9f
+    LDR X9, =DIE_TICK_US            // itimerval: interval, then the first wait
+    STP XZR, X9, [SP]
+    MOV X9, #DIE_WAIT_S
+    STP X9, XZR, [SP, #16]
+    MOV X0, #0                      // ITIMER_REAL
+    MOV X1, SP
+    MOV X2, #0
+    MOV X8, #SYS_setitimer
+    SVC #0                          // X0 = 0, or why not
+9:  ADD SP, SP, #SIGACT_SIZE
+    RET
+.ltorg
+
+// The tick. It only has to arrive: that ends the call the REPL thread is
+// waiting in. If another thread was given it, pass it on.
+die_alarm:
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, die_late
+    MOV X10, #1
+    STR X10, [X9]
+    RET
+1:  MOV X8, #SYS_getpid
+    SVC #0
+    MOV X1, X0
+    MOV X2, #SIGALRM
+    MOV X8, #SYS_tgkill
+    SVC #0
+    RET
+
+// Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
+die_handler:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    MOV X23, X2                     // X23 = ucontext
+    MOV X24, X0                     // X24 = signal
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Ldie_forward           // the buffer belongs to the REPL thread
+    // Caught between a flush's write and the count of it? Count it here, or
+    // the same bytes would go out twice. (sigint_handler does the same.)
+    LDR X9, [X23, #UC_PC]
+    ADR X10, .Lflush_ret
+    CMP X9, X10
+    B.LO 1f
+    ADR X10, .Lflush_kept
+    CMP X9, X10
+    B.HS 1f
+    LDR X11, [X23, #UC_X0]
+    CMP X11, #0
+    B.LE 1f
+    ADR X9, out_pos
+    LDR W12, [X9]
+    ADD W12, W12, W11
+    STR W12, [X9]
+    STR X10, [X23, #UC_PC]
+1:  BL die_clock
+    CBNZ X0, 3f                     // no timer: what is saved is lost, as it
+    BL die_send                     //   was before any of this, but we do end
+3:  BL platform_restore_term
+    SUB SP, SP, #SIGACT_SIZE
+    STP XZR, XZR, [SP]              // SIG_DFL, no flags
+    STR XZR, [SP, #16]
+    MOV X0, X24
+    MOV X1, SP
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    ADD SP, SP, #SIGACT_SIZE
+    MOV X8, #SYS_getpid
+    SVC #0
+    MOV X1, X24
+    MOV X8, #SYS_kill               // held off until this handler returns,
+    SVC #0                          //   and then the default ends the program
+    B 2f
+.Ldie_forward:
+    MOV X8, #SYS_getpid             // the REPL is the first thread: tid == pid
+    SVC #0
+    MOV X1, X0
+    MOV X2, X24
+    MOV X8, #SYS_tgkill
+    SVC #0
+2:  LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+
+// platform_flush ( -- )   Send what is saved. Keeps X0-X7.
+// An error drops the rest, as it would have for a direct write.
+.global platform_flush
+platform_flush:
+    ADR X9, out_len
+    LDR W10, [X9]
+    CBZ W10, .Lflush_none
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Lflush_none
+    STP X0, X1, [SP, #-32]!
+    STP X2, X30, [SP, #16]
+.Lflush_more:
+    ADR X9, out_len
+    LDP W2, W10, [X9]               // W2 = out_len, W10 = out_pos
+    SUBS W2, W2, W10
+    B.LS .Lflush_empty
+    ADR X1, out_buf
+    ADD X1, X1, X10
+    MOV X0, #STDOUT
+    MOV X8, #SYS_write
+    SVC #0
+.Lflush_ret:
+    CMP X0, #0
+    B.LE .Lflush_err
+    ADR X9, out_pos
+    LDR W10, [X9]
+    ADD W10, W10, W0
+    STR W10, [X9]
+.Lflush_kept:
+    B .Lflush_more
+.Lflush_err:
+    CMN X0, #EINTR
+    B.EQ .Lflush_more
+.Lflush_empty:
+    ADR X9, out_len
+    STR XZR, [X9]                   // out_len and out_pos together
+    LDP X2, X30, [SP, #16]
+    LDP X0, X1, [SP], #32
+.Lflush_none:
+    RET
+
+// flush_if_stdout ( X0=fd )   The same, when the call about to be made is on
+// stdout itself: closing it, or asking where it is. Keeps X0-X7.
+flush_if_stdout:
+    CMP X0, #STDOUT
+    B.EQ platform_flush
+    RET
+
+// Settle the line and the buffer, before something else writes to the terminal.
+// Keeps X0-X2.
+pay_and_flush:
+    STP X29, X30, [SP, #-16]!
+    BL pay_pending_nl
+    LDP X29, X30, [SP], #16
+    B platform_flush
+
+// out_bytes ( X1=buffer X2=length -- X0=bytes taken or -errno )
+// Bytes for stdout: saved if this thread is saving up, else written now.
+out_bytes:
+    ADR X9, out_on
+    LDR X9, [X9]
+    CBZ X9, .Lout_now
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Lout_now
+    CMP X2, #OUT_MAX
+    B.HI .Lout_big                  // would never fit
+    ADR X9, out_len
+    LDR W10, [X9]
+    ADD X10, X10, X2
+    CMP X10, #OUT_MAX
+    B.LS .Lout_fits
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    LDP X29, X30, [SP], #16
+.Lout_fits:
+    ADR X9, out_len
+    LDR W10, [X9]
+    ADR X11, out_buf
+    ADD X11, X11, X10               // X11 = where they go
+    ADD W10, W10, W2                // W10 = the length once they are there
+    MOV X12, X1
+    MOV X13, X2
+1:  SUBS X13, X13, #8
+    B.LO 2f
+    LDR X14, [X12], #8
+    STR X14, [X11], #8
+    B 1b
+2:  ADDS X13, X13, #8
+    B.EQ 4f
+3:  LDRB W14, [X12], #1
+    STRB W14, [X11], #1
+    SUBS X13, X13, #1
+    B.NE 3b
+4:  STR W10, [X9]
+    MOV X0, X2
+    RET
+.Lout_big:
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    LDP X29, X30, [SP], #16
+.Lout_now:
+    MOV X0, #STDOUT
+    MOV X8, #SYS_write
+    SVC #0
     RET
 
 // ---------- WRITE ----------
@@ -345,7 +883,14 @@ platform_write_fd:
     BL pay_pending_nl
     LDP X2, X30, [SP, #16]
     LDP X0, X1, [SP], #32
+    B out_bytes
 .Lwfd_go:
+    CMP X0, #STDERR            // the same screen: keep the two in order
+    B.NE 1f
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush          // keeps X0-X2
+    LDP X29, X30, [SP], #16
+1:
     MOV X8, #SYS_write
     SVC #0
     RET
@@ -365,7 +910,7 @@ platform_write:
 .global platform_write_err
 platform_write_err:
     STP X29, X30, [SP, #-16]!
-    BL pay_pending_nl           // keeps X0-X2
+    BL pay_and_flush            // keeps X0-X2
     MOV X2, X1                  // count
     MOV X1, X0                  // buf
     MOV X0, #STDERR
@@ -425,9 +970,10 @@ platform_flush_icache:
 .global platform_exit
 platform_exit:
     STP X0, X30, [SP, #-16]!        // preserve status + LR across the calls
-    BL pay_pending_nl               // don't hand the shell a half-finished line
+    BL pay_and_flush                // don't hand the shell a half-finished line
     MOV X0, #18                     // reset text attributes (tty only; no
     BL platform_text_attr           // escape bytes reach a piped stdout)
+    BL platform_flush
     BL platform_restore_term
     LDP X0, X30, [SP], #16
     MOV X8, #SYS_exit_group
@@ -458,6 +1004,7 @@ platform_bye:
 // X22 = regs[22] = 184 + 22*8 = 360
 // sp  = 176 + 256 = 432
 // pc  = 176 + 264 = 440
+.equ UC_X0,  184
 .equ UC_X19, 336
 .equ UC_X21, 352
 .equ UC_X22, 360
@@ -558,6 +1105,250 @@ platform_init_guard_pages:
     MOV X8, #SYS_exit_group
     SVC #0
 
+// ---------- Ctrl-C ----------
+// SIGINT becomes a THROW (THROW_BREAK in core.s) in the program it interrupts.
+// The handler does not unwind anything itself: it points the interrupted
+// context at break_entry and returns, and the kernel resumes there.
+//
+// Four places cannot be stopped where they stand:
+//   - a child process has the terminal: the key was meant for the child.
+//   - the REPL is reading a line: the line is dropped, nothing is thrown.
+//   - C code (anything outside this program's own image), or a stretch that
+//     set break_hold: noted in break_pending, answered at break_check.
+//   - another thread took the signal: passed on to the REPL thread.
+
+.equ SIGINT,        2
+.equ SA_RESTART,    0x10000000
+.equ SYS_kill,      129
+.equ SYS_tgkill,    131
+.equ SYS_getpid,    172
+.equ BREAK_QUICK_MS, 500        // two presses closer than this are "quick"
+.equ BREAK_REPEAT_MS, 150       // closer than this is a key held down
+
+// platform_break_init ( -- )
+// Install the handler. The caller decides whether to: without a terminal on
+// stdin there is no prompt to return to, and SIGINT keeps its default. With one
+// it is installed even if SIGINT came to us ignored, which is what a shell does
+// to anything it starts in the background.
+.global platform_break_init
+platform_break_init:
+    ADR X1, sigact
+    ADR X9, sigint_handler
+    STR X9, [X1]
+    // SA_RESTART: a press that is only noted must not make a read or a wait
+    // fail with EINTR.
+    LDR X9, =(SA_SIGINFO | SA_RESTART)
+    STR X9, [X1, #8]
+    STR XZR, [X1, #16]              // mask: 8 bytes are all the kernel reads
+    MOV X0, #SIGINT
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    RET
+
+// Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
+sigint_handler:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    MOV X23, X2                     // X23 = ucontext
+    ADR X9, in_child
+    LDR X9, [X9]
+    CBNZ X9, .Lint_done
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, .Lint_forward
+    // Caught between a flush's write and the count of it? Count it here, and
+    // resume after, or the same bytes would go out twice.
+    LDR X9, [X23, #UC_PC]
+    ADR X10, .Lflush_ret
+    CMP X9, X10
+    B.LO 7f
+    ADR X10, .Lflush_kept
+    CMP X9, X10
+    B.HS 7f
+    LDR X11, [X23, #UC_X0]
+    CMP X11, #0
+    B.LE 7f
+    ADR X9, out_pos
+    LDR W12, [X9]
+    ADD W12, W12, W11
+    STR W12, [X9]
+    STR X10, [X23, #UC_PC]
+7:
+    ADR X9, at_prompt
+    LDR X9, [X9]
+    CBNZ X9, .Lint_prompt
+
+    // A script with no CATCH of its own dies of it, as any command does.
+    ADR X9, script_running
+    LDR X9, [X9]
+    CBZ X9, 1f
+    TLS_ADDR X9, handler
+    LDR X9, [X9]
+    CBZ X9, .Lint_die
+1:
+    SUB SP, SP, #16
+    MOV X0, #1                      // CLOCK_MONOTONIC
+    MOV X1, SP
+    MOV X8, #SYS_clock_gettime
+    SVC #0
+    LDP X10, X11, [SP], #16
+    MOV X12, #1000
+    MUL X10, X10, X12
+    LDR X12, =1000000
+    UDIV X11, X11, X12
+    ADD X24, X10, X11               // X24 = now, in ms
+    ADR X9, break_last
+    LDR X10, [X9]
+    SUB X10, X24, X10               // X10 = ms since the last press that counted
+
+    ADR X11, break_hold
+    LDR X11, [X11]
+    CBNZ X11, .Lint_defer
+    LDR X11, [X23, #UC_PC]          // in our own image (the dictionary is in
+    ADRP X12, __executable_start    //   .bss, so it counts) or in C?
+    ADD X12, X12, :lo12:__executable_start
+    CMP X11, X12
+    B.LO .Lint_defer
+    ADRP X12, _end
+    ADD X12, X12, :lo12:_end
+    CMP X11, X12
+    B.HS .Lint_defer
+
+    STR X24, [X9]                   // break_last = now
+    CMP X10, #BREAK_QUICK_MS
+    B.HS 2f
+    ADR X11, break_force
+    MOV X12, #1
+    STR X12, [X11]
+    // The interrupted code never resumes. If that was the middle of BUFFERED
+    // or UNBUFFERED, out_want is still set with nothing being saved.
+2:  ADR X11, out_on
+    LDR X11, [X11]
+    CBNZ X11, 8f
+    ADR X11, out_want
+    STLR XZR, [X11]
+8:  ADR X11, break_entry
+    STR X11, [X23, #UC_PC]
+    B .Lint_done
+
+.Lint_defer:
+    ADR X11, break_warned           // told once already: this one means it,
+    LDR X11, [X11]                  //   unless it is only the key repeating
+    CBZ X11, 6f
+    CMP X10, #BREAK_REPEAT_MS
+    B.LO .Lint_done
+    B .Lint_die
+6:  MOV X12, #1
+    ADR X13, break_pending
+    CMP X10, #BREAK_QUICK_MS
+    B.HS 3f
+    ADR X11, break_force
+    STR X12, [X11]
+    STR X12, [X13]
+    B .Lint_done
+3:  STR X24, [X9]                   // break_last = now
+    LDR X11, [X13]
+    CBNZ X11, 4f
+    STR X12, [X13]
+    B .Lint_done
+    // An earlier press is still waiting for C to return. It may never, and then
+    // leaving is the only way out -- but that loses unsaved work, so say so
+    // before doing it.
+4:  ADR X11, break_warned
+    STR X12, [X11]
+    MOV X0, #STDOUT
+    ADR X1, msg_busy
+    MOV X2, #msg_busy_len
+    MOV X8, #SYS_write
+    SVC #0
+    B .Lint_done
+
+.Lint_prompt:
+    LDR X9, [X23, #UC_PC]
+    ADR X10, .Lkey_window
+    CMP X9, X10
+    B.LO 5f
+    ADR X10, .Lkey_syscall          // SA_RESTART rewinds to the syscall itself
+    CMP X9, X10
+    B.HI 5f
+    ADR X10, .Lkey_break
+    STR X10, [X23, #UC_PC]
+    B .Lint_done
+5:  ADR X9, break_key               // not reading yet: platform_key will see it
+    MOV X10, #1
+    STR X10, [X9]
+    B .Lint_done
+
+.Lint_forward:
+    MOV X8, #SYS_getpid             // the REPL is the first thread: tid == pid
+    SVC #0
+    MOV X1, X0
+    MOV X2, #SIGINT
+    MOV X8, #SYS_tgkill
+    SVC #0
+    B .Lint_done
+
+.Lint_die:
+    BL break_die                    // delivered when this handler returns
+.Lint_done:
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+.ltorg
+
+// End the process by SIGINT itself rather than with an exit code, so the shell
+// that started it knows it was interrupted (and stops its own loop).
+break_die:
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush
+    BL platform_restore_term
+    ADR X1, sigact
+    STR XZR, [X1]                   // SIG_DFL
+    STR XZR, [X1, #8]
+    STR XZR, [X1, #16]
+    MOV X0, #SIGINT
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    MOV X8, #SYS_getpid
+    SVC #0
+    MOV X1, #SIGINT
+    MOV X8, #SYS_kill
+    SVC #0
+    LDP X29, X30, [SP], #16
+    RET
+
+// platform_break_report ( -- )
+// A break reached the top with nothing to catch it. Put back what a program is
+// likely to have left changed on the terminal (colour, hidden cursor) and say
+// what happened, on a line of its own. A running script ends here instead.
+.global platform_break_report
+platform_break_report:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, script_running
+    LDR X9, [X9]
+    CBZ X9, 1f
+    BL break_die
+1:  ADR X9, pending_nl              // nothing printed since Enter: the owed
+    LDR X9, [X9]                    //   newline is the fresh line we want
+    CBNZ X9, 2f
+    MOV X0, #'\n'
+    BL platform_emit
+2:  MOV X0, #STDOUT
+    BL platform_isatty
+    CBZ X0, 3f
+    ADR X0, msg_unstyle
+    MOV X1, #msg_unstyle_len
+    BL platform_write
+3:  ADR X0, msg_int
+    MOV X1, #msg_int_len
+    BL platform_write
+    LDP X29, X30, [SP], #16
+    RET
+
 // SIGSEGV signal handler
 // Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
 sigsegv_handler:
@@ -606,6 +1397,7 @@ sigsegv_handler:
 
 .Lsig_unknown:
     // Not our guard page — re-raise default SIGSEGV
+    BL platform_flush          // the last thing it printed may say why
     ADR X1, sigact
     STR XZR, [X1]              // handler = SIG_DFL
     STR XZR, [X1, #8]         // flags = 0
@@ -623,9 +1415,9 @@ sigsegv_handler:
     // Print "stack underflow\n". These two messages write with a raw syscall
     // rather than platform_write, so they must pay the owed newline themselves
     // or they land on the command line (`> dropstack underflow`). Safe from a
-    // signal handler: pay_pending_nl only touches a global and write(2), and
+    // signal handler: pay_and_flush only touches globals and write(2), and
     // leaves X23 (the ucontext pointer) alone; X30 is restored on the way out.
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_underflow
     MOV X2, #msg_underflow_len
@@ -635,7 +1427,7 @@ sigsegv_handler:
 
 .Lsig_overflow:
     // Print "stack overflow\n" (see the note above about the owed newline)
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_overflow
     MOV X2, #msg_overflow_len
@@ -647,7 +1439,7 @@ sigsegv_handler:
     // LP went back above lp0: a frame was torn down that was never set up.
     // That is an engine bug, not a program one, so say so -- there is no Forth
     // code that can cause it.
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_lunderflow
     MOV X2, #msg_lunderflow_len
@@ -656,7 +1448,7 @@ sigsegv_handler:
     B .Lsig_recover
 
 .Lsig_loverflow:
-    BL pay_pending_nl
+    BL pay_and_flush
     MOV X0, #STDOUT
     ADR X1, msg_loverflow
     MOV X2, #msg_loverflow_len
@@ -713,6 +1505,12 @@ sigsegv_handler:
 
 // ---------- Signal Handler Messages ----------
 .section .rodata
+msg_unstyle:    .ascii "\033[0m\033[?25h"
+.equ msg_unstyle_len, . - msg_unstyle
+msg_int:        .ascii "interrupted\n"
+.equ msg_int_len, . - msg_int
+msg_busy:       .ascii "\nstill busy -- Ctrl-C again quits BasicForth, unsaved work is lost\n"
+.equ msg_busy_len, . - msg_busy
 msg_underflow:  .ascii "stack underflow\n"
 .equ msg_underflow_len, . - msg_underflow
 msg_overflow:   .ascii "stack overflow\n"
@@ -733,6 +1531,16 @@ raw_termios:
     .space TERMIOS_SIZE
 isatty_termios:
     .space TERMIOS_SIZE
+// Ctrl-C state private to this file and main.s (the rest is in core.s)
+.align 3
+.global break_last
+break_last:                         // when the last press counted, in ms
+    .space 8
+.global break_key
+break_key:                          // a press at the prompt, not yet read
+    .space 8
+in_child:                           // a child process has the terminal
+    .space 8
 // Non-zero once platform_raw_mode has actually switched the terminal to raw,
 // so platform_restore_term knows whether it has anything to restore.
 term_is_raw:
@@ -757,7 +1565,9 @@ stat_buf:
 
 .equ SYS_close,   57
 .equ SYS_openat,  56
+.equ SYS_unlinkat, 35
 .equ SYS_fstat,   80
+.equ SYS_lseek,   62
 .equ SYS_mmap,    222
 .equ SYS_munmap,  215
 .equ SYS_getcwd,  17
@@ -833,6 +1643,17 @@ fam_flags: .quad O_RDONLY, O_WRONLY, O_RDWR
     MOV X8, #SYS_openat
     SVC #0
 
+    // Handed descriptor 1? Then C code closed stdout (platform_close_file ends
+    // the saving), and anything saved since was printed to nowhere. It must not
+    // turn up in this file.
+    CMP X0, #STDOUT
+    B.NE 1f
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, out_len
+    STR XZR, [X9]                   // out_len and out_pos together
+1:
     LDP X29, X30, [SP], #16
     RET
 
@@ -919,6 +1740,47 @@ platform_rename:
     SVC #0
     RET
 
+// platform_delete ( X0=path X1=len -- X0=0 or -errno )
+// Remove a file's name with unlinkat(). A path too long for the scratch buffer
+// is refused, not clamped as the opens do: a clamped path names another file,
+// and this call would remove it. A directory answers -EISDIR. Makes no calls,
+// so it needs no frame.
+.global platform_delete
+platform_delete:
+    CMP X1, #255
+    B.HI .Ldel_long
+    ADR X9, path_scratch
+    CBZ X1, .Ldel_copied
+.Ldel_copy:
+    LDRB W11, [X0], #1
+    STRB W11, [X9], #1
+    SUB X1, X1, #1
+    CBNZ X1, .Ldel_copy
+.Ldel_copied:
+    STRB WZR, [X9]                  // null terminate
+    // unlinkat(AT_FDCWD, path_scratch, 0)
+    MOV X0, #AT_FDCWD
+    ADR X1, path_scratch
+    MOV X2, #0
+    MOV X8, #SYS_unlinkat
+    SVC #0
+    RET
+.Ldel_long:
+    MOV X0, #-36                    // -ENAMETOOLONG
+    RET
+
+// platform_seek ( X0=fd X1=offset -- X0=new offset or -errno )
+// Set the read/write position, counted in bytes from the start of the file.
+.global platform_seek
+platform_seek:
+    STP X29, X30, [SP, #-16]!
+    BL flush_if_stdout          // keeps X0-X2
+    LDP X29, X30, [SP], #16
+    MOV X2, #0                      // whence = SEEK_SET
+    MOV X8, #SYS_lseek
+    SVC #0
+    RET
+
 // platform_system ( X0=NUL-terminated command string -- X0=status )
 // Run "/bin/sh -c <cmd>", wait for it, and return the child's exit status
 // (0-255), or -1 on a fork/exec failure. Restores the terminal to cooked mode
@@ -933,10 +1795,13 @@ platform_system:
     MOV X29, SP
     STP X19, X20, [SP, #-16]!       // X20 holds cmd ptr across calls
     MOV X20, X0                     // save cmd ptr
+    ADR X9, in_child                // Ctrl-C belongs to the child until it ends
+    MOV X10, #1
+    STR X10, [X9]
     // The child writes to fd 1 itself, so none of our write paths run and the
     // owed newline would never be paid -- its first line would land on the
     // command line. Settle it before handing the terminal over.
-    BL pay_pending_nl
+    BL pay_and_flush
     BL platform_restore_term        // terminal → cooked for the child
     // build argv = ["/bin/sh", "-c", cmd, NULL]
     ADR X1, sh_path
@@ -982,6 +1847,8 @@ platform_system:
 .Lsys_fail:
     MOV X0, #-1
 .Lsys_done:
+    ADR X9, in_child
+    STR XZR, [X9]
     LDP X19, X20, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -1109,6 +1976,11 @@ platform_random:
 .global platform_popen
 platform_popen:
     STP X29, X30, [SP, #-16]!
+    // Held: X21/X22 are borrowed below, and stopping between the fork and the
+    // table entry would lose track of the child.
+    ADR X9, break_hold
+    MOV X10, #1
+    STR X10, [X9]
     MOV X29, SP
     STP X20, X21, [SP, #-16]!
     STP X22, X23, [SP, #-16]!
@@ -1133,7 +2005,7 @@ platform_popen:
     // an R/O child -- whose stdout is the pipe -- still inherits STDERR, so it
     // can dirty the line too. The cost is one line break on a line that
     // captures silently; mashed-up error text is worse.
-    BL pay_pending_nl
+    BL pay_and_flush
     BL platform_restore_term        // terminal → cooked for the child
     ADR X0, pipe_fds
     MOV X1, #0                      // flags = 0
@@ -1225,7 +2097,10 @@ platform_popen:
     LDP X22, X23, [SP], #16
     LDP X20, X21, [SP], #16
     LDP X29, X30, [SP], #16
-    RET
+    ADR X9, break_hold
+    STR XZR, [X9]
+    RET                             // a press noted here waits: the caller needs
+                                    //   the fd to close the pipe
 
 // platform_pclose ( X0=fd -- X0=exit status or -errno )
 // Close our end of the pipe (a W/O child sees EOF on its stdin), reap the
@@ -1235,6 +2110,12 @@ platform_popen:
 // the only correct way to finish a pipe.
 .global platform_pclose
 platform_pclose:
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush               // the child may print as it finishes
+    LDP X29, X30, [SP], #16
+    ADR X9, break_hold              // the child must be reaped once begun
+    MOV X10, #1
+    STR X10, [X9]
     MOV X9, X0                      // fd
     ADR X10, pipe_tab
     MOV X11, #0
@@ -1250,11 +2131,14 @@ platform_pclose:
     CMP X11, #PIPE_MAX
     B.LO .Lpc_find
     MOV X0, #-9                     // -EBADF: not a live popen fd
-    RET
+    B .Lpc_done
 .Lpc_found:
     MOV X0, X9
-    MOV X8, #SYS_close
-    SVC #0                          // close before waiting: child sees EOF
+    STP X10, X30, [SP, #-16]!
+    BL platform_close_file          // close before waiting: child sees EOF.
+    LDP X10, X30, [SP], #16         //   Through there, as the pipe can have
+    CMN X0, #EBUSY                  //   been given stdout's number
+    B.EQ .Lpc_done
     LDR X0, [X10, #8]               // child pid
     STR XZR, [X10, #8]              // free the slot
     ADR X1, sys_wstatus
@@ -1268,12 +2152,17 @@ platform_pclose:
     ASR W0, W0, #8
     AND X0, X0, #0xff
 .Lpc_done:
+    ADR X9, break_hold
+    STR XZR, [X9]
     RET
 
 // platform_fstat ( X0=fd -- X0=size )
 // Returns file size via fstat, or a negative errno if the fstat syscall fails.
 .global platform_fstat
 platform_fstat:
+    STP X29, X30, [SP, #-16]!
+    BL flush_if_stdout          // keeps X0-X2
+    LDP X29, X30, [SP], #16
     // fstat(fd, &stat_buf)
     ADR X1, stat_buf
     MOV X8, #SYS_fstat
@@ -1470,6 +2359,37 @@ platform_dlsym:
 // platform_close_file ( X0=fd -- X0=0 or -errno )
 .global platform_close_file
 platform_close_file:
+    CMP X0, #STDOUT
+    B.NE 2f
+    TLS_ADDR X9, is_repl
+    LDR X9, [X9]
+    CBZ X9, 1f
+    STP X29, X30, [SP, #-16]!
+    BL platform_unbuffered          // nothing may be saved for a closed stdout
+    LDP X29, X30, [SP], #16         //   (keeps X0)
+    B 2f
+    // A worker cannot send what the REPL thread has saved, so it may not close
+    // stdout while there is saving. See platform_buffered for the order here.
+1:  ADR X9, out_closing
+4:  LDAXR X10, [X9]
+    ADD X10, X10, #1
+    STLXR W11, X10, [X9]
+    CBNZ W11, 4b
+    DMB ISH
+    ADR X10, out_want
+    LDAR X10, [X10]
+    CBNZ X10, 3f
+    MOV X8, #SYS_close
+    SVC #0
+    B 5f
+3:  MOV X0, #-EBUSY
+5:  ADR X9, out_closing
+6:  LDAXR X10, [X9]
+    SUB X10, X10, #1
+    STLXR W11, X10, [X9]
+    CBNZ W11, 6b
+    RET
+2:
     MOV X8, #SYS_close
     SVC #0
     RET
@@ -1478,6 +2398,12 @@ platform_close_file:
 // Single read() of up to count bytes. X0 is 0 at end of file.
 .global platform_read_file
 platform_read_file:
+    CMP X0, #STDOUT                 // waiting on the terminal, or reading back
+    B.HI 1f                         //   what was printed; not any other file
+    STP X29, X30, [SP, #-16]!
+    BL platform_flush               // keeps X0-X2
+    LDP X29, X30, [SP], #16
+1:
     MOV X8, #SYS_read
     SVC #0
     RET
@@ -1502,6 +2428,7 @@ platform_getdents:
 .global platform_key_ready
 platform_key_ready:
     STP X29, X30, [SP, #-16]!
+    BL platform_flush
     SUB SP, SP, #16
     STR XZR, [SP]                   // zero the count
     MOV X8, #SYS_ioctl
@@ -1526,6 +2453,7 @@ platform_key_ready:
 .global platform_ms
 platform_ms:
     STP X29, X30, [SP, #-16]!
+    BL platform_flush               // keeps X0
     SUB SP, SP, #16                 // timespec: tv_sec(8), tv_nsec(8)
     // tv_sec = ms / 1000
     MOV X1, #1000
@@ -1725,11 +2653,12 @@ platform_cursor_on:
 // attribute mechanism (ANSI SGR here; a framebuffer target would set hardware
 // attributes). Codes: 0-15 = foreground color (VGA/QBasic palette, full 16),
 // 16 = bold on, 17 = reverse video on, 18 = reset all attributes, 19 = italic
-// on. NO-OP when stdout is not a terminal, so piped/redirected output never
-// contains escape bytes. Unknown codes are ignored.
+// on, 20-35 = background color (the same palette). NO-OP when stdout is not a
+// terminal, so piped/redirected output never contains escape bytes. Unknown
+// codes are ignored.
 .global platform_text_attr
 platform_text_attr:
-    CMP X0, #19
+    CMP X0, #35
     B.HI .Lattr_done                // unknown code: ignore
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
@@ -1743,16 +2672,29 @@ platform_text_attr:
     STRB W9, [X0], #1
     MOV W9, #'['
     STRB W9, [X0], #1
-    CMP X23, #16
+    MOV W24, #0                     // foreground: nothing to add
+    CMP X23, #20
+    B.LO 3f
+    SUB X23, X23, #20               // background: the same color, 10 further on
+    MOV W24, #10
+    B 4f
+3:  CMP X23, #16
     B.HS .Lattr_mode
-    // Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97
-    ADR X10, vga_ansi_fg
+    // Color 0-15: VGA order -> ANSI 30-37, bright (8-15) -> 90-97; as a
+    // background 40-47 and 100-107.
+4:  ADR X10, vga_ansi_fg
     AND X11, X23, #7
     LDRB W12, [X10, X11]            // base ANSI code 30-37
+    ADD W12, W12, W24
     CMP X23, #8
     B.LO 1f
-    ADD W12, W12, #60               // bright variant 90-97
-1:  MOV W13, #10                    // two decimal digits
+    ADD W12, W12, #60               // bright variant
+1:  CMP W12, #100
+    B.LO 2f
+    MOV W9, #'1'                    // 100-107: a third digit in front
+    STRB W9, [X0], #1
+    SUB W12, W12, #100
+2:  MOV W13, #10                    // two decimal digits
     UDIV W14, W12, W13              // tens
     MSUB W15, W14, W13, W12         // ones
     ADD W14, W14, #'0'

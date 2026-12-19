@@ -48,17 +48,18 @@ create (cmd-buf) 4096 allot   variable (cmd-#)   variable (cmd-ovf)
 
 \ --- run + capture ---
 create (cmd-ln) 512 allot                   \ one captured output line
-variable (cmd-fid)
+variable (cmd-fid)  0 (cmd-fid) !           \ the open capture, 0 = none
 : (cmd-run)   ( -- status )                 \ run; output to the terminal
     (cmd-ovf) @ if -1 exit then             \ overflowed: refuse (as spawn fail)
     (cmd$) (system) ;
+: (cmd-close) ( -- )  (cmd-fid) @  0 (cmd-fid) !  close-pipe 2drop ;
 : (cmd-open)  ( -- f )                      \ run, capturing stdout
     (cmd-ovf) @ if false exit then          \ overflowed: refuse
+    (cmd-fid) @ if  (cmd-close)  then       \ one a Ctrl-C cut short: reap it
     (cmd$) r/o open-pipe  if drop false else (cmd-fid) ! true then ;
 : (cmd-read)  ( -- u true | false )         \ next line into (cmd-ln)
     (cmd-ln) 511 (cmd-fid) @ read-line      ( u flag ior )
     if 2drop false else 0= if drop false else true then then ;
-: (cmd-close) ( -- ) (cmd-fid) @ close-pipe 2drop ;
 : (cmd-line1) ( -- u true | false )         \ run; first line -> (cmd-ln)
     (cmd-open) 0= if false exit then
     (cmd-read)

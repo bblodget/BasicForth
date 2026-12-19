@@ -214,10 +214,13 @@ terminal colored. Two gates keep non-interactive output exact:
 - only pages known to be markdown opt in (the `(mk?)` flag, set by the help
   and tutorial pagers) — `more` and `list` page Forth source and stay plain.
 
-The attributes themselves are the user-facing words `color` / `bold` /
-`reverse` / `normal` / `italic` (see `help terminal`), built on the `(attr!)`
-primitive: a semantic request (0–15 = QBasic/VGA color, 16 bold, 17 reverse,
-18 reset, 19 italic) that each platform maps to its own mechanism — ANSI SGR
+`help` resets the attributes once before it prints anything, so a color or
+background left on at the prompt does not reach the page's first line.
+
+The attributes themselves are the user-facing words `color` / `background` /
+`bold` / `reverse` / `normal` / `italic` (see `help terminal`), built on the
+`(attr!)` primitive: a semantic request (0–15 = QBasic/VGA color, 16 bold,
+17 reverse, 18 reset, 19 italic, 20–35 background color) that each platform maps to its own mechanism — ANSI SGR
 on Linux, hardware attributes on a future framebuffer target.
 
 ## History

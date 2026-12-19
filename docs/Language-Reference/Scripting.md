@@ -6,6 +6,9 @@ is skipped by the loader). A script reads its command-line arguments with the
 words below and ends with `bye` — or `bye-code` to report success/failure to
 the shell. See `examples/hello.fs` and `examples/echo.fs`.
 
+A script that writes a lot to a file or a pipe should say `buffered` on its
+first line: see `help buffered`.
+
 At a glance:
 
     arg         ( u -- c-addr u )   the u-th argument (0 = program name)
