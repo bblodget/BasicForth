@@ -1163,7 +1163,11 @@ parked here so they stay visible without pretending to be queue items.
     Measured again 2026-12-19, 200 million stores: `i v !` 6.4 s, the same
     store with the address as a literal 0.27 s, `i w 0 + !` 6.0 s against
     `i w 128 + !` 1.35 s. With data in its own region no variable sits
-    beside code.
+    beside code. **x86 only.** On the Pi 400 (Cortex-A72), 50 million
+    stores the same day: `i w 0 + !` and `i w 128 + !` both 1.05 s, so
+    there is no such penalty to remove. `i v !` took 0.94 s against 0.33 s
+    with a literal address, and that 12 ns is the call to the variable's
+    stub, which the inline-constants item removes and the split does not.
   - *Errors caught at the store.* A write past the end of a buffer lands on
     other data, and with code read-only outside of compiling a stray store
     into code faults at once, where today it breaks a word that fails later.
