@@ -109,7 +109,9 @@ end of the title, a blank, a `-` or a `:`. Comparing bytes alone truncated
 mid-word: `A.md` titled `# Amazing Things` listed as `mazing Things`.
 
 Each step is shown on a **cleared screen** (interactive sessions only — piped
-input gets plain text with no escape codes). Your experiments between steps
+input gets plain text with no escape codes). Text attributes are reset first,
+as by `normal`, so a color or background left on from an experiment does not
+tint the step. Your experiments between steps
 scroll away when you type `next`, but their *effects* persist: the words you
 defined are still there. The clear also keeps the display clean after a step
 has you run something that draws with `at-xy` (like the Chase game itself).
