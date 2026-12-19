@@ -1,81 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.24.0 — 2026-12-18
 
-### New: `buffered`, `unbuffered` and `flush`
-
-A program that prints a lot can save its output up and send it in large pieces:
-
-    : hello  buffered  0 begin  ." Hello World " 1+ dup . cr  again ;
-
-A loop like that one runs about eight times as fast. A game that says
-`buffered` sends each frame in one piece, so it never shows half drawn;
-`examples/snake.fs` now does. `flush` sends what is saved so far, and
-`unbuffered` goes back to normal. Programs that do not ask print exactly as
-before. See `help buffered`, or the end of `tutorial Printing`.
-
-### New: `tutorial Terminal`
-
-A lesson on the screen and the keyboard: `color` and `background`, `bold`,
-`italic` and `reverse`, `at-xy`, the screen's size, `key` and `key?`. It ends
-with a character you steer with the arrow keys, and a sketch pad made from
-it. Fourteen short steps, about ten minutes.
-
-### New: `bounds`
-
-`bounds ( addr u -- addr+u addr )` turns a string into loop limits, so `i` is
-the address of each character:
-
-    : shout  s" hello" bounds do  i c@ 32 - emit  loop ;   shout    \ HELLO
-
-It is not in the Forth standard, but most Forths have it under this name. See
-`help bounds`, or the new step "Walking a string" in `tutorial Strings`.
-
-### Fixed: a color left on no longer tints `help` or a tutorial step
-
-With a `color` or `background` still on, `help` printed its first line in it,
-and a tutorial step cleared the whole screen to it and then drew its text in
-bars of the normal color. Both now reset to `normal` first.
-
-### New: `background`
-
-`background ( n -- )` sets the color behind the text, from the same sixteen
-colors as `color`. `normal` puts it back.
-
-    15 color 1 background ."  white on blue " normal cr
-
-`1 background page` clears the whole screen to blue on most terminals. See
-`help background`.
-
-### Changed: `buffered` output survives `kill`
-
-A `buffered` program stopped from outside used to lose what it had saved, up
-to 8 KB: the end of its log. Now `kill`, `timeout`, a closed terminal, and
-Ctrl-C on a script with its input redirected all send it first. The program
-still ends the same way, with the same exit status. `kill -9` cannot be
-helped.
-
-A script that writes a lot to a file or a pipe should say `buffered` on its
-first line: a million rows take 0.1 s in place of 2.7 s. See `help buffered`.
-
-### Changed: `bye` in a script keeps quiet when nobody is watching
-
-A script that ended with `bye` used to leave `Goodbye!` as the last line of a
-file or a pipe its output was sent to. Now it says nothing there. At the
-prompt, and in a script printing to a terminal, `bye` says `Goodbye!` as
-before.
-
-### Faster: printing numbers
-
-`.`, `u.`, `.r` and anything else built on `<# #s #>` turn a number into
-digits six to seven times as fast. A loop that prints a line of text and a
-number runs nearly four times as fast on a laptop and nearly three times as
-fast on a Raspberry Pi 400. Nothing prints differently.
-
-### Fixed: formatting a very large double in binary
-
-`<# #s #>` on a double with more than 68 binary digits wrote past the start of
-its buffer. The buffer now holds all 128.
+**Ctrl-C stops the program, not BasicForth, and output can be `buffered`.**
+Assembly changed on both architectures; the suites ran at `af57150` on x86-64,
+under qemu, and on the Pi 400, and only release notes changed after it.
 
 ### Changed: Ctrl-C stops the program, not BasicForth
 
@@ -95,33 +24,62 @@ A program can catch it, as code -28, to clean up or say goodbye (`help catch`).
 Pressing it twice quickly goes to the prompt whatever the program catches.
 Scripts still end on Ctrl-C.
 
-### Fixed: a file that stopped with an error can be loaded again
+### New: `buffered`, `unbuffered` and `flush`
 
-After an `abort"`, a `throw` or a stack underflow in a file you were loading,
-every later attempt said the file was "already loading — skipped" until you
-restarted BasicForth.
+A program that prints a lot can save its output up and send it in large pieces:
 
-### Changed: `.module` lists only your words
+    : hello  buffered  0 begin  ." Hello World " 1+ dup . cr  again ;
 
-Words that came from other files are counted on one line instead of listed, so a
-library no longer buries your program:
+A loop like that one runs about eight times as fast. A game that says
+`buffered` sends each frame in one piece, so it never shows half drawn;
+`examples/snake.fs` now does. `flush` sends what is saved so far, and
+`unbuffered` goes back to normal. Programs that do not ask print exactly as
+before. See `help buffered`, or the end of `tutorial Printing`.
 
-    > .module
-    11 words in this module (newest first):
-    try-score load-best save-best best add-line count-lines count-line show buf must fid
-    and 81 from disasm.fs, shellutil.fs
+### Changed: `buffered` output survives `kill`
 
-Yours are the words you typed and the words in the file you started with or
-loaded with `load`.
+A `buffered` program stopped from outside used to lose what it had saved, up
+to 8 KB: the end of its log. Now `kill`, `timeout`, a closed terminal, and
+Ctrl-C on a script with its input redirected all send it first. The program
+still ends the same way, with the same exit status. `kill -9` cannot be
+helped.
 
-### Added: bare `sh` opens a shell
+A script that writes a lot to a file or a pipe should say `buffered` on its
+first line: a million rows take 0.1 s in place of 2.7 s. See `help buffered`.
 
-    > sh
-    Starting a bash sub-shell; type exit to return to BasicForth.
+### Faster: printing numbers
 
-It runs `$SHELL`, or `/bin/sh` if that is not set. Without a terminal it prints
-the usage line, as before. `help shell` now says where the line is drawn: the
-built-in words look around, and changing files is done through `sh`.
+`.`, `u.`, `.r` and anything else built on `<# #s #>` turn a number into
+digits six to seven times as fast. A loop that prints a line of text and a
+number runs nearly four times as fast on a laptop and nearly three times as
+fast on a Raspberry Pi 400. Nothing prints differently.
+
+### New: `tutorial Terminal`
+
+A lesson on the screen and the keyboard: `color` and `background`, `bold`,
+`italic` and `reverse`, `at-xy`, the screen's size, `key` and `key?`. It ends
+with a character you steer with the arrow keys, and a sketch pad made from
+it. Fourteen short steps, about ten minutes.
+
+### New: `background`
+
+`background ( n -- )` sets the color behind the text, from the same sixteen
+colors as `color`. `normal` puts it back.
+
+    15 color 1 background ."  white on blue " normal cr
+
+`1 background page` clears the whole screen to blue on most terminals. See
+`help background`.
+
+### New: `bounds`
+
+`bounds ( addr u -- addr+u addr )` turns a string into loop limits, so `i` is
+the address of each character:
+
+    : shout  s" hello" bounds do  i c@ 32 - emit  loop ;   shout    \ HELLO
+
+It is not in the Forth standard, but most Forths have it under this name. See
+`help bounds`, or the new step "Walking a string" in `tutorial Strings`.
 
 ### Added: `tutorial Files`
 
@@ -140,6 +98,35 @@ can go back to the start, or go to the end and add to it:
 characters rather than shortening it and deleting a different file.
 `help files` describes both.
 
+### Added: bare `sh` opens a shell
+
+    > sh
+    Starting a bash sub-shell; type exit to return to BasicForth.
+
+It runs `$SHELL`, or `/bin/sh` if that is not set. Without a terminal it prints
+the usage line, as before. `help shell` now says where the line is drawn: the
+built-in words look around, and changing files is done through `sh`.
+
+### Changed: `bye` in a script keeps quiet when nobody is watching
+
+A script that ended with `bye` used to leave `Goodbye!` as the last line of a
+file or a pipe its output was sent to. Now it says nothing there. At the
+prompt, and in a script printing to a terminal, `bye` says `Goodbye!` as
+before.
+
+### Changed: `.module` lists only your words
+
+Words that came from other files are counted on one line instead of listed, so a
+library no longer buries your program:
+
+    > .module
+    11 words in this module (newest first):
+    try-score load-best save-best best add-line count-lines count-line show buf must fid
+    and 81 from disasm.fs, shellutil.fs
+
+Yours are the words you typed and the words in the file you started with or
+loaded with `load`.
+
 ### Changed: `where` prints the line as well as the file
 
     > where pad-use
@@ -149,6 +136,23 @@ The line is where the definition starts, in the same form as a load error. A
 word that takes a filename, such as `more` or `deps`, wants the path without
 the line; `word-deps <name>` runs `deps` on a word's file directly, and
 `where-path` still returns the path alone.
+
+### Fixed: a color left on no longer tints `help` or a tutorial step
+
+With a `color` or `background` still on, `help` printed its first line in it,
+and a tutorial step cleared the whole screen to it and then drew its text in
+bars of the normal color. Both now reset to `normal` first.
+
+### Fixed: formatting a very large double in binary
+
+`<# #s #>` on a double with more than 68 binary digits wrote past the start of
+its buffer. The buffer now holds all 128.
+
+### Fixed: a file that stopped with an error can be loaded again
+
+After an `abort"`, a `throw` or a stack underflow in a file you were loading,
+every later attempt said the file was "already loading — skipped" until you
+restarted BasicForth.
 
 ## v0.23.0 — 2026-12-15
 
