@@ -1104,6 +1104,52 @@ carry no such limit and run in parallel freely.
 Real features that need a design conversation before they are task-sized —
 parked here so they stay visible without pretending to be queue items.
 
+- **Windows and macOS. RESEARCH 2026-12-19, nothing agreed, nothing tested.**
+  The reason is reach: more people could try BasicForth. The cost is a
+  second platform to keep up with every `[ENGINE]` change. What was read from
+  the code: every syscall is in `platform_linux.s` (none in `core.s` or
+  `main.s`), about 53 entry points and 2,500 lines per architecture. The
+  rest below is from discussion and is not checked on either system.
+
+  **Windows, first step: try the Linux binary under WSL2.** Brandon has a
+  Windows machine. `wsl --install`, then the quickstart from `help install`.
+  Check in order: the prompt in Windows Terminal (line editing, arrows,
+  Ctrl-C, `tutorial Terminal`), `make gates`, an SDL window, sound and `say`,
+  a gamepad (expected to need extra USB setup). If it holds, a short Guide
+  page for `help` is the whole Windows story for now.
+
+  **Windows, native.** A `platform_win32.s` is a bounded job. The cost is
+  outside it: a different calling convention for the FFI call path, the
+  thread trampoline and callbacks; Windows equivalents for pthreads and
+  `dlopen`; Ctrl-C arrives on a separate thread, not as a signal; the
+  libraries that run Unix commands (`pkg.fs`, `shellutil.fs`, `edit`,
+  `voice.fs`); and the suites are bash and Python PTY, so a port would have
+  no gates. One x86-64 build would cover ARM64 Windows too, which runs
+  x86-64 programs under emulation.
+
+  **macOS.** ARM64 only; Intel Macs are at the end of their support. The
+  platform layer is the easy half, since macOS is POSIX: termios, pthreads
+  and `dlopen` carry over, and bash and Python run the suites. The hard
+  parts:
+  - *The dictionary.* It is `.bss` made readable, writable and executable
+    with `mprotect`, and it holds code and data side by side. macOS on ARM64
+    does not allow memory that is writable and executable at once, so a
+    word could not store into a variable that sits in the same region it
+    runs from. That means splitting code space from data space, or mapping
+    the dictionary twice. Either is a change to the engine, not to the
+    platform layer.
+  - *No raw syscalls.* Apple supports only calls through its system
+    library, so the layer would call C functions where Linux uses `SVC`.
+    Variadic C functions take their extra arguments on the stack there,
+    which touches the FFI as well.
+  - *The assembler.* Mach-O, not ELF, built with Apple's tools: symbol
+    names, `:lo12:` and the TLS sequences (`TPIDR_EL0` plus `:tprel:`) are
+    written differently, across all three `.s` files.
+  - Smaller: `/proc/self/exe` has no equivalent path, libraries are
+    `.dylib`, SDL wants its window on the main thread. `X18`, which Apple
+    reserves, is not used anywhere in the ARM64 source.
+  - It needs a Mac to test on; qemu on Linux cannot run a macOS program.
+
 - **Terminal words for terminal games. DISCUSSED 2026-12-18, nothing agreed
   or built.** What a game that plays in the terminal runs into today, found
   while writing `tutorial Terminal`. Not needed for the first video. Each is
