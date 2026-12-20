@@ -143,6 +143,62 @@ the totals. It and its script are kept with the reading notes.
 - **A value's cell would have to leave its stub** for a read-and-write loop
   to be free of false sharing. The code and data split does that.
 
+## Prototype Stubs
+
+A proposal, with nothing agreed. The stubs below were hand-assembled with
+`c,` in a scratch file on x86-64 and timed the same way, 2026-12-20. The
+prototype's cells sat far from its code. Cycles per iteration:
+
+| Word | Today | Prototype stub |
+|---|---|---|
+| a variable's address | 53 | 10.5 |
+| a store through a variable | 143 | 10.5 |
+| a constant 0 | 52 | 10.5 |
+| a `does>` word, empty body | 33.5 | 10.5 |
+| a deferred word | 36.5 | 7.5 |
+| `s" abc"` | 28.5 | not tried |
+| an empty colon word | 6.5 | |
+
+No prototype stub mispredicts. For comparison, a plain `0` compiled inline
+costs 6.5, and a store through a variable's address compiled inline 7.5.
+
+The three changes, in the order proposed:
+
+1. **Take `call forth_lit` out of the stubs.** A variable, a constant or a
+   `create`d word becomes the inline literal and `ret`. A `does>` word
+   becomes the inline literal and a `jmp` to the shared code. A deferred
+   word becomes one `jmp` through its cell. A value must not use an inline
+   literal, since `to` would then patch an instruction; it would load from a
+   cell. The value form was not prototyped.
+2. **Make `compile,` choose by word type.** A constant or a variable
+   compiles as a literal, a `does>` word as a literal plus a call to the
+   shared code. `compile,` only emits a call today. Flags2 already tags
+   values and deferred words; constants and variables would need tags.
+3. **Split code from data.** The only change that removes false sharing
+   for every store, and the largest of the three.
+
+What stands in the way of the first:
+
+- The comment above `compile_literal_imm` in `core.s` lists who uses the
+  stub's cell as storage at a known offset: `>body` reads it at offset 5,
+  `to` writes it, `is` and `defer` keep the xt there, and `does>` patches
+  at offset 13. `create` records the stub's length from the same layout.
+- The inline literal has two lengths, 11 bytes for a value that fits 32
+  signed bits and 17 otherwise, so a fixed offset no longer finds the cell.
+- A deferred word's `jmp` through a cell needs the cell at an address the
+  instruction can name, and away from code if it is not to bring false
+  sharing back. That leans on the split.
+- The prototype is x86-64 only. Nothing was tried on ARM64.
+
+And of the second: `see` and the dependency scans find a word's users by
+the calls to it, and an inlined constant or variable leaves no call.
+
+`s"` has the same fault: its runtime pops its return address, moves it past
+the string and returns, mispredicting once per string. Compiling the
+address and length as literals should remove that. Not tried.
+
+These are tight-loop numbers. A real program gains less.
+
 ## Not Settled
 
 - Why the bytes in the stub's cell change the cost of the misprediction. A
