@@ -1169,7 +1169,7 @@ parked here so they stay visible without pretending to be queue items.
     with a literal address, and that 12 ns is the call to the variable's
     stub, which the inline-constants item removes and the split does not.
     Counters on 2026-12-20 put the x86 cost at two causes, false sharing
-    (about 125 cycles) and a return misprediction in the stub (about 20);
+    (about 125 cycles) and a return misprediction in the stub (20 to 55);
     the split removes only the first. A `value` read and written in one
     loop pays the first too, since its cell is inside its stub. See
     `docs/Papers/How-to-Implement-Words-Efficiently.md`.
@@ -3991,8 +3991,9 @@ smaller risk surface.
       `5 v !`, v a variable        25 ns
 
   Taken apart with hardware counters on 2026-12-20: the stub call costs a
-  return misprediction every time (about 20 cycles), separate from the
-  false sharing a store beside code pays (about 125). The numbers, and what
+  return misprediction every time (20 to 55 cycles, depending on the bytes
+  in the stub's cell), separate from the false sharing a store beside code
+  pays (about 125). The numbers, and what
   the paper behind them recommends, are in
   `docs/Papers/How-to-Implement-Words-Efficiently.md`.
 

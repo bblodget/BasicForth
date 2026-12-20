@@ -62,8 +62,9 @@ Read from `src/arch/*/core.s` at v0.24.0:
 
 2026-12-20, v0.24.0, AMD Ryzen 9 8945HS. Each loop ran 50 million times
 under user-space hardware counters; the figures are per iteration. `n0` is
-an empty word (`: n0 ;`) and `q` is a cell right after its code. `v` is a
-variable, `n` a value, `w` a 300,000-byte buffer made with `create`, `hp` a
+an empty word (`: n0 ;`) and `q` is a cell right after its code. `v` and
+`v2` are variables, `n` a value that starts at 0, `z` a value holding 0 and
+`s` a value holding 7, `w` a 300,000-byte buffer made with `create`, `hp` a
 variable and `hv` a value that both hold the address of a heap cell, and `d`
 a deferred word set to an empty word.
 
@@ -74,18 +75,23 @@ a deferred word set to an empty word.
 | `n0 i [ q ] literal !` | 135.5 | 0 | 1.0 |
 | `n0 i [ q 64 + ] literal !` | 10.5 | 0 | 0 |
 | `n0 i [ q 1024 + ] literal !` | 10.5 | 0 | 0 |
-| `v drop` | 31.5 | 1.0 | 0 |
+| `v drop` | 30 to 31.5 | 1.0 | 0 |
+| `v2 drop` | 50 | 1.0 | 0 |
+| `hp drop` | 62 | 1.0 | 0 |
+| `s drop` | 31.5 | 1.0 | 0 |
+| `z drop` | 64 | 1.0 | 0 |
+| `hv drop` | 30 | 1.0 | 0 |
 | `i [ v ] literal !` | 7.5 | 0 | 0 |
 | `i v !` | 159 | 1.0 | 1.0 |
 | `i to n` | 7.5 | 0 | 0 |
-| `n drop` | 61 | 1.0 | 0.2 |
 | `n 1+ to n` | 148 | 1.0 | 5.0 |
 | `v @ 1+ v !` | 198 | 2.0 | 1.1 |
 | `i w 0 + !` | 141 | 1.0 | 0 |
 | `i w 1024 + !` | 65 | 1.0 | 0 |
 | `i w 65536 + !` | 67 | 1.0 | 0 |
+| `i v drop [ q 2048 + ] literal !` | 33.6 | 1.0 | 0 |
 | `i hp @ !` | 60 | 1.0 | 0.3 |
-| `i hv !` | 45 | 1.0 | 0 |
+| `i hv !` | 45 to 47 | 1.0 | 0 |
 | an empty word | 6.5 | 0 | 0 |
 | `d` | 28.7 | 1.0 | 0 |
 
@@ -93,10 +99,17 @@ What the rows show:
 
 - **False sharing costs about 125 cycles**, and is gone one cache line away:
   the `q` rows differ only in where the store lands.
-- **Return misprediction costs about 20 cycles** more than an ordinary call:
-  `v drop` against `n0 i drop`, with exactly one branch miss per iteration.
-- **Together they account for `i v !`.** With the variable's address as a
+- **A stub call mispredicts its return every time, and costs 20 to 55
+  cycles more than an ordinary call.** How much depends on the bytes in the
+  stub's cell. A value holding 7 costs 31.5 cycles and one holding 0 costs
+  64; a variable costs 30 to 62 depending on its own address, which is what
+  its cell holds. The dear cases also show more L1 data-cache misses, 0.67
+  an iteration against 0.17.
+- **Together the two account for `i v !`.** With the variable's address as a
   literal the same store costs 7.5 cycles.
+- **A store after a stub call adds nothing of its own**, as long as it lands
+  away from code: `i v drop [ q 2048 + ] literal !` costs 33.6. The 65
+  cycles of `i w 1024 + !` are `w`'s stub call, not the store.
 - **A value read and written in one loop pays for false sharing too**
   (`n 1+ to n`), because its cell is inside the stub that the read runs.
   Written alone (`i to n`) it does not, since the stub never runs.
@@ -132,14 +145,16 @@ the totals. It and its script are kept with the reading notes.
 
 ## Not Settled
 
-- `i w 1024 + !` costs 65 cycles, and `i hp @ !` and `i hv !` cost 45 to 60,
-  where one stub call (31.5) plus a store would be about 33. The extra 15 to
-  30 cycles appear whenever a stub call is followed by a store, even to a
-  heap cell or a cell 64 KB away, and are not explained by the two causes
-  above. `docs/Performance.md` ("Storing into a `value` vs a `variable`")
-  leaves the same gap open for its heap test.
-- `n drop` costs 61 cycles against 31.5 for `v drop`, though both are one
-  stub call.
+- Why the bytes in the stub's cell change the cost of the misprediction. A
+  guess, not tested: the mispredicted `ret` sends the CPU to the address
+  after `call forth_lit`, where it briefly runs the cell as code. Zero bytes
+  decode as `add %al,(%rax)` with `rax` still pointing into the stub, which
+  could pull a line of code into the data cache.
+- `i hv !` costs 45 to 47 cycles where `hv drop` costs 30, so that store to
+  a heap cell adds about 15, unlike the store in
+  `i v drop [ q 2048 + ] literal !`. Not explained.
+- Whether a stub built from the inline literal loses this cost along with
+  the misprediction. It should, and has not been tried.
 - On the Pi 400, the 12 ns that `i v !` costs over a literal address has not
   been taken apart with counters. The ARM64 `forth_lit` changes its return
   address before returning, so a return misprediction is a likely part of
