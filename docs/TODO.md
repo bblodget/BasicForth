@@ -1168,6 +1168,11 @@ parked here so they stay visible without pretending to be queue items.
     there is no such penalty to remove. `i v !` took 0.94 s against 0.33 s
     with a literal address, and that 12 ns is the call to the variable's
     stub, which the inline-constants item removes and the split does not.
+    Counters on 2026-12-20 put the x86 cost at two causes, false sharing
+    (about 125 cycles) and a return misprediction in the stub (about 20);
+    the split removes only the first. A `value` read and written in one
+    loop pays the first too, since its cell is inside its stub. See
+    `docs/Papers/How-to-Implement-Words-Efficiently.md`.
   - *Errors caught at the store.* A write past the end of a buffer lands on
     other data, and with code read-only outside of compiling a stray store
     into code faults at once, where today it breaks a word that fails later.
@@ -3984,6 +3989,12 @@ smaller risk surface.
       a `variable`'s address       16 ns
       reading a `value`            16 ns
       `5 v !`, v a variable        25 ns
+
+  Taken apart with hardware counters on 2026-12-20: the stub call costs a
+  return misprediction every time (about 20 cycles), separate from the
+  false sharing a store beside code pays (about 125). The numbers, and what
+  the paper behind them recommends, are in
+  `docs/Papers/How-to-Implement-Words-Efficiently.md`.
 
   These still compile as a call to a stub that calls `forth_lit`, the form
   that was removed for plain numbers on 2026-08-16. A reference would compile
