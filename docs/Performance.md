@@ -204,7 +204,10 @@ Supporting evidence, and its limit: pointing the store at a **heap** cell
 instead (via `allocate`) took it from 0.56 s to 0.21 s — most of the gap,
 which confirms the store's location matters. It does not account for the
 remaining 4× against `to`, so treat the mechanism as well-supported rather
-than settled.
+than settled. Hardware counters since show a second cause in that
+remainder, a return misprediction on every call to the variable's stub;
+`docs/Papers/How-to-Implement-Words-Efficiently.md` has the numbers and
+what is still open.
 
 Two things follow. For a hot per-frame scalar, `value` + `to` is the
 faster shape as well as the safer one (`help defining-words` covers when
