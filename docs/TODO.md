@@ -4137,6 +4137,44 @@ smaller risk surface.
   not automatically ours. gforth's `compile,`-time behavior and CMForth are the
   other obvious references.
 
+  **Read 2026-12-21: how Mecrisp folds.** From an article by its author
+  (Koch, "Flags, Konstantenfaltung und Optimierungen", *Vierte Dimension*,
+  ARM special issue 2015). Nothing agreed or tried here.
+  - *How it decides.* A flag on each word, set by hand, says how many
+    constants the word needs before it can be folded: 0 for a constant or a
+    variable (its address is constant), 1 for `dup` or `1+`, 2 for `+` or
+    `nip`, and so on. Only inputs are declared; the results are whatever is
+    on the stack afterward.
+  - *How it works.* A literal is not compiled when it is read. It waits on
+    the data stack, with a pointer marking where the waiting ones start. A
+    foldable word with enough of them waiting is run, and its results wait
+    in turn. Any other word first has the waiting constants compiled, then
+    is handled as usual.
+  - *Against the folding item above.* That plan compiles each literal and
+    moves `HERE` back when a fold follows. Mecrisp emits nothing early, so
+    there is nothing to rewind. The waiting constants are written out
+    before any immediate word runs, and `if`, `begin`, `then` and `[` are
+    immediate, so no branch target or `[` can land between a literal and
+    the word that folds it. That covers most of the "Boundaries" worry.
+  - *Its second step.* Words such as `+`, `!` and `and` have their own code
+    generator for the case of one constant input: `6 +` becomes one add
+    instruction. Folding is the same on every processor; these are not.
+  - *What still needs care.* The foldable list is made by hand and a wrong
+    entry miscompiles without a sound. A folded word runs while compiling,
+    so `1 0 /` would fail then; leaving division off the list avoids it.
+    Control-flow words keep their own items on the data stack while
+    compiling, so every path that emits code has to write the waiting
+    constants out first. Folded code no longer matches its source in `dis`.
+  - *A possible order.* Folding alone for a short list (`+ - * and or xor
+    lshift rshift cells`); then constants and variable addresses as
+    0-foldable, so `foo cells` folds; then the one-constant generators,
+    probably the larger gain and separate work on each architecture.
+  - *Measure first* how often real BasicForth code has literals in front of
+    foldable words.
+  Gforth does the same job differently: a separate literal stack, with each
+  word's own `compile,` doing the folding in place of a flag
+  (`docs/Papers/The-New-Gforth-Header.md`).
+
 ### Measured 2026-08-15 on the Pi 400 — the literal is the engine's slowest step
 
 `tests/bench-locals.fs`, run natively on both arches (ARM64 numbers are the Pi

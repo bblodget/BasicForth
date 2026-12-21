@@ -40,8 +40,10 @@ as already compiled. The order talked through:
    change as the code/data split, since `'`, `find`, `see`, `marker` and
    error messages all use headers. Measure first how much a real program
    needs headers at run time (`evaluate`, word names in errors).
-3. *Remove unused words.* A later project. The hard parts are telling an
-   address from a number, and fixing calls after code moves.
+3. *Remove unused words.* A later project. Cutting them out of the
+   compiled image is the hard way: it means telling an address from a
+   number, and fixing calls after code moves. Compiling again from source
+   avoids both; see "A compact ELF from source" below.
 
 With code and data split (`docs/TODO.md`, the split under "Windows and
 macOS"), the ELF gets an ordinary read-only executable segment and a
@@ -55,6 +57,31 @@ other machine beyond the same architecture, libc, and SDL if used; no
 source shipped, which is privacy and not protection; it runs as an
 ordinary command; and with steps 2 and 3 it gets small. Startup time is not
 the reason: `basicforth` with `bye` takes about 10 ms.
+
+**A compact ELF from source** (2026-12-21). A way to do step 3 of Option D:
+compile only the words the program needs, in place of cutting the others
+out. The compiler lays everything out at its final address, so nothing is
+relocated, and it fits `save`, which already replays source.
+
+- *Steps.* Load the program as usual while recording uses; mark everything
+  reachable from `on-start`; replay the source for the marked words only;
+  write the ELF.
+- *Recording.* The compiler notes which word each name resolved to during
+  the load, which is surer than scanning source text. `'` records its use
+  too, so `' foo ,` keeps `foo`.
+- *Load-time code stays when its result is needed.* In
+  `create squares fill-squares` the replay needs `fill-squares`, though the
+  program never calls it.
+- *Simple version first:* keep the words used only while compiling. Leaving
+  them out takes a cross-compiler, which the J1 target needs anyway.
+- *Words that need the compiler or names at run time* (`evaluate`,
+  `included`, `quit`, `find`, `'`, `:`, `create`, `constant` and the like)
+  get a flag; `docs/Dictionary.md` lists bits 4 to 7 of Flags2 as reserved.
+  If one is reachable from `on-start`, stop and show the path, such as
+  `on-start -> run-menu -> evaluate`, and offer the full ELF. Using them
+  while loading is fine.
+- *Open:* how to drop unused assembly primitives, which are linked as one
+  block, and how much trimming would really save on a PC.
 
 ## A J1 Target
 
