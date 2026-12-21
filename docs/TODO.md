@@ -4184,6 +4184,64 @@ smaller risk surface.
   word's own `compile,` doing the folding in place of a flag
   (`docs/Papers/The-New-Gforth-Header.md`).
 
+- [ ] **Tail calls: a definition that ends in a call ends in a jump.
+  IDEA 2026-12-21, nothing agreed or tried.** `;` always compiles a return
+  today. Where the last thing compiled is a call, x86 can emit `jmp foo`
+  in place of `call foo` and `ret`; ARM64 restores the return address
+  first, so `bl foo; ldp; ret` becomes `ldp; b foo`. One instruction and
+  one return fewer, and less return stack. In the paper that prompted it,
+  48% of returns came directly after a call
+  (`docs/Papers/Inlining-in-Gforth-Early-Experiences.md`). Independent of
+  the code and data split.
+  - The compiler has to track that the last thing compiled was a call, not
+    read the bytes back.
+  - Not when the word has locals to release, nor when the called word uses
+    its return address: `forth_lit`, the `s"` runtime, the `does>` runtime,
+    or a word that does `r> drop` to skip its caller.
+  - Where a branch lands on the return (`if ... then ;`), the return stays.
+  - `dis` and `see` have to cope with a definition that ends in a jump.
+  - *First step:* count how many definitions in `core.fs` and the libraries
+    end in a call that qualifies.
+
+- [ ] **ARM64: smaller stubs, and three lesser points. IDEAS 2026-12-21,
+  nothing agreed or tried.** From `docs/Papers/Forth-for-ARM-64-CPUs.md`,
+  likely best first.
+  - *Stubs with no call.* A constant or a `create`d word saves its return
+    address, calls `forth_lit`, holds 8 bytes of data, restores and
+    returns. It could be `movz x9, #42; str x9, [x19, #-8]!; ret`, up to
+    four moves for a large value. The source puts a `forth_lit` literal at
+    10.6 ns on the Pi 400 against 1.94 ns for a plain call. This is the
+    ARM64 side of the stub change in
+    `docs/Papers/How-to-Implement-Words-Efficiently.md`, and it goes with
+    the inline-constants item above. Whatever reads or patches the stub's
+    cell (`>body`, `to`, `is`, `does>`) needs a new home for it.
+  - *`[']` and `postpone` with the immediate literal.* They use
+    `compile_literal` so that `dis` can name the xt. If `dis` learned the
+    immediate form they could use `compile_literal_imm`. x86 too.
+  - *No save and restore in a word that makes no calls.* Of little use
+    until short primitives are inlined.
+  - *`2dup` as one `ldp` and one `stp`.* Small.
+
+- [ ] **Top of stack in a register, again. IDEA 2026-12-21, nothing agreed
+  or tried.** Words that use the top item and leave a new one would touch
+  memory less. Accesses per word on ARM64, now and with the register:
+  `1+` 2 and 0, `@` 3 and 1, `+` 3 and 1, `swap` 4 and 2, `dup` 2 and 1;
+  a literal, `drop` and `!` do not change. `docs/Performance.md` puts the
+  0.84 ns per added word against gforth-fast's 0.45 down to the memory
+  stack, and the `to <local>` entry below names this register as one of
+  its two fixes.
+  - *It was here before.* Until 2026-04-06 the top was in R14 and X20.
+    With the stack empty the register held a stale value: `+` on an empty
+    stack added it, `.s` showed the wrong depth, and underflow was caught
+    in some words and not others. The pure memory stack replaced it.
+  - *To settle first:* what the register means when the stack is empty;
+    how the guard page catches underflow when `1+` no longer touches
+    memory; `.s`, `depth`, `catch`, error recovery and calls to C. Nearly
+    every primitive changes, on both architectures.
+  - *When.* After stubs, folding and inlining, then measure again: calls
+    and returns hide part of the gain while every short word is a call.
+  The table and the history are in `docs/Papers/Forth-for-ARM-64-CPUs.md`.
+
 ### Measured 2026-08-15 on the Pi 400 — the literal is the engine's slowest step
 
 `tests/bench-locals.fs`, run natively on both arches (ARM64 numbers are the Pi
