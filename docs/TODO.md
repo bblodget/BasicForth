@@ -4203,6 +4203,17 @@ smaller risk surface.
   - *First step:* count how many definitions in `core.fs` and the libraries
     end in a call that qualifies.
 
+- [ ] **`2@` and `2!` as primitives. IDEA 2026-12-21, nothing agreed.**
+  Both are Forth words in `core.fs` that make five calls each
+  (`: 2@ dup cell+ @ swap @ ;`). In the `bubble` benchmark, hand-assembled
+  x86 versions took the inner loop from 148 cycles to 94, and from 74 to
+  26 once the loop's constant was a literal as well
+  (`docs/Papers/Stack-Caching-in-Forth.md`). Small, both architectures,
+  and independent of the stub and split work.
+  Done when: both are assembly on x86-64 and ARM64, the suites pass, and
+  `tests/bench/run.py --compare` shows the `pair 2@ 2drop` row and `bubble`
+  faster than the v0.24.0 baseline.
+
 - [ ] **ARM64: smaller stubs, and three lesser points. IDEAS 2026-12-21,
   nothing agreed or tried.** From `docs/Papers/Forth-for-ARM-64-CPUs.md`,
   likely best first.
