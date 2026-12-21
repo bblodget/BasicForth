@@ -4238,6 +4238,19 @@ smaller risk surface.
     how the guard page catches underflow when `1+` no longer touches
     memory; `.s`, `depth`, `catch`, error recovery and calls to C. Nearly
     every primitive changes, on both architectures.
+  - *One item, no more.* A 1995 study of Forth programs found one item in
+    a register best: loads and stores fell from about 1.5 to 0.7 per
+    instruction, and two items cost more in moves between registers than
+    they saved (`docs/Papers/Stack-Caching-for-Interpreters.md`).
+  - *A layout for the empty stack, reasoned out and not tried.* The first
+    push saves the meaningless register value to memory like any other
+    push, so the depth is still the base minus the pointer. `drop` on an
+    empty stack still faults. `1+` on an empty stack and `+` with one item
+    would not, unless each word loads from the slot of the deepest item it
+    needs (`[DSP]` for `1+`, `[DSP + CELL]` for `+`), which is in the guard
+    page exactly when the stack is too short.
+  - *A test before deciding:* convert `1+`, `+`, `dup`, `drop` and `@` in
+    a scratch copy, with those loads and without, and time both machines.
   - *When.* After stubs, folding and inlining, then measure again: calls
     and returns hide part of the gain while every short word is a call.
   The table and the history are in `docs/Papers/Forth-for-ARM-64-CPUs.md`.
