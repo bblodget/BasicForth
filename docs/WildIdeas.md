@@ -83,6 +83,21 @@ relocated, and it fits `save`, which already replays source.
 - *Open:* how to drop unused assembly primitives, which are linked as one
   block, and how much trimming would really save on a PC.
 
+**Flattening before the compact ELF** (2026-12-21). A step in that build
+which expands small words into their callers before compiling.
+
+- It works on the record of resolved words, not on text. Pasted text
+  breaks on redefined names, locals, `exit` and return stack use.
+- The whole program is known at that point, so uses can be counted. A word
+  called exactly once can be inlined and its own copy dropped, unless its
+  xt is also used. An interactive compiler cannot know that at the first
+  use.
+- It stays selective: words used once, and words smaller than a call.
+  Inlining nearly everything would have taken Gforth's native code from
+  200 KB to 7 MB (`docs/Papers/Inlining-in-Gforth-Early-Experiences.md`).
+- The interactive compiler stays as it is, since this runs only when the
+  ELF is built.
+
 ## A J1 Target
 
 Idea, 2026-12-21. A target for the J1, the small Forth processor for FPGAs:
