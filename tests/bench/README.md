@@ -1,0 +1,50 @@
+# Benchmarks
+
+Small programs for comparing BasicForth before and after a change to the
+engine. Not part of the gates: timings are for reading, not for passing.
+
+    tests/bench/run.py --save before.json       # before the change
+    tests/bench/run.py --compare before.json    # after it: a ratio below 1 is faster
+    tests/bench/run.py --forth gforth-fast      # any other Forth
+
+With no `--forth`, it times the `basicforth` on the PATH. To time a build in
+this tree:
+
+    BASICFORTH_PATH=$PWD/src/forth tests/bench/run.py --forth src/arch/x86/basicforth
+
+It needs Python 3 and takes about 15 seconds on the laptop. Every answer is
+checked before timing, and a failure gives a nonzero exit code. Times are
+user CPU time, the median of five runs, with startup and loading
+subtracted. Look at the spread before trusting a small difference. On a
+slow machine, `--loops 2000000` shortens the one-line loops.
+
+## The Programs
+
+| Program | Mostly tests |
+|---|---|
+| `fib` | calls and returns |
+| `siev` | loops and byte access |
+| `matrix` | loops, multiplication, stack words |
+| `bubble` | memory access, comparisons, `2@` and `2!` |
+
+These four are Gforth's benchmark files, the ones used in the paper noted in
+`docs/Papers/Stack-Caching-in-Forth.md`. They are not kept in this
+repository. The script reads them from an installed Gforth, under
+`/usr/share/gforth/` or `/usr/local/share/gforth/`, or from the directory
+given with `--programs`. To each it adds a `check` word that prints an
+answer, and it runs `matrix` at 100x100, not 200x200, to fit the
+dictionary. Without the files it says so and times only the loops below.
+
+## The Loops
+
+The rows after the programs time one short loop body each, in ns per pass:
+constants, variables, values, `does>` words, deferred words, tail calls,
+literals and strings. They show which change had an effect; the programs
+show whether it matters. `tests/bench-locals.fs` covers locals.
+
+## Baselines
+
+`v0.24.0-laptop.json` and `gforth-fast-laptop.json` (Gforth 0.7.3) were
+saved on 2026-12-21 on a Ryzen 9 8945HS. The gforth-fast runs varied a
+lot, so treat its numbers as approximate. A baseline from one machine says
+nothing about another: save a new one on the machine being measured.

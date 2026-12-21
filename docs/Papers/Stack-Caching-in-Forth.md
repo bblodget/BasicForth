@@ -7,8 +7,8 @@ programs has already shown. Nothing here is agreed or built.
 Paper: M. Anton Ertl and David Gregg, "Stack Caching in Forth", 2005, ten
 pages. It tests the ideas of
 [Stack Caching for Interpreters](Stack-Caching-for-Interpreters.md) on real
-machines. The PDF, the fuller reading notes and the benchmark suite are
-kept with the other papers, outside this repository.
+machines. The PDF and the fuller reading notes are kept with the other
+papers, outside this repository. The benchmark suite is in `tests/bench/`.
 
 ## What the Paper Says
 
@@ -42,7 +42,8 @@ stack in memory:
 
 ## A Benchmark Suite
 
-Four of the paper's programs, taken from Gforth 0.7.3, and 16 one-line
+`tests/bench/run.py`: four of the paper's programs, read from an installed
+Gforth (0.7.3 for the figures below), and 16 one-line
 loops (constants, variables, values, `does>` words, deferred words, tail
 calls, literals, strings), with a script that checks each answer before
 timing it, saves a baseline and compares against one. About 15 seconds on
