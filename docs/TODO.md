@@ -1186,6 +1186,28 @@ parked here so they stay visible without pretending to be queue items.
   `see` all assume a body that follows its code. An `[ENGINE]` job on both
   architectures, and a design conversation first.
 
+  A way to do it in three steps, from the "Sections" paper, read
+  2026-12-21, nothing agreed or tried (`docs/Papers/Sections.md`):
+  - *Pad first.* Give each `create`d body its own 64-byte line, before and
+    after. No split, up to about 126 bytes per variable, and it should
+    remove the false sharing on its own.
+  - *Then `s"` text out of line.* A string area, with `s"` compiled as two
+    literals in place of the runtime that moves its return address (28.5
+    cycles for `s" abc" 2drop`). Strings are never written, so this does
+    not wait for the split.
+  - *Then the split, with data staying put.* Code moves to its own region
+    and data stays in the dictionary, so `here`, `,`, `allot` and `create`
+    keep their meaning and only the compiler uses the second pointer.
+    `>body` looks the body up.
+
+- **Quotations, `[: ... ;]`. IDEA 2026-12-21, nothing agreed.** The
+  Forth-2012 form for a nameless definition inside another, leaving its xt.
+  Inside one dictionary the inner code has to be jumped over. With a code
+  section it has somewhere to go, and nested quotations need a stack of
+  sections (`docs/Papers/Sections.md`). To read before designing it: Ertl
+  and Paysan, "Closures — the Forth way", EuroForth 2018, which lets a
+  quotation use the outer word's locals.
+
 - **Terminal words for terminal games. DISCUSSED 2026-12-18, nothing agreed
   or built.** What a game that plays in the terminal runs into today, found
   while writing `tutorial Terminal`. Not needed for the first video. Each is
@@ -1332,6 +1354,15 @@ parked here so they stay visible without pretending to be queue items.
   The two cheap partials queued above — naming the source of the live
   definition in `help`, and warning on a cross-file redefinition — would inform
   that decision without committing to any of this.
+
+  **A section per module. IDEA 2026-12-21, nothing agreed.** Sections do not
+  give namespaces; wordlists handle names and visibility. A section per
+  module would make a module a unit in memory: one module could be unloaded
+  or reloaded without `marker` dropping everything defined after it, and
+  its size would show. The catch is the modules that call into it, which
+  would be left calling code that is gone. That needs one of: tracking who
+  depends on whom, refusing the unload, or reloading the dependents.
+  Depends on the code/data split above (`docs/Papers/Sections.md`).
 
 - **Sockets.**
 - **The GPU backend.** The stated ceiling of the project; SDL is the chosen

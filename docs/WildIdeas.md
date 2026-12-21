@@ -27,6 +27,59 @@ the benefit with 10% of the effort.
 **Makefile integration** — A target like `make app SRC=snake.fs ENTRY=snake`
 that produces a standalone binary.
 
+**Option D: Write the compiled dictionary out as an ELF** (2026-12-21).
+Unlike Option B, nothing is compiled at startup: the file holds the words
+as already compiled. The order talked through:
+
+1. *Everything in, no engine changes.* The ELF carries the whole
+   dictionary in one writable and executable segment, plus the engine's own
+   `.data`/`.bss` and the thread-local variables such as `base` and `seed`.
+   Heap memory, open files and SDL windows cannot be saved, so `on-start`
+   hooks set them up again.
+2. *Headers in their own region, then left out.* About as large an engine
+   change as the code/data split, since `'`, `find`, `see`, `marker` and
+   error messages all use headers. Measure first how much a real program
+   needs headers at run time (`evaluate`, word names in errors).
+3. *Remove unused words.* A later project. The hard parts are telling an
+   address from a number, and fixing calls after code moves.
+
+With code and data split (`docs/TODO.md`, the split under "Windows and
+macOS"), the ELF gets an ordinary read-only executable segment and a
+writable data segment. The binary is not position-independent and the
+dictionary is in `.bss`, so addresses can stay fixed, the second choice in
+section 4 of the "Sections" paper (`docs/Papers/Sections.md`).
+
+What it buys: the engine and the compiled code always match, which removes
+the stale-binary mismatch listed in `docs/TODO.md`; nothing to set up on the
+other machine beyond the same architecture, libc, and SDL if used; no
+source shipped, which is privacy and not protection; it runs as an
+ordinary command; and with steps 2 and 3 it gets small. Startup time is not
+the reason: `basicforth` with `bye` takes about 10 ms.
+
+## A J1 Target
+
+Idea, 2026-12-21. A target for the J1, the small Forth processor for FPGAs:
+a cross-compiler (Option C above) that emits only the application's image,
+with no interpreter, small enough for one or two block RAMs.
+
+- The J1 is close to subroutine-threaded code in hardware: call, return and
+  jump are instructions, and an ALU instruction can also return. Primitives
+  would map to single instructions and many words would be inlined.
+- Cells are 16 bits against BasicForth's 64, and a literal instruction
+  holds 15 bits.
+- Dropping headers and removing unused words (Option D, steps 2 and 3)
+  stop being optional.
+- The host dictionary and the target image are separate regions, the
+  "Sections" idea again.
+- The suites would need an emulator to check target images. From the
+  reading notes, not checked: Swapforth and j1eforth each come with a
+  simulator, and Mecrisp-Ice is the later J1 fork with inlining and tail
+  calls. Writing one is the other choice, possibly in BasicForth.
+
+To read: Bowman, "J1: a small Forth CPU Core for FPGAs", EuroForth 2010,
+four pages; and Pelc, "Compiling to Flash", EuroForth 2014, on a similar
+target.
+
 ## Growing the dictionary at runtime
 
 The mmap-backed data heap (ANS MEMORY wordset: `ALLOCATE`/`FREE`/`RESIZE`) is
