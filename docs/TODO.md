@@ -4161,7 +4161,9 @@ smaller risk surface.
     instruction. Folding is the same on every processor; these are not.
   - *What still needs care.* The foldable list is made by hand and a wrong
     entry miscompiles without a sound. A folded word runs while compiling,
-    so `1 0 /` would fail then; leaving division off the list avoids it.
+    so `1 0 /` would fail then. Either leave division off the list, or do
+    not fold when the divisor is zero and compile it as usual, so the error
+    still comes at run time.
     Control-flow words keep their own items on the data stack while
     compiling, so every path that emits code has to write the waiting
     constants out first. Folded code no longer matches its source in `dis`.
@@ -4169,6 +4171,13 @@ smaller risk surface.
     lshift rshift cells`); then constants and variable addresses as
     0-foldable, so `foo cells` folds; then the one-constant generators,
     probably the larger gain and separate work on each architecture.
+  - *Likely priority, not measured.* One known input (`4 +` as a single
+    add) and known addresses (`var @`, `9 to b` as a single load or store)
+    should gain more than expressions that are constant throughout, such as
+    `4 2 -`.
+  - *A design suggestion.* Keep each waiting item as an entry with a type
+    (constant, address), not as a plain number, so later steps can extend
+    the first (`docs/Papers/Inside-the-MPE-VFX-Code-Generator.md`).
   - *Measure first* how often real BasicForth code has literals in front of
     foldable words.
   Gforth does the same job differently: a separate literal stack, with each
