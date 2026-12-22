@@ -245,9 +245,9 @@ commonly useful ones:
 |------------|-----------------------------------------------|--------|-------------------------|
 | NIP        | ( x1 x2 -- x2 )                              | (x)    | asm                     |
 | TUCK       | ( x1 x2 -- x2 x1 x2 )                       | (x)    | asm                     |
-| <>         | ( x1 x2 -- flag )                             | (x)    | core.fs                 |
-| 0<>        | ( x -- flag )                                 | (x)    | core.fs                 |
-| 0>         | ( n -- flag )                                 | (x)    | core.fs                 |
+| <>         | ( x1 x2 -- flag )                             | (x)    | asm                     |
+| 0<>        | ( x -- flag )                                 | (x)    | asm                     |
+| 0>         | ( n -- flag )                                 | (x)    | asm                     |
 | AGAIN      | ( -- )                                        | (x)    | asm (IMMEDIATE)         |
 | HEX        | ( -- )                                        | (x)    | core.fs                 |
 | TRUE       | ( -- true )                                   | (x)    | core.fs                 |

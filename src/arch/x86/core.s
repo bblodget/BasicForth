@@ -543,6 +543,19 @@ forth_equal:
     mov %rcx, (%r15)
     ret
 
+# <> ( a b -- flag )
+.global forth_not_equal
+forth_not_equal:
+
+    mov (%r15), %rax            # rax = b
+    add $CELL, %r15             # pop b
+    xor %ecx, %ecx              # rcx = 0
+    cmp %rax, (%r15)            # compare a with b
+    setne %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+    ret
+
 # < ( a b -- flag )
 .global forth_less
 forth_less:
@@ -608,6 +621,17 @@ forth_zero_equal:
     mov %rcx, (%r15)
     ret
 
+# 0<> ( a -- flag )
+.global forth_zero_not_equal
+forth_zero_not_equal:
+
+    xor %ecx, %ecx              # rcx = 0
+    cmpq $0, (%r15)
+    setne %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+    ret
+
 # 0< ( a -- flag )
 .global forth_zero_less
 forth_zero_less:
@@ -615,6 +639,17 @@ forth_zero_less:
     mov (%r15), %rax
     sar $63, %rax               # -1 if negative, 0 if non-negative
     mov %rax, (%r15)
+    ret
+
+# 0> ( a -- flag )
+.global forth_zero_greater
+forth_zero_greater:
+
+    xor %ecx, %ecx              # rcx = 0
+    cmpq $0, (%r15)
+    setg %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # AND ( a b -- a&b )
@@ -7358,13 +7393,16 @@ DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus
 DEFWORD dict_min,        "min",        forth_min,         dict_abs
 DEFWORD dict_max,        "max",        forth_max,         dict_min
 DEFWORD dict_equal,      "=",          forth_equal,       dict_max
-DEFWORD dict_less,       "<",          forth_less,        dict_equal
+DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal
+DEFWORD dict_less,       "<",          forth_less,        dict_not_equal
 DEFWORD dict_greater,    ">",          forth_greater,     dict_less
 DEFWORD dict_le,         "<=",         forth_le,          dict_greater
 DEFWORD dict_ge,         ">=",         forth_ge,          dict_le
 DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_equal
-DEFWORD dict_and,        "and",        forth_and,         dict_zero_less
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less
+DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater
 DEFWORD dict_or,         "or",         forth_or,          dict_and
 DEFWORD dict_xor,        "xor",        forth_xor,         dict_or
 DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor

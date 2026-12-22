@@ -22,10 +22,6 @@
 : CELL+ 8 + ;
 : CELLS 8 * ;
 
-\ Comparison
-: <>    = invert ;
-: 0<>   0= invert ;
-
 \ Derived stack words
 : -ROT    rot rot ;
 : 2OVER   3 pick 3 pick ;
@@ -191,7 +187,6 @@
     here ;                          \ return counted string address
 
 \ Core extension words
-: 0>        0 > ;
 : U>        swap u< ;
 : WITHIN    over - >r - r> u< ;
 : ERASE     0 fill ;
