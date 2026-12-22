@@ -2800,6 +2800,33 @@ umd_back='variable sd 1 sd !  variable bad
 big .( big=) bad @ .  0 bad !  any .( any=) bad @ .'
 assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0  any=0"
 
+# A quotient that does not fit a cell comes out as its low 64 bits, with the
+# true remainder, and a zero divisor gives 0 0. Neither ends the process.
+assert_result "a quotient that does not fit a cell: */ and */mod" \
+"-9223372036854775808 1 -1 */ .
+9223372036854775807 2 1 */mod . .
+9223372036854775807 9223372036854775807 -3 */mod . .
+-9223372036854775808 -9223372036854775808 -1 */ ."              "-9223372036854775808  ok
+-2 0  ok
+0 1  ok
+0  ok"
+assert_result "a quotient that does not fit a cell: um/mod sm/rem fm/mod" \
+"5 7 3 um/mod . .
+-1 -1 -1 um/mod . .
+-1 1 2 sm/rem . .
+0 -9223372036854775808 -1 sm/rem . .
+5 9223372036854775807 -3 fm/mod . .
+5 9223372036854775807 -9223372036854775808 fm/mod . ."          "6148914691236517207 0  ok
+1 0  ok
+-1 1  ok
+0 0  ok
+-6148914691236517207 0  ok
+1 -9223372036854775803  ok"
+assert_result "a zero divisor gives zeros" \
+"7 0 / . 7 0 mod . 7 0 /mod . . 7 3 0 */ . 7 3 0 */mod . .
+7 0 0 um/mod . . 7 0 0 sm/rem . . -7 -1 0 fm/mod . ."            "0 0 0 0 0 0 0  ok
+0 0 0 0 0 0  ok"
+
 # =========================================================================
 section "Pictured Numeric Output"
 # =========================================================================

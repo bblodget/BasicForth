@@ -5,6 +5,9 @@ Integer maths on the data stack. Operands go on first, operator last (see
 says otherwise. Division **truncates toward zero**: `-7 2 /` is `-3`, and `mod`
 takes the sign of the dividend (`-7 2 mod` is `-1`).
 
+No division stops a program. Dividing by zero gives 0, and a remainder of 0. A
+quotient too big for a cell keeps its low 64 bits, as `*` does.
+
 At a glance:
 
     +       ( n1 n2 -- n3 )         add
