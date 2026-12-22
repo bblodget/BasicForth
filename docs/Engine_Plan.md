@@ -264,9 +264,80 @@ address is restored first.
 
 - **Needs:** 2. The compiler tracks that the last thing compiled was a
   call. Plain mode turns it off, since it hides a caller from a backtrace.
-- **First:** count how many definitions in `core.fs` and the libraries
-  qualify.
-- **Shows in:** `tail3`, `fib`, `cd16sim`.
+- **Shows in:** `tail3`, `fib`, `mandel`, `cd16sim`, `fcp`.
+
+**Studied 2026-12-22, not built.** An x86-64 prototype is on the branch
+`scratch/tail-calls-prototype`; nothing was built for ARM64.
+
+*How many qualify.* Counted from compiled code. `core.fs` has 469 colon
+definitions and 887 returns; 675 of the returns (76%) can become jumps,
+and 402 definitions change. `cd16sim` 117 of 138 definitions, `fcp` 220
+of 273. The dictionary shrinks by 570 bytes.
+
+*What it is worth,* laptop, against the build after step 3: `mandel` 56
+to 43 ms, `fcp` 543 to 490, `cd16sim` 216 to 196, `fib` 96 to 87,
+`tail3` 3.0 to 0.7 ns. `siev` and `bubble` do not gain and read 1 to 5%
+slower. Most of the gain is in jumps to primitives: with colon words
+only, `cd16sim`, `fcp` and `fib` do not move.
+
+*The risk is real.* The callee finds its caller's frame gone. Only the
+callee matters: the caller's own return-stack use comes out the same.
+Two looser rules were built and each changed a program's output, and the
+integration suite passed them exactly as it passed the sound one, so the
+suites do not guard this change as they stand.
+
+- "Any callee but `>r` `r>` `r@`": `: a1 65 emit r> drop ; : a2 a1 ;
+  : a3 a2 66 emit ; : a4 a3 67 emit ;` prints `AC` where it printed
+  `ABC`.
+- "The callee's own body has no return-stack word": `: b1 r> r> 2drop ;
+  : b2 b1 68 emit ; : b3 b2 ; : b4 b3 69 emit ; : b5 b4 70 emit ;`
+  prints `F` where it printed `EF`.
+
+*The rule that held: a clean bit that carries through calls.* A
+definition is clean when it has no `>r`, `r>`, `r@`, `execute`, deferred
+word or bare `compile,`, no `i`, `j` or `unloop` outside a loop, and
+calls only clean words. The last call may become a jump when the callee
+is a clean colon word, a primitive other than the few that depend on
+being called (`>r` `r>` `r@`, `forth_lit`, the `s"` runtime, `(does>)`),
+a `does>` child of a clean defining word, or `recurse` in a clean word.
+One bit in Flags2 and six cells of compiler state. In `core.fs` 249
+words are clean, 81 use a return-stack word themselves, 5 use `execute`
+or a deferred word, and 134 are unclean only through a callee.
+
+*What a program can still notice with that rule:*
+
+- Tail recursion stops using return stack. `: d dup if 1- recurse then
+  ;` with ten million finishes where it overflowed, and `: d recurse ;`
+  loops until Ctrl-C where it crashed. So a program can work with the
+  switch on and overflow with it off.
+- Two holes, both measured: `unloop unloop exit` inside one loop, and
+  machine code laid down by hand inside a definition (`[ $58 c, ]`).
+- `dis` shows a final `jmp` and often no `ret`. Nine tests pin the shape
+  of compiled code or read the flags byte unmasked, and the Machine-Code
+  lesson, `docs/Compiler.md` and `docs/Disassembler.md` say a definition
+  ends in `ret`.
+- Nothing in BasicForth walks return addresses today, so error reports,
+  `catch`, Ctrl-C and fault recovery are unchanged. A debugger's
+  backtrace loses the caller.
+
+*ARM64, from reading the code:* `BL foo; LDP; RET` becomes `LDP; B foo`,
+8 bytes for 12, which is what a deferred word's stub does now. A return
+that a branch also lands on cannot be converted there, since the `LDP`
+has to come first: that gives up 52 of the returns in `core.fs` and
+about half of `fib`'s gain.
+
+*Decisions before it is built, all Brandon's:*
+
+1. Deferred words and `execute` as the last call: leave them as calls
+   (an action ending in `r> drop` keeps working; costs 3 returns in
+   `core.fs`), or jump.
+2. Primitives as callees: all but a listed few (most of the gain, and a
+   list to keep), or colon words only (little left but `mandel` and
+   `tail3`).
+3. Returns that a branch lands on, x86-64 only: convert (better `fib`,
+   the two architectures compile differently), or skip.
+4. The two holes: close them in the compiler, or document them.
+5. Recursion depth differing between on and off: accept it, or not.
 
 ### 5. Waiting constants, then folding
 
