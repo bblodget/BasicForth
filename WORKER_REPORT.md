@@ -93,8 +93,10 @@ for one `help`. How slow that is depends on where `core.fs` happens to put the
 variable, and the new words moved it by 2640 bytes.
 
 `(bl-pos)` is now a cell at the end of the heap buffer the same reader already
-allocates. Nothing else about the reader changes. Under qemu here, `help [if]`
-went from about 34 to 53 seconds down to 1 to 2.4. On x86-64 I saw no difference
+allocates. Nothing else about the reader changes. Under qemu here,
+`help [if]` took 34 to 42 seconds on the untouched branch, and on this one 7
+seconds with optimizations on and 51 to 53 with them off. With the change it takes
+1.1 seconds on and 2.4 off. On x86-64 I saw no difference
 in a few runs (33 to 51 ms before and after). The known flaky test should stop
 being flaky, too. Leaving this commit out brings the time-outs back.
 
