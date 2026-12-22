@@ -2264,6 +2264,29 @@ static void test_waiting_forgotten(void)
     optimize = was;
 }
 
+/* What waits has a fixed room. Words that add items must not run past its end,
+ * where nothing else would notice at once. */
+static void test_waiting_room(void)
+{
+    const char *src = ": t 1 2 2dup 2dup 2dup 2dup 2dup 2dup 2dup 2dup 2dup 2dup"
+                      " dup dup dup tuck tuck over over ; t";
+    int64_t was = optimize, *dsp_in, *dsp_out;
+    uint8_t *end = (uint8_t *)&compiler_state_end, keep[256];
+    int ok = 1;
+    optimize = -1;
+    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    memcpy(keep, end, sizeof keep);
+    memset(end, 0xA5, sizeof keep);
+    dsp_in = setup_2((int64_t)src, strlen(src));
+    call_primitive(forth_evaluate, dsp_in, &dsp_out);
+    for (unsigned i = 0; i < sizeof keep; i++) ok = ok && end[i] == 0xA5;
+    memcpy(end, keep, sizeof keep);
+    if (ok && stack_depth(dsp_out) == 29) pass("waiting: more than there is room for");
+    else fail("waiting: more than there is room for", "%s, depth=%d",
+              ok ? "in bounds" : "ran past the end", stack_depth(dsp_out));
+    optimize = was;
+}
+
 /* --- Stack guard tests --- */
 
 /* Helper: call primitive with given stack setup and return the error_flag */
@@ -2484,6 +2507,7 @@ int main(void)
     section("Waiting Constants");
     test_waiting_shapes();
     test_waiting_forgotten();
+    test_waiting_room();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)
      * in the real binary. Guard pages don't exist in the test binary, so

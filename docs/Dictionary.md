@@ -56,11 +56,13 @@ Bits 0-3      Type            0 = ordinary code, 1 = deferred word (DEFER),
 Bit 4         F2_CLEAN        a colon word that touches no return address but its
                               own, and calls only such words
 Bit 5         F2_CALLED       a primitive that has to be called, not jumped to
-Bits 6-7      (reserved)
+Bit 6         F2_PURE         a primitive the compiler may run, given known inputs
+Bit 7         F2_WAITS        an immediate word that may run with numbers waiting
 ```
 
-The two flags say whether a definition that ends in the word may end in a jump
-to it: see "Tail Calls" in [Compiler.md](Compiler.md). Code that reads the type
+Bits 4 and 5 say whether a definition that ends in the word may end in a jump
+to it: see "Tail Calls" in [Compiler.md](Compiler.md). Bits 6 and 7 are described
+there under "Waiting Items". Code that reads the type
 has to mask it with 15.
 
 The type code lets tools identify what a word *is* without heuristics —
@@ -108,7 +110,7 @@ Static dictionary entries are created at assembly time using the `DEFWORD`
 macro:
 
 ```
-DEFWORD entry, "name", label, link, flags, type
+DEFWORD entry, "name", label, link, flags, type, known, inputs
 ```
 
 | Parameter | Description                                      |
@@ -118,7 +120,12 @@ DEFWORD entry, "name", label, link, flags, type
 | `label`   | Code address (e.g., `forth_dup`)                 |
 | `link`    | Previous entry label, or `0` for end of chain    |
 | `flags`   | Optional flags byte (default 0)                  |
-| `type`    | Optional Flags2 byte (default 0): `F2_CALLED`    |
+| `type`    | Optional Flags2 byte (default 0): `F2_CALLED`, `F2_PURE`, `F2_WAITS` |
+| `known`   | Optional `K_` code (default 0): how the word compiles when its top operand is known |
+| `inputs`  | With `F2_PURE`, how many stack items the word takes |
+
+A primitive has no source text, so `known` and `inputs` are kept in the first two
+bytes of the header's source offset.
 
 Entries are chained newest-first. The last entry defined is the head of the
 list, pointed to by LATEST.

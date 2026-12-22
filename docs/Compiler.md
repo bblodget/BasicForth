@@ -74,7 +74,7 @@ FIND returns ( xt flag ):
   flag != 0    found:
     STATE == 0?                 EXECUTE (always, when interpreting)
     flag == 1  (IMMEDIATE)?     EXECUTE (even in compile mode)
-    flag == -1 (normal)?        compile_word (compile a reference to xt)
+    flag == -1 (normal)?        compile_ref (compile a reference to xt)
 ```
 
 For numbers:
@@ -82,13 +82,17 @@ For numbers:
 ```
 NUMBER returns ( n true ):
   STATE == 0?     leave n on stack (interpreting)
-  STATE != 0?     compile_literal_imm (build the value into an instruction)
+  STATE != 0?     compile_number (the number waits for the next word)
 ```
+
+A number is compiled when something needs it to be: see
+[Waiting Items](#waiting-items).
 
 ## One Place That Compiles a Word: compile_word
 
 Every reference to a word goes through `compile_word`, one routine per
-architecture. It takes the xt and the word's dictionary header, reads the type
+architecture. It is `compile_ref`, which the outer interpreter calls, followed by
+writing out whatever that left [waiting](#waiting-items). It takes the xt and the word's dictionary header, reads the type
 code from the header's Flags2 byte (see
 [Defining_Words.md](Defining_Words.md)), and jumps through `compile_table`,
 which holds one compile routine for each of the sixteen values the code can
@@ -157,14 +161,158 @@ LATEST, so any older word is settled and safe to compile in place. Inside a
 definition LATEST is the definition itself, and `create` is refused until it
 ends, so the case comes up only for code that sets `state` by hand.
 
+A constant's number and a body's address wait like a number that was typed, so
+the shapes above are what they compile to when the next word has no use for
+them.
+
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
-`(optimize)` is false, and every definition ends in a return. It is on by
+`(optimize)` is false, nothing waits, and every definition ends in a return. It is on by
 default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
 `core.fs` loads, so the whole system is compiled that way; any other value
 leaves it on. A change while running applies to what is compiled after it.
 `make gates` runs the integration, lessons and standard suites both ways.
+
+## Waiting Items
+
+A number is not compiled when the compiler meets it. It waits, so that the next
+word can use it. Two things can come of that:
+
+- **Folding.** `1024 4 *` compiles one number, 4096.
+- **One known operand.** `4 +` compiles one add that holds the 4, and `v @` one
+  load that holds the address of `v`. There is no push and no call.
+
+If the next word can use none of it, the number is compiled as it would have been
+at once.
+
+What waits is a queue of up to eight items (`wait_items`), oldest first. Each is a
+value and a type:
+
+| Type | From | Pushed as |
+|---|---|---|
+| `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant | an immediate |
+| `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADR` on ARM64 |
+
+The answer to a fold is an address if one of its inputs was and the answer is
+still inside the dictionary, so `buf 16 +` is an address and `end buf -` a number.
+
+### When Items Are Written Out
+
+`wait_flush` compiles everything that waits, oldest first. **It runs before
+anything that could tell the difference:** a call, a branch, a place where a branch
+lands, a local, a value or a deferred word, any immediate word, and the end of
+the line. The queue is empty whenever anything but the interpreter's own loop
+runs, so a program that looks at HERE, or lays down bytes, sees what it would
+have seen without a queue.
+
+| Where | What it covers |
+|---|---|
+| the outer interpreter, before an immediate word | `[` `;` `exit` `if` `then` `begin` `do` `loop` `does>` `recurse` `[']`, strings, and every immediate word of a program's |
+| the outer interpreter, before a local | reading one |
+| the outer interpreter, at the end of a line | what runs between lines |
+| `compile_ref` | calls, values, deferred words, `does>` words |
+| `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
+
+Six immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
+7): `literal` `[char]` `to` `is` `(` and `\`. They either add an item or have
+nothing to do with the code, so `5 ( five ) +` is still one add. While the
+interpreter runs one of them, `wait_direct` is true. When a program runs one
+instead, `: lit, postpone literal ;`, `wait_direct` is false and the word writes
+its item out before it returns (`wait_settle`), since the program's code runs next.
+
+`if`, `while` and `until` are ordinary immediate words here, so a comparison in
+front of one is compiled in full.
+
+**Giving up a definition forgets what waits.** `tail_reset` clears the queue, and
+so does the fault handler. A THROW that is caught inside an open definition
+writes it out instead, because that definition may go on. After a Ctrl-C it is
+forgotten there too, since that can arrive at any instruction.
+
+### Folding
+
+A primitive marked `F2_PURE` (Flags2 bit 6) depends on nothing but its inputs and
+cannot trap. When all its inputs are waiting, `known_fold` puts them on the data
+stack, **calls the primitive**, and queues what it leaves. The compiler has no
+arithmetic of its own, so the answer cannot differ from what the call gives.
+
+| Group | Words |
+|---|---|
+| stack | `dup` `?dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` |
+| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2/` `min` `max` `s>d` `um*` `m*` |
+| bits | `and` `or` `xor` `invert` `lshift` `rshift` `popcount` |
+| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
+
+Division is not folded, whatever the operands. Neither is a colon word, such as
+`cells`: only primitives can carry the flag.
+
+### One Known Operand
+
+A primitive with a `K_` code has a short form for when its top operand is known.
+`known_table` holds a routine for each code, and the codes are the same on both
+architectures. The value may be of either type.
+
+| Words | x86-64 | ARM64, between a load of the top item and a store of it |
+|---|---|---|
+| `+` `-` `and` `or` `xor` | one instruction on `(%r15)` | one instruction |
+| `*` | `imul`, and a store | `MOV` and `MUL` |
+| `lshift` `rshift` | one shift, the count modulo 64 | one shift |
+| `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` | compare, `setcc`, `neg`, store | `CMP` and `CSETM` |
+| `@` `c@` `w@` `l@` | a load, and a push | a load, and a push: no other instructions |
+| `!` `c!` `w!` `l!` | pop, store | pop, address, store: no others |
+| `+!` | pop, one add to memory | pop, address, load, add, store: no others |
+| `pick`, up to 4095 | a load, and a push | a load, and a push: no others |
+
+With the value known as well, `5 v !` pops nothing: it is one instruction on
+x86-64. `9 to b` compiles as `9 v !` does.
+
+```
+x86-64                               ARM64
+  addq $4,(%r15)                       ldr x9, [x19]          \ 4 +
+                                       add x9, x9, #4
+                                       str x9, [x19]
+
+  mov  v(%rip),%rax                    ldr x9, v              \ v @
+  sub  $8,%r15                         str x9, [x19,#-8]!
+  mov  %rax,(%r15)
+
+  movq $5,v(%rip)                      mov x9, #5             \ 5 v !
+                                       adr x10, v
+                                       str x9, [x10]
+```
+
+- **The stack is touched as the primitive touches it.** A short form reads or
+  writes the deepest item the primitive would, so too few items still end in
+  `stack underflow`. `0 +` and `0 lshift` compile their instruction for that
+  reason, though it changes nothing.
+- **Immediates on x86-64** are 8 bits if the number fits, then 32, both signed.
+  A wider number is built in RAX, or in RCX to be stored.
+- **Immediates on ARM64** depend on the instruction. An add, a subtract or a
+  compare takes 12 bits, or 12 bits times 4096, of either sign: a negative number
+  uses the opposite instruction. `and`, `or` and `xor` take a single run of
+  ones, such as 255 or 4080 or -8. Anything else is built in X10.
+- **Addresses** are relative to the instruction when they are in reach: 2 GB on
+  x86-64, 1 MB on ARM64. A number may be used as an address, and an address the
+  system gave, from `allocate`, is out of reach. Those are built in a register.
+  ARM64's `LDR` of a label also needs an aligned address, so `c@`, `w@` and an
+  unaligned `@` use `ADR`.
+- **It is not the last call.** `foo 4 +` ends in an add, HERE has moved past
+  `tail_end`, and the definition ends in a return.
+
+A primitive's `DEFWORD` says all of this in its last three arguments: the flags,
+the `K_` code and, for a pure one, the number of inputs.
+`tests/check_known_primitives.py` reads both `core.s` files and fails the
+integration suite if a primitive with `F2_PURE` does anything but work on the data
+stack, if one that could have the flag does not, if the number of inputs is
+wrong, or if the architectures differ.
+
+### Adding a Type
+
+A comparison that waits for `if` needs three things: a type of its own, a case in
+`wait_flush` that pushes it as a flag, and `F2_WAITS` on `if`, `while` and
+`until`, which then take the comparison or write everything out. `known_fold` and
+the `known_` routines treat every item as a number, so they have to turn a
+comparison into one first.
 
 ## Tail Calls
 
@@ -196,7 +344,8 @@ apply the same rules, so they convert the same returns.
 
 - **A call that may be a jump was the last thing compiled.** `compile_call_tail`
   notes where such a call ends (`tail_end`), and the note counts only while HERE
-  is still there. A number, a value or inline data after the call ends it. So
+  is still there. A number, a value, a primitive compiled in place or inline data
+  after the call ends it. So
   does the return that follows `(does>)` in a defining word, which is not
   compiled this way.
 - **No branch lands on the return** (`tail_join`). In `if foo then ;` the path
@@ -240,7 +389,7 @@ leaves the word that ran it, wherever in the definition that was.
 and `execute`. The runtimes of `s"` and `does>` depend on it too. They have no
 header, and the compiler calls them itself with a plain `compile_call`. A new
 primitive that pops, moves or reads past its own frame, or jumps to an xt, needs
-the flag: it is the last argument of `DEFWORD`. `tests/check_called_primitives.py`
+the flag: it goes in the `type` argument of `DEFWORD`. `tests/check_called_primitives.py`
 follows every path through every primitive in both `core.s` files and fails the
 integration suite if a flag is missing, or is there for nothing.
 
@@ -325,8 +474,8 @@ When `;` executes (it runs even in compile mode because it is IMMEDIATE):
 
 ## Inline Literals: LIT
 
-Numbers inside a definition are compiled as inline data using the LIT
-primitive.  `compile_literal` emits a CALL/BL to `forth_lit` followed by
+A cell inside a definition that something later reads or writes is compiled as
+inline data using the LIT primitive.  `compile_literal` emits a CALL/BL to `forth_lit` followed by
 the 8-byte value:
 
 ```
@@ -443,6 +592,8 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `tail_unclean`       | true once something has ruled out `F2_CLEAN`     |
 | `tail_by_hand`       | true once bytes have been laid down by hand      |
 | `tail_self_count`, `tail_self_sites` | each `recurse exit` in the definition, at most 16 (`MAX_SELF_EXITS`) |
+| `wait_count`, `wait_items` | what is waiting to be compiled: at most 8 (`MAX_WAITING`), each a value and a type |
+| `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
 
 ### Saving and Restoring the Compiler's State
@@ -452,7 +603,7 @@ All of these except `optimize` sit in one block, `compiler_state` in
 bytes and `compiler_state_restore` copies it back, so that a definition can be
 compiled inside another. Nothing calls them outside the unit tests.
 
-`tail_reset` clears the `tail_` cells and the loop state. `:` and `:noname` start
+`tail_reset` clears the `tail_` cells, the loop state and the waiting items. `:` and `:noname` start
 from it, and `;` and every path that gives up a definition end with it.
 
 The block is not everything. A nested definition also has to deal with:
@@ -489,6 +640,10 @@ internally:
 | Helper            | x86-64        | ARM64         | Purpose                    |
 |-------------------|---------------|---------------|----------------------------|
 | `compile_word`    | 5-17 bytes    | 4-20 bytes    | Compile a reference to a word, by its type |
+| `compile_ref`     | the same      | the same      | The same, and may leave a number or an address waiting |
+| `wait_push`       | nothing       | nothing       | Add a number or an address to what waits |
+| `wait_flush`      | each item's   | each item's   | Compile everything that waits |
+| `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, or compile it with its operand built in |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at HERE       |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |
 | `tail_judge`      | nothing       | nothing       | Decide that for a word, from its header |

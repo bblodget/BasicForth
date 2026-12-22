@@ -52,7 +52,7 @@ which (the `CodeLen` field — see docs/Defining_Words.md):
 
 ## Annotation — the STC payoff
 
-Compiled code under Subroutine Threaded Code is mostly `call` instructions,
+Compiled code under Subroutine Threaded Code is largely `call` instructions,
 but a raw listing shows only target addresses. `dis` reverse-maps each
 line's target through the dictionary (walking the `LATEST` chain, matching
 the header `CodePtr` fields) and appends the word's name:
@@ -81,15 +81,15 @@ word that owns the address:
 > : t hits @ lives brain ;
  ok
 > dis t
-t: 37 bytes at 0045AFDC (dictionary)
-  45afdc:  49 83 ef 08           sub    $0x8,%r15
-  45afe0:  49 c7 07 28 af 45 00  movq   $0x45af28,(%r15)  \ hits
-  45afe7:  e8 f5 6e fa ff        call   0x401ee1  \ @
-  45afec:  48 8b 05 66 ff ff ff  mov    -0x9a(%rip),%rax        # 0x45af59  \ lives
-  45aff3:  49 83 ef 08           sub    $0x8,%r15
-  45aff7:  49 89 07              mov    %rax,(%r15)
-  45affa:  ff 15 91 ff ff ff     call   *-0x6f(%rip)        # 0x45af91  \ brain
-  45b000:  c3                    ret
+t: 35 bytes at 00459D84 (dictionary)
+  459d84:  48 8b 05 45 ff ff ff  mov    -0xbb(%rip),%rax        # 0x459cd0  \ hits
+  459d8b:  49 83 ef 08           sub    $0x8,%r15
+  459d8f:  49 89 07              mov    %rax,(%r15)
+  459d92:  48 8b 05 68 ff ff ff  mov    -0x98(%rip),%rax        # 0x459d01  \ lives
+  459d99:  49 83 ef 08           sub    $0x8,%r15
+  459d9d:  49 89 07              mov    %rax,(%r15)
+  459da0:  ff 15 93 ff ff ff     call   *-0x6d(%rip)        # 0x459d39  \ brain
+  459da6:  c3                    ret
 ```
 
 | Address found | Shown as |
@@ -97,10 +97,36 @@ t: 37 bytes at 0045AFDC (dictionary)
 | a word's code | `\ name` |
 | the body of a `create`d or `does>` word | `\ name` |
 | the cell of a value or a deferred word | `\ name` |
+| further into the body of a `create`d word | `\ name + 16`, in bytes |
 | the middle of another word: the code after its `does>` | `\ does> of name` |
 
 A constant leaves only its number, so its name is not shown. A number that
-happens to equal one of these addresses is named as if it were one.
+happens to equal one of these addresses is named as if it were one. The body of a
+word ends where the next header starts, so an address past the last byte that was
+allotted may still be named for it, if nothing has been defined since.
+
+**A primitive may leave no call either.** With a number or an address in front of
+it, it is compiled as the instructions that do its work (see "Waiting Items" in
+docs/Compiler.md), and there is no name to show for it. What it works on is named:
+
+```
+> variable v   create buf 40 allot
+ ok
+> : t 4 + v @ 5 v ! buf 16 + c@ ;
+ ok
+> dis t
+t: 44 bytes at 00459C6C (dictionary)
+  459c6c:  49 83 07 04           addq   $0x4,(%r15)
+  459c70:  48 8b 05 69 ff ff ff  mov    -0x97(%rip),%rax        # 0x459be0  \ v
+  459c77:  49 83 ef 08           sub    $0x8,%r15
+  459c7b:  49 89 07              mov    %rax,(%r15)
+  459c7e:  48 c7 05 57 ff ff ff  movq   $0x5,-0xa9(%rip)        # 0x459be0  \ v
+  459c85:  05 00 00 00
+  459c89:  0f b6 05 a0 ff ff ff  movzbl -0x60(%rip),%eax        # 0x459c30  \ buf + 16
+  459c90:  49 83 ef 08           sub    $0x8,%r15
+  459c94:  49 89 07              mov    %rax,(%r15)
+  459c97:  c3                    ret
+```
 
 ## Idiom-aware listings
 
@@ -195,8 +221,9 @@ recover when you install binutils mid-session, and the declaration is what lets
   though the annotator still names them when they are call targets.
 - A **stripped or PIE build** would break the primitive path (no symbols /
   shifted addresses). The stock build is neither.
-- **On ARM64 the cell a compiled `to` or `is` writes is not named.** Its address
-  is built by two instructions, and `dis` looks up one line at a time.
+- **With `BASICFORTH_OPTIMIZE=0`, on ARM64, the cell a compiled `to` or `is`
+  writes is not named.** Its address is built by two instructions, and `dis` looks
+  up one line at a time.
 - Long strings show their first 40 characters (and 16 hex bytes) with an
   ellipsis; unprintable bytes display as dots, like `dump`.
 

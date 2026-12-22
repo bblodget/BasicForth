@@ -12392,13 +12392,18 @@ wx "known numbers from every kind of name" \
 wx "an address far away, and one computed from another" \
 'create far 300000 allot far 299992 + constant end : t 77 end ! end @ . 78 far 299992 + ! end @ . far 299992 + @ . far end - . ; t'  \
 "77 78 78 -299992"
+# Memory from the system is beyond the reach of an address relative to the code.
+wx "an address out of reach of the code, in every word that takes one" \
+'100 allocate drop constant m : t 5 m ! 1 m +! m @ . 7 m +! m @ . 5000000000 m ! m l@ . m w@ . 300 m c! m c@ .
+70000 m w! m w@ . -1 m l! m @ . 9 m ! m +! m @ . m ! m @ . m c! m c@ . m w! m w@ . m l! m l@ . ; 14 13 12 11 10 t'  \
+"6 13 705032704 61952 44 4464 8589934591 19 11 12 13 14"
 wx "division is not worked out while compiling, by zero or not" \
 ': t 7 0 / . 7 0 /mod . . -9 4 mod . 1 63 lshift -1 / . 0 1 0 um/mod . . ; t'  "0 0 0 -1 -9223372036854775808 0 0"
 
 # --- a stack underflow has to stay one ---
 # Each line runs a definition with one item too few under it. A word compiled in
 # place has to touch the item it misses, as the primitive does.
-wu_words=('4 +' '4000000 +' '5000000000 +' '4 -' '5000000000 -' '3 *' '1000 *' '5000000000 *' '7 and'
+wu_words=('4 +' '0 +' '0 -' '1 *' '0 *' '0 or' '0 xor' '0 and' '4000000 +' '5000000000 +' '4 -' '5000000000 -' '3 *' '1000 *' '5000000000 *' '7 and'
     '10 and' '5000000000 and' '-1 and' '1 or' '10 or' '1 xor' '10 xor' '0 lshift' '3 lshift' '0 rshift' '3 rshift'
     '4 =' '4 <>' '4 <' '4 >' '4 <=' '4 >=' '4 u<' '4 u<=' '4 u>=' '-4 =' '5000000000 =' '4 min' '4 max'
     '0 pick' '9 pick' 'v !' 'v c!' 'v w!' 'v l!' 'v +!' '$10 !' 'to u' 'v +' 'k +' 'k or')
@@ -12431,6 +12436,8 @@ ww "a deferred word"             ': t 5 d . ; t'                                
 ww "a value"                     ': t 10 u - . 10 u . . ; t'                       "7 3 10"
 ww "a does> child"               ': t 2 ch . ; t'                                  "42"
 ww "a word compiled by its xt"   ": t 5 [ ' sq compile, ] . ; t"                   "25"
+ww "the newest word, which does> may still change" \
+   ': q p. ; here -1 state ! 7 q [ c@ here -1 state ! 7 [ c@ = .'                  "-1"
 ww "the last word, as a jump"    ': t 5 sq ; t .'                                  "25"
 ww "a local"                     ': t {: a :} 10 a - . 10 a . . ; 4 t'             "6 4 10"
 ww "to a local"                  ': t {: a :} 1 9 to a a . . ; 4 t'                "9 1"
@@ -12465,6 +12472,12 @@ ww "postpone"                    ': c 5 postpone sq . ; immediate : t 3 c . ; t'
 ww "postpone of an immediate word" ': i5 5 . ; immediate : c 3 postpone i5 . ; c'  "5 3"
 ww "does>"                       ': mk2 create 5 , 6 does> @ 1 + . ; mk2 x . x'    "6 6"
 ww "a macro that reads here"     ': m here ; immediate : t 5 m [ here = p. ] . ; t'  "99 5"
+ww "code that runs after literal"  ': m 5 postpone literal here ; immediate : t m [ here = p. ] . ; t'  "99 5"
+ww "code that runs after postpone" ': m postpone k here ; immediate : t m [ here = p. ] . ; t'  "99 9"
+ww "code that runs after compile,"  ": m [ ' k ] literal compile, here ; immediate : t m [ here = p. ] . ; t"  "99 9"
+ww "code that runs after a caught to" \
+   ": ev s\" to v\" evaluate ; : m ['] ev catch drop 5 postpone literal here ; immediate : t m [ here = p. ] . ; t"  \
+   "v: not a value or deferred word 99 5"
 ww "a macro that lays down bytes, and removes them" \
    ': m 1 c, -1 allot ; immediate : t 5 m 6 m + . ; t'                             "11"
 ww "a word that evaluates"       ': m s" 5 +" evaluate ; immediate : t 4 m 3 m . . ; t'  "8 9"
@@ -12541,6 +12554,9 @@ for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 
 done
 wx "not worked out while compiling: division" "$wz_pre
 : t1 12 4 / ; here ' t1 - : t2 3 ; here ' t2 - - 0 > 100 + . t1 t2 - ."  "99 0"
+wx "not worked out while compiling: /mod and um/mod" "$wk_pre
+: t1 17 5 /mod u ; here ' t1 - : t2 2 3 u ; here ' t2 - - 0 > 100 + .
+: t3 17 0 5 um/mod u ; here ' t3 - : t4 2 3 u ; here ' t4 - - 0 > 100 + . t1 drop t2 drop d= t3 drop t4 drop d= and ."  "99 99 -1"
 wx "a number that is dropped leaves no code"  "$wz_pre
 : t 5 drop 6 7 2drop ; here ' t - empty - 100 + ."  "100"
 # One operand known. The first size is x86-64's, the second ARM64's.
