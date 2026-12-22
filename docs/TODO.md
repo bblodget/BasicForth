@@ -54,15 +54,23 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
-- [ ] **`[ENGINE]` Engine plan, step 1: the small wins.** `2@`, `2!` and
-      `+!` as primitives on both architectures, and the six x86-64
-      comparison primitives making their flag with no jump. The first step
-      of `docs/Engine_Plan.md`; the detail is in the two items under
-      Performance / Optimizer.
-      Done when: `make gates-all` and the Pi pass, and
-      `tests/bench/run.py --compare` shows `pair 2@ 2drop` and `bubble`
-      faster than the v0.24.0 baselines on both machines, with no row
-      slower beyond its spread.
+- [x] **`[ENGINE]` Engine plan, step 1: the small wins. DONE
+      2026-12-21.** `2@`, `2!` and `+!` are primitives on both
+      architectures, and nine x86-64 comparison primitives (`=` `<` `>`
+      `<=` `>=` `0=` `u<` `u<=` `u>=`) make their flag with no jump.
+      `make gates-all` and the Pi 400 passed. `bubble` 0.59x on the
+      laptop and 0.55x on the Pi, `pair 2@ 2drop` 0.53x and 0.57x,
+      `1 var +!` 0.75x and 0.52x. One laptop row rose, `var @ drop` at
+      1.40x: where a variable lands decides its cost there (6 to 12 ns
+      over eight positions, before and after), and removing three
+      definitions moved every address. The table and that finding are in
+      `docs/Engine_Plan.md`.
+
+- [ ] **`min`, `max` and the Forth-defined comparisons, after step 1.**
+      On x86-64 `min` and `max` still pick their result with a
+      conditional jump, and `<>`, `0<>` and `0>` are Forth words in
+      `core.fs` on both architectures. Left out of step 1 as outside its
+      list. Small; measure `fcp` and `bubble` before and after.
 
 - [ ] **The standard Forth test suite, before step 2 of the engine plan.**
       The core tests written by John Hayes, which most Forth systems run.
@@ -4365,7 +4373,8 @@ smaller risk surface.
     `0< if`.
   - `dis` would show a compare and a jump where the source names a word.
 
-- [ ] **x86-64: comparisons that make their flag with no jump. IDEA
+- [x] **x86-64: comparisons that make their flag with no jump. DONE
+  2026-12-21 as step 1 of `docs/Engine_Plan.md`.** Was: IDEA
   2026-12-21, not tried.** Six comparison primitives (`forth_equal`,
   `forth_less`, `forth_greater`, `forth_le`, `forth_ge` and
   `forth_zero_equal`) build the flag with a conditional jump over a `dec`. The ARM64 ones use
@@ -4375,7 +4384,8 @@ smaller risk surface.
   conditional jump, the suites pass, and `tests/bench/run.py --compare`
   shows `bubble` no slower than the v0.24.0 baseline.
 
-- [ ] **`2@` and `2!` as primitives. IDEA 2026-12-21, nothing agreed.**
+- [x] **`2@` and `2!` as primitives. DONE 2026-12-21 as step 1 of
+  `docs/Engine_Plan.md`, with `+!`.** Was: IDEA 2026-12-21.
   Both are Forth words in `core.fs` that make five calls each
   (`: 2@ dup cell+ @ swap @ ;`). In the `bubble` benchmark, hand-assembled
   x86 versions took the inner loop from 148 cycles to 94, and from 74 to

@@ -2,7 +2,8 @@
 
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
-optimizer path was reopened on 2026-12-21. No step here has been built.
+optimizer path was reopened on 2026-12-21. Step 1 is built; the steps
+after it are not.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
 their detail, are in `docs/TODO.md` under "Performance / Optimizer"; this
@@ -96,6 +97,32 @@ memory for every stack item are what cost there.
 - x86-64 comparisons that make their flag with no jump, as the ARM64 ones
   do. Six primitives.
 - **Shows in:** `bubble`, `pair 2@ 2drop`.
+
+**Built 2026-12-21.** Nine x86-64 comparisons were converted, not six:
+`u<`, `u<=` and `u>=` had the same jump. Against the v0.24.0 baselines:
+
+| Row | Laptop | Pi 400 |
+|---|---|---|
+| `bubble` | 316 ms, 0.59x | 570 ms, 0.55x |
+| `pair 2@ 2drop` | 6.2 ns, 0.53x | 15.7 ns, 0.57x |
+| `1 var +!` | 25.8 ns, 0.75x | 13.8 ns, 0.52x |
+| `siev` | 132 ms, 0.84x | 585 ms, 1.00x |
+| `fib` | 95 ms, 0.91x | 299 ms, 1.02x |
+| `cd16sim` | 553 ms, 0.89x | 1304 ms, 1.00x |
+
+- The laptop's smaller gains on `siev`, `fib` and `cd16sim` are the
+  comparisons. The Pi's comparisons did not change, and those rows did
+  not move there.
+- On x86-64 `+!` is a load, an add and a store. A single add to memory
+  was slower than the old Forth word wherever the variable sat beside its
+  own stub, by about 70 cycles a call.
+- **Where a variable lands still decides its cost on x86-64.** The same
+  `var @ drop` loop takes 6 to 12 ns as the variable moves through eight
+  positions, in v0.24.0 and after this step alike. Removing three
+  definitions from `core.fs` moved every later address, so a row for one
+  variable can rise or fall by that much with no change to the code it
+  runs: `var @ drop` read 1.40x in this step's laptop run for that
+  reason. Step 3 ends it for compiled references.
 
 ### Before step 2: the standard test suite
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+Assembly changed on both architectures.
+
+### Faster: `2@`, `2!`, `+!` and comparisons
+
+`2@`, `2!` and `+!` are machine code now, on x86-64 and ARM64. They were
+Forth words that made four or five calls each. A loop that reads a pair
+with `2@` takes a little over half the time it did, on both machines.
+
+On x86-64, `=` `<` `>` `<=` `>=` `0=` `u<` `u<=` and `u>=` no longer
+contain a conditional jump, so they cost the same whichever way the
+answer goes. A bubble sort of 6000 numbers runs in 0.59 of its v0.24.0
+time on a laptop and 0.55 on a Pi 400.
+
+Nothing changes in what any of these words do.
+
 ## v0.24.0 — 2026-12-18
 
 **Ctrl-C stops the program, not BasicForth, and output can be `buffered`.**
