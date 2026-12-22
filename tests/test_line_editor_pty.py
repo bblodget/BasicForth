@@ -277,9 +277,10 @@ send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
 # 7c) Regression: an ABORTED definition used to leave its half-built header as
 #     LATEST with F_HIDDEN set, so the guard believed a definition was open for
 #     the rest of the session and Ctrl-D silently did nothing — the feature was
-#     dead after any typo inside a `:`. Both abort routes.
+#     dead after any typo inside a `:`. Both abort routes, and QUIT.
 for label, setup in (("after an aborted definition", [b": gw8\r", b"nosuchword\r"]),
-                     ("after cancel;",               [b": gw9\r", b"cancel;\r"])):
+                     ("after cancel;",               [b": gw9\r", b"cancel;\r"]),
+                     ("after quit in a definition",  [b": gw10 [ quit\r"])):
     fd = spawn()
     for line in setup:
         send(fd, line)

@@ -5708,6 +5708,21 @@ assert_result "a compile-only word inside [ ] abandons it as well" \
     ": foo [ if
 : bar 1 ;
 bar ."                                                                    "1"
+# QUIT leaves by the same door: the definition it was typed in is gone, with its
+# space, and the next one compiles.
+assert_result "quit inside [ ] abandons the definition too" \
+    "align here
+: foo [ quit
+here = . (latest@) 8 + c@ 64 and .
+: bar 1 ;
+bar . state @ ."                                                          "-1 0  ok
+1 0  ok"
+assert_result "...and so does one that an immediate word runs, lines later" \
+    ": out quit ; immediate
+: foo 1
+  2 out
+: bar 3 ;
+bar . depth . foo"                                                        "3 0 ? foo"
 # The other direction: with NO definition open, an error must leave the
 # dictionary and the stack alone. Aborting here would be the opposite bug.
 assert_result "a prompt-level error keeps the stack" '1 2 3 nosuchword

@@ -7853,6 +7853,7 @@ forth_quit:
     LDR X10, [X9]
     TLS_ADDR X9, lp
     STR X10, [X9]
+    DROP_PARTIAL_HEADER            // ABORT/THROW abandons any open definition
     ADR X9, state
     STR XZR, [X9]                  // reset compile state
     ADR X9, locals_count
