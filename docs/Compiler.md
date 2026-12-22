@@ -69,7 +69,7 @@ FIND returns ( xt flag ):
   flag != 0    found:
     STATE == 0?                 EXECUTE (always, when interpreting)
     flag == 1  (IMMEDIATE)?     EXECUTE (even in compile mode)
-    flag == -1 (normal)?        compile_call (emit CALL/BL to xt)
+    flag == -1 (normal)?        compile_word (compile a reference to xt)
 ```
 
 For numbers:
@@ -79,6 +79,40 @@ NUMBER returns ( n true ):
   STATE == 0?     leave n on stack (interpreting)
   STATE != 0?     compile_literal_imm (build the value into an instruction)
 ```
+
+## One Place That Compiles a Word: compile_word
+
+Every reference to a word goes through `compile_word`, one routine per
+architecture. It takes the xt and the word's dictionary header, reads the type
+code from the header's Flags2 byte (see
+[Defining_Words.md](Defining_Words.md)), and jumps through `compile_table`,
+which holds one compile routine for each of the sixteen values the code can
+have. Every entry is `compile_call`, so every word compiles as a plain call.
+
+| Comes from | Header |
+|---|---|
+| the outer interpreter, a normal word while compiling | the one FIND matched |
+| `postpone` of an immediate word | the one FIND matched |
+| `compile,` | none: it has only an xt |
+| `postpone` of any other word | none: it compiles the xt as a literal and a call to `compile,` |
+
+`forth_find` leaves the header it matched in a register (RDX on x86-64, X1 on
+ARM64) for its assembly callers. What the Forth word `find` returns is only
+the xt and the flag. With no header, `compile_word` compiles a plain call,
+which is right for any word. It never searches the dictionary for one.
+
+These emit calls that are not references to a word, and use `compile_call`
+directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`, the bodies
+`defer` builds, locals, the primitives `of` and `endcase` lay down, and
+`recurse`, whose target is always the open definition.
+
+### The Off Switch
+
+`compile_word` compiles a plain call for everything when the flag at
+`(optimize)` is false. It is on by default. `BASICFORTH_OPTIMIZE=0` in the
+environment turns it off before `core.fs` loads, so the whole system is
+compiled that way; any other value leaves it on. `make gates` runs the
+integration and lessons suites both ways.
 
 ## Defining a Word: `:` and `;`
 
@@ -227,6 +261,43 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `colon_code_len_addr`| Address of code_len field to fill when `;` runs  |
 | `saved_latest`       | LATEST before current `:` (for error recovery)   |
 | `saved_here`         | HERE before current `:` (for error recovery)     |
+| `do_depth`           | how many DO loops are open                       |
+| `leave_count`, `leave_stack` | the LEAVE branches waiting for their loop to end |
+| `locals_count`, `locals_names` | the locals this definition has declared  |
+| `optimize`           | the off switch, `(optimize)` in Forth            |
+
+### Saving and Restoring the Compiler's State
+
+All of these except `optimize` sit in one block, `compiler_state` in
+`core.s`. `compiler_state_save` copies it to a buffer of `COMPILER_STATE_SIZE`
+bytes and `compiler_state_restore` copies it back, so that a definition can be
+compiled inside another. Nothing calls them outside the unit tests.
+
+The block is not everything. A nested definition also has to deal with:
+
+- **LATEST.** The open header is LATEST with `F_HIDDEN` set. `build_header`
+  refuses to start a definition while one is open, `;` clears the flag on
+  LATEST, and `drop_partial_header` unlinks one hidden header, not two.
+- **HERE.** The inner code lands in the middle of the outer code, which has to
+  jump over it.
+- **The data stack.** Open control flow is on it, as address and tag pairs
+  between DSP and `colon_dsp`. It can stay there: a new `colon_dsp` below it
+  hides it from the inner definition.
+- **The recovery anchor.** `saved_latest` and `saved_here` are one global
+  anchor and not a snapshot of the open definition. `;`, every prompt and
+  `(restore-dict)` move it forward, so after an inner `;` it points inside the
+  outer definition until the block is restored.
+- **Source spans.** `cur_source_id` and `cur_line_off` say where the input is,
+  and are stamped into a header as it is built. `src_finalize` fills in the
+  length at the end of the line and stops at the first header that has one.
+- **A load.** `incl_entry_latest` and `incl_entry_state` say what was open when
+  the file began. `forth_included` keeps them in its own frame.
+- **An error.** Every abort path resets the block for one definition, the
+  outermost.
+- **The capture log.** `(pend)`, `(cap-latest)` and `(cap-here)` in `core.fs`
+  follow a typed group of lines, not a definition.
+- **The locals frame.** `;` and `exit` compile the code that releases it from
+  `locals_count`, so the inner definition starts from 0.
 
 ## Internal Helpers
 
@@ -235,6 +306,7 @@ internally:
 
 | Helper            | x86-64        | ARM64         | Purpose                    |
 |-------------------|---------------|---------------|----------------------------|
+| `compile_word`    | 5 bytes       | 4 bytes       | Compile a reference to a word, by its type |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at HERE       |
 | `compile_ret`     | 1 byte        | 8 bytes       | Emit RET or LDP+RET epilog |
 | `compile_literal_imm` | 11/17 bytes | 8-20 bytes | Build a value into an immediate — no call |

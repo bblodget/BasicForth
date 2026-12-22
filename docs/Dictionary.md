@@ -51,13 +51,17 @@ future flags.
 
 ```
 Bits 0-3      Type            0 = ordinary code, 1 = deferred word (DEFER),
-                              2 = VALUE, 3 = :NONAME (anonymous definition)
+                              2 = VALUE, 3 = :NONAME (anonymous definition),
+                              4 = CONSTANT, 5 = CREATE (and VARIABLE),
+                              6 = behavior set by DOES>
 Bits 4-7      (reserved)
 ```
 
 The type code lets tools identify what a word *is* without heuristics —
 `is`/`to` can type-check their target, and `see` can recognize a deferred
-word and show its current binding.
+word and show its current binding. The compiler chooses by it how to compile a
+reference to the word. [Defining_Words.md](Defining_Words.md) says which word
+sets which code.
 
 A `:noname` definition gets a real dictionary entry with an **empty name**
 (length 0). It is unfindable by construction — `find` compares lengths first

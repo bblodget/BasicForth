@@ -146,7 +146,7 @@ forth_interpret_line:
     │   ├── flag == 0?  → not found, fall through to NUMBER
     │   ├── STATE == 0? → check compile-only, EXECUTE xt, loop
     │   ├── flag == 1?  → IMMEDIATE: EXECUTE xt, loop
-    │   └── flag == -1? → normal: compile_call xt, loop
+    │   └── flag == -1? → normal: compile_word xt + header, loop
     │
     ├── DROP 0 flag
     ├── NUMBER → ( n true | c-addr u false )
@@ -183,7 +183,7 @@ The STATE variable controls whether the interpreter executes or compiles:
 | STATE    | Words                    | Numbers                   |
 |----------|--------------------------|---------------------------|
 | 0        | EXECUTE immediately      | Push to data stack        |
-| non-zero | compile_call (emit code) | compile_literal (emit code) |
+| non-zero | compile_word (emit code) | compile_literal (emit code) |
 
 **IMMEDIATE words always execute**, even in compile mode. This is how `;`
 can end a definition and `'` can parse the next word at compile time.
@@ -293,7 +293,7 @@ the end of the input), otherwise through `accept_line`.
 | `FIND`           | `( c-addr u -- xt 1 \| xt -1 \| c-addr u 0 )`    | Dictionary lookup        |
 | `NUMBER`         | `( c-addr u -- n true \| c-addr u false )`         | Parse as number          |
 | `EXECUTE`        | `( xt -- )`                                        | Call execution token     |
-| `compile_call`   | consumes xt from RAX/X0                            | Emit CALL/BL at HERE     |
+| `compile_word`   | xt in RAX/X0, header in RDX/X1                     | Compile a reference to a word (see [Compiler.md](Compiler.md)) |
 | `compile_literal`| consumes value from RAX/X0                         | Emit LIT + value at HERE |
 | `DROP`           | `( a -- )`                                         | Clean up flags           |
 

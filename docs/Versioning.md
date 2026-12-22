@@ -56,7 +56,8 @@ release**, since the banner comes from `git describe`.
 `.github/workflows/ci.yml` runs the five suites on GitHub's runners for every
 push to `staging` and `main`, and for a pull request: once on x86-64 and once
 on ARM64, each built and run natively. `tests/ci-gates.sh` is what it runs:
-`make gates`, then a check that the only tests that skipped are the ones
+`make gates`, which runs the integration and lessons suites a second time with
+the compiler's optimizations off, then a check that the only tests that skipped are the ones
 listed in `tests/ci-skips.txt`, so a package missing from the runner fails
 the run instead of quietly switching a section off.
 

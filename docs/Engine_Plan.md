@@ -148,10 +148,14 @@ No speed gain. Every later step stands on it.
   and a flag, and `compile,` gets only an xt; the type is in the header,
   and the way back today is a walk of the whole dictionary. The compile
   path keeps the header it just found. `compile,` on a bare xt falls back
-  to a call, which is always correct.
+  to a call, which is always correct. So does a word deferred with
+  `postpone`: the code it compiles today holds the xt, and holding the
+  header there would change compiled code, so that is left to step 3.
 - **An off switch** that every later step respects: the plain mode a
   debugger's single-stepping needs, and half of every test run.
-- **A record of what was compiled in place,** so `dis` can still name it.
+- **No record of what was compiled in place.** Step 3 first tries to have
+  `dis` name an address by looking it up in the dictionary, and adds a
+  record only if that falls short.
 - **Compiler state that can be saved and restored,** so a definition can
   later be compiled inside another (quotations).
 - **Done when:** with the switch on and nothing yet using it, compiled code
@@ -317,8 +321,8 @@ From a survey of both architectures, 2026-12-21.
 - **Quotations, then closures.** They need the saved and restored compiler
   state from step 2, and are easier with the split.
 - **A standalone ELF, then a compact one.** A follow-on project
-  (`docs/WildIdeas.md`). The record from step 2 is where its per-word
-  lists would be made.
+  (`docs/WildIdeas.md`). Its per-word lists need a record of what was
+  compiled in place, which step 2 does not make.
 
 ## Decided
 
