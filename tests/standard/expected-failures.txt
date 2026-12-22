@@ -27,11 +27,6 @@ coretest.fs:538 fails  { 7 2 -3 */MOD -> 7 2 -3 T*/MOD }
 coretest.fs:539 fails  { -7 2 3 */MOD -> -7 2 3 T*/MOD }
     bug: `*/mod` rounds toward minus infinity, and `/mod` toward zero
 
-# A 128-bit value divided by one above 2^63. x86-64 has an instruction
-# for it. The ARM64 loop drops the top bit of the remainder as it shifts.
-coretest.fs:418 fails on ARM64  { MAX-UINT MAX-UINT UM* MAX-UINT UM/MOD -> 0 MAX-UINT }
-    bug: `um/mod` is wrong for a divisor above 2^63
-
 # `word` stops at white space whatever delimiter it is given.
 coretest.fs:803 fails  { CHAR " GS3 GOODBYE" -> 7 CHAR G }
     bug: `word` ignores its delimiter, so the quote is part of the word

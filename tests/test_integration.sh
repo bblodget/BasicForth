@@ -2615,6 +2615,35 @@ assert_contains "um/mod"             "42 0 10 um/mod . ."               "4 2"
 assert_contains "fm/mod positive"    "7 s>d 2 fm/mod . ."               "3 1"
 assert_contains "fm/mod negative"    ": test 7 s>d -2 fm/mod . . ; test"  "-4 -1"
 assert_contains "sm/rem"             ": test 7 s>d -2 sm/rem . . ; test"  "-3 1"
+# A divisor above 2^63 lets the partial remainder reach 65 bits. ARM64 divides
+# in a loop and has to keep the 65th; x86-64 has an instruction. Each line is a
+# dividend (low cell, high cell), a divisor, and the quotient and remainder.
+umd_cases='variable umd-bad  variable umd-n
+: umd ( lo hi u quot rem -- )
+    >r >r um/mod r> = swap r> = and
+    1 umd-n +!  0= if 1 umd-bad +! umd-n @ . then ;
+1 18446744073709551614 18446744073709551615 18446744073709551615 0 umd
+18446744073709551615 18446744073709551614 18446744073709551615 18446744073709551615 18446744073709551614 umd
+0 18446744073709551614 18446744073709551615 18446744073709551614 18446744073709551614 umd
+18446744073709551615 9223372036854775807 9223372036854775808 18446744073709551615 9223372036854775807 umd
+9223372036854775807 4611686018427387904 9223372036854775808 9223372036854775808 9223372036854775807 umd
+18446744073709551615 9223372036854775808 9223372036854775809 18446744073709551615 9223372036854775808 umd
+9223372036854775809 4611686018427387905 9223372036854775809 9223372036854775809 9223372036854775808 umd
+3122306864379792077 6172839450617283946 9223372036854775809 12345678901234567890 9223372036854775803 umd
+18446744073709551607 3 18446744073709551614 3 18446744073709551613 umd
+9223372036854775808 13835058055282163711 13835058055282163712 18446744073709551615 4611686018427387904 umd
+.( bad=) umd-bad @ . .( of=) umd-n @ .'
+assert_result "um/mod: divisors of 2^63 and up" "$umd_cases" "bad=0  of=10"
+# The same by multiplying back: a quotient, divisor and remainder make the
+# dividend, over 1000 divisors above 2^63 and 1000 of every size.
+umd_back='variable sd 1 sd !  variable bad
+: rn ( -- u )  sd @ 6364136223846793005 * 1442695040888963407 + dup sd ! ;
+: rt ( quot u -- )  {: q d | r :}  rn 0 d um/mod drop to r
+    q d um* r 0 d+ d um/mod  q = swap r = and 0= if 1 bad +! then ;
+: big   1000 0 do  rn rn 1 63 lshift or rt  loop ;
+: any   1000 0 do  rn rn i 63 and rshift 1 or rt  loop ;
+big .( big=) bad @ .  0 bad !  any .( any=) bad @ .'
+assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0  any=0"
 
 # =========================================================================
 section "Pictured Numeric Output"

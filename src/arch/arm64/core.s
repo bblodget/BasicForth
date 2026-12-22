@@ -437,15 +437,19 @@ forth_um_divmod:
     MOV X12, #0
     MOV X14, #64
 .Lum_div_lo_loop:
-    LSL X13, X13, #1
-    TST X9, #(1 << 63)
-    B.EQ .Lum_div_lo_nobit
-    ORR X13, X13, #1
-.Lum_div_lo_nobit:
-    LSL X9, X9, #1
+    // The remainder is below the divisor, so with a divisor above 2^63 its top
+    // bit can be set, and shifting takes it to 65 bits. The 65th lands in the
+    // carry. It means the remainder is past any divisor, so subtract without
+    // comparing; the 64-bit subtraction wraps to the right answer. (The loop
+    // above cannot get there: its remainder is at most the bits of ud-high
+    // taken so far.)
     LSL X12, X12, #1
+    ADDS X9, X9, X9             // top bit of ud-low into the carry
+    ADCS X13, X13, X13          // shifted in; the bit shifted out is the carry
+    B.CS .Lum_div_lo_sub
     CMP X13, X11
     B.LO .Lum_div_lo_skip
+.Lum_div_lo_sub:
     SUB X13, X13, X11
     ORR X12, X12, #1
 .Lum_div_lo_skip:
