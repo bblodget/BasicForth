@@ -11,7 +11,8 @@ import json, os, stat, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.py")
-ANSWERS = "10946 1899 691200 473366 987654321"
+ANSWERS = ("10946 1899 691200 473366 987654321 "
+           "22136 4660 4131 0 786 3072 129396 59 249 0 203691 g2xd5")
 
 def stand_in(folder, name, status):
     path = os.path.join(folder, name)
@@ -48,5 +49,22 @@ with tempfile.TemporaryDirectory() as tmp:
     check("no timing is reported for it", " ns  spread" not in out and " ms  spread" not in out, out)
     check("no baseline is saved from it", not os.path.exists(saved), out)
 
-print(f"{6 - len(failures)} passed, {len(failures)} failed")
+    more = os.path.join(tmp, "more")
+    os.mkdir(more)
+    for name in ("cd16sim", "fcp"):
+        open(os.path.join(more, name + ".fs"), "w").close()
+    rc, out = bench(good, "--more", more)
+    check("--more times the two larger programs",
+          rc == 0 and "cd16sim" in out and "fcp " in out and "FAILED" not in out, out)
+    rc, out = bench(good)
+    check("without --more they are not run", rc == 0 and "cd16sim" not in out, out)
+    os.remove(os.path.join(more, "fcp.fs"))
+    rc, out = bench(good, "--more", more)
+    check("a program missing from --more fails the run",
+          rc != 0 and "fcp" in out and "MISSING" in out, out)
+    rc, out = bench(bad, "--more", more)
+    check("a larger program that exits 1 is not timed",
+          rc != 0 and "cd16sim               FAILED" in out, out)
+
+print(f"{10 - len(failures)} passed, {len(failures)} failed")
 sys.exit(bool(failures))

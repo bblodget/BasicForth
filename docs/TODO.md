@@ -1379,6 +1379,22 @@ parked here so they stay visible without pretending to be queue items.
 
 ## Known Bugs
 
+- [ ] **`begin ... while ... until ... then` is rejected.** Found 2026-12-21
+      porting a chess program for the benchmarks. The standard allows it:
+      `while` leaves its forward branch under the loop's start, `until`
+      closes the loop, and `then` resolves the branch.
+
+          : b begin 1 while 1 until then ;
+          mismatched control flow: until
+
+      A second `while` is refused the same way:
+
+          : c begin 1 while 0 while 1 . repeat then ;
+          mismatched control flow: while
+
+      Done when: both lines compile and run on both architectures, with
+      integration tests, and an `until` with no `begin` is still refused.
+
 - [x] **`]` at the prompt compiles into nowhere, silently.** FIXED 2026-12-14
       (decision: refuse). Found 2026-08-22
       while probing whether `[ where dis ]` was a substitution syntax (it is
@@ -2686,6 +2702,24 @@ docs/Graphics.md for the API.
 ---
 
 ## Future / Usability
+
+- [ ] **Words a standard program expects, and two places we differ. FOUND
+  2026-12-21, nothing agreed.** Porting two outside programs for the
+  benchmarks (a CPU simulator and a chess program) needed these.
+  - *Missing, most useful first:* `[if]` `[else]` `[then]` `[defined]`
+    `[undefined]`, which portable programs use to adapt to each system;
+    then `2>r` `2r>` `2r@`, `defer!`, `sliteral`, `d2*` `d2/`, and
+    `time&date`.
+  - *`'` is immediate here.* `: ~ ' , ;` compiles the xt of `,`, where the
+    standard reads a name when `~` runs. The program compiled with no
+    message and dumped core later. The behavior is deliberate, and
+    `docs/Deferred_Words.md` relies on it (`: switch ' word is name ;`),
+    so this is a decision and not a fix. What could be done short of
+    changing it: a message when `'` inside a definition is followed by
+    `,` or `;`, or a standard-conforming word under another name.
+  - *`find` takes an address and a length,* not a counted string.
+  The bug it also found, `begin ... while ... until ... then`, is under
+  Known Bugs.
 
 - [x] **`help <word>` missed 53 names across six libraries — DONE 2026-08-11**
   (branch helpcov). The reference audit swept the core dictionary, the
@@ -4202,6 +4236,38 @@ smaller risk surface.
   - `dis` and `see` have to cope with a definition that ends in a jump.
   - *First step:* count how many definitions in `core.fs` and the libraries
     end in a call that qualifies.
+
+- [ ] **Compare and branch as one. IDEA 2026-12-21, nothing agreed or
+  tried.** `=` leaves a true or false value in memory, and the code `if`
+  compiles loads it, pops it and tests it. On x86-64, `=` and `<` each
+  contain a conditional jump of their own, so `= if` runs two where one
+  would do (`docs/Papers/Compiling-Forth-for-Performance.md`).
+  - The comparison compiles nothing and is recorded as waiting. `if`,
+    `while` and `until` take it and compile a compare and a conditional
+    jump; `0=` flips it; anything else first compiles the usual call.
+  - It is an exception to the rule for waiting constants in the folding
+    notes above, which writes out whatever is waiting before every
+    immediate word. These three immediate words have to see a waiting
+    comparison first. Allow for it when the waiting entries are designed,
+    even if this is built later.
+  - A constant waiting under the comparison (`5 < if`) can become an
+    immediate operand.
+  - x86-64: an `add` to the data stack pointer overwrites the flags, so pop
+    before comparing or move the pointer with `lea`.
+  - ARM64 gains less, since its comparisons have no jump; the call and the
+    memory accesses still go, and `cbz` and `tbnz` can do `0= if` and
+    `0< if`.
+  - `dis` would show a compare and a jump where the source names a word.
+
+- [ ] **x86-64: comparisons that make their flag with no jump. IDEA
+  2026-12-21, not tried.** Six comparison primitives (`forth_equal`,
+  `forth_less`, `forth_greater`, `forth_le`, `forth_ge` and
+  `forth_zero_equal`) build the flag with a conditional jump over a `dec`. The ARM64 ones use
+  `csetm` and have none. `setcc` and `neg` would do the same on x86-64.
+  Small, x86-64 only, and independent of everything above.
+  Done when: no comparison primitive in `src/arch/x86/core.s` contains a
+  conditional jump, the suites pass, and `tests/bench/run.py --compare`
+  shows `bubble` no slower than the v0.24.0 baseline.
 
 - [ ] **`2@` and `2!` as primitives. IDEA 2026-12-21, nothing agreed.**
   Both are Forth words in `core.fs` that make five calls each

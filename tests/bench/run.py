@@ -20,6 +20,9 @@ a time on purpose: running them together would disturb the timings.
 The four programs are Gforth's own benchmark files. They are read from a Gforth
 installation when the suite runs and are not kept in this repository; without
 one, only the one-line loops are timed.
+
+--more DIR adds two larger programs, cd16sim and fcp, read from DIR. They are
+other people's work and are not kept in this repository either; see README.md.
 """
 import argparse, glob, json, os, re, resource, shlex, statistics, subprocess, sys, tempfile
 
@@ -37,6 +40,14 @@ PROGRAMS = {
     "bubble": (1, 473366, "", [],
                ": check  main 0 list elements cells + list do"
                " 31 * i @ + 1048575 and cell +loop . ;"),
+}
+
+# Larger programs, run only with --more DIR, which holds NAME.fs for each. Each
+# file defines `main` (the work that is timed) and `check` (prints the answer).
+# name: (repetitions, expected answer)
+MORE = {
+    "cd16sim": (2, "22136 4660 4131 0 786 3072 129396 59 249 0"),
+    "fcp": (1, "203691 g2xd5"),
 }
 
 # Loop bodies, reported in ns per pass with the empty loop subtracted.
@@ -78,24 +89,25 @@ def program(directory, name):
         text = text.replace(old, new)
     return first + text + "\n" + check + "\n"
 
-def run(forth, text):
-    """Run Forth source; return (user CPU seconds, output).
+def run(forth, text, cwd=None):
+    """Run Forth source, in directory `cwd` if given; return (user CPU seconds, output).
 
     A run that ends with a nonzero status is an error, whatever it printed: its
     time must not reach a result or a saved baseline."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
-    p = subprocess.run(forth, input=text, text=True, capture_output=True, timeout=120)
+    p = subprocess.run(forth, input=text, text=True, capture_output=True, timeout=120,
+                       cwd=cwd)
     used = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before
     out = p.stdout + p.stderr
     if p.returncode != 0:
         raise RuntimeError(f"exit status {p.returncode}: " + out.strip()[-200:])
     return used, out
 
-def timed(forth, path, n, runs):
+def timed(forth, path, n, runs, cwd=None):
     """Median and spread of seconds for `n go`, checking that it finished."""
     out = []
     for _ in range(runs):
-        t, text = run(forth, f"include {path}\n{n} go\nbye\n")
+        t, text = run(forth, f"include {path}\n{n} go\nbye\n", cwd)
         if MARK not in text:
             raise RuntimeError("did not finish: " + text.strip()[-200:])
         out.append(t)
@@ -109,10 +121,14 @@ def main():
     ap.add_argument("--loops", type=int, default=10_000_000, help="passes per small test")
     ap.add_argument("--programs", metavar="DIR",
                     help="directory holding Gforth's fib.fs, siev.fs, matrix.fs and bubble.fs")
+    ap.add_argument("--more", metavar="DIR",
+                    help="also time cd16sim and fcp, from cd16sim.fs and fcp.fs in DIR")
     ap.add_argument("--save")
     ap.add_argument("--compare")
     a = ap.parse_args()
     forth = shlex.split(a.forth)
+    if os.sep in forth[0]:      # --more runs in another directory
+        forth[0] = os.path.abspath(forth[0])
     old = json.load(open(a.compare)) if a.compare else {}
     results, failed = {}, False
 
@@ -127,6 +143,23 @@ def main():
             with open(path, "w") as f:
                 f.write(body)
             return path
+
+        def whole(name, prog, reps, want, cwd=None):
+            """Check a program's answer, then time its `main`; False if it failed."""
+            try:
+                _, text = run(forth, f"include {prog}\ncheck\nbye\n", cwd)
+                if not re.search(rf"\b{re.escape(str(want))}\b", text):
+                    print(f"{name:22}WRONG ANSWER (wanted {want})")
+                    return False
+                path = source("p.fs", f"include {prog}\n"
+                              f": go 0 ?do main loop {MARK} . ;\n")
+                base, _ = timed(forth, path, 0, a.runs, cwd)
+                t, spread = timed(forth, path, reps, a.runs, cwd)
+                report(name, (t - base) / reps * 1e3, spread / reps * 1e3, "ms")
+                return True
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                print(f"{name:22}FAILED: {e}")
+                return False
 
         try:
             t = [run(forth, "bye\n")[0] for _ in range(a.runs)]
@@ -146,21 +179,16 @@ def main():
                 print(f"{name:22}MISSING or not as expected in {directory}")
                 failed = True
                 continue
-            prog = source(name + ".fs", text)
-            try:
-                _, text = run(forth, f"include {prog}\ncheck\nbye\n")
-                if not re.search(rf"\b{want}\b", text):
-                    print(f"{name:22}WRONG ANSWER (wanted {want})")
-                    failed = True
-                    continue
-                path = source("p.fs", f"include {prog}\n"
-                              f": go 0 ?do main loop {MARK} . ;\n")
-                base, _ = timed(forth, path, 0, a.runs)
-                t, spread = timed(forth, path, reps, a.runs)
-                report(name, (t - base) / reps * 1e3, spread / reps * 1e3, "ms")
-            except (RuntimeError, subprocess.TimeoutExpired) as e:
-                print(f"{name:22}FAILED: {e}")
+            failed |= not whole(name, source(name + ".fs", text), reps, want)
+
+        folder = os.path.abspath(a.more) if a.more else None
+        for name, (reps, want) in MORE.items() if folder else ():
+            prog = os.path.join(folder, name + ".fs")
+            if not os.path.isfile(prog):
+                print(f"{name:22}MISSING in {folder}")
                 failed = True
+                continue
+            failed |= not whole(name, prog, reps, want, folder)
 
         def micro(body):
             path = source("m.fs", MICRO_SETUP +
