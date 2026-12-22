@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+# BasicForth — self-test of the benchmark script
+# Copyright (C) 2026 Brandon Blodget
+# SPDX-License-Identifier: GPL-2.0-only
+"""Check run.py against stand-in Forths: small shell scripts that print every
+expected answer and the finish mark, and end with a chosen exit status.
+
+  python3 tests/bench/test_run.py
+"""
+import json, os, stat, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUN = os.path.join(HERE, "run.py")
+ANSWERS = "10946 1899 691200 473366 987654321"
+
+def stand_in(folder, name, status):
+    path = os.path.join(folder, name)
+    with open(path, "w") as f:
+        f.write(f"#!/bin/sh\ncat >/dev/null\necho '{ANSWERS}'\nexit {status}\n")
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+    return path
+
+def bench(forth, *more):
+    p = subprocess.run([sys.executable, RUN, "--forth", forth, "--runs", "1",
+                        "--loops", "1", *more], capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+failures = []
+def check(what, ok, detail=""):
+    print(("PASS  " if ok else "FAIL  ") + what)
+    if not ok:
+        failures.append(what)
+        print(detail)
+
+with tempfile.TemporaryDirectory() as tmp:
+    good, bad = stand_in(tmp, "good", 0), stand_in(tmp, "bad", 1)
+
+    saved = os.path.join(tmp, "good.json")
+    rc, out = bench(good, "--save", saved)
+    check("a Forth that exits 0 is timed", rc == 0 and "FAILED" not in out, out)
+    check("its results are saved", os.path.isfile(saved) and "nop" in json.load(open(saved)), out)
+
+    saved = os.path.join(tmp, "bad.json")
+    rc, out = bench(bad, "--save", saved)
+    check("a Forth that prints the mark and exits 1 fails the run", rc != 0, out)
+    check("it is reported as failed, with its status",
+          "FAILED" in out and "exit status 1" in out, out)
+    check("no timing is reported for it", " ns  spread" not in out and " ms  spread" not in out, out)
+    check("no baseline is saved from it", not os.path.exists(saved), out)
+
+print(f"{6 - len(failures)} passed, {len(failures)} failed")
+sys.exit(bool(failures))

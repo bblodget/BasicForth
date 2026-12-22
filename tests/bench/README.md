@@ -13,7 +13,10 @@ this tree:
     BASICFORTH_PATH=$PWD/src/forth tests/bench/run.py --forth src/arch/x86/basicforth
 
 It needs Python 3 and takes about 15 seconds on the laptop. Every answer is
-checked before timing, and a failure gives a nonzero exit code. Times are
+checked before timing. A wrong answer, or a run that ends with a nonzero
+exit status, is reported as failed: it gets no timing, the script exits
+nonzero, and `--save` writes nothing. `python3 tests/bench/test_run.py`
+checks the script itself against stand-in Forths. Times are
 user CPU time, the median of five runs, with startup and loading
 subtracted. Look at the spread before trusting a small difference. On a
 slow machine, `--loops 2000000` shortens the one-line loops.
