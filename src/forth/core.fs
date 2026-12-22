@@ -303,11 +303,11 @@ variable (s"flip)
     dup (s"max) > if ." interpreted string too long" cr -2 throw then
     (s"buf) swap                ( c-addr buf u )
     dup >r over >r cmove r> r> ;
-\ The tokenizer leaves >IN pointing at the space after the S" token itself;
-\ skip it before PARSE (the ASM versions skip one leading space the same way).
+\ The space that ends the S" token itself is still in front of the text: skip
+\ it before PARSE, as WORD does, and as the ASM versions do. Anywhere else, as
+\ when one word runs S" twice, a space in front is text.
 : (s"parse) ( "ccc<quote>" -- c-addr u )
-    source >in @ /string            ( a u )  \ unparsed rest of the line
-    if c@ 32 = if 1 >in +! then else drop then
+    (name-end?)  (next-ch) 32 =  and if  1 >in +!  then
     [char] " parse ;
 : s"    ( Compiling: append inline string. Interpreting: -- c-addr u )
     state @ if (s"prim) execute else (s"parse) (s"copy) then ; immediate

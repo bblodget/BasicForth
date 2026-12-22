@@ -11890,6 +11890,33 @@ assert_result "postpone of a constant and a variable" \
 assert_result "postpone of an immediate constant" '42 constant k immediate : t postpone k ; t .'  "42"
 # s" ." and abort" choose by STATE when they are typed. A postponed one compiles
 # whatever STATE is, so it works from between [ and ] too.
+# One space ends the name that is read, and is not text. When a word runs one of
+# them again, no name was read, so a space in front of that text is text.
+assert_result 's" twice in one word: the second text keeps its space' \
+': two postpone s" postpone s" ; immediate
+: g two a" b" ." [" type ." ][" type ." ]" ; g
+: g2 two  a"  b" ." [" type ." ][" type ." ]" ; g2'            "[ b][a] ok
+[  b][ a] ok"
+assert_result '." twice in one word: the same' \
+': two postpone ." postpone ." ; immediate
+: g two a" b" ; g
+: g2 two  a"  b" ; g2'                                          "a b ok
+ a  b ok"
+assert_result 'abort" twice in one word: the same' \
+': two postpone abort" postpone abort" ; immediate
+: g two a" b" ; 0 1 g
+1 0 g'                                                         "a
+ b"
+assert_result 'interpreted s" ." and abort" twice in one word: the same' \
+': s2 ['\''] s" execute ['\''] s" execute ;  s2 a" b" ." [" type ." ][" type ." ]"
+: p2 ['\''] ." execute ['\''] ." execute ;  p2 a" b"
+: a2 0 ['\''] abort" execute 1 ['\''] abort" execute ;
+a2 a" b"'                                                      "[ b][a] ok
+a b ok
+ b"
+assert_result 's" after a word that read a name, and after an evaluate' \
+': n" parse-word type postpone s" ; immediate  : e" s" 1 drop" evaluate postpone s" ; immediate
+: g n" ab  cd" ." [" type ." ]" ;  : g2 e"  cd" ." [" type ." ]" ; g g2'  "[ cd][ cd]"
 assert_result 'a postponed s" compiles between [ and ]' \
 ': ps postpone s" ;
 : t [ ps two words" ] type ; ." <" t ." >" depth .'            "<two words>0"

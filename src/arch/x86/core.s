@@ -7269,13 +7269,16 @@ forth_s_quote_runtime:
 compile_s_quote:
     push %rbx
     push %rbp
-    # Skip leading space after S" / ."
     mov source_addr(%rip), %rsi
     mov to_in(%rip), %rbx       # current parse position
     mov source_len(%rip), %rcx
-    # Skip one space if present
     cmp %rcx, %rbx
     jge .Lsq_empty              # to_in >= source_len → no input
+    # Skip the space that ends a name just read, as WORD does: see (name-end?).
+    # Anywhere else, as when one word runs S" twice, a space is text.
+    lea (%rsi,%rbx), %rax
+    cmp name_end(%rip), %rax
+    jne .Lsq_scan
     cmpb $32, (%rsi,%rbx)
     jne .Lsq_scan
     inc %rbx

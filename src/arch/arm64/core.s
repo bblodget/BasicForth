@@ -8139,9 +8139,15 @@ compile_s_quote:
     LDR X24, [X9]               // X24 = to_in (current position)
     ADR X9, source_len
     LDR X25, [X9]               // X25 = source_len
-    // Skip one leading space if present
     CMP X24, X25
     B.GE .Lsq_empty
+    // Skip the space that ends a name just read, as WORD does: see (name-end?).
+    // Anywhere else, as when one word runs S" twice, a space is text.
+    ADD X9, X23, X24
+    ADR X10, name_end
+    LDR X10, [X10]
+    CMP X9, X10
+    B.NE .Lsq_scan
     LDRB W9, [X23, X24]
     CMP W9, #32
     B.NE .Lsq_scan
