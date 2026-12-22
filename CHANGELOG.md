@@ -28,6 +28,25 @@ past the end of its own line, which is what `[if]` will be built on.
 Lines read this way at the prompt are kept with the line that started
 them, so `see`, `save` and `redo` have the whole group. `help refill`.
 
+### New: `[if]` `[else]` `[then]` `[defined]` `[undefined]`
+
+Conditional compilation, as the standard has it. A file can now say
+
+    [undefined] 2rot [if]
+    : 2rot  >r >r 2swap r> r> 2swap ;
+    [then]
+
+and the definition is read only where it is needed. The skipped text can
+run over any number of lines, in a file or typed at the prompt.
+
+### New: the standard core tests
+
+`make run-standard` runs the core tests that most Forth systems are
+checked with, and `make gates` includes it. 775 of 824 test lines pass;
+the rest are listed in `tests/standard/expected-failures.txt` with the
+reason for each. `make coverage` reports which of the standard's words
+are defined: 231 of 435.
+
 ### Fixed: `deps` and a long path
 
 `deps` and `word-deps` refused a file whose path was longer than 63

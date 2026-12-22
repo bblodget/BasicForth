@@ -160,10 +160,11 @@ permanent instead, `help installing`.
     make run-test           # unit tests (C harness, native arch)
     make run-integration    # integration suite — expect 0 failures
 
-Two further suites need `python3`:
+Three further suites need `python3`:
 
     make run-pty            # terminal/line-editor behavior
     make run-lessons        # replays every docs/Tutorials lesson
+    make run-standard       # the standard core tests
 
 The suites set their own environment, so they pass in a bare shell without
 `setup.sh` having been sourced. Lessons and integration checks that need a

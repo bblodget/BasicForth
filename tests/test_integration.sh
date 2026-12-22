@@ -11050,6 +11050,123 @@ hw_check "a worker thread: refill is false, and the file being loaded keeps its 
 rm -rf "$rf_dir"
 
 # =========================================================================
+section "[IF] [ELSE] [THEN] [DEFINED] [UNDEFINED]"
+# =========================================================================
+
+# A file's text is not echoed, so what comes back is only what it printed. The
+# skipped parts hold words that do not exist: reading one stops the load.
+bi_dir=$(mktemp -d)
+# bi_load: load standard input as a file with nothing typed after it, and give
+# its output on one line, then the exit status, 1 when the load hit an error.
+bi_load() {
+    cat > "$bi_dir/t.fs"
+    BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$bi_dir/t.fs" 2>&1 < /dev/null | tr '\n' '~'
+    printf 'status %s' "${PIPESTATUS[0]}"
+}
+hw_check "[if]: true reads the first branch, false the second" "<$(bi_load <<'BI'
+-1 [if] 1 . [else] nosuchword [then] 2 .
+0 [if] nosuchword [else] 3 . [then] 4 .
+5 [if] 5 . [then] 0 [if] nosuchword [then] 6 . depth . bye
+BI
+)" '<1 2 3 4 5 6 0 status 0'
+hw_check "[if]: skips across lines, empty ones too" "<$(bi_load <<'BI'
+0 [if] nosuchword
+
+  nosuchword " ( \
+[else] 1 .
+
+2 . [then] 3 .
+1 [if]
+  4 .
+[else]
+  nosuchword
+
+[then] 5 . bye
+BI
+)" '<1 2 3 4 5 '
+hw_check "[if]: nested two deep, a skipped [else] belongs to its own [if]" "<$(bi_load <<'BI'
+0 [if]
+  x [if] x [if] x [else] x [then] x [else] x [then] nosuchword
+  x [if] x [then] nosuchword
+[else] 1 . [then]
+1 [if] 0 [if] x [if] x [else] x [then] x [else] 2 . 1 [if] 3 . [else] x [if] x [then] x [then] 4 . [then] 5 .
+[else] x [if] x [else] x [then] nosuchword [then] 6 . bye
+BI
+)" '<1 2 3 4 5 6 '
+hw_check "[if]: the words match in any case" "<$(bi_load <<'BI'
+0 [IF] x [If] x [ELSE] x [Then] nosuchword [Else] 1 . [THEN] 2 . bye
+BI
+)" '<1 2 '
+hw_check "[if]: they count in a skipped comment and a skipped string, as whole words" "<$(bi_load <<'BI'
+0 [if] nosuchword \ [then] 1 .
+0 [if] s" [else] 2 . [then] 3 .
+0 [if] x[then] [then]x ( [then] 4 . bye
+BI
+)" '<1 2 3 4 '
+hw_check "[if]: inside a definition, picks what is compiled" "<$(bi_load <<'BI'
+: a  10 [ 0 ] [if] nosuchword [else] 1 + [then] ;
+: b  20 [ 1 ] [if] 2 + [else]
+     nosuchword
+     [then] 3 + ;
+: c  [ 0 ] [if] nosuchword
+     nosuchword [then] 7 ;
+a . b . c . bye
+BI
+)" '<11 25 7 '
+hw_check "[defined] and [undefined]: a present name and an absent one" "<$(bi_load <<'BI'
+[defined] DUP . [defined] nosuchword . [undefined] dup . [undefined] nosuchword . ." | "
+[defined] bi-later . : bi-later ; [defined] bi-later . ." | "
+: t [defined] dup [if] 1 [else] nosuchword [then] [undefined] dup [if] nosuchword [else] 2 [then] ; t . .
+." | " depth . bye
+BI
+)" '<-1 0 0 -1 | 0 -1 | 2 1 | 0 '
+hw_check "[defined]: with no name on the line it is false" "<$(bi_load <<'BI'
+[defined]
+. [undefined]
+. depth . bye
+BI
+)" '<0 -1 0 '
+printf '." before "\n0 [if] nosuchword\nx [if] x [then] nosuchword\n' > "$bi_dir/open.fs"
+hw_check "[if]: a skip that runs off the end of a file ends there, without an error" \
+    "$(printf 'include %s/open.fs 40 2 + .\n[then] 50 3 + .\n' "$bi_dir" |
+       BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | sed '/^> /d' | tr '\n' '~')" \
+    'before 42  ok~53  ok~'
+hw_check "[if]: and the process ends as after any load" \
+    "$(bi_load < "$bi_dir/open.fs" | tr -d '>~ ')" 'beforestatus0'
+hw_check "[if]: an evaluated string ends a skip" "<$(bi_load <<'BI'
+s" 1 . 0 [if] nosuchword" evaluate 2 .
+: t s" 0 [if] nosuchword [else] 3 ." evaluate ; t 4 . bye
+BI
+)" '<1 2 3 4 '
+
+# On a pipe the skipped lines are echoed, so look only at what is printed.
+bi_pipe='0 [if] nosuchword
+nosuchword [else] 40 2 + .
+[then] 50 3 + .
+0 [if] nosuchword
+nosuchword
+[then] 7 6 + .'
+assert_result "[if]: on a pipe, skips lines and runs the rest of the last" "$bi_pipe" '42  ok
+53  ok
+13  ok'
+assert_absent "[if]: and interprets none of what it skips" "$bi_pipe" '?'
+hw_check "[if]: a pipe that ends inside a skip ends the process with status 0" \
+    "<$(printf '0 [if]\nnosuchword\n' | BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+       sed '/^> /d; /^\.\.\. /d' | tr '\n' '~'; printf 'status %s' "${PIPESTATUS[1]}")" '<status 0'
+
+# A typed group with a skip in it is kept whole, and compiled again from all
+# of its lines.
+bi_out=$(printf '%s\n' ': leaf 1 ;' ': pick-one 40 [ 0 ] [if]' 'nosuchword' '[else] leaf + [then] ;' ': leaf 5 ;' \
+             'redo pick-one' 'pick-one .' bye |
+    BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~')
+hw_check "[if]: a typed definition with a skip in it can be redone" "$bi_out" '> pick-one .~45  ok~'
+
+hw_check "help [if] prints its entry" \
+    "$(printf 'help [if]\n' | BASICFORTH_DOCS="$REPO_ROOT/docs/Language-Reference" BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1)" \
+    '## [if] ( flag -- )'
+rm -rf "$bi_dir"
+
+# =========================================================================
 section "BYE"
 # =========================================================================
 
