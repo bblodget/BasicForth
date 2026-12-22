@@ -10957,8 +10957,8 @@ hw_check "a pipe: and to a refilled line, one refill on" \
     "$(rf_pipe ': n refill drop ;\n: t n 77 throw ;\nn\n'"' t catch . 40 2 + .\nnosuchword nosuchword nosuchword\n50 3 + .\n" | rf_strip)" \
     '77 42  ok~53  ok~'
 hw_check "a pipe: but skips what is left of it when it has been read over" \
-    "$(rf_pipe ': n refill drop ;\n: t n n 77 throw ;\nn\n'"' t catch . 40 2 + .\na\nnosuchword nosuchword nosuchword\n.\" n=\" . 50 3 + .\n" | rf_strip)" \
-    'n=77 53  ok~'
+    "<$(rf_pipe ': n refill drop ;\n: t n n 77 throw ;\nn\n'"' t catch . 40 2 + .\na\nnosuchword nosuchword nosuchword\n.\" n=\" . 50 3 + .\n" | rf_strip)" \
+    '<n=77 53  ok~'
 
 # --- the capture log -----------------------------------------------------
 # Forced on over a pipe, with the plain reader and with the line editor. The
@@ -10991,6 +10991,40 @@ done
 hw_check "the line editor: Ctrl-D ends refill, not the session" \
     "$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\n\004next-line\n50 3 + .\n1 2 + .\nbye\n' BASICFORTH_EDITOR=1 | sed 's/\r//g' | rf_strip)" \
     '[none]42  ok~[50 3 + .]8  ok~3  ok~'
+
+# --- replay --------------------------------------------------------------
+# REDO and DEFINE run captured source through the loop a file is loaded with,
+# so refill hands out the group's own next line.
+rf_out=$( { cat "$rf_dir/skip.fs"
+            printf '%s\n' ': leaf 1 ;' ': caller ( -- n )  40 skip-to-end   \ comment' '    nosuchword here' \
+                'end-skip leaf +   \ and another' '    ;' ': leaf 5 ;' 'redo caller' 'caller .' 'see caller' 'where caller' \
+                's" caller" (find-meta) . . . . drop' \
+                'variable more  0 more !' ': maybe  more @ if next-line then ;' ': last 6 ; maybe' \
+                '1 more !' 'redo last' 'last 60 + .' bye; } |
+    BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~' )
+hw_check "redo: a group with refilled lines is compiled again from all of them" "$rf_out" '> caller .~45  ok~'
+hw_check "redo: SEE still shows the whole group" "$rf_out" \
+    'see caller~: caller ( -- n )  40 skip-to-end   \ comment~    nosuchword here~end-skip leaf +   \ and another~    ;~'
+hw_check "redo: WHERE still says it was typed" "$rf_out" "$(
+    printf ': caller 1 ;\nwhere caller\n' | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+    sed -n '/^> where/{n;p;}')"
+hw_check "redo: and the word has no file metadata" "$rf_out" 'drop~-1 0 0 0  ok~'
+hw_check "redo: refill is false past the end of the group, and takes nothing from the prompt" \
+    "$rf_out" 'redefined last [none] ok~> last 60 + .~66  ok~'
+printf ': dfn 40 skip-to-end\nnosuchword \\ x\nend-skip 3 + ;\n' > "$rf_dir/def.fs"
+rf_out=$( { cat "$rf_dir/skip.fs"; printf 'define dfn\ndfn .\nsee dfn\nbye\n'; } |
+    EDITOR="cp $rf_dir/def.fs" BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~' )
+hw_check "define: text with refilled lines compiles" "$rf_out" '> dfn .~43  ok~'
+hw_check "define: and SEE shows it" "$rf_out" 'see dfn~: dfn 40 skip-to-end~nosuchword \ x~end-skip 3 + ;~'
+# An error in replayed text is reported once and thrown, as EVALUATE does, and
+# leaves nothing being walked.
+rf_out=$( { cat "$rf_dir/skip.fs"
+            printf '%s\n' 'create rf-t 10 allot  10 constant nl' ': t,  over + swap ?do i c@ c, loop ;' \
+                'create rf-s  s" 40 2 + . " t, nl c, s" skip-to-end" t, nl c, s" x end-skip rf-bad" t, nl c, s" 1 . " t,' \
+                'here rf-s - constant rf-n' ': go rf-s rf-n (evaluate-lines) ;' "' go catch . source-id ." 'next-line' 'typed text' bye; } |
+    BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | rf_strip )
+hw_check "replay: an error on a refilled line is reported and thrown" "$rf_out" \
+    '42 ? rf-bad~-260 0  ok~[typed text]10  ok~'
 
 # After a load that ended in a throw or a fault, nothing is being walked.
 printf ': t refill drop 5 throw ;\nt\nx\nx\n' > "$rf_dir/throws.fs"

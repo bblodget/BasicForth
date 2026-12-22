@@ -3342,7 +3342,8 @@ forth_backslash:
     RET
 
 // ---------- The line walk: loading a buffer line by line, and REFILL ----------
-// A file being loaded is a buffer interpreted one line at a time. Where the
+// A file being loaded is a buffer interpreted one line at a time, and so is
+// captured source being replayed (forth_evaluate_lines). Where the
 // walk is lives in three globals, not in registers, because a word on the line
 // being interpreted may move it on: that is what REFILL does.
 //
@@ -3350,7 +3351,7 @@ forth_backslash:
 //   walk_size   its length
 //   walk_next   offset of the first line not yet handed out
 //
-// forth_included saves all three around a load, so loads nest. forth_evaluate
+// Both save all three around the walk, so walks nest. forth_evaluate
 // clears walk_base around its string, which has no next line even when its text
 // lies inside the file being loaded (S" returns such a string). CATCH keeps
 // all three in its frame, and repl_loop clears walk_base, which covers every
@@ -3578,6 +3579,80 @@ forth_evaluate:
     MOV X9, #THROW_INTERP           // silent code: .Leval_no_report printed
     STR X9, [X19, #-CELL]!
     B forth_throw
+
+// ---------- (EVALUATE-LINES) ----------
+// ( c-addr u -- )
+// Interpret a multi-line buffer the way a file is loaded, one line at a time:
+// a `\` comment ends at its line, STATE carries over, and REFILL hands out the
+// buffer's next line. core.fs replays captured source with it. Otherwise it is
+// EVALUATE: SOURCE-ID is -1, no source metadata is recorded for the lines, the
+// data stack holds nothing of ours, and an error is reported and thrown.
+.global forth_evaluate_lines
+forth_evaluate_lines:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, source_addr
+    LDR X10, [X9]
+    ADR X9, source_len
+    LDR X11, [X9]
+    STP X10, X11, [SP, #-16]!
+    ADR X9, to_in
+    LDR X10, [X9]
+    ADR X9, source_id
+    LDR X11, [X9]
+    STP X10, X11, [SP, #-16]!
+    ADR X9, walk_base
+    LDR X10, [X9]
+    ADR X9, walk_size
+    LDR X11, [X9]
+    STP X10, X11, [SP, #-16]!
+    ADR X9, err_pfx_addr
+    LDR X10, [X9]
+    ADR X9, err_pfx_len
+    LDR X11, [X9]
+    STP X10, X11, [SP, #-16]!
+    ADR X9, walk_next
+    LDR X10, [X9]
+    STP X10, XZR, [SP, #-16]!       // walk_next, and a slot for the result
+    LDR X10, [X19], #CELL           // X10 = u (top)
+    LDR X11, [X19], #CELL           // X11 = c-addr
+    STR XZR, [X9]                   // walk_next = 0
+    ADR X9, walk_base
+    STR X11, [X9]
+    ADR X9, walk_size
+    STR X10, [X9]
+    ADR X9, source_id
+    MOV X10, #-1
+    STR X10, [X9]
+    BL walk_lines
+    STR X0, [SP, #8]
+    CBZ X0, 1f
+    BL print_line_error             // while the inner wording is still live
+1:  LDP X10, X0, [SP], #16
+    ADR X9, walk_next
+    STR X10, [X9]
+    LDP X10, X11, [SP], #16
+    ADR X9, err_pfx_addr
+    STR X10, [X9]
+    ADR X9, err_pfx_len
+    STR X11, [X9]
+    LDP X10, X11, [SP], #16
+    ADR X9, walk_base
+    STR X10, [X9]
+    ADR X9, walk_size
+    STR X11, [X9]
+    LDP X10, X11, [SP], #16
+    ADR X9, to_in
+    STR X10, [X9]
+    ADR X9, source_id
+    STR X11, [X9]
+    LDP X10, X11, [SP], #16
+    ADR X9, source_addr
+    STR X10, [X9]
+    ADR X9, source_len
+    STR X11, [X9]
+    LDP X29, X30, [SP], #16
+    CBNZ X0, .Leval_failed
+    RET
 
 // ---------- INCLUDED ----------
 // ( c-addr u -- )
@@ -7902,7 +7977,8 @@ DEFWORD dict_tick,       "'",          forth_tick,        dict_r_fetch, F_IMMEDI
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
-DEFWORD dict_included,   "included",   forth_included,    dict_evaluate
+DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
+DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
 DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_then,       "then",       forth_then,        dict_if,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_else,       "else",       forth_else,        dict_then,      F_IMMEDIATE+F_COMPILE_ONLY

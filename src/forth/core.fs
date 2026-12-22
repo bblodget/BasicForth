@@ -1459,7 +1459,7 @@ variable (el-pre-len)  0 (el-pre-len) !  \ pending preload length; 0 = none
 \ seams you choose). v1 handles words defined at the REPL this session (source in
 \ the capture log); file-loaded words say to edit-and-reload, primitives decline.
 
-variable (rd-a)  variable (rd-u)        \ the source span REDO is walking
+variable (rd-a)  variable (rd-u)        \ a span of captured source being walked
 
 \ Index of the first byte == c in (rd-a)[0..(rd-u)), or (rd-u) if absent.
 : (rd-chpos) ( c -- n )
@@ -1467,24 +1467,13 @@ variable (rd-a)  variable (rd-u)        \ the source span REDO is walking
         dup (rd-a) @ i + c@ = if  drop i unloop exit  then
     loop drop (rd-u) @ ;
 
-\ Interpret a multi-line source buffer one line at a time, the way INCLUDED does
-\ — NOT as a single EVALUATE, because a `\` comment would otherwise swallow the
-\ rest of the whole buffer (EVALUATE has no line boundaries). STATE persists
-\ across the per-line EVALUATEs, so a colon definition may span several lines.
-\ ALL loop bookkeeping lives in variables, never on the data stack: evaluated
-\ content may leave items between lines (a `:noname ... ; is x` group parks
-\ its xt on the stack until the closing line's `is` pops it), and anything of
-\ ours on the stack would be shadowed by them.
-variable (rd-n)                         \ bytes consumed by the current line
-: (rd-eval-lines) ( c-addr u -- )
-    (rd-u) !  (rd-a) !
-    begin (rd-u) @ 0> while
-        10 (rd-chpos)  dup (rd-n) !     ( idx-of-newline-or-len )
-        (rd-a) @ swap evaluate          ( )   \ only content's items remain
-        (rd-n) @  dup (rd-u) @ < if 1+ then   ( consumed, +1 for the newline )
-        dup (rd-a) +!
-        (rd-u) @ swap - (rd-u) !
-    repeat ;
+\ The source is replayed with (evaluate-lines), the loop INCLUDED loads a file
+\ with — NOT as a single EVALUATE, because a `\` comment would otherwise swallow
+\ the rest of the whole buffer (EVALUATE has no line boundaries), and REFILL
+\ would find no next line. STATE persists across the lines, so a colon
+\ definition may span several. The replayed text may leave items on the data
+\ stack between lines (a `:noname ... ; is x` group parks its xt there until
+\ the closing line's `is` pops it): the loop keeps nothing of its own there.
 
 \ Find the newest capture-log directory record for (see-xt). ( -- rec true | false )
 : (rd-dir-find) ( -- rec true | false )
@@ -1509,7 +1498,7 @@ variable (rd-n)                         \ bytes consumed by the current line
     true (skip-capture) !
     dup @  (log) @ +                    ( rec src-addr )
     over cell+ @                        ( rec src-addr src-len )
-    (rd-eval-lines)                     ( rec )
+    (evaluate-lines)                    ( rec )
     (see-a) @ (see-u) @ find            ( rec xt -1 | rec c-addr u 0 )
     if  swap 2 cells + !  else  2drop drop  then ;
 
@@ -2054,7 +2043,7 @@ variable (bl-ior)                        \ sticky read error (0 = none)
 \ page-mem: the same pager over a block of text already in memory (the capture
 \ log — see LIST). No fd, no read errors, and no line-length cap: (pg-line)
 \ types a slice of the block in place, where the file path copies through the
-\ 256-byte (pg-buf). Bookkeeping lives in variables, mirroring (rd-eval-lines).
+\ 256-byte (pg-buf). Bookkeeping lives in variables, off the data stack.
 variable (pm-a)  variable (pm-u)          \ the block being paged: addr, bytes left
 : (pm-nl) ( -- n )                        \ bytes before the next LF, or all of them
     (pm-u) @ 0 ?do
@@ -3070,7 +3059,7 @@ variable (ev-d0)                            \ stack depth before the re-evaluati
     (el-src) over (log) (buf-append)        ( u )       \ append source to the log
     (nl) 1 (log) (buf-append)               ( u )       \ + a newline separator
     depth (ev-d0) !
-    (log) @ r@ +  over  (rd-eval-lines)     ( u )       \ compile from the log copy
+    (log) @ r@ +  over  (evaluate-lines)    ( u )       \ compile from the log copy
     begin depth (ev-d0) @ > while  drop  repeat        \ a definition group must
                                             \ leave nothing: drop its leftovers
                                             \ (they sit above our u) so the

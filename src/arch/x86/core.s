@@ -3067,7 +3067,8 @@ forth_backslash:
     ret
 
 # ---------- The line walk: loading a buffer line by line, and REFILL ----------
-# A file being loaded is a buffer interpreted one line at a time. Where the
+# A file being loaded is a buffer interpreted one line at a time, and so is
+# captured source being replayed (forth_evaluate_lines). Where the
 # walk is lives in three globals, not in registers, because a word on the line
 # being interpreted may move it on: that is what REFILL does.
 #
@@ -3075,7 +3076,7 @@ forth_backslash:
 #   walk_size   its length
 #   walk_next   offset of the first line not yet handed out
 #
-# forth_included saves all three around a load, so loads nest. forth_evaluate
+# Both save all three around the walk, so walks nest. forth_evaluate
 # clears walk_base around its string, which has no next line even when its text
 # lies inside the file being loaded (S" returns such a string). CATCH keeps
 # all three in its frame, and repl_loop clears walk_base, which covers every
@@ -3275,6 +3276,52 @@ forth_evaluate:
     sub $CELL, %r15
     movq $THROW_INTERP, (%r15)      # silent code: .Leval_no_report printed
     jmp forth_throw
+
+# ---------- (EVALUATE-LINES) ----------
+# ( c-addr u -- )
+# Interpret a multi-line buffer the way a file is loaded, one line at a time:
+# a `\` comment ends at its line, STATE carries over, and REFILL hands out the
+# buffer's next line. core.fs replays captured source with it. Otherwise it is
+# EVALUATE: SOURCE-ID is -1, no source metadata is recorded for the lines, the
+# data stack holds nothing of ours, and an error is reported and thrown.
+.global forth_evaluate_lines
+forth_evaluate_lines:
+    pushq source_addr(%rip)
+    pushq source_len(%rip)
+    pushq to_in(%rip)
+    pushq source_id(%rip)
+    pushq walk_base(%rip)
+    pushq walk_size(%rip)
+    pushq walk_next(%rip)
+    pushq err_pfx_addr(%rip)        # the outer token's wording: see EVALUATE
+    pushq err_pfx_len(%rip)
+    push %rax                       # a slot for the result; 10 pushes in all
+                                    #   leave RSP as walk_lines wants it
+    mov (%r15), %rcx                # RCX = u (top)
+    mov CELL(%r15), %rax            # RAX = c-addr
+    add $2*CELL, %r15
+    mov %rax, walk_base(%rip)
+    mov %rcx, walk_size(%rip)
+    movq $0, walk_next(%rip)
+    movq $-1, source_id(%rip)
+    call walk_lines
+    mov %rax, (%rsp)
+    test %rax, %rax
+    jz 1f
+    call print_line_error           # while the inner wording is still live
+1:  pop %rax
+    popq err_pfx_len(%rip)
+    popq err_pfx_addr(%rip)
+    popq walk_next(%rip)
+    popq walk_size(%rip)
+    popq walk_base(%rip)
+    popq source_id(%rip)
+    popq to_in(%rip)
+    popq source_len(%rip)
+    popq source_addr(%rip)
+    test %rax, %rax
+    jnz .Leval_failed
+    ret
 
 # ---------- INCLUDED ----------
 # ( c-addr u -- )
@@ -7126,7 +7173,8 @@ DEFWORD dict_tick,       "'",          forth_tick,        dict_r_fetch, F_IMMEDI
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
-DEFWORD dict_included,   "included",   forth_included,    dict_evaluate
+DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
+DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
 DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_then,       "then",       forth_then,        dict_if,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_else,       "else",       forth_else,        dict_then,      F_IMMEDIATE+F_COMPILE_ONLY

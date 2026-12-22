@@ -134,8 +134,8 @@ What the next line is depends on where input is coming from:
   close on a refilled one; `see` shows all of it.
 - **The prompt**: another line from the keyboard, read under the `... ` prompt
   with the same editing and history. Ctrl-D on an empty line answers `false`.
-  Ctrl-C drops the whole group of lines and returns to the prompt. `see` and
-  `save` keep a group's lines together.
+  Ctrl-C drops the whole group of lines and returns to the prompt. `see`,
+  `redo` and `save` keep a group's lines together.
 - **A pipe**: the next line of standard input, `false` at its end.
 - **A string under `evaluate`**: there is none, so `false`.
 

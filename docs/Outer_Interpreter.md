@@ -236,8 +236,15 @@ loop gives `src_finalize` the value `walk_next` has *after* the line, which is
 past every line REFILL added, so a definition that closes on one of them is
 recorded whole.
 
+Captured source is replayed (`redo`, `define`) by the same loop, through
+`(evaluate-lines) ( c-addr u -- )`, so REFILL finds the lines of a typed group
+again. There `source_id` is -1 as under EVALUATE. In a file it is the buffer's
+address, and only then are `file_line_num`, `cur_line_off` and the definitions'
+spans kept.
+
 Who keeps the walk:
 
+- **`(evaluate-lines)`** saves and restores the walk around its buffer.
 - **INCLUDED** saves the walk, the line number and the file name on entry and
   restores them on every exit, so a nested load leaves its parent's place alone.
 - **EVALUATE** sets `walk_base` to 0 for the length of its string, so REFILL is
