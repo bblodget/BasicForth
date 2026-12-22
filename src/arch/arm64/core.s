@@ -437,15 +437,19 @@ forth_um_divmod:
     MOV X12, #0
     MOV X14, #64
 .Lum_div_lo_loop:
-    LSL X13, X13, #1
-    TST X9, #(1 << 63)
-    B.EQ .Lum_div_lo_nobit
-    ORR X13, X13, #1
-.Lum_div_lo_nobit:
-    LSL X9, X9, #1
+    // The remainder is below the divisor, so with a divisor above 2^63 its top
+    // bit can be set, and shifting takes it to 65 bits. The 65th lands in the
+    // carry. It means the remainder is past any divisor, so subtract without
+    // comparing; the 64-bit subtraction wraps to the right answer. (The loop
+    // above cannot get there: its remainder is at most the bits of ud-high
+    // taken so far.)
     LSL X12, X12, #1
+    ADDS X9, X9, X9             // top bit of ud-low into the carry
+    ADCS X13, X13, X13          // shifted in; the bit shifted out is the carry
+    B.CS .Lum_div_lo_sub
     CMP X13, X11
     B.LO .Lum_div_lo_skip
+.Lum_div_lo_sub:
     SUB X13, X13, X11
     ORR X12, X12, #1
 .Lum_div_lo_skip:
@@ -1866,6 +1870,8 @@ msg_does_locals: .ascii "does> cannot see the defining word's locals: "
 .equ msg_does_locals_len, . - msg_does_locals
 msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
+msg_leave_full: .ascii "too many pending (limit 32): "   // the limit is MAX_LEAVES
+.equ msg_leave_full_len, . - msg_leave_full
 msg_redefined: .ascii "redefined "
 .equ msg_redefined_len, . - msg_redefined
 msg_redef_load: .ascii ": redefined "
@@ -4290,7 +4296,8 @@ incl_err_open:   .ascii "Error: cannot open "
 .equ CF_CASE, 4                     // CASE sentinel: the bottom of this CASE
 .equ CF_OF, 5                       // OF's pending 0branch, consumed by ENDOF
 .equ CF_ENDOF, 6                    // ENDOF's arm-exit branch, consumed by ENDCASE
-.equ MAX_LEAVES, 8                  // max LEAVE per nesting
+.equ MAX_LEAVES, 32                 // most LEAVEs pending at once, in all the
+                                    //   loops open (msg_leave_full says 32)
 
 // cf_check_tag — verify top of stack matches expected tag.
 // Input: X0 = expected tag.  On mismatch, aborts compilation and
@@ -4451,35 +4458,49 @@ forth_again:
     LDP X29, X30, [SP], #16
     RET
 
-// WHILE ( C: dest -- dest orig )  IMMEDIATE, COMPILE_ONLY
+// WHILE ( C: dest -- orig dest )  IMMEDIATE, COMPILE_ONLY
+// Compile conditional forward branch (exit test). Like IF inside a loop.
+// The branch goes UNDER the loop's start, so the loop stays the innermost thing
+// open: another WHILE can follow, and any of REPEAT, UNTIL and AGAIN can close
+// it. REPEAT resolves one WHILE, and THEN or ELSE after the loop each other one.
 .global forth_while
 forth_while:
     STP X29, X30, [SP, #-16]!
-    // Verify BEGIN's tag is below (peek, don't consume). cf_check_tag never
+    // Verify BEGIN's tag is on top (peek, don't consume). cf_check_tag never
     // consumes either, so call it rather than inlining the compare -- inlining
     // is how WHILE alone kept reporting a stack underflow with no BEGIN open.
     MOV X0, #CF_DEST
     BL cf_check_tag
     BL compile_0branch              // X0 = while-patch
-    STR X0, [X19, #-CELL]!         // push while-patch
+    LDR X10, [X19, #CELL]           // begin-addr
+    STR X0, [X19, #CELL]            // while-patch and its tag go below it
     MOV X9, #CF_ORIG
+    STR X9, [X19]
+    STR X10, [X19, #-CELL]!        // the loop's start stays on top
+    MOV X9, #CF_DEST
     STR X9, [X19, #-CELL]!         // push tag
     LDP X29, X30, [SP], #16
     RET
 
-// REPEAT ( C: dest orig -- )  IMMEDIATE, COMPILE_ONLY
+// REPEAT ( C: orig dest -- )  IMMEDIATE, COMPILE_ONLY
+// Compile backward branch to BEGIN, patch WHILE's forward branch.
 .global forth_repeat
 forth_repeat:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
+    MOV X0, #CF_DEST                // check BEGIN's tag
+    BL cf_check_tag
+    ADD X19, X19, #CELL             // drop tag
+    LDR X24, [X19], #CELL          // pop begin-addr
     MOV X0, #CF_ORIG                // check WHILE's tag
     BL cf_check_tag
     ADD X19, X19, #CELL             // drop tag
     LDR X23, [X19], #CELL          // pop while-patch
-    MOV X0, #CF_DEST                // check BEGIN's tag
-    BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X0, [X19], #CELL           // pop begin-addr
+    // An IF from before the loop has the same tag, and so has a WHILE left by an
+    // earlier loop. Only a WHILE of this loop branches from after its start.
+    CMP X23, X24
+    B.LO .Lcf_mismatch
+    MOV X0, X24                     // X0 = begin-addr
     BL compile_branch_back          // B back to begin
     MOV X0, X23                     // X0 = while-patch
     BL patch_forward                // patch WHILE's CBZ to HERE
@@ -7999,6 +8020,10 @@ forth_leave:
     ADR X9, do_depth
     LDR X10, [X9]
     CBZ X10, .Lcf_mismatch         // not inside a DO loop
+    ADR X9, leave_count
+    LDR X10, [X9]
+    CMP X10, #MAX_LEAVES
+    B.HS .Lleave_full               // no room to note another
     STP X29, X30, [SP, #-16]!
     CHECK_DICT 4                    // UNLOOP = 4 bytes (compile_branch does its own)
     // Emit UNLOOP: ADD SP, SP, #16
@@ -8016,6 +8041,14 @@ forth_leave:
     STR X10, [X9]                   // leave_count++
     LDP X29, X30, [SP], #16
     RET
+.Lleave_full:
+    ADR X9, err_pfx_addr
+    ADR X10, msg_leave_full
+    STR X10, [X9]
+    ADR X9, err_pfx_len
+    MOV X10, #msg_leave_full_len
+    STR X10, [X9]
+    B .Lcf_abort
 
 // UNLOOP ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
 // Loop params are on top of SP (above prolog frame).
@@ -8413,9 +8446,8 @@ locals_count:                       // locals this definition has declared
 locals_names:                       // their names
     .space LOCALS_MAX * LOCAL_ENTRY
 .global leave_stack
-leave_stack:                        // patch addresses of the pending LEAVEs. Last,
-    .space MAX_LEAVES * 8           //   because LEAVE does not check the limit: past
-                                    //   it is only the padding to the next page
+leave_stack:                        // patch addresses of the pending LEAVEs;
+    .space MAX_LEAVES * 8           //   LEAVE refuses one more than fits
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state

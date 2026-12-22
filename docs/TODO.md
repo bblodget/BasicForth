@@ -94,7 +94,14 @@ carry no such limit and run in parallel freely.
       eight causes are the next item, and the item as it was planned
       follows that.
 
-- [ ] **What the standard tests found: eight causes, 2026-12-21.** Each
+- [ ] **What the standard tests found: eight causes, 2026-12-21.**
+      **Causes 2, 4 and 5 were fixed 2026-12-22;** 12 lines remain on
+      the list on both architectures (`find` 2, `*/` 4, `;` 2, `abort"`
+      1, `s"` 3), and 812 of 824 pass. Of `word`: it now parses up to
+      its delimiter, but drops one leading space or tab the standard
+      would keep, because the interpreter leaves `>in` on the space
+      after a name; and text over 255 characters does not fit its count
+      byte. Each
       is a line or more in `tests/standard/expected-failures.txt`; fixing
       one means taking its lines off that list.
       1. *Deliberate, stays:* `find` takes an address and a length
@@ -1534,8 +1541,9 @@ parked here so they stay visible without pretending to be queue items.
 
 ## Known Bugs
 
-- [ ] **More than 8 pending `leave`s in one definition overwrite other
-      state.** Found 2026-12-21 during step 2 of the engine plan. `leave`
+- [x] **More than 8 pending `leave`s in one definition overwrite other
+      state. FIXED 2026-12-22:** the table holds 32, and one more is
+      refused with `too many pending (limit 32): leave`. *As found:* Found 2026-12-21 during step 2 of the engine plan. `leave`
       never checks `MAX_LEAVES` (8): with 30 or 70 pending in one
       definition, v0.24.0 crashed or printed nothing. Since step 2 the
       table is last in the compiler's state block with padding after it,
@@ -1555,7 +1563,14 @@ parked here so they stay visible without pretending to be queue items.
       and `make gates` passes from a worktree under `.claude/worktrees/`,
       so a worker's gates run where the worker is.
 
-- [ ] **`begin ... while ... until ... then` is rejected.** Found 2026-12-21
+- [x] **`begin ... while ... until ... then` is rejected. FIXED
+      2026-12-22:** `while` puts its branch under the loop's start, as
+      the standard has it, so a loop takes any number of `while`s and
+      `until` or `again` can close it. Two forms that used to compile
+      are refused now, because the loop is still open where they close
+      something else: `begin … while … else … repeat` and
+      `begin … while … then … until`. Nothing in `src/forth`, the
+      examples, the docs or the packages used either. *As found:* Found 2026-12-21
       porting a chess program for the benchmarks. The standard allows it:
       `while` leaves its forward branch under the loop's start, `until`
       closes the loop, and `then` resolves the branch.

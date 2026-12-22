@@ -93,6 +93,16 @@ returning the text between.
 Like `parse`, but skips leading delimiters and returns a *counted* string (use
 `count` to get an address/length pair — see `help strings`).
 
+    : shout  [char] ! word count type ;
+    shout !!hey you! 5 .     \ hey you5
+
+The one space or tab that ends the name before the text is skipped too,
+whatever the delimiter. With a space as the delimiter (`bl word`), any white
+space counts as one. The string is empty when nothing is left on the line. It
+sits at `here`, so use it or copy it before anything else is put there. The
+count is one byte: text of more than 255 characters does not fit, and `parse`
+has no such limit.
+
 ## source ( -- c-addr u )
 The current input buffer (the line or string being interpreted).
 

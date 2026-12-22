@@ -938,6 +938,57 @@ assert_contains "countdown" \
     ': countdown 3 begin dup 0 > while dup . 1- repeat drop ; countdown'      "3 2 1"
 assert_contains "begin again (via while)" \
     ": test 5 begin dup while dup . 1- repeat drop ; test"                    "5 4 3 2 1"
+# More than one `while` in a loop. `repeat` resolves the last; each one before it
+# needs a `then`, or an `else ... then`, after the loop. The numbers printed
+# say which way the loop was left.
+assert_result "two whiles, else: both ways out" \
+    ": t begin dup 2 > while dup 5 < while 1+ repeat 123 else 345 then . . ;
+1 t 3 t 7 t"                                                    "345 1 123 5 123 7"
+assert_result "two whiles, then: both ways out" \
+    ": t 0 swap begin dup while dup 5 <> while 1- swap 1+ swap repeat 100 + then . . ;
+3 t 8 t"                                                        "0 3 105 3"
+assert_result "three whiles in one loop" \
+    ": t begin 1+ dup 10 < while dup 7 <> while dup 4 <> while repeat 1 else 2 then else 3 then . . ;
+0 t 4 t 7 t"                                                    "1 4 2 7 3 10"
+assert_result "while closed by until: both ways out" \
+    ": t begin dup while 1- dup 5 = until 1 else 2 then . . ;
+9 t 3 t"                                                        "1 5 2 0"
+assert_result "while closed by again" \
+    ": t begin dup while dup . 1- again then . ; 3 t"           "3 2 1 0"
+assert_result "two whiles inside if and else" \
+    ": t if begin dup while dup 3 <> while 1- repeat 1 else 2 then else 9 then . . ;
+5 1 t 2 1 t 6 0 t"                                              "1 3 2 0 9 6"
+assert_result "two whiles inside a do loop" \
+    ": t 4 0 do i begin dup while dup 2 <> while 1- repeat 7 else 8 then . . loop ; t" \
+    "8 0 8 0 7 2 7 2"
+assert_result "do loop, if and a one-while loop between two whiles" \
+    ": t begin dup while 2 0 do i . loop dup 3 = if 33 . then dup 2 <> while
+dup begin dup while 1- repeat drop 1- repeat 7 else 8 then . . ; 3 t"  "0 1 33 0 1 7 2"
+assert_result "leave from a two-while loop in a do loop" \
+    ": t 5 0 do i begin dup while dup 3 = if leave then dup 2 <> while 1- repeat then . loop 99 . ;
+t ."                                                            "0 0 2 99 3"
+assert_result "exit from a two-while loop" \
+    ": t begin dup while dup 3 = if exit then dup 6 <> while 1- repeat 100 + then ;
+5 t . 2 t . 8 t ."                                              "3 0 106"
+# What must still be refused: every `while` resolved once, by a closer of its own.
+assert_error  "two whiles, no then"      ": q begin 1 while 1 while repeat ;"  "unresolved control flow: q"
+assert_error  "while until, no then"     ": q begin 1 while 1 until ;"         "unresolved control flow: q"
+assert_error  "while, loop not closed"   ": q begin 1 while ;"                 "unresolved control flow: q"
+assert_error  "one while, a then too many" ": q begin 1 while repeat then ;"   "mismatched control flow: then"
+assert_error  "then before the loop is closed" ": q begin 1 while then ;"      "mismatched control flow: then"
+assert_error  "else before the loop is closed" ": q begin 1 while else repeat ;" "mismatched control flow: else"
+assert_error  "repeat with no while"     ": q begin repeat ;"                  "mismatched control flow: repeat"
+assert_error  "if closed by repeat"      ": q if repeat ;"                     "mismatched control flow: repeat"
+assert_error  "repeat does not take an if from outside" \
+    ": q if begin repeat ;"                                    "mismatched control flow: repeat"
+assert_error  "repeat does not take an earlier loop's while" \
+    ": q begin 1 while 1 until begin repeat ;"                 "mismatched control flow: repeat"
+assert_error  "while under an open if"   ": q begin if while ;"                "mismatched control flow: while"
+assert_error  "until over an open if"    ": q begin 1 while if until ;"        "mismatched control flow: until"
+assert_error  "do loop with a while"     ": q do 1 while loop ;"               "mismatched control flow: loop"
+assert_error  "while closed by endcase"  ": q begin 1 while 1 until endcase ;" "mismatched control flow: endcase"
+assert_result "define after a mismatched while" ": q begin 1 while then ;
+: ok4 44 . ; ok4"                                              "44"
 
 # =========================================================================
 section "RECURSE"
@@ -969,6 +1020,51 @@ assert_contains "leave nested outer" \
     ": test 3 0 do i 1 = if leave then 3 0 do i . loop 32 emit loop ; test"  "0 1 2"
 assert_contains "leave +loop"        ": test 20 0 do i 10 > if leave then i . 3 +loop ; test"  "0 3 6 9"
 assert_error  "leave outside do"  ": test leave ;"                                         "mismatched control flow: leave"
+# A `leave` is pending until its loop ends, and 32 can be. `leaves 0 31` is the
+# source for 32 of them, where the one numbered n is taken when both the loop
+# index and `k` are n. The words add 1 for each pass, so what they answer says
+# which pass each `leave` ended and that it went to the end of its own loop:
+# with `k` running from 0 to 39 over 40 passes, 1 + 2 + ... + 32 and 8 * 40.
+leaves() {  # leaves FIRST LAST, four to a line
+    local i
+    for ((i = $1; i <= $2; i++)); do
+        printf 'i %d = k @ %d = and if leave then ' "$i" "$i"
+        (( i % 4 == 3 )) && printf '\n'
+    done
+}
+lv_run=': all  0  40 0 do  i k !  t +  loop . ; all'
+assert_result "32 leaves in one loop, each taken" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 31)loop ;
+$lv_run"                                                        "848"
+assert_error  "33 leaves in one loop" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 32)loop ;"                                           "too many pending (limit 32): leave"
+# LATEST is what it was before the refused one, and the next one compiles.
+assert_result "define after a leave too many" "variable k  (latest@)
+: t 0 40 0 do 1+
+$(leaves 0 32)
+(latest@) = .
+: ok5 45 . ; ok5"                                               "-1  ok
+45"
+# The limit is on what is pending, so loops one after another do not add up...
+assert_result "32 leaves in each of two loops" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 31)loop 40 0 do 1+
+$(leaves 0 31)loop ;
+$lv_run"                                                        "1696"
+# ...and loops inside one another do, until the inner one ends.
+assert_result "nested loops, 16 and 16 and 16 leaves" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 15)40 0 do 1+
+$(leaves 16 31)loop
+$(leaves 32 39)
+$(leaves 0 7)loop ;
+9 k ! t . 20 k ! t . 35 k ! t ."                                "370 880 1476"
+assert_error  "nested loops, 20 and 13 leaves" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 19)40 0 do 1+
+$(leaves 0 12)loop loop ;"                                      "too many pending (limit 32): leave"
 
 # =========================================================================
 section "Defining Words"
@@ -2615,6 +2711,35 @@ assert_contains "um/mod"             "42 0 10 um/mod . ."               "4 2"
 assert_contains "fm/mod positive"    "7 s>d 2 fm/mod . ."               "3 1"
 assert_contains "fm/mod negative"    ": test 7 s>d -2 fm/mod . . ; test"  "-4 -1"
 assert_contains "sm/rem"             ": test 7 s>d -2 sm/rem . . ; test"  "-3 1"
+# A divisor above 2^63 lets the partial remainder reach 65 bits. ARM64 divides
+# in a loop and has to keep the 65th; x86-64 has an instruction. Each line is a
+# dividend (low cell, high cell), a divisor, and the quotient and remainder.
+umd_cases='variable umd-bad  variable umd-n
+: umd ( lo hi u quot rem -- )
+    >r >r um/mod r> = swap r> = and
+    1 umd-n +!  0= if 1 umd-bad +! umd-n @ . then ;
+1 18446744073709551614 18446744073709551615 18446744073709551615 0 umd
+18446744073709551615 18446744073709551614 18446744073709551615 18446744073709551615 18446744073709551614 umd
+0 18446744073709551614 18446744073709551615 18446744073709551614 18446744073709551614 umd
+18446744073709551615 9223372036854775807 9223372036854775808 18446744073709551615 9223372036854775807 umd
+9223372036854775807 4611686018427387904 9223372036854775808 9223372036854775808 9223372036854775807 umd
+18446744073709551615 9223372036854775808 9223372036854775809 18446744073709551615 9223372036854775808 umd
+9223372036854775809 4611686018427387905 9223372036854775809 9223372036854775809 9223372036854775808 umd
+3122306864379792077 6172839450617283946 9223372036854775809 12345678901234567890 9223372036854775803 umd
+18446744073709551607 3 18446744073709551614 3 18446744073709551613 umd
+9223372036854775808 13835058055282163711 13835058055282163712 18446744073709551615 4611686018427387904 umd
+.( bad=) umd-bad @ . .( of=) umd-n @ .'
+assert_result "um/mod: divisors of 2^63 and up" "$umd_cases" "bad=0  of=10"
+# The same by multiplying back: a quotient, divisor and remainder make the
+# dividend, over 1000 divisors above 2^63 and 1000 of every size.
+umd_back='variable sd 1 sd !  variable bad
+: rn ( -- u )  sd @ 6364136223846793005 * 1442695040888963407 + dup sd ! ;
+: rt ( quot u -- )  {: q d | r :}  rn 0 d um/mod drop to r
+    q d um* r 0 d+ d um/mod  q = swap r = and 0= if 1 bad +! then ;
+: big   1000 0 do  rn rn 1 63 lshift or rt  loop ;
+: any   1000 0 do  rn rn i 63 and rshift 1 or rt  loop ;
+big .( big=) bad @ .  0 bad !  any .( any=) bad @ .'
+assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0  any=0"
 
 # =========================================================================
 section "Pictured Numeric Output"
@@ -3011,6 +3136,35 @@ assert_result "parse-name"           'parse-name hello type'              "hello
 
 # PARSE
 assert_result "parse delim"          '41 parse hello) type'               "hello"
+# WORD takes its delimiter: it skips the ones in front, stops at the next one,
+# and leaves >IN past it. `[...]` shows where the counted string ends.
+wd=': [w] ( c-addr -- )  [char] [ emit count type [char] ] emit ;'
+assert_result "word: a quote, with spaces inside" "$wd
+char \" word GS3 GOODBYE\" [w]"                                "[GS3 GOODBYE]"
+assert_result "word: one space ends the name, a second is text" "$wd
+char \" word  two\" [w]"                                        "[ two]"
+assert_result "word: in a word whose name ends in the delimiter" "$wd
+: z\" [char] \" word [w] ;
+z\" one two\" 6 ."                                               "[one two]6"
+assert_result "word: skips leading delimiters, then the next word" "$wd
+: w2 [char] , word [w] ;
+w2 ,,,a b, w2 d,w2 ,,e"                                         "[a b][d][e]"
+assert_result "word: called twice by one word" "$wd
+: w3 2 0 do [char] , word [w] loop ; w3 a b,,c d,5 ."           "[a b][c d]5"
+assert_result "word: the rest of the line goes on" "$wd
+char , word a,5 . [w]"                                          "5 [a]"
+assert_result "word: no closing delimiter" "$wd
+: w2 [char] , word [w] ; w2 a b c"                              "[a b c]"
+assert_result "word: nothing left on the line" "$wd
+: w2 [char] , word [w] ; w2"                                    "[]"
+assert_result "word: only delimiters left" "$wd
+: w2 [char] , word [w] ; w2 ,,,"                                "[]"
+# From a file, because a tab typed at the prompt asks for completion.
+wd_file="$(mktemp)"
+printf '%s\nbl word\t \tfoo\t7 . [w]\n: w2 [char] , word [w] ;\nw2\ta b, w2\n8 .\n' "$wd" > "$wd_file"
+assert_result "word: tabs, and the end of a line, in a file" \
+    "s\" $wd_file\" included"                                    "7 [foo][a b][]8"
+rm -f "$wd_file"
 # The contrast with parse-name directly above: parse-name SKIPS leading spaces,
 # PARSE does not. So a space-delimited PARSE stops on the space that separates
 # the calling word from what follows, and takes nothing -- the `42` here is text

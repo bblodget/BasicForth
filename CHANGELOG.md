@@ -42,10 +42,25 @@ run over any number of lines, in a file or typed at the prompt.
 ### New: the standard core tests
 
 `make run-standard` runs the core tests that most Forth systems are
-checked with, and `make gates` includes it. 775 of 824 test lines pass;
+checked with, and `make gates` includes it. 812 of 824 test lines pass;
 the rest are listed in `tests/standard/expected-failures.txt` with the
 reason for each. `make coverage` reports which of the standard's words
 are defined: 231 of 435.
+
+### Fixed: four bugs the standard tests found
+
+- **`um/mod` on ARM64** gave wrong answers for a divisor above 2^63:
+  `-1 -1 um* -1 um/mod` answered 0 0. x86-64 was right.
+- **A loop can have more than one `while`,** and `until` or `again` can
+  close a loop that has one, as the standard allows:
+  `begin … while … while … repeat … then`. Two forms that were never
+  standard but used to compile are now refused:
+  `begin … while … else … repeat` and `begin … while … then … until`.
+- **`leave`** kept only 8 pending exits and wrote past its table on the
+  ninth. It keeps 32, and says `too many pending (limit 32): leave` for
+  one more.
+- **`word`** stopped at white space whatever delimiter it was given. It
+  parses up to its delimiter now.
 
 ### Fixed: `deps` and a long path
 
