@@ -12024,8 +12024,7 @@ tc "strings, to and postpone at the end of a definition" \
 tc 's" at the end of a definition' \
     ': s s" xyz" ; : s1 s ; : s2 s1 type ; [[ s2 ]]'  "[xyz]"
 tc "a constant, a variable and a value at the end" \
-    ': c1 k ; 
-105 constant k variable v 106 value u : c1 k ; : c2 v ; : c3 u ; 107 v ! [[ c1 . c2 @ . c3 . ]]'  "[105 107 106 ]"
+    '105 constant k variable v 106 value u : c1 k ; : c2 v ; : c3 u ; 107 v ! [[ c1 . c2 @ . c3 . ]]'  "[105 107 106 ]"
 tc "a word redefined over itself" \
     ': pa pa pb ; : pa pa pc ; [[ pa ]]'  "[ABC]"
 
