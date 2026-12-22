@@ -4229,9 +4229,15 @@ smaller risk surface.
   the code and data split.
   - The compiler has to track that the last thing compiled was a call, not
     read the bytes back.
-  - Not when the word has locals to release, nor when the called word uses
-    its return address: `forth_lit`, the `s"` runtime, the `does>` runtime,
-    or a word that does `r> drop` to skip its caller.
+  - Not when the called word uses its return address: `forth_lit`, the
+    `s"` runtime, the `does>` runtime, or a word that does `r> drop` to
+    skip its caller.
+  - A word with locals can still do it, by releasing its frame and then
+    jumping: the called word takes its arguments from the data stack, and
+    `{: ... :}` locals give out no addresses. The release is compiled
+    after the last call today, so `;` would take that call back, compile
+    the release, then the jump. A first version can leave these words
+    alone (`docs/Papers/Automatic-Scoping-of-Local-Variables.md`).
   - Where a branch lands on the return (`if ... then ;`), the return stays.
   - `dis` and `see` have to cope with a definition that ends in a jump.
   - *First step:* count how many definitions in `core.fs` and the libraries
