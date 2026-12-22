@@ -11,7 +11,7 @@ import json, os, stat, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.py")
-ANSWERS = ("10946 1899 691200 473366 987654321 "
+ANSWERS = ("10946 1899 691200 473366 1169342 987654321 "
            "22136 4660 4131 0 786 3072 129396 59 249 0 203691 g2xd5")
 
 def stand_in(folder, name, status):
@@ -51,6 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
     saved = os.path.join(tmp, "good.json")
     rc, out = bench(good, "--save", saved)
     check("a Forth that exits 0 is timed", rc == 0 and "FAILED" not in out, out)
+    check("the program kept beside the script is timed",
+          "mandel  " in out and "empty loop" in out, out)
     check("its results are saved", os.path.isfile(saved) and "nop" in json.load(open(saved)), out)
 
     saved = os.path.join(tmp, "bad.json")
@@ -92,5 +94,5 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the suite works with a space in the temporary directory",
           rc == 0 and "WRONG" not in out and "FAILED" not in out, out)
 
-print(f"{12 - len(failures)} passed, {len(failures)} failed")
+print(f"{13 - len(failures)} passed, {len(failures)} failed")
 sys.exit(bool(failures))

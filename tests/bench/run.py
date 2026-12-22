@@ -17,7 +17,8 @@ Each program's answer is checked before it is timed. Times are user CPU time,
 the median of --runs runs, with startup and loading subtracted. Runs are one at
 a time on purpose: running them together would disturb the timings.
 
-The four programs are Gforth's own benchmark files. They are read from a Gforth
+mandel.fs is kept beside this script. The four programs before it are Gforth's
+own benchmark files. They are read from a Gforth
 installation when the suite runs and are not kept in this repository; without
 one, only the one-line loops are timed.
 
@@ -25,6 +26,8 @@ one, only the one-line loops are timed.
 other people's work and are not kept in this repository either; see README.md.
 """
 import argparse, glob, json, os, re, resource, shlex, statistics, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 # name: (repetitions, expected answer, text to put first, replacements, check word)
 PROGRAMS = {
@@ -42,6 +45,11 @@ PROGRAMS = {
                " 31 * i @ + 1048575 and cell +loop . ;"),
 }
 
+# Programs kept beside this script. name: (repetitions, expected answer)
+OWN = {
+    "mandel": (4, 1169342),
+}
+
 # Larger programs, run only with --more DIR, which holds NAME.fs for each. Each
 # file defines `main` (the work that is timed) and `check` (prints the answer).
 # name: (repetitions, expected answer)
@@ -53,7 +61,8 @@ MORE = {
 # Loop bodies, reported in ns per pass with the empty loop subtracted.
 MICRO = ["nop", "tail3", "5 drop", "con drop", "var drop", "val drop", "cr8 drop",
          "dfr", "i dup drop drop", "i 1+ 1+ 1+ 1+ drop", "i 4 + drop",
-         "var @ drop", "i var !", "i to val", "pair 2@ 2drop", 's" abc" 2drop']
+         "var @ drop", "i var !", "i to val", "1 var +!", "i 7 / drop", "i 7 mod drop",
+         "pair 2@ 2drop", 's" abc" 2drop']
 MICRO_SETUP = """
 : nop ;
 : tail1 nop ; : tail2 tail1 ; : tail3 tail2 ;
@@ -185,6 +194,11 @@ def main():
             source(name + ".fs", text)
             failed |= not whole(name, reps, want, tmp)
 
+        for name, (reps, want) in OWN.items():
+            with open(os.path.join(HERE, name + ".fs")) as f:
+                source(name + ".fs", f.read())      # run from tmp, by bare name
+            failed |= not whole(name, reps, want, tmp)
+
         folder = os.path.abspath(a.more) if a.more else None
         for name, (reps, want) in MORE.items() if folder else ():
             if not os.path.isfile(os.path.join(folder, name + ".fs")):
@@ -199,7 +213,11 @@ def main():
             return t / a.loops * 1e9, spread / a.loops * 1e9
 
         try:
-            empty, _ = micro("")
+            # `empty` still holds startup and loading: taking it from a row
+            # removes both. Its own row has them taken off.
+            empty, spread = micro("")
+            base, _ = timed(forth, "include m.fs", 0, a.runs, tmp)
+            report("empty loop", empty - base / a.loops * 1e9, spread, "ns")
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             print(f"{'empty loop':22}FAILED: {e}")
             failed, empty = True, None

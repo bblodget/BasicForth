@@ -54,6 +54,16 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [ ] **`[ENGINE]` Engine plan, step 1: the small wins.** `2@`, `2!` and
+      `+!` as primitives on both architectures, and the six x86-64
+      comparison primitives making their flag with no jump. The first step
+      of `docs/Engine_Plan.md`; the detail is in the two items under
+      Performance / Optimizer.
+      Done when: `make gates-all` and the Pi pass, and
+      `tests/bench/run.py --compare` shows `pair 2@ 2drop` and `bubble`
+      faster than the v0.24.0 baselines on both machines, with no row
+      slower beyond its spread.
+
 - [x] **Ctrl-C returns to the prompt — DONE 2026-12-16.** It is `-28 throw`,
       so a program can catch it; uncaught it prints `interrupted`. How it works
       and what it cannot stop: `docs/Exceptions.md` §Ctrl-C.
@@ -1379,8 +1389,6 @@ parked here so they stay visible without pretending to be queue items.
 
 ### Parked
 
-- **The optimizer.** Closed deliberately on 2026-07-25 because the base under it
-  was still moving; that reasoning has not changed. §Performance / Optimizer.
 - **A `defer`/`is` lesson.** After `Files` — the two would overlap on file
   loading, and shipping them together doubles the review.
 
@@ -4007,7 +4015,22 @@ length.
   work* (counter-only 0.36 s vs accumulator 0.47 s — at `-O2` the loop is
   deleted and the benchmark reports 0.00 s), and the per-word tax is
   linear and easy to measure by growing the body with `1+ 1-` pairs.
-### DEFERRED — the optimizer path is closed for now (decided 2026-07-25)
+### REOPENED 2026-12-21 — the order is in `docs/Engine_Plan.md`
+
+**The optimizer path is open.** Brandon reopened it on 2026-12-21: the
+module and editing interface has settled, and the benchmarks in
+`tests/bench/` stand in for the profile of a real program that condition 2
+below asked for. `docs/Engine_Plan.md` gives the steps, their order and
+the measurements behind them; the items in this section are its detail,
+and the "Deferred" tags on them mean "not started". The first step is the
+small wins (`2@`, `2!`, `+!`, jump-free x86 comparisons), not the
+registerized `loop` named further down, which now waits for the plan's
+last step.
+
+What follows, down to the first item, is why the path was closed from
+2026-07-25 to 2026-12-21. It is kept for the reasoning about ambiguous
+debugging, which is why the plan has an off switch and ships one step at
+a time.
 
 **Nothing in this section gets built yet.** Not because the work is wrong,
 but because the base underneath it is still moving. Eleven features landed
