@@ -330,7 +330,10 @@ platform_flush_icache:
     UBFX X4, X3, #16, #4
     MOV X5, #4
     LSL X4, X5, X4                  // X4 = D-cache line size
-    MOV X2, X0
+    // Start at the line the range begins in: stepping by the line size from an
+    // unaligned start misses the last line of the range (see platform_linux.s).
+    SUB X6, X4, #1
+    BIC X2, X0, X6
 1:  DC CVAU, X2
     ADD X2, X2, X4
     CMP X2, X1
@@ -338,7 +341,8 @@ platform_flush_icache:
     DSB ISH
     UBFX X4, X3, #0, #4
     LSL X4, X5, X4                  // X4 = I-cache line size
-    MOV X2, X0
+    SUB X6, X4, #1
+    BIC X2, X0, X6
 2:  IC IVAU, X2
     ADD X2, X2, X4
     CMP X2, X1
