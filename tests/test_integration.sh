@@ -2763,7 +2763,7 @@ smd_cases='variable smd-bad  variable smd-n
 -9223372036854775808 -1 3 3074457345618258602 2 smd
 9223372036854775807 9223372036854775807 -9223372036854775808 -9223372036854775806 1 smd
 .( bad=) smd-bad @ . .( of=) smd-n @ .'
-assert_result "*/ and */mod: round toward zero" "$smd_cases" "bad=0  of=18"
+assert_result "*/ and */mod: round toward zero" "$smd_cases" "bad=0 of=18"
 assert_result "*/ and */mod: with a factor of 1 they are / and /mod" \
 "variable bad
 : same ( n d -- )  {: n d :}  n 1 d */ n d / <>  if 1 bad +! then
@@ -2788,7 +2788,7 @@ umd_cases='variable umd-bad  variable umd-n
 18446744073709551607 3 18446744073709551614 3 18446744073709551613 umd
 9223372036854775808 13835058055282163711 13835058055282163712 18446744073709551615 4611686018427387904 umd
 .( bad=) umd-bad @ . .( of=) umd-n @ .'
-assert_result "um/mod: divisors of 2^63 and up" "$umd_cases" "bad=0  of=10"
+assert_result "um/mod: divisors of 2^63 and up" "$umd_cases" "bad=0 of=10"
 # The same by multiplying back: a quotient, divisor and remainder make the
 # dividend, over 1000 divisors above 2^63 and 1000 of every size.
 umd_back='variable sd 1 sd !  variable bad
@@ -2798,7 +2798,7 @@ umd_back='variable sd 1 sd !  variable bad
 : big   1000 0 do  rn rn 1 63 lshift or rt  loop ;
 : any   1000 0 do  rn rn i 63 and rshift 1 or rt  loop ;
 big .( big=) bad @ .  0 bad !  any .( any=) bad @ .'
-assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0  any=0"
+assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0 any=0"
 
 # A quotient that does not fit a cell comes out as its low 64 bits, with the
 # true remainder, and a zero divisor gives 0 0. Neither ends the process.
@@ -3228,6 +3228,14 @@ assert_result "case default"      ': test case 1 of 10 endof 2 of 20 endof 0 swa
 
 # .(
 assert_result   "dot-paren"         '.( hello)'                         "hello"
+assert_result ".(: one space ends the name, a second is text" \
+"7 . .( hello)
+7 . .(  hello)
+: t 1 .( now) drop ; .( )
+: two ['] .( execute ['] .( execute ; two a) b)"                "7 hello ok
+7  hello ok
+now ok
+a b ok"
 
 # =========================================================================
 section "Batch 1: Core Extension Words"
@@ -3442,10 +3450,10 @@ rd_run '.( rd-booted)'
 rd_expect "core.fs at boot redefines built-in words without a note" ''  'rd-booted'
 rd_run 'include quiet.fs
 include quiet.fs'
-rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2  quiet-loaded'
+rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2 quiet-loaded'
 rd_run ': q1 9 ;
 include quiet.fs'
-rd_expect "a file redefining a word typed at the prompt stays silent" '' '2  quiet-loaded'
+rd_expect "a file redefining a word typed at the prompt stays silent" '' '2 quiet-loaded'
 rd_run 'include meant.fs'
 rd_expect "(redef-quiet) is honored inside a file"                 ''  'meant-loaded'
 # Saving typed work to a module and loading it back: every word in the file

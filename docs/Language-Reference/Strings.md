@@ -29,9 +29,11 @@ At a glance:
 
 ## .( ( "text)" -- )
 Print text up to the closing `)` — immediately, even in the middle of
-compiling. The classic use is progress messages from a file being loaded.
+compiling. The classic use is progress messages from a file being loaded. The
+text runs from after the space that ends `.(`; a second space is part of it.
 
     .( loading graphics...)   \ prints right now, compile mode or not
+    7 . .( apples)            \ 7 apples
 
 ## ." ( -- )
 Inside a definition: compile a string that is printed when the word runs. At

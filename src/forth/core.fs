@@ -199,7 +199,9 @@
 : U.0R      >r 0 <# #S #> r> over -
             begin dup 0 > while [char] 0 emit 1- repeat drop  type ;
 : HOLDS     begin dup 0 > while 1- 2dup + c@ hold repeat 2drop ;
+\ The space that ends the name .( is dropped, as WORD drops it. Any other is text.
 : .(        \ parse and print text up to the closing paren
+            (name-end?)  (next-ch) 32 =  and if  1 >in +!  then
             [char] ) parse type ; immediate
 \ S, appends the BYTES of a string at HERE — the third of `,` (a cell) and
 \ `c,` (a byte). No count is stored and nothing is aligned: it lays text down
