@@ -27,10 +27,6 @@ coretest.fs:538 fails  { 7 2 -3 */MOD -> 7 2 -3 T*/MOD }
 coretest.fs:539 fails  { -7 2 3 */MOD -> -7 2 3 T*/MOD }
     bug: `*/mod` rounds toward minus infinity, and `/mod` toward zero
 
-# `word` stops at white space whatever delimiter it is given.
-coretest.fs:803 fails  { CHAR " GS3 GOODBYE" -> 7 CHAR G }
-    bug: `word` ignores its delimiter, so the quote is part of the word
-
 # Words that look at STATE when they run, where the standard has `postpone`
 # append what they do while compiling. Between [ and ] STATE is 0.
 postpone.fs:92 stops  { : psc [ postpone-; -> }

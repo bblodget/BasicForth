@@ -169,11 +169,20 @@
 \ ABORT" is defined further down, with S" and ." — its interpreting half needs
 \ the same parser they do, and it cannot be used above that point.
 
+\ (next-ch) ( -- char )  the next character of the input, or 256 at its end
+: (next-ch)  >in @ source rot tuck > if  + c@  else  2drop 256  then ;
+
 \ WORD ( char "<chars>ccc<char>" -- c-addr )
-\ Parse delimited string, return counted string at HERE.
+\ Skip leading delimiters, parse up to the next one, return a counted string
+\ at HERE. A space stands for any white space, as it does for PARSE-WORD.
+\ With another delimiter, the one space or tab that ends the name of the word
+\ being run is still in front of the text. It is dropped, as S" drops a space.
 : WORD
-    drop                            \ ignore delimiter (use whitespace)
-    parse-word                      ( c-addr u )
+    dup 32 = if  drop parse-word  else
+        (next-ch) 33 < if  1 >in +!  then
+        begin  dup (next-ch) =  while  1 >in +!  repeat
+        parse
+    then                            ( c-addr u )
     dup here c!                     \ store count at HERE
     here 1+ swap                    ( c-addr here+1 u )
     dup >r                          ( c-addr here+1 u  R: u )

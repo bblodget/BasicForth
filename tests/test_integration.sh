@@ -3136,6 +3136,35 @@ assert_result "parse-name"           'parse-name hello type'              "hello
 
 # PARSE
 assert_result "parse delim"          '41 parse hello) type'               "hello"
+# WORD takes its delimiter: it skips the ones in front, stops at the next one,
+# and leaves >IN past it. `[...]` shows where the counted string ends.
+wd=': [w] ( c-addr -- )  [char] [ emit count type [char] ] emit ;'
+assert_result "word: a quote, with spaces inside" "$wd
+char \" word GS3 GOODBYE\" [w]"                                "[GS3 GOODBYE]"
+assert_result "word: one space ends the name, a second is text" "$wd
+char \" word  two\" [w]"                                        "[ two]"
+assert_result "word: in a word whose name ends in the delimiter" "$wd
+: z\" [char] \" word [w] ;
+z\" one two\" 6 ."                                               "[one two]6"
+assert_result "word: skips leading delimiters, then the next word" "$wd
+: w2 [char] , word [w] ;
+w2 ,,,a b, w2 d,w2 ,,e"                                         "[a b][d][e]"
+assert_result "word: called twice by one word" "$wd
+: w3 2 0 do [char] , word [w] loop ; w3 a b,,c d,5 ."           "[a b][c d]5"
+assert_result "word: the rest of the line goes on" "$wd
+char , word a,5 . [w]"                                          "5 [a]"
+assert_result "word: no closing delimiter" "$wd
+: w2 [char] , word [w] ; w2 a b c"                              "[a b c]"
+assert_result "word: nothing left on the line" "$wd
+: w2 [char] , word [w] ; w2"                                    "[]"
+assert_result "word: only delimiters left" "$wd
+: w2 [char] , word [w] ; w2 ,,,"                                "[]"
+# From a file, because a tab typed at the prompt asks for completion.
+wd_file="$(mktemp)"
+printf '%s\nbl word\t \tfoo\t7 . [w]\n: w2 [char] , word [w] ;\nw2\ta b, w2\n8 .\n' "$wd" > "$wd_file"
+assert_result "word: tabs, and the end of a line, in a file" \
+    "s\" $wd_file\" included"                                    "7 [foo][a b][]8"
+rm -f "$wd_file"
 # The contrast with parse-name directly above: parse-name SKIPS leading spaces,
 # PARSE does not. So a space-delimited PARSE stops on the space that separates
 # the calling word from what follows, and takes nothing -- the `42` here is text
