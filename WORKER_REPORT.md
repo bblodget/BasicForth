@@ -1,7 +1,7 @@
 # Worker report: fix/worker-findings
 
-Six items, one commit each. All six are done; none stopped on a design
-decision. Three neighboring behaviors that would need one are listed under
+Six items, one commit each, and a seventh asked for afterwards (`.(`). All are
+done. Two neighboring behaviors that would need a decision are listed under
 "For the lead to decide".
 
 ## What changed
@@ -20,7 +20,7 @@ decision. Three neighboring behaviors that would need one are listed under
    (`name_end`, the test behind `(name-end?)`).
    Checked for the same fault: `(` (skips to `)`, no text to lose), `char`,
    `[char]`, `parse-name` (they skip white space by design): none has it. There
-   is no `c"`. `.(` does not have it either, but has the opposite one: see below.
+   is no `c"`. `.(` had the opposite fault: item 7.
 3. **ARM64 `forth_quit`**: `DROP_PARTIAL_HEADER`, in the same place as x86-64.
 4. **`find`** (`forth_find`, both): an empty name goes straight to "not found".
    `[defined]` in `core.fs` loses the test that worked around it. `to`, `is` and
@@ -50,30 +50,34 @@ decision. Three neighboring behaviors that would need one are listed under
      printed a PASS saying "skipped" and left the package in another state. It
      now prints a SKIP with the reason and leaves the right state.
    - An ordinary user skips exactly what it did, so `ci-skips.txt` is unchanged.
+7. **`.(`** (`core.fs`): it drops the one space that ends its own name, by the
+   same `(name-end?)` test. A second space is text. `examples/hello.fs` prints its
+   lines without the leading space. Five integration tests had that space in
+   their expected output (`bad=0  of=18` and the like) and were corrected.
 
-Docs: `Arithmetic.md` says what division by zero and an oversized quotient give;
+Docs: `Strings.md` says where the text of `.(` starts; `Arithmetic.md` says what division by zero and an oversized quotient give;
 `Interpreter.md` says an empty name is never found. I swept Language-Reference
 and Tutorials for examples whose output changes: none.
 
 ## `make gates-all`
 
-Final, one run on commit 6110a1d with nothing else running, as an ordinary user:
+Final, one run on commit 679b563 with nothing else running, as an ordinary user:
 
 ```
 182 passed, 0 failed, 182 total
-1827 passed, 0 failed, 1827 total (optimizations on)
+1828 passed, 0 failed, 1828 total (optimizations on)
 138 passed, 0 failed, 138 total
 26 passed, 0 failed, 8 skipped, 34 total (optimizations on)
 822 passed, 0 failed, 2 expected failures, 824 total
-1826 passed, 0 failed, 1826 total (optimizations off)
+1827 passed, 0 failed, 1827 total (optimizations off)
 26 passed, 0 failed, 8 skipped, 34 total (optimizations off)
 822 passed, 0 failed, 2 expected failures, 824 total
 182 passed, 0 failed, 182 total
-1816 passed, 0 failed, 1816 total (optimizations on)
+1817 passed, 0 failed, 1817 total (optimizations on)
 138 passed, 0 failed, 138 total
 26 passed, 0 failed, 8 skipped, 34 total (optimizations on)
 822 passed, 0 failed, 2 expected failures, 824 total
-1815 passed, 0 failed, 1815 total (optimizations off)
+1816 passed, 0 failed, 1816 total (optimizations off)
 26 passed, 0 failed, 8 skipped, 34 total (optimizations off)
 822 passed, 0 failed, 2 expected failures, 824 total
 exit 0
@@ -205,6 +209,7 @@ the ARM64 column on every line; ARM64 is the same before and after.
 | `: two postpone s" postpone s" ; immediate`<br>`: g two a" b" ." [" type ." ]" 2drop ; g` | `[b]` | `[ b]` |
 | the same with `."` or `abort"` run twice by one word | `ab`, `b` | `a b`, ` b` |
 | `: x [ quit` then `: y 5 ;` (ARM64) | `definition still open: y`, and Ctrl-D does nothing | `y` is defined, Ctrl-D leaves |
+| `7 . .( hello)` | `7  hello` | `7 hello` |
 | `s" " find . . .` | a true flag and some `:noname` word's xt | `0`, `0` and the address |
 | `'` with no name after it | leaves some `:noname` word's xt, says `ok` | `? ` and the line stops |
 | `: x postpone` with no name after it | compiles that word, goes on | `? ` and the definition is dropped |
@@ -223,6 +228,7 @@ the ARM64 column on every line; ARM64 is the same before and after.
 | PTY: `ctrl-d works after quit in a definition` | on the old ARM64 binary Ctrl-D does nothing. I checked that with a small script of the same keys, not with the suite |
 | unit: `FIND: empty, past a :noname header` | fails on both: "flag=-1 depth=2" |
 | `find: an empty name is not found...`, `a word that wants a name, at the end of the line...` | fail on both |
+| `.(: one space ends the name, a second is text` | fails: every text has one space more (its lines run by hand on an old x86-64 binary) |
 | `help: lines across a chunk, over-long, CR LF, empty, and unended` | passes: a guard for the rewritten reader |
 | `help [if] prints its entry` (was there) | fails under qemu on the old code, in every ARM64 run here |
 
@@ -236,15 +242,11 @@ script that repeats just the tests in question:
   in three streams (two native, one qemu; at least 32 each), no failure. The old one did not fail in 46 rounds either; I changed it because it
   relied on fixed sleeps in the same way.
 
-As root, on x86-64 with optimizations on: "1825 passed, 0 failed" with the one
+As root, before item 7, on x86-64 with optimizations on: "1825 passed, 0 failed" with the one
 extra SKIP; before, 4 failed. ARM64 as root was not run.
 
 ## For the lead to decide (nothing changed)
 
-- **`.(` prints the space that ends its own name**: `.( hello)` prints ` hello`.
-  So does `char ) parse hi) type`, which is `parse` as documented. Standard
-  systems print `hello`. Fixing `.(` would be one line, using `(name-end?)`, but
-  it changes the output of `examples/hello.fs`.
 - **`word` drops a space or a tab** after a name; `s"` `."` `abort"` drop only a
   space, as before. I kept that.
 - **`(nt-by-name)` still answers true for an empty name** (internal; its callers
