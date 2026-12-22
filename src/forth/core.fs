@@ -2129,12 +2129,16 @@ variable (pg-quit)                       \ true once the user pressed q
 \ read-line's statelessness stays the contract everywhere else (pipes, user fds).
 4096 constant (bl-bufsz)
 variable (bl-buf)                        \ chunk buffer (heap, lazy)
-variable (bl-pos)  variable (bl-len)     \ consumed / valid bytes in the chunk
+variable (bl-len)                        \ valid bytes in the chunk
 variable (bl-fid)                        \ fd of the current (bl-line) call
 variable (bl-ior)                        \ sticky read error (0 = none)
 : (bl-buf@) ( -- a )
     (bl-buf) @ ?dup if exit then
-    (bl-bufsz) allocate abort" help: out of memory" dup (bl-buf) ! ;
+    (bl-bufsz) cell+ allocate abort" help: out of memory" dup (bl-buf) ! ;
+\ (bl-pos), the bytes consumed, is in the cell after the chunk. It is written for
+\ every byte, and qemu translates the code on a page again after each write to
+\ that page, so it is kept away from the dictionary.
+: (bl-pos) ( -- a-addr )  (bl-buf@) (bl-bufsz) + ;
 : (bl0) ( -- )  0 (bl-pos) !  0 (bl-len) !  0 (bl-ior) ! ;
 : (bl-ch) ( -- ch true | false )         \ next byte, refilling; false = EOF/error
     (bl-pos) @ (bl-len) @ < 0= if
