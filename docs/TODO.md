@@ -72,7 +72,45 @@ carry no such limit and run in parallel freely.
       `core.fs` on both architectures. Left out of step 1 as outside its
       list. Small; measure `fcp` and `bubble` before and after.
 
-- [ ] **The standard Forth test suite, before step 2 of the engine plan.**
+- [x] **The standard Forth test suite. DONE 2026-12-21.** `make
+      run-standard` loads the standard core tests and the `postpone`
+      tests (`tests/standard/`, copied unedited) and is in `gates` and
+      `gates-all`: 775 of 824 test lines pass on x86-64, 774 on ARM64
+      (qemu and the Pi 400). The 49 and 50 that do not are in
+      `tests/standard/expected-failures.txt`, each with its reason; a
+      failure not on the list fails the run, and so does a listed one
+      that starts passing. The five bracket words are in `core.fs`. The
+      eight causes are the next item, and the item as it was planned
+      follows that.
+
+- [ ] **What the standard tests found: eight causes, 2026-12-21.** Each
+      is a line or more in `tests/standard/expected-failures.txt`; fixing
+      one means taking its lines off that list.
+      1. *Deliberate, stays:* `find` takes an address and a length
+         (2 lines).
+      2. *A second `while` in one loop* (36 lines; Known Bugs has it).
+         Assembly, both architectures.
+      3. *`*/` and `*/mod` round toward minus infinity while `/` and
+         `/mod` round toward zero* (4 lines). `*/mod` uses `fm/mod`;
+         `sm/rem` would match `/`. It changes answers for negative
+         numbers, so it is Brandon's to decide.
+      4. *`word` ignores its delimiter* (1 line), though its help page
+         says it uses it. `core.fs`.
+      5. *ARM64 only: `um/mod` is wrong for a divisor above 2^63*
+         (1 line): `-1 -1 um* -1 um/mod` gives 0 0. The division loop
+         drops the remainder's top bit as it shifts. Seen under qemu and
+         on the Pi 400.
+      6. *`;` does nothing while STATE is 0,* so a postponed `;` run
+         between `[` and `]` leaves the definition open (2 lines). The
+         present check is a deliberate guard.
+      7. *`abort"` acts on STATE when it runs* (1 line), so `postpone
+         abort"` does not do what the standard says.
+      8. *`s"` likewise* (3 lines); `."` is written the same way.
+      Also seen and not on the list: a stack underflow cannot be caught,
+      so one in a test ends the load, and `find` answers true for an
+      empty name.
+
+- [x] **(as planned) The standard Forth test suite, before step 2 of the engine plan.**
       The core tests written by John Hayes, which most Forth systems run.
       Two uses: a safety net for the engine work, since the results have to
       be the same with optimizations on and off on both architectures; and
