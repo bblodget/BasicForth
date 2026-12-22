@@ -100,9 +100,11 @@ keep SP 16-byte aligned, which the ABI requires.
 Two practical consequences when reading a listing:
 
 - The first and last instructions are bookkeeping. **The word's actual
-  behavior starts on line two.** An ARM64 definition is always four bytes
-  of prologue and eight of epilogue larger than its x86 twin, which is why
-  the same source compiles to 32 bytes here and 27 there.
+  behavior starts on line two.** The prologue is four bytes and the epilogue
+  eight, where x86 has no prologue and a one-byte `ret`.
+- **A definition whose last word is a call ends in a jump to it.** The `ldp`
+  comes first and a `b` takes the place of the `bl` and the `ret`, so that
+  word returns straight to the caller.
 - **Primitives usually have no prologue.** `dis dup` is three instructions
   with no `stp`, because it calls nothing and never disturbs X30. A `stp`
   at the top of a primitive means it makes a call.
@@ -286,7 +288,9 @@ looks so much longer than the source suggests. The cost has been measured;
 it is real but small, and an attempt to cache the pointer in X20 showed no
 improvement on a real workload and was discarded.
 
-**A `b` where you expect a `ret`** means `does>`. `create` compiles a
+**A `b` where you expect a `ret`** ends a definition whose last word is a call:
+it goes to that word, named beside it. In a `create`d word it means `does>`.
+`create` compiles a
 literal and a `ret`; attaching a `does>` overwrites that `ret` with a
 branch to the behavior:
 
@@ -339,18 +343,18 @@ A whole definition, end to end:
 
     > : sq dup 3 * + ;
     > dis sq
-    sq: 32 bytes at 0045C83C (dictionary)
+    sq: 28 bytes at 0045C83C (dictionary)
       45c83c:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
       45c840:  97fe90be  bl   0x400b38  \ dup
       45c844:  d2800069  mov  x9, #0x3
       45c848:  f81f8e69  str  x9, [x19, #-8]!
       45c84c:  97fe9107  bl   0x400c68  \ *
-      45c850:  97fe90f8  bl   0x400c30  \ +
-      45c854:  a8c17bfd  ldp  x29, x30, [sp], #16
-      45c858:  d65f03c0  ret
+      45c850:  a8c17bfd  ldp  x29, x30, [sp], #16
+      45c854:  17fe90f7  b    0x400c30  \ +
 
 Line by line: save the link register; call `dup`; build the literal 3 and
-push it; call `*`; call `+`; restore the link register; return. Five source
+push it; call `*`; restore the link register; jump to `+`, which returns to
+whoever called `sq`. Five source
 words, five pieces of machine code, in order, wrapped in the frame that
 keeps the way home. Note every instruction is exactly four bytes — the
 addresses climb by four all the way down, which is a useful sanity check

@@ -23,7 +23,7 @@ Every word in the dictionary has this layout:
 |----------|---------|---------------------------------------------------|
 | Link     | 8 bytes | Pointer to previous dictionary entry (or 0)       |
 | Flags+Len| 1 byte  | Upper bits = flags, lower 5 bits = name length    |
-| Flags2   | 1 byte  | Word-type code (low nibble, see below) + reserved |
+| Flags2   | 1 byte  | Word-type code (low nibble, see below) + two flags for tail calls |
 | Name     | N bytes | Word name (case-preserved, lookup case-insensitive)|
 | align    | 0-7     | Padding to 8-byte boundary                        |
 | CodePtr  | 8 bytes | Pointer to the start of compiled code              |
@@ -173,7 +173,9 @@ DOES> is IMMEDIATE, so it executes during compilation. It:
 2. Compiles epilog+RET — ends the defining word's normal code path
 3. On ARM64: compiles a prolog (STP) for the does-body
 4. Returns — subsequent words compile into the does-body
-5. `;` closes the does-body with its own epilog+RET
+5. `;` closes the does-body as it does any definition: epilog+RET, or a jump to
+   the last word called. The RET of step 2 is never a jump: `(does>)` finds the
+   does-body right behind it.
 
 **Phase 2 — Run time** (when the defining word executes):
 
@@ -189,8 +191,10 @@ The `(does>)` runtime helper:
 The type code is 0 while the patch is written, since a Ctrl-C can stop in the
 middle. A word of type 0 or `T_NONAME` keeps its code: `does>` after a colon
 definition overwrites the middle of that definition, and what is left is still
-plain code. So does LATEST when it is not the word being patched, which a
-`marker` run between `create` and `does>` can bring about.
+plain code. Its `F2_CLEAN` flag goes, since the code after `does>` may do anything
+(see [Compiler.md](Compiler.md)). LATEST keeps its code too when it is
+not the word being patched, which a `marker` run between `create` and `does>`
+can bring about.
 
 ### Compiled Code for a Defining Word
 
@@ -203,8 +207,7 @@ CALL forth_comma          ; ,
 CALL forth_does_runtime   ; (DOES>) runtime helper
 RET                       ; end of defining word's normal path
 ; ---- does-body starts here ----
-CALL forth_fetch          ; @
-RET                       ; compiled by ;
+JMP forth_fetch           ; @, the last call, so ; compiles a jump
 ```
 
 **ARM64:**
@@ -217,9 +220,8 @@ LDP X29, X30, [SP], #16     ; defining word epilog
 RET                           ; end of defining word's normal path
 ; ---- does-body starts here ----
 STP X29, X30, [SP, #-16]!   ; does-body prolog
-BL forth_fetch                ; @
 LDP X29, X30, [SP], #16     ; does-body epilog
-RET                           ; compiled by ;
+B forth_fetch                 ; @, the last call, so ; compiles a jump
 ```
 
 ### DOES> Patching
@@ -253,7 +255,8 @@ When `answer`'s stub runs:
 1. `CALL forth_lit` pushes the data field address onto the stack
 2. `JMP/B does_body` transfers to the does-body (no return address pushed)
 3. The does-body executes `@` — fetching the value from the data field
-4. The does-body's RET returns to `answer`'s caller
+4. The RET of the does-body, or of the word it jumps to last, returns to
+   `answer`'s caller
 
 The does-body is a standalone subroutine. On ARM64, the CREATE'd word's
 LDP (offset 16) restores X30 before the branch, so the does-body

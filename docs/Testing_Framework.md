@@ -164,6 +164,18 @@ way by hand:
 
     BASICFORTH_OPTIMIZE=0 make run-integration
 
+## Which primitives have to be called
+
+`tests/check_called_primitives.py` reads a `core.s` and follows every path
+through every primitive, to find the ones that work on the return stack below
+their own frame. Those need `F2_CALLED` in their header (see "Tail Calls" in
+[Compiler.md](Compiler.md)). The integration suite runs it on both files:
+
+    python3 tests/check_called_primitives.py src/arch/x86/core.s
+
+It needs no build, and says which primitive is wrong and which instruction shows
+it. A new primitive is checked without being added to any list.
+
 ## Standard word coverage
 
 `make coverage` asks the native build which words of the Forth 2012 standard it
@@ -185,9 +197,9 @@ any Forth:
 
 | Layer              | Approach           | Status                          |
 |--------------------|--------------------|---------------------------------|
-| `core.s`           | C harness (unit)   | 152 tests, both arches          |
-| Full binary        | Shell integration  | 1661 x86 / 1587 ARM64           |
-| Terminal behavior | PTY harness        | 135 tests, both arches          |
+| `core.s`           | C harness (unit)   | 170 tests, both arches          |
+| Full binary        | Shell integration  | 1837 x86 / 1757 ARM64           |
+| Terminal behavior | PTY harness        | 137 tests, both arches          |
 | Lessons + examples | Replay harness     | 34 tests, both arches           |
 | Standard core tests | Hayes tester      | 824 tests, both arches          |
 | `core.fs`          | Forth testbench    | Future                          |

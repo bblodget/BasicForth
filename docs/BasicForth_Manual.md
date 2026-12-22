@@ -774,12 +774,14 @@ itself:
 > : sq dup * ;
  ok
 > dis sq
-sq: 11 bytes at 0043AEE4 (dictionary)
+sq: 10 bytes at 0043AEE4 (dictionary)
   43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
-  43aee9:  e8 df 68 fc ff    call   0x4017cd  \ *
-  43aeee:  c3                ret
+  43aee9:  e9 df 68 fc ff    jmp    0x4017cd  \ *
  ok
 ```
+
+The last word is jumped to and not called: `*` returns straight to whoever
+called `sq`.
 
 Works on both architectures (objdump does the decoding). `dis` also knows
 the compiler's inline-data idioms — the 8 bytes after a `call lit`, a

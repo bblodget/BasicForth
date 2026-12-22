@@ -136,6 +136,9 @@ problems that divide naturally.
     : fact  dup 1 > if dup 1- recurse * then ;
     5 fact .          \ 120
 
+A `recurse` that is the last thing the word does uses no return stack (see
+`help return-stack`).
+
 ## See Also
 
 - `help conditionals` — `if`/`else`/`then` and `case`, often used inside loops.

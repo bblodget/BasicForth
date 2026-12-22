@@ -625,10 +625,7 @@ repl_broken:
     STR XZR, [X9]
     ADR X9, locals_count
     STR XZR, [X9]
-    ADR X9, do_depth
-    STR XZR, [X9]
-    ADR X9, leave_count
-    STR XZR, [X9]
+    BL tail_reset                   // with DO nesting and the leave chain
     B repl_loop
 
 // ---------- repl_refill ----------
@@ -949,6 +946,7 @@ dict_full:
     B.EQ repl_loop
 .Ldf_rollback:
     STR XZR, [X9]
+    BL tail_reset
     ADR X9, saved_latest
     LDR X22, [X9]
     ADR X9, saved_here

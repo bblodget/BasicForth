@@ -17,10 +17,14 @@ being compiled, unless the word only holds data (see
 x86-64:                     ARM64:
   call forth_dup              stp x29, x30, [sp, #-16]!   (prolog)
   call forth_add              bl  forth_dup
-  ret                         bl  forth_add
+  <push 5>                    bl  forth_add
+  ret                         <push 5>
                               ldp x29, x30, [sp], #16     (epilog)
                               ret
 ```
+
+A definition whose last word is a call ends in a jump to it instead, with no
+return of its own (see [Tail Calls](#tail-calls)).
 
 ARM64 compiled words have a prolog/epilog to save and restore the link
 register (X30), because BL overwrites it.  On x86, CALL pushes the return
@@ -45,7 +49,7 @@ a `CREATE` body holds its data-field address there. `[']` and `POSTPONE` also
 keep it, so `dis` can still name the word.
 
 ARM64 prolog (STP) and epilog (LDP + RET) add 4 + 8 = 12 bytes of overhead
-per compiled word.
+per compiled word, or 8 when the word ends in a jump.
 
 ## STATE Variable
 
@@ -88,7 +92,9 @@ architecture. It takes the xt and the word's dictionary header, reads the type
 code from the header's Flags2 byte (see
 [Defining_Words.md](Defining_Words.md)), and jumps through `compile_table`,
 which holds one compile routine for each of the sixteen values the code can
-have. A colon word, a primitive and an unassigned code compile as a plain call.
+have. A colon word, a primitive and an unassigned code compile as a plain call,
+which may become a jump at the end of the definition (see
+[Tail Calls](#tail-calls)).
 
 | Comes from | Header |
 |---|---|
@@ -103,8 +109,8 @@ ARM64) for its assembly callers. What the Forth word `find` returns is only
 the xt and the flag. With no header, `compile_word` compiles a plain call,
 which is right for any word. It never searches the dictionary for one.
 
-These emit calls that are not references to a word, and use `compile_call`
-directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`, the bodies
+These emit calls that are not references to a word, and use `compile_call` or
+`compile_call_tail` directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`, the bodies
 `defer` builds, locals, the primitives `of` and `endcase` lay down, and
 `recurse`, whose target is always the open definition.
 
@@ -154,11 +160,130 @@ ends, so the case comes up only for code that sets `state` by hand.
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
-`(optimize)` is false. It is on by default. `BASICFORTH_OPTIMIZE=0` in the
-environment turns it off before `core.fs` loads, so the whole system is
-compiled that way; any other value leaves it on. A change while running applies
-to what is compiled after it. `make gates` runs the integration, lessons and
-standard suites both ways.
+`(optimize)` is false, and every definition ends in a return. It is on by
+default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
+`core.fs` loads, so the whole system is compiled that way; any other value
+leaves it on. A change while running applies to what is compiled after it.
+`make gates` runs the integration, lessons and standard suites both ways.
+
+## Tail Calls
+
+When the last thing a definition does is call a word, it jumps to that word
+instead. The callee then returns straight to the definition's caller. The same
+holds for the way out that `exit` compiles.
+
+```
+x86-64:                             ARM64:
+  call foo                            bl  foo
+  <release the locals>                <release the locals>
+  ret                                 ldp x29, x30, [sp], #16
+                                      ret
+becomes                             becomes
+  <release the locals>                <release the locals>
+  jmp foo                             ldp x29, x30, [sp], #16
+                                      b   foo
+```
+
+It saves one byte on x86-64 and four on ARM64, and the return stack space of one
+return address (two cells on ARM64). `compile_return` does it, for `;` and
+`exit`: it takes the call back, compiles the release of the locals if there are
+any, and compiles the jump.
+
+### Which Returns Are Converted
+
+`compile_return` converts a return when all of these hold. Both architectures
+apply the same rules, so they convert the same returns.
+
+- **A call that may be a jump was the last thing compiled.** `compile_call_tail`
+  notes where such a call ends (`tail_end`), and the note counts only while HERE
+  is still there. A number, a value or inline data after the call ends it. So
+  does the return that follows `(does>)` in a defining word, which is not
+  compiled this way.
+- **No branch lands on the return** (`tail_join`). In `if foo then ;` the path
+  that skips `foo` needs the return, so it stays, and `foo` stays a call.
+- **The callee is safe to jump to** (`tail_judge`, below).
+- **No bytes were laid down by hand** in the definition so far (`tail_by_hand`).
+  `,` `c,` and `allot`, and what is built on them, set this while a definition is
+  open. Its own last bytes could be anything.
+- **The switch is on.**
+
+### Which Callees Are Safe
+
+A word that was jumped to finds its caller's return address missing. Most words
+never look. One that ends in `r> drop`, to return past its caller, would return
+past one word too many.
+
+So each colon word carries a flag, `F2_CLEAN` (Flags2 bit 4): the word touches no
+return address but its own, **and calls only words of which that is true**. The
+second half is what makes it sound, since a word three calls down can drop as
+many return addresses as it likes.
+
+| Callee | A call to it may become a jump | Leaves the caller clean |
+|---|---|---|
+| clean colon word | yes | yes |
+| colon word that is not clean | no | no |
+| primitive | yes | yes |
+| primitive with `F2_CALLED` | no | no |
+| `does>` child of a clean defining word | yes, to the code after `does>` | yes |
+| `does>` child of another defining word | no | no |
+| deferred word | no | no |
+| constant, `create`d word, value | there is no call | yes |
+| a bare xt, from `compile,` | no | no |
+| the definition itself, by `recurse` | yes, if it is clean | yes |
+
+A deferred word can be given any action, and `execute` runs any xt, so neither
+is ever a jump. An action or an executed word that ends in `r> drop` therefore
+leaves the word that ran it, wherever in the definition that was.
+
+`F2_CALLED` (bit 5) marks the primitives that depend on having been called:
+`>r` `r>` `r@` and `lit`, which work on what is under their own return address,
+and `execute`. The runtimes of `s"` and `does>` depend on it too. They have no
+header, and the compiler calls them itself with a plain `compile_call`. A new
+primitive that pops, moves or reads past its own frame, or jumps to an xt, needs
+the flag: it is the last argument of `DEFWORD`. `tests/check_called_primitives.py`
+follows every path through every primitive in both `core.s` files and fails the
+integration suite if a flag is missing, or is there for nothing.
+
+The compiler's own calls to helpers use `compile_call_tail` where the helper is
+an ordinary primitive, such as the `type` that `."` ends with, and
+`compile_call` where it is not.
+
+### What Makes a Definition Unclean
+
+`tail_unclean` collects it while the definition is compiled, and `;` sets
+`F2_CLEAN` in the header if nothing did. The flag is kept with the switch off as
+well, so that a word compiled then can be called by one compiled later with the
+switch on.
+
+- A callee that is not clean, from the table above.
+- `i` with no loop open, or `j` with fewer than two: they read what is there,
+  which is a return address.
+- **An `unloop` too many.** The compiler knows how many `do` loops are open
+  (`do_depth`) and counts the `unloop`s since the last way out (`tail_unloops`).
+  More `unloop`s than loops take return addresses off. So does a branch, or a
+  place a branch lands, between an `unloop` and its `exit`: from there on the
+  count would be different on different paths, so any such definition is not
+  clean. `unloop unloop exit` out of two loops is clean.
+- `exit` with a loop still open.
+- **Bytes laid down by hand**, `[ $58 c, ]`: machine code that nothing here can
+  judge. A return that an earlier `exit` had already converted stays a jump. That
+  is safe, since what matters there is the callee.
+- `does>` run on a finished colon word. It overwrites the word, and `(does>)`
+  clears the flag. A reference to LATEST is always a plain call, so nothing can
+  have jumped to that word before.
+
+### Tail Recursion
+
+`recurse` is a call to the open definition, so it may be a jump if the definition
+is clean, and that is known only at `;`. A `recurse` right before `;` is decided
+there. For `recurse exit` the compiler lays down the plain call and return, notes
+where they are (`tail_self_sites`, at most 16 in a definition; any more stay
+calls), and `tail_self_exits` rewrites them at `;`. The return that is left behind
+such a jump is never reached. The I-cache flush in `;` covers the whole
+definition, so it covers these.
+
+A clean word that calls itself last runs in constant return stack, however deep.
+With the switch off it does not, and can overflow.
 
 ## Defining a Word: `:` and `;`
 
@@ -188,13 +313,15 @@ FIND during its own definition.
 When `;` executes (it runs even in compile mode because it is IMMEDIATE):
 
 1. Guards against use outside compile mode (no-op if STATE == 0)
-2. Compiles the epilog:
-   - x86: RET (1 byte)
-   - ARM64: LDP + RET (8 bytes)
-3. Calculates code length = HERE - code start
-4. Writes code length to the placeholder reserved by `:`
-5. Clears F_HIDDEN on the new entry (makes it findable)
-6. Sets STATE = 0 (back to interpreting)
+2. Compiles the way out: the release of the locals, if there are any, and
+   - x86: RET (1 byte), or JMP in place of a last CALL
+   - ARM64: LDP + RET (8 bytes), or LDP + B in place of a last BL
+3. Sets F2_CLEAN if nothing in the definition ruled it out, and turns any
+   `recurse exit` in it into a jump
+4. Calculates code length = HERE - code start
+5. Writes code length to the placeholder reserved by `:`
+6. Clears F_HIDDEN on the new entry (makes it findable)
+7. Sets STATE = 0 (back to interpreting)
 
 ## Inline Literals: LIT
 
@@ -310,6 +437,12 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `do_depth`           | how many DO loops are open                       |
 | `leave_count`, `leave_stack` | the LEAVE branches waiting for their loop to end, at most 32 (`MAX_LEAVES`) |
 | `locals_count`, `locals_names` | the locals this definition has declared  |
+| `tail_end`, `tail_target` | where the last call that may become a jump ends, and what it calls |
+| `tail_join`          | where a branch last landed                       |
+| `tail_unloops`       | `unloop`s since the last way out                 |
+| `tail_unclean`       | true once something has ruled out `F2_CLEAN`     |
+| `tail_by_hand`       | true once bytes have been laid down by hand      |
+| `tail_self_count`, `tail_self_sites` | each `recurse exit` in the definition, at most 16 (`MAX_SELF_EXITS`) |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
 
 ### Saving and Restoring the Compiler's State
@@ -318,6 +451,9 @@ All of these except `optimize` sit in one block, `compiler_state` in
 `core.s`. `compiler_state_save` copies it to a buffer of `COMPILER_STATE_SIZE`
 bytes and `compiler_state_restore` copies it back, so that a definition can be
 compiled inside another. Nothing calls them outside the unit tests.
+
+`tail_reset` clears the `tail_` cells and the loop state. `:` and `:noname` start
+from it, and `;` and every path that gives up a definition end with it.
 
 The block is not everything. A nested definition also has to deal with:
 
@@ -354,6 +490,9 @@ internally:
 |-------------------|---------------|---------------|----------------------------|
 | `compile_word`    | 5-17 bytes    | 4-20 bytes    | Compile a reference to a word, by its type |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at HERE       |
+| `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |
+| `tail_judge`      | nothing       | nothing       | Decide that for a word, from its header |
+| `compile_return`  | 1 byte, or 5 for the call's 5 | 8 bytes, or 8 for the call's 4 | The way out of a definition: a return, or a jump in place of the last call |
 | `compile_ret`     | 1 byte        | 8 bytes       | Emit RET or LDP+RET epilog |
 | `compile_literal_imm` | 11/17 bytes | 8-20 bytes | Build a value into an immediate — no call |
 | `compile_literal` | 13 bytes      | 12 bytes      | Emit CALL LIT + 8-byte value (a PATCHABLE cell) |

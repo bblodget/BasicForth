@@ -13,7 +13,7 @@ Offset    Size    Field
 ------    ----    -----
 0         8       Link        Pointer to previous entry (0 = end of list)
 8         1       Flags+Len   Flags (bits 7-5) + name length (bits 4-0)
-9         1       Flags2      Word-type code (low nibble) + reserved flag bits
+9         1       Flags2      Word-type code (low nibble) + flag bits
 10        N       Name        Word name (N = length from Flags+Len, max 31 chars)
 10+N      pad     Padding     .balign 8 (zero bytes to next 8-byte boundary)
 aligned   8       CodePtr     Execution token — address of the code to run
@@ -46,16 +46,22 @@ and is rejected if used outside a definition.
 
 A second flags byte at offset 9, added for growing room once the first byte
 filled up (its low 5 bits are the name length, its top 3 bits are all spoken
-for). The low nibble is a **word-type code**; the high nibble is reserved for
-future flags.
+for). The low nibble is a **word-type code**; the high nibble holds flags.
 
 ```
 Bits 0-3      Type            0 = ordinary code, 1 = deferred word (DEFER),
                               2 = VALUE, 3 = :NONAME (anonymous definition),
                               4 = CONSTANT, 5 = CREATE (and VARIABLE),
                               6 = behavior set by DOES>
-Bits 4-7      (reserved)
+Bit 4         F2_CLEAN        a colon word that touches no return address but its
+                              own, and calls only such words
+Bit 5         F2_CALLED       a primitive that has to be called, not jumped to
+Bits 6-7      (reserved)
 ```
+
+The two flags say whether a definition that ends in the word may end in a jump
+to it: see "Tail Calls" in [Compiler.md](Compiler.md). Code that reads the type
+has to mask it with 15.
 
 The type code lets tools identify what a word *is* without heuristics —
 `is`/`to` can type-check their target, and `see` can recognize a deferred
@@ -102,7 +108,7 @@ Static dictionary entries are created at assembly time using the `DEFWORD`
 macro:
 
 ```
-DEFWORD entry, "name", label, link, flags
+DEFWORD entry, "name", label, link, flags, type
 ```
 
 | Parameter | Description                                      |
@@ -112,6 +118,7 @@ DEFWORD entry, "name", label, link, flags
 | `label`   | Code address (e.g., `forth_dup`)                 |
 | `link`    | Previous entry label, or `0` for end of chain    |
 | `flags`   | Optional flags byte (default 0)                  |
+| `type`    | Optional Flags2 byte (default 0): `F2_CALLED`    |
 
 Entries are chained newest-first. The last entry defined is the head of the
 list, pointed to by LATEST.

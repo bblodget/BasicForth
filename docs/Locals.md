@@ -431,8 +431,9 @@ and there are eight.
 > the design below got wrong" at the top.
 
 **Normal return.** `forth_semicolon` and `forth_exit` emit an `lp` restore
-before the `RET`, in definitions that declared locals. `compile_ret` has seven
-callers, but the other five (`forth_value`, `forth_defer`, `forth_create`,
+before the `RET`, or before the jump that takes its place, in definitions that
+declared locals. Both go through `compile_return`, one of the six callers of
+`compile_ret`; the other five (`forth_value`, `forth_defer`, `forth_create`,
 `forth_constant`, `forth_does`) emit `RET` for compiler-generated stubs that
 cannot contain locals.
 

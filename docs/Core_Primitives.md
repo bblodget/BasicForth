@@ -371,7 +371,7 @@ AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 | [CHAR]     | ( "name" -- )         | Compile char as literal (IMM+CO)   |
 | [          | ( -- )                | Switch to interpret mode (IMM)     |
 | ]          | ( -- )                | Switch to compile mode             |
-| EXIT       | ( -- )                | Compile RET (IMM+CO)              |
+| EXIT       | ( -- )                | Compile RET, or a jump to the last word called (IMM+CO) |
 | COMPILE,   | ( xt -- )             | Compile call to xt                 |
 | TO         | ( x "name" -- )       | Assign to VALUE (IMMEDIATE)        |
 | :NONAME    | ( -- xt )             | Begin anonymous colon definition   |

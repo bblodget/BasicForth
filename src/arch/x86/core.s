@@ -41,8 +41,8 @@
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 # Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
-# nibble reserved for future flags. The code says how a compiled reference to
-# the word may be made (compile_word), and what `to`, `is` and `see` may assume.
+# nibble = flags. The code says how a compiled reference to the word may be
+# made (compile_word), and what `to`, `is` and `see` may assume.
 # Whatever builds a header sets it before clearing HIDDEN; (does>) changes the
 # code of the word it patches. 0, plain code, is always a safe answer.
 .equ F2_TYPE_MASK,  0x0F
@@ -52,6 +52,14 @@
 .equ T_CONSTANT,    4
 .equ T_CREATE,      5               # create, and all built on it (variable)
 .equ T_DOES,        6               # a word whose behavior does> has set
+# The flags are for tail calls (compile_return). A header with neither is always
+# safe: calls to it stay calls.
+.equ F2_CLEAN,      0x10            # a colon word that touches no return address
+                                    #   but its own, and calls only such words.
+                                    #   `;` sets it, (does>) clears it
+.equ F2_CALLED,     0x20            # a primitive that has to be called: it reads
+                                    #   or moves its return address, or runs an
+                                    #   xt that may
 # THROW code for an interpreter error that has ALREADY been reported by the
 # word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 # token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -119,6 +127,26 @@
     .long 0
     .balign 4
 .text
+.endm
+
+# TAIL_FLOW: a branch is compiled here, or lands here. One that starts or ends
+# between an UNLOOP and its EXIT leaves the count of unloops unknown on one of
+# its paths, so the definition is not clean.  Changes no register.
+.macro TAIL_FLOW
+    cmpq $0, tail_unloops(%rip)
+    je 771f
+    movq $1, tail_unclean(%rip)
+771:
+.endm
+
+# TAIL_BY_HAND: the program is laying down bytes itself. Inside a definition that
+# can be machine code, which nothing here can judge.  Changes no register.
+.macro TAIL_BY_HAND
+    testb $F_HIDDEN, 8(%r12)
+    jz 772f
+    movq $1, tail_by_hand(%rip)
+    movq $1, tail_unclean(%rip)
+772:
 .endm
 
 # ---------- Primitives ----------
@@ -1905,11 +1933,14 @@ compile_call:
 #     always right. So is LATEST, the one word (does>) can still change: inside
 #     a definition LATEST is that definition, but `-1 state !` can compile with
 #     none open.
-# Clobbers RAX, RCX, RDX.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
 .global compile_word
 compile_word:
     test %rdx, %rdx
-    jz compile_call
+    jnz 1f
+    movq $1, tail_unclean(%rip)     # an xt alone could be any word
+    jmp compile_call
+1:  call tail_judge                 # RSI = may a call to it become a jump?
     cmpq $0, optimize(%rip)
     je compile_call
     cmp %r12, %rdx
@@ -1926,17 +1957,186 @@ compile_word:
 .section .data.rel.ro,"aw"
 .balign 8
 compile_table:
-    .quad compile_call              # 0: plain code
+    .quad compile_plain_ref         # 0: plain code
     .quad compile_defer_ref         # T_DEFER
     .quad compile_value_ref         # T_VALUE
-    .quad compile_call              # T_NONAME
+    .quad compile_plain_ref         # T_NONAME
     .quad compile_cell_imm          # T_CONSTANT: its number
     .quad compile_cell_imm          # T_CREATE: its body address
     .quad compile_does_ref          # T_DOES
     .rept F2_TYPE_MASK - T_DOES
-    .quad compile_call              # unassigned
+    .quad compile_plain_ref         # unassigned
     .endr
 .text
+
+# A call, and one that may end the definition as a jump if RSI says so.  5 bytes
+compile_plain_ref:
+    test %rsi, %rsi
+    jz compile_call
+    # fall through
+
+# ---------- compile_call_tail (internal) ----------
+# compile_call, for a callee that does not care whether it was called or jumped
+# to: a return compiled right after it becomes a jump (compile_return). The
+# compiler's own calls to such helpers come here directly.
+# RAX = target.  Clobbers RAX, RCX, RDX.
+compile_call_tail:
+    mov %rax, tail_target(%rip)
+    call compile_call
+    mov %r13, tail_end(%rip)
+    ret
+
+# ---------- tail_judge (internal) ----------
+# What a reference to a word means for tail calls. RAX = xt, RDX = its header,
+# both kept. Returns RSI = 1 if a call to it may become a jump, else 0, and marks
+# the open definition not clean if calling the word could let something reach a
+# return address other than its own.  Clobbers RCX, RDI.
+tail_judge:
+    xor %esi, %esi
+    cmp %r12, %rdx                  # LATEST: (does>) can still change it
+    je .Ltj_unclean
+    movzbl 9(%rdx), %ecx            # Flags2
+    test $F2_CALLED, %cl
+    jnz .Ltj_unclean
+    test $F2_CLEAN, %cl
+    jnz .Ltj_may
+    and $F2_TYPE_MASK, %ecx
+    cmp $T_DEFER, %ecx              # its action can be anything
+    je .Ltj_unclean
+    cmp $T_VALUE, %ecx              # a stub that pushes: nothing to jump to
+    je .Ltj_done                    #   where it is compiled in place
+    cmp $T_CONSTANT, %ecx
+    je .Ltj_done
+    cmp $T_CREATE, %ecx
+    je .Ltj_done
+    cmp $T_DOES, %ecx
+    je .Ltj_does
+    lea dict_space(%rip), %rcx      # a colon word, then, that is not clean, or
+    cmp %rcx, %rax                  #   a primitive with no F2_CALLED
+    jae .Ltj_unclean
+    jmp .Ltj_may
+.Ltj_does:                          # the code is the word's that holds its does>:
+    movslq 14(%rax), %rcx           #   the newest header at or below it
+    lea 18(%rax,%rcx), %rcx
+    mov %rdx, %rdi
+1:  mov (%rdi), %rdi
+    cmp %rcx, %rdi
+    ja 1b
+    test %rdi, %rdi
+    jz .Ltj_unclean
+    testb $F2_CLEAN, 9(%rdi)
+    jz .Ltj_unclean
+.Ltj_may:
+    inc %esi
+    ret
+.Ltj_unclean:
+    movq $1, tail_unclean(%rip)
+.Ltj_done:
+    ret
+
+# ---------- tail_reset (internal) ----------
+# Forget the open definition: `:` and `:noname` start from this, `;` and every
+# abort path leave it. DO nesting is in it because UNLOOP is counted against it.
+# Changes no register.
+.global tail_reset
+tail_reset:
+    movq $0, tail_end(%rip)
+    movq $0, tail_target(%rip)
+    movq $0, tail_join(%rip)
+    movq $0, tail_unloops(%rip)
+    movq $0, tail_unclean(%rip)
+    movq $0, tail_by_hand(%rip)
+    movq $0, tail_self_count(%rip)
+    movq $0, do_depth(%rip)
+    movq $0, leave_count(%rip)
+    ret
+
+# ---------- compile_return (internal) ----------
+# Compile the way out of a definition, for `;` and EXIT: release the locals and
+# return. If the last thing compiled is a call that allows it, that call is taken
+# back and the definition ends in a jump to its callee:
+#
+#   call foo ; <release> ; ret      becomes      <release> ; jmp foo
+#
+# Not when a branch lands on the return as well: that path has no call to turn
+# into a jump. Not in a definition with bytes laid down by hand.
+#
+# A call to the definition itself (RECURSE) may become a jump only if the whole
+# definition turns out clean, which is known at `;`. So EXIT compiles it plainly
+# and notes where it is, and tail_self_exits goes back to it.
+#
+# In: RDX = 1 at `;`, 0 at EXIT.  Clobbers RAX, RCX, RDX, RSI, RDI.
+compile_return:
+    movq $0, tail_unloops(%rip)     # what follows is reached some other way
+    cmpq $0, optimize(%rip)
+    je .Lcr_plain
+    cmpq $0, tail_by_hand(%rip)
+    jne .Lcr_plain
+    cmp %r13, tail_end(%rip)
+    jne .Lcr_plain
+    cmp %r13, tail_join(%rip)
+    je .Lcr_plain
+    mov colon_code_len_addr(%rip), %rax
+    mov -8(%rax), %rax              # this definition's own code
+    cmp %rax, tail_target(%rip)
+    jne .Lcr_jump
+    test %rdx, %rdx
+    jz .Lcr_self_exit
+    cmpq $0, tail_unclean(%rip)
+    jne .Lcr_plain
+.Lcr_jump:
+    movq $0, tail_end(%rip)
+    sub $5, %r13                    # take the call back
+    call compile_local_release
+    mov tail_target(%rip), %rax
+    jmp compile_branch_back         # JMP rel32
+.Lcr_plain:
+    movq $0, tail_end(%rip)
+    call compile_local_release
+    jmp compile_ret
+.Lcr_self_exit:
+    cmpq $MAX_SELF_EXITS, tail_self_count(%rip)
+    jae .Lcr_plain                  # no room to note it: it stays a call
+    lea -5(%r13), %rax
+    push %rax                       # the call
+    call .Lcr_plain
+    pop %rax
+    mov tail_self_count(%rip), %rcx
+    lea tail_self_sites(%rip), %rdx
+    shl $4, %rcx
+    mov %rax, (%rdx,%rcx)
+    lea -1(%r13), %rax
+    mov %rax, 8(%rdx,%rcx)          # the RET
+    incq tail_self_count(%rip)
+    ret
+
+# tail_self_exits — at `;`, in a definition that is clean: turn each noted
+# `recurse exit` into a jump to the start. The release code moves down over the
+# call, the jump takes the five bytes after it, and the RET is never reached.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
+tail_self_exits:
+    mov tail_self_count(%rip), %rdx
+.Ltse_next:
+    dec %rdx
+    js .Ltse_done
+    mov %rdx, %rax
+    shl $4, %rax
+    lea tail_self_sites(%rip), %rcx
+    mov (%rcx,%rax), %rdi           # the call
+    mov 8(%rcx,%rax), %rax          # the RET
+    lea 5(%rdi), %rsi
+    mov %rax, %rcx
+    sub %rsi, %rcx                  # length of the release code
+    cld
+    rep movsb                       # leaves RDI five bytes before the RET
+    movb $0xE9, (%rdi)
+    mov colon_code_len_addr(%rip), %rcx
+    mov -8(%rcx), %rcx
+    sub %rax, %rcx                  # the jump ends where the RET is
+    mov %ecx, 1(%rdi)
+    jmp .Ltse_next
+.Ltse_done:
+    ret
 
 # Push what the stub's cell holds now, as an immediate. For a cell that nothing
 # writes once the word is complete.  11 bytes, or 17 for a wide number.
@@ -1986,7 +2186,7 @@ compile_does_ref:
     pop %rcx
     movslq 14(%rcx), %rax           # the stub's jmp rel32...
     lea 18(%rcx,%rax), %rax         # ...counts from the end of the jmp
-    jmp compile_call
+    jmp compile_plain_ref
 
 # ---------- compile_ret (internal) ----------
 # Compile a RET instruction at HERE.  Advances HERE by 1 byte.
@@ -2089,6 +2289,7 @@ compile_literal:
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_0branch:
     CHECK_DICT 16
+    TAIL_FLOW
     movb $0x49, (%r13)             # mov (%r15), %rax
     movb $0x8B, 1(%r13)
     movb $0x07, 2(%r13)
@@ -2110,6 +2311,7 @@ compile_0branch:
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_branch:
     CHECK_DICT 5
+    TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     movl $0, 1(%r13)               # placeholder offset
     lea 1(%r13), %rax              # RAX = address of offset field
@@ -2119,6 +2321,8 @@ compile_branch:
 # patch_forward — patch a forward branch to jump to current HERE.
 # Input: RAX = address of the 4-byte offset field.
 patch_forward:
+    TAIL_FLOW
+    mov %r13, tail_join(%rip)      # a return compiled here has two ways in
     mov %r13, %rcx                 # RCX = HERE (target)
     sub %rax, %rcx                 # RCX = HERE - offset_addr
     sub $4, %rcx                   # RCX = HERE - (offset_addr + 4)
@@ -2129,6 +2333,7 @@ patch_forward:
 # Input: RAX = target address.
 compile_0branch_back:
     CHECK_DICT 16
+    TAIL_FLOW
     push %rax                      # save target
     movb $0x49, (%r13)             # mov (%r15), %rax
     movb $0x8B, 1(%r13)
@@ -2153,6 +2358,7 @@ compile_0branch_back:
 # Input: RAX = target address.
 compile_branch_back:
     CHECK_DICT 5
+    TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     lea 5(%r13), %rcx              # RCX = address after instruction
     sub %rcx, %rax                 # RAX = target - (HERE + 5)
@@ -2818,6 +3024,7 @@ forth_colon:
     call build_header
     jc .Lcolon_done                 # error → bail
 
+    call tail_reset
     # Save data stack depth for control-flow balance check in ;
     mov %r15, colon_dsp(%rip)
 
@@ -2851,13 +3058,25 @@ forth_semicolon:
     cmp %rax, %r15
     jne .Lsemi_unbalanced
 
-    # Release the frame BEFORE the RET, then forget the names: the list is
-    # per-definition, and a leftover would silently rename words in the next one.
-    call compile_local_release
+    # Compile the return, which releases the frame first, then forget the names:
+    # the list is per-definition, and a leftover would silently rename words in
+    # the next one.
+    mov $1, %edx
+    call compile_return
     movq $0, locals_count(%rip)
 
-    # Compile RET
-    call compile_ret
+    # Nothing in it reached past its own return address: say so in the header,
+    # and let its own tail recursions jump.
+    cmpq $0, tail_unclean(%rip)
+    jne .Lsemi_unclean
+    testb $F_HIDDEN, 8(%r12)        # LATEST is the word being ended, unless
+    jz .Lsemi_unclean               #   STATE was set by hand with none open
+    orb $F2_CLEAN, 9(%r12)
+    cmpq $0, optimize(%rip)
+    je .Lsemi_unclean
+    call tail_self_exits
+.Lsemi_unclean:
+    call tail_reset
 
     # Calculate code length and write it (skip for :NONAME)
     mov colon_code_len_addr(%rip), %rax   # RAX = code_len field address
@@ -3833,8 +4052,7 @@ forth_included:
     je .Lincl_unc_kept
     call drop_partial_header
 .Lincl_unc_kept:
-    movq $0, do_depth(%rip)         # reset DO nesting
-    movq $0, leave_count(%rip)      # reset leave chain
+    call tail_reset                 # with DO nesting and the leave chain
     jmp .Lincl_err_tail
 
 .Lincl_open_err:
@@ -3974,6 +4192,8 @@ incl_err_open:   .ascii "Error: cannot open "
 .equ CF_CASE, 4                     # CASE sentinel: the bottom of this CASE
 .equ CF_OF, 5                       # OF's pending 0branch, consumed by ENDOF
 .equ CF_ENDOF, 6                    # ENDOF's arm-exit branch, consumed by ENDCASE
+.equ MAX_SELF_EXITS, 16             # most `recurse exit`s a definition can have
+                                    #   made into jumps; the rest stay calls
 .equ MAX_LEAVES, 32                 # most LEAVEs pending at once, in all the
                                     #   loops open (msg_leave_full says 32)
 
@@ -4088,6 +4308,8 @@ forth_else:
 # Mark loop start by pushing (HERE CF_DEST).
 .global forth_begin
 forth_begin:
+    TAIL_FLOW
+    mov %r13, tail_join(%rip)       # the branch back lands here
     sub $2*CELL, %r15
     mov %r13, CELL(%r15)            # push HERE
     movq $CF_DEST, (%r15)           # push tag
@@ -4171,7 +4393,7 @@ forth_repeat:
 forth_recurse:
     mov colon_code_len_addr(%rip), %rax
     mov -8(%rax), %rax              # RAX = code entry point (CodePtr field)
-    call compile_call
+    call compile_call_tail
     ret
 
 # ---------- CASE / OF / ENDOF / ENDCASE ----------
@@ -4201,7 +4423,7 @@ forth_of:
     mov %rax, %rbx                  # save patch address
     # Compile DROP (remove test value on match)
     lea forth_drop(%rip), %rax
-    call compile_call
+    call compile_call_tail
     # Push patch address for ENDOF
     sub $2*CELL, %r15
     mov %rbx, CELL(%r15)
@@ -4240,7 +4462,7 @@ forth_endcase:
     # Compile DROP (discard the selector for default path)
     push %rbx
     lea forth_drop(%rip), %rax
-    call compile_call
+    call compile_call_tail
     # Patch each arm's exit branch, stopping at this CASE's sentinel.
 .Lendcase_loop:
     # Bound the scan by the definition's control-flow base: with no CASE to
@@ -4464,7 +4686,7 @@ forth_to:
     mov %rbx, %rax                  # addr of inline value
     call compile_literal_imm        # compile addr as an immediate
     lea forth_store(%rip), %rax
-    call compile_call               # compile call to !
+    call compile_call_tail          # compile call to !
     pop %rbx
     ret
 
@@ -4616,6 +4838,7 @@ forth_noname:
     sub $CELL, %r15
     mov %r13, (%r15)
 
+    call tail_reset
     # Save DSP AFTER pushing xt (so ; sees balanced stack)
     mov %r15, colon_dsp(%rip)
 
@@ -5512,6 +5735,7 @@ forth_here:
 forth_allot:
     mov (%r15), %rax
     add $CELL, %r15                 # pop n
+    TAIL_BY_HAND
     # Bounds check: dict_space <= HERE + n <= dict_space + SIZE
     lea (%r13,%rax), %rcx           # RCX = HERE + n
     lea dict_space(%rip), %rdx
@@ -5528,6 +5752,7 @@ forth_allot:
 .global forth_comma
 forth_comma:
     CHECK_DICT 8
+    TAIL_BY_HAND
     mov (%r15), %rax
     add $CELL, %r15                 # pop x
     mov %rax, (%r13)                # store at HERE
@@ -5539,6 +5764,7 @@ forth_comma:
 .global forth_c_comma
 forth_c_comma:
     CHECK_DICT 1
+    TAIL_BY_HAND
     mov (%r15), %rax
     add $CELL, %r15                 # pop c
     movb %al, (%r13)                # store byte at HERE
@@ -5660,6 +5886,7 @@ forth_does_runtime:
     sub $4, %rax                   # its CodeLen field
     cmp colon_code_len_addr(%rip), %rax
     jne 1f
+    andb $~F2_CLEAN, 9(%r12)       # what `;` found is about to be overwritten
     movzbl 9(%r12), %eax
     and $F2_TYPE_MASK, %eax
     jz 1f
@@ -6761,6 +6988,7 @@ forth_abort:
 # inside a definition, STATE is 0 and the header is legitimately still hidden.
 .global drop_partial_header
 drop_partial_header:
+    call tail_reset
     testb $F_HIDDEN, 8(%r12)
     jz .Ldph_done
     mov %r12, %r13                  # HERE = the abandoned header, space back
@@ -6905,9 +7133,16 @@ forth_bracket_char:
 # EXIT ( -- )  Compile a return instruction.  IMMEDIATE+COMPILE_ONLY.
 .global forth_exit
 forth_exit:
-    call compile_local_release      # an early exit leaves through the same door
-    call compile_ret                #   -- but the names stay in scope, since
-    ret                             #   the definition is still being compiled
+    # Every open loop has to have been unlooped by now, or the return takes a
+    # loop's index for its address.
+    mov do_depth(%rip), %rax
+    cmp %rax, tail_unloops(%rip)
+    je 1f
+    movq $1, tail_unclean(%rip)
+1:  xor %edx, %edx
+    jmp compile_return              # an early exit leaves through the same door
+                                    #   as `;` -- but the names stay in scope,
+                                    #   since the definition is still open
 
 # COMPILE, ( xt -- )  Compile a call to xt into the current definition.
 .global forth_compile_comma
@@ -6957,7 +7192,7 @@ forth_postpone:
     mov %rdx, %rax                  # the header, from FIND
     call compile_literal            # keep the annotated form (see ')
     lea forth_compile_name(%rip), %rax
-    call compile_call
+    call compile_call_tail
     pop %rbx
     ret
 
@@ -7099,7 +7334,7 @@ forth_s_quote:
 forth_dot_quote:
     call compile_s_quote
     lea forth_type(%rip), %rax
-    call compile_call
+    call compile_call_tail
     ret
 
 # ---------- DO / LOOP / +LOOP / I / J / UNLOOP ----------
@@ -7324,6 +7559,12 @@ forth_plus_loop:
 .global forth_i
 forth_i:
     CHECK_DICT 11
+    mov do_depth(%rip), %rax        # with no loop open it reads the return
+    sub tail_unloops(%rip), %rax    #   address
+    cmp $1, %rax
+    jge 1f
+    movq $1, tail_unclean(%rip)
+1:
     movb $0x48, 0(%r13)            # mov (%rsp), %rax
     movb $0x8B, 1(%r13)
     movb $0x04, 2(%r13)
@@ -7342,6 +7583,12 @@ forth_i:
 .global forth_j
 forth_j:
     CHECK_DICT 12
+    mov do_depth(%rip), %rax        # likewise, unless two loops are open
+    sub tail_unloops(%rip), %rax
+    cmp $2, %rax
+    jge 1f
+    movq $1, tail_unclean(%rip)
+1:
     movb $0x48, 0(%r13)            # mov 16(%rsp), %rax
     movb $0x8B, 1(%r13)
     movb $0x44, 2(%r13)
@@ -7388,6 +7635,12 @@ forth_leave:
 .global forth_unloop
 forth_unloop:
     CHECK_DICT 4
+    incq tail_unloops(%rip)         # one more than the loops open here takes
+    mov do_depth(%rip), %rax        #   return addresses off
+    cmp %rax, tail_unloops(%rip)
+    jbe 1f
+    movq $1, tail_unclean(%rip)
+1:
     movb $0x48, 0(%r13)            # add $16, %rsp
     movb $0x83, 1(%r13)
     movb $0xC4, 2(%r13)
@@ -7417,11 +7670,11 @@ DEFWORD dict_accept,  "accept",  forth_accept,  dict_key
 DEFWORD dict_number,  "number",  forth_number,  dict_accept
 DEFWORD dict_find,       "find",       forth_find,       dict_number
 DEFWORD dict_parse_word, "parse-word", forth_parse_word, dict_find
-DEFWORD dict_execute,    "execute",    forth_execute,    dict_parse_word
+DEFWORD dict_execute,    "execute",    forth_execute,    dict_parse_word, 0, F2_CALLED
 DEFWORD dict_dot,        ".",          forth_dot,        dict_execute
 DEFWORD dict_dot_s,      ".s",         forth_dot_s,      dict_dot
 DEFWORD dict_bye,        "bye",        forth_bye,        dict_dot_s
-DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN
+DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN, F2_CALLED
 DEFWORD dict_colon,      ":",          forth_colon,      dict_lit
 DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
@@ -7454,9 +7707,9 @@ DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth
-DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY
-DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY
-DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY
+DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_tick,       "'",          forth_tick,        dict_r_fetch, F_IMMEDIATE
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
@@ -7790,6 +8043,30 @@ locals_names:                       # their names
 .global leave_stack
 leave_stack:                        # patch addresses of the pending LEAVEs;
     .space MAX_LEAVES * 8           #   LEAVE refuses one more than fits
+# For tail calls (compile_return). tail_reset clears all but the sites.
+.global tail_end
+tail_end:                           # HERE just after a call that may become a
+    .space 8                        #   jump; 0 when there is none
+tail_target:                        # what that call calls
+    .space 8
+.global tail_join
+tail_join:                          # HERE where a branch last landed
+    .space 8
+.global tail_unloops
+tail_unloops:                       # UNLOOPs since the last way out
+    .space 8
+.global tail_unclean
+tail_unclean:                       # true: this definition, or a word it calls,
+    .space 8                        #   may touch a return address not its own
+.global tail_by_hand
+tail_by_hand:                       # true: `,` `c,` or `allot` ran in it
+    .space 8
+.global tail_self_count
+tail_self_count:                    # `recurse exit`s waiting for `;`...
+    .space 8
+.global tail_self_sites
+tail_self_sites:                    # ...each its call and its return
+    .space MAX_SELF_EXITS * 16
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state

@@ -42,8 +42,8 @@
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 // Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
-// nibble reserved for future flags. The code says how a compiled reference to
-// the word may be made (compile_word), and what `to`, `is` and `see` may assume.
+// nibble = flags. The code says how a compiled reference to the word may be
+// made (compile_word), and what `to`, `is` and `see` may assume.
 // Whatever builds a header sets it before clearing HIDDEN; (does>) changes the
 // code of the word it patches. 0, plain code, is always a safe answer.
 .equ F2_TYPE_MASK,  0x0F
@@ -53,6 +53,14 @@
 .equ T_CONSTANT,    4
 .equ T_CREATE,      5               // create, and all built on it (variable)
 .equ T_DOES,        6               // a word whose behavior does> has set
+// The flags are for tail calls (compile_return). A header with neither is always
+// safe: calls to it stay calls.
+.equ F2_CLEAN,      0x10            // a colon word that touches no return address
+                                    //   but its own, and calls only such words.
+                                    //   `;` sets it, (does>) clears it
+.equ F2_CALLED,     0x20            // a primitive that has to be called: it reads
+                                    //   or moves its return address or the stack
+                                    //   those are on, or runs an xt that may
 // THROW code for an interpreter error that has ALREADY been reported by the
 // word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 // token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -88,7 +96,50 @@
     ADD \reg, \reg, #:tprel_lo12_nc:\sym
 .endm
 
+// TAIL_RESET: forget the open definition. `:` and `:noname` start from this,
+// `;` and every abort path leave it. DO nesting is in it because UNLOOP is
+// counted against it. The first seven cells are tail_end to tail_self_count.
+// Changes X16 only.
+.macro TAIL_RESET
+    ADR X16, tail_end
+    STP XZR, XZR, [X16]
+    STP XZR, XZR, [X16, #16]
+    STP XZR, XZR, [X16, #32]
+    STR XZR, [X16, #48]
+    ADR X16, do_depth
+    STR XZR, [X16]
+    ADR X16, leave_count
+    STR XZR, [X16]
+.endm
+
+// TAIL_FLOW: a branch is compiled here, or lands here. One that starts or ends
+// between an UNLOOP and its EXIT leaves the count of unloops unknown on one of
+// its paths, so the definition is not clean.  Changes X16, X17.
+.macro TAIL_FLOW
+    ADR X16, tail_unloops
+    LDR X16, [X16]
+    CBZ X16, 771f
+    ADR X17, tail_unclean
+    STR X16, [X17]
+771:
+.endm
+
+// TAIL_BY_HAND: the program is laying down bytes itself. Inside a definition that
+// can be machine code, which nothing here can judge.  Changes X16, X17.
+.macro TAIL_BY_HAND
+    LDRB W16, [X22, #8]
+    TST W16, #F_HIDDEN
+    B.EQ 772f
+    MOV X16, #1
+    ADR X17, tail_by_hand
+    STR X16, [X17]
+    ADR X17, tail_unclean
+    STR X16, [X17]
+772:
+.endm
+
 .macro DROP_PARTIAL_HEADER
+    TAIL_RESET
     LDRB W9, [X22, #8]              // LATEST flags
     TST W9, #F_HIDDEN
     B.EQ 9f
@@ -1993,10 +2044,17 @@ compile_call:
 //     always right. So is LATEST, the one word (does>) can still change: inside
 //     a definition LATEST is that definition, but `-1 state !` can compile with
 //     none open.
-// Clobbers X0, X9, X10, X11.
+// Clobbers X0, X9, X10, X11, X12.
 .global compile_word
 compile_word:
-    CBZ X1, compile_call
+    CBNZ X1, 1f
+    ADR X9, tail_unclean            // an xt alone could be any word
+    MOV X10, #1
+    STR X10, [X9]
+    B compile_call
+1:  STP X29, X30, [SP, #-16]!
+    BL tail_judge                   // X12 = may a call to it become a jump?
+    LDP X29, X30, [SP], #16
     ADR X9, optimize
     LDR X9, [X9]
     CBZ X9, compile_call
@@ -2015,17 +2073,218 @@ compile_word:
 .section .data.rel.ro,"aw"
 .balign 8
 compile_table:
-    .quad compile_call              // 0: plain code
+    .quad compile_plain_ref         // 0: plain code
     .quad compile_defer_ref         // T_DEFER
     .quad compile_value_ref         // T_VALUE
-    .quad compile_call              // T_NONAME
+    .quad compile_plain_ref         // T_NONAME
     .quad compile_constant_ref      // T_CONSTANT
     .quad compile_create_ref        // T_CREATE
     .quad compile_does_ref          // T_DOES
     .rept F2_TYPE_MASK - T_DOES
-    .quad compile_call              // unassigned
+    .quad compile_plain_ref         // unassigned
     .endr
 .text
+
+// A call, and one that may end the definition as a jump if X12 says so.
+//                                                                1 instruction
+compile_plain_ref:
+    CBZ X12, compile_call
+    // fall through
+
+// ---------- compile_call_tail (internal) ----------
+// compile_call, for a callee that does not care whether it was called or jumped
+// to: a return compiled right after it becomes a jump (compile_return). The
+// compiler's own calls to such helpers come here directly.
+// X0 = target.  Clobbers X9, X10.
+compile_call_tail:
+    ADR X9, tail_target
+    STR X0, [X9]
+    STP X29, X30, [SP, #-16]!
+    BL compile_call
+    LDP X29, X30, [SP], #16
+    ADR X9, tail_end
+    STR X21, [X9]
+    RET
+
+// ---------- tail_judge (internal) ----------
+// What a reference to a word means for tail calls. X0 = xt, X1 = its header,
+// both kept. Returns X12 = 1 if a call to it may become a jump, else 0, and marks
+// the open definition not clean if calling the word could let something reach a
+// return address other than its own.  Clobbers X9, X10, X11.
+tail_judge:
+    MOV X12, #0
+    CMP X1, X22                     // LATEST: (does>) can still change it
+    B.EQ .Ltj_unclean
+    LDRB W9, [X1, #9]               // Flags2
+    TST W9, #F2_CALLED
+    B.NE .Ltj_unclean
+    TST W9, #F2_CLEAN
+    B.NE .Ltj_may
+    AND W9, W9, #F2_TYPE_MASK
+    CMP W9, #T_DEFER                // its action can be anything
+    B.EQ .Ltj_unclean
+    CMP W9, #T_VALUE                // a stub that pushes: nothing to jump to
+    B.EQ .Ltj_done                  //   where it is compiled in place
+    CMP W9, #T_CONSTANT
+    B.EQ .Ltj_done
+    CMP W9, #T_CREATE
+    B.EQ .Ltj_done
+    CMP W9, #T_DOES
+    B.EQ .Ltj_does
+    ADRP X10, dict_space            // a colon word, then, that is not clean, or
+    ADD  X10, X10, :lo12:dict_space //   a primitive with no F2_CALLED
+    CMP X0, X10
+    B.HS .Ltj_unclean
+    B .Ltj_may
+.Ltj_does:                          // the code is the word's that holds its does>:
+    ADD X9, X0, #20                 //   the newest header at or below it
+    LDR W10, [X9]
+    SBFX X10, X10, #0, #26
+    ADD X9, X9, X10, LSL #2
+    MOV X11, X1
+1:  LDR X11, [X11]
+    CMP X11, X9
+    B.HI 1b
+    CBZ X11, .Ltj_unclean
+    LDRB W9, [X11, #9]
+    TST W9, #F2_CLEAN
+    B.EQ .Ltj_unclean
+.Ltj_may:
+    MOV X12, #1
+    RET
+.Ltj_unclean:
+    ADR X9, tail_unclean
+    MOV X10, #1
+    STR X10, [X9]
+.Ltj_done:
+    RET
+
+// tail_reset: TAIL_RESET, for main.s.
+.global tail_reset
+tail_reset:
+    TAIL_RESET
+    RET
+
+// ---------- compile_return (internal) ----------
+// Compile the way out of a definition, for `;` and EXIT: release the locals,
+// restore the return address and return. If the last thing compiled is a call
+// that allows it, that call is taken back and the definition ends in a jump to
+// its callee:
+//
+//   BL foo ; <release> ; LDP ; RET      becomes      <release> ; LDP ; B foo
+//
+// Not when a branch lands on the return as well: that path has no call to turn
+// into a jump. Not in a definition with bytes laid down by hand.
+//
+// A call to the definition itself (RECURSE) may become a jump only if the whole
+// definition turns out clean, which is known at `;`. So EXIT compiles it plainly
+// and notes where it is, and tail_self_exits goes back to it.
+//
+// In: X1 = 1 at `;`, 0 at EXIT.  Clobbers X0, X9-X12, X16, X17.
+compile_return:
+    ADR X9, tail_unloops            // what follows is reached some other way
+    STR XZR, [X9]
+    ADR X9, optimize
+    LDR X9, [X9]
+    CBZ X9, .Lcr_plain
+    ADR X9, tail_by_hand
+    LDR X9, [X9]
+    CBNZ X9, .Lcr_plain
+    ADR X9, tail_end
+    LDR X9, [X9]
+    CMP X9, X21
+    B.NE .Lcr_plain
+    ADR X9, tail_join
+    LDR X9, [X9]
+    CMP X9, X21
+    B.EQ .Lcr_plain
+    ADR X9, colon_code_len_addr
+    LDR X9, [X9]
+    LDR X9, [X9, #-8]               // this definition's own code
+    ADR X10, tail_target
+    LDR X10, [X10]
+    CMP X9, X10
+    B.NE .Lcr_jump
+    CBZ X1, .Lcr_self_exit
+    ADR X9, tail_unclean
+    LDR X9, [X9]
+    CBNZ X9, .Lcr_plain
+.Lcr_jump:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, tail_end
+    STR XZR, [X9]
+    SUB X21, X21, #4                // take the call back
+    BL compile_local_release
+    CHECK_DICT 8
+    MOV W9, #0x7BFD                 // LDP X29, X30, [SP], #16 = 0xA8C17BFD
+    MOVK W9, #0xA8C1, LSL #16
+    STR W9, [X21], #4
+    ADR X9, tail_target
+    LDR X0, [X9]
+    LDP X29, X30, [SP], #16
+    B compile_branch_back           // B
+.Lcr_plain:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, tail_end
+    STR XZR, [X9]
+    BL compile_local_release
+    LDP X29, X30, [SP], #16
+    B compile_ret                   // LDP + RET
+.Lcr_self_exit:
+    ADR X9, tail_self_count
+    LDR X10, [X9]
+    CMP X10, #MAX_SELF_EXITS
+    B.HS .Lcr_plain                 // no room to note it: it stays a call
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    SUB X23, X21, #4                // the call
+    BL .Lcr_plain
+    SUB X24, X21, #4                // the RET
+    ADR X9, tail_self_count
+    LDR X10, [X9]
+    ADR X11, tail_self_sites
+    ADD X11, X11, X10, LSL #4
+    STP X23, X24, [X11]
+    ADD X10, X10, #1
+    STR X10, [X9]
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+
+// tail_self_exits — at `;`, in a definition that is clean: turn each noted
+// `recurse exit` into a jump to the start. The release code and the LDP move
+// down over the call, the jump takes the word after them, and the RET is never
+// reached. `;` flushes the I-cache over all of it afterwards.
+// Clobbers X9-X14.
+tail_self_exits:
+    ADR X9, tail_self_count
+    LDR X9, [X9]
+.Ltse_next:
+    CBZ X9, .Ltse_done
+    SUB X9, X9, #1
+    ADR X10, tail_self_sites
+    ADD X10, X10, X9, LSL #4
+    LDP X11, X12, [X10]             // the call, the RET
+    SUB X12, X12, #4                // where the jump goes
+.Ltse_move:
+    CMP X11, X12
+    B.HS .Ltse_jump
+    LDR W13, [X11, #4]
+    STR W13, [X11], #4
+    B .Ltse_move
+.Ltse_jump:
+    ADR X10, colon_code_len_addr
+    LDR X10, [X10]
+    LDR X10, [X10, #-8]
+    SUB X10, X10, X12
+    ASR X10, X10, #2
+    AND W10, W10, #0x3FFFFFF
+    MOV W13, #0x14000000            // B
+    ORR W13, W13, W10
+    STR W13, [X12]
+    B .Ltse_next
+.Ltse_done:
+    RET
 
 // ADR and LDR (literal) reach 1 MB either way. The code compiled and the cell or
 // body it names are both in dict_space, so its size is what keeps them in reach
@@ -2095,7 +2354,7 @@ compile_does_ref:
     LDR W10, [X0]
     SBFX X10, X10, #0, #26          // ...counts words from itself
     ADD X0, X0, X10, LSL #2
-    B compile_call
+    B compile_plain_ref
 
 // Templates for the above, as for compile_literal_imm.
 ref_adr_tmpl:
@@ -2275,6 +2534,7 @@ compile_literal:
 // Returns: X0 = address of the CBZ instruction (for patching).
 compile_0branch:
     CHECK_DICT 8
+    TAIL_FLOW
     MOV W9, #0x8669
     MOVK W9, #0xF840, LSL #16     // LDR X9, [X19], #8
     STR W9, [X21]
@@ -2290,6 +2550,7 @@ compile_0branch:
 // Returns: X0 = address of the B instruction (for patching).
 compile_branch:
     CHECK_DICT 4
+    TAIL_FLOW
     MOV W9, #0x0000
     MOVK W9, #0x1400, LSL #16     // B +0 (placeholder)
     MOV X0, X21                    // X0 = address of B instruction
@@ -2303,6 +2564,9 @@ compile_branch:
 //   B (unconditional): bits [31:29] = 000 → 26-bit offset in [25:0]
 //   CBZ / B.cond:      everything else    → 19-bit offset in [23:5]
 patch_forward:
+    TAIL_FLOW
+    ADR X9, tail_join              // a return compiled here has two ways in
+    STR X21, [X9]
     LDR W9, [X0]                   // read instruction
     SUB X10, X21, X0               // byte offset = HERE - instr_addr
     ASR X10, X10, #2               // word offset = byte_offset / 4
@@ -2327,6 +2591,7 @@ patch_forward:
 // Input: X0 = target address.
 compile_0branch_back:
     CHECK_DICT 8
+    TAIL_FLOW
     MOV X10, X0                    // X10 = target
     MOV W9, #0x8669
     MOVK W9, #0xF840, LSL #16     // LDR X9, [X19], #8
@@ -2347,6 +2612,7 @@ compile_0branch_back:
 // Input: X0 = target address.
 compile_branch_back:
     CHECK_DICT 4
+    TAIL_FLOW
     SUB X10, X0, X21               // byte offset = target - b_addr
     ASR X10, X10, #2               // word offset
     AND W10, W10, #0x3FFFFFF        // mask to 26 bits
@@ -3047,6 +3313,7 @@ forth_colon:
     // Compile prolog (STP X29, X30, [SP, #-16]!)
     BL compile_prolog
 
+    TAIL_RESET
     // Save data stack depth for control-flow balance check in ;
     ADR X9, colon_dsp
     STR X19, [X9]
@@ -3089,14 +3356,31 @@ forth_semicolon:
 
     STP X29, X30, [SP, #-16]!
 
-    // Release the frame BEFORE the RET, then forget the names: the list is
-    // per-definition, and a leftover would silently rename words in the next.
-    BL compile_local_release
+    // Compile the return, which releases the frame first, then forget the names:
+    // the list is per-definition, and a leftover would silently rename words in
+    // the next.
+    MOV X1, #1
+    BL compile_return
     ADR X9, locals_count
     STR XZR, [X9]
 
-    // Compile RET
-    BL compile_ret
+    // Nothing in it reached past its own return address: say so in the header,
+    // and let its own tail recursions jump.
+    ADR X9, tail_unclean
+    LDR X9, [X9]
+    CBNZ X9, .Lsemi_unclean
+    LDRB W9, [X22, #8]              // LATEST is the word being ended, unless
+    TST W9, #F_HIDDEN               //   STATE was set by hand with none open
+    B.EQ .Lsemi_unclean
+    LDRB W9, [X22, #9]
+    ORR W9, W9, #F2_CLEAN
+    STRB W9, [X22, #9]
+    ADR X9, optimize
+    LDR X9, [X9]
+    CBZ X9, .Lsemi_unclean
+    BL tail_self_exits
+.Lsemi_unclean:
+    TAIL_RESET
 
     // Calculate code length and write it (skip for :NONAME)
     ADR X9, colon_code_len_addr
@@ -4299,10 +4583,7 @@ forth_included:
     B.EQ .Lincl_unc_kept
     DROP_PARTIAL_HEADER
 .Lincl_unc_kept:
-    ADR X9, do_depth
-    STR XZR, [X9]                   // reset DO nesting
-    ADR X9, leave_count
-    STR XZR, [X9]                   // reset leave chain
+    TAIL_RESET                      // with DO nesting and the leave chain
     B .Lincl_err_tail
 
 .Lincl_open_err:
@@ -4463,6 +4744,8 @@ incl_err_open:   .ascii "Error: cannot open "
 .equ CF_CASE, 4                     // CASE sentinel: the bottom of this CASE
 .equ CF_OF, 5                       // OF's pending 0branch, consumed by ENDOF
 .equ CF_ENDOF, 6                    // ENDOF's arm-exit branch, consumed by ENDCASE
+.equ MAX_SELF_EXITS, 16             // most `recurse exit`s a definition can have
+                                    //   made into jumps; the rest stay calls
 .equ MAX_LEAVES, 32                 // most LEAVEs pending at once, in all the
                                     //   loops open (msg_leave_full says 32)
 
@@ -4596,6 +4879,9 @@ forth_else:
 // BEGIN ( C: -- dest )  IMMEDIATE, COMPILE_ONLY
 .global forth_begin
 forth_begin:
+    TAIL_FLOW
+    ADR X9, tail_join               // the branch back lands here
+    STR X21, [X9]
     STR X21, [X19, #-CELL]!        // push HERE
     MOV X9, #CF_DEST
     STR X9, [X19, #-CELL]!         // push tag
@@ -4684,7 +4970,7 @@ forth_recurse:
     ADR X9, colon_code_len_addr
     LDR X9, [X9]                    // X9 = address of code_len field
     LDR X0, [X9, #-8]              // X0 = code entry point (CodePtr field)
-    BL compile_call
+    BL compile_call_tail
     LDP X29, X30, [SP], #16
     RET
 
@@ -4715,7 +5001,7 @@ forth_of:
     MOV X23, X0                    // save
     // Compile DROP
     ADR X0, forth_drop
-    BL compile_call
+    BL compile_call_tail
     // Push patch address + tag: only ENDOF may consume this
     STR X23, [X19, #-CELL]!        // push patch address
     MOV X9, #CF_OF
@@ -4757,7 +5043,7 @@ forth_endcase:
     STP X29, X30, [SP, #-16]!
     // Compile DROP
     ADR X0, forth_drop
-    BL compile_call
+    BL compile_call_tail
 .Lendcase_loop:
     // Bound the scan by the definition's control-flow base: with no CASE to
     // close, walk off the compile-time stack and we'd patch whatever follows.
@@ -5005,7 +5291,7 @@ forth_to:
     MOV X0, X23
     BL compile_literal_imm
     ADR X0, forth_store
-    BL compile_call
+    BL compile_call_tail
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -5181,6 +5467,7 @@ forth_noname:
     // Push xt to data stack
     STR X23, [X19, #-CELL]!
 
+    TAIL_RESET
     // Save DSP AFTER pushing xt (so ; sees balanced stack)
     ADR X9, colon_dsp
     STR X19, [X9]
@@ -6159,6 +6446,7 @@ forth_here:
 .global forth_allot
 forth_allot:
     LDR X9, [X19], #CELL           // pop n
+    TAIL_BY_HAND
     // Bounds check: dict_space <= HERE + n <= dict_space + SIZE
     ADD X10, X21, X9
     ADRP X11, dict_space           // ADRP+ADD for the same reason as
@@ -6176,6 +6464,7 @@ forth_allot:
 .global forth_comma
 forth_comma:
     CHECK_DICT 8
+    TAIL_BY_HAND
     LDR X9, [X19], #CELL           // pop x
     STR X9, [X21]                   // store at HERE
     ADD X21, X21, #CELL             // advance HERE
@@ -6185,6 +6474,7 @@ forth_comma:
 .global forth_c_comma
 forth_c_comma:
     CHECK_DICT 1
+    TAIL_BY_HAND
     LDR X9, [X19], #CELL           // pop c
     STRB W9, [X21]                  // store byte at HERE
     ADD X21, X21, #1                // advance HERE
@@ -6330,6 +6620,8 @@ forth_does_runtime:
     CMP X10, X9
     B.NE 1f
     LDRB W9, [X22, #9]
+    AND W9, W9, #~F2_CLEAN          // what `;` found is about to be overwritten
+    STRB W9, [X22, #9]
     AND W9, W9, #F2_TYPE_MASK
     CBZ W9, 1f
     CMP W9, #T_NONAME
@@ -7457,10 +7749,7 @@ throw_x9:                           // break_entry joins here, with n in X9
     STR XZR, [X10]
     ADR X10, locals_count
     STR XZR, [X10]
-    ADR X10, do_depth
-    STR XZR, [X10]
-    ADR X10, leave_count
-    STR XZR, [X10]
+    TAIL_RESET                      // with DO nesting and the leave chain
 .Lthrow_pushn:
     LDP X29, X30, [SP], #16         // CATCH's frame record
     STR X9, [X19, #-CELL]!          // push n
@@ -7702,12 +7991,21 @@ forth_bracket_char:
 // EXIT ( -- )  Compile a return instruction.  IMMEDIATE+COMPILE_ONLY.
 .global forth_exit
 forth_exit:
-    STP X29, X30, [SP, #-16]!
-    BL compile_local_release        // an early exit leaves through the same door
-    BL compile_ret                  //   -- but the names stay in scope, since
-                                    //   the definition is still being compiled
-    LDP X29, X30, [SP], #16
-    RET
+    // Every open loop has to have been unlooped by now, or the return takes a
+    // loop's index for its address.
+    ADR X9, do_depth
+    LDR X9, [X9]
+    ADR X10, tail_unloops
+    LDR X10, [X10]
+    CMP X9, X10
+    B.EQ 1f
+    ADR X9, tail_unclean
+    MOV X10, #1
+    STR X10, [X9]
+1:  MOV X1, #0
+    B compile_return                // an early exit leaves through the same door
+                                    //   as `;` -- but the names stay in scope,
+                                    //   since the definition is still open
 
 // COMPILE, ( xt -- )  Compile a call to xt into the current definition.
 .global forth_compile_comma
@@ -7757,7 +8055,7 @@ forth_postpone:
     MOV X0, X1                      // the header, from FIND
     BL compile_literal
     ADR X0, forth_compile_name
-    BL compile_call
+    BL compile_call_tail
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -7926,7 +8224,7 @@ forth_dot_quote:
     STP X29, X30, [SP, #-16]!
     BL compile_s_quote
     ADR X0, forth_type
-    BL compile_call
+    BL compile_call_tail
     LDP X29, X30, [SP], #16
     RET
 
@@ -8186,6 +8484,17 @@ forth_plus_loop:
 .global forth_i
 forth_i:
     CHECK_DICT 8
+    ADR X9, do_depth                // with no loop open it reads its frame
+    LDR X9, [X9]
+    ADR X10, tail_unloops
+    LDR X10, [X10]
+    SUB X9, X9, X10
+    CMP X9, #1
+    B.GE 1f
+    ADR X9, tail_unclean
+    MOV X10, #1
+    STR X10, [X9]
+1:
     MOV W9, #(INSN_LDR_X9_SP & 0xFFFF)
     MOVK W9, #(INSN_LDR_X9_SP >> 16), LSL #16
     STR W9, [X21], #4
@@ -8198,6 +8507,17 @@ forth_i:
 .global forth_j
 forth_j:
     CHECK_DICT 8
+    ADR X9, do_depth                // likewise, unless two loops are open
+    LDR X9, [X9]
+    ADR X10, tail_unloops
+    LDR X10, [X10]
+    SUB X9, X9, X10
+    CMP X9, #2
+    B.GE 1f
+    ADR X9, tail_unclean
+    MOV X10, #1
+    STR X10, [X9]
+1:
     MOV W9, #(INSN_LDR_X9_SP_16 & 0xFFFF)
     MOVK W9, #(INSN_LDR_X9_SP_16 >> 16), LSL #16
     STR W9, [X21], #4
@@ -8249,6 +8569,17 @@ forth_leave:
 .global forth_unloop
 forth_unloop:
     CHECK_DICT 4
+    ADR X9, tail_unloops            // one more than the loops open here takes
+    LDR X10, [X9]                   //   return addresses off
+    ADD X10, X10, #1
+    STR X10, [X9]
+    ADR X9, do_depth
+    LDR X9, [X9]
+    CMP X10, X9
+    B.LS 1f
+    ADR X9, tail_unclean
+    STR X10, [X9]
+1:
     MOV W9, #(INSN_ADD_SP_16 & 0xFFFF)
     MOVK W9, #(INSN_ADD_SP_16 >> 16), LSL #16
     STR W9, [X21], #4
@@ -8276,11 +8607,11 @@ DEFWORD dict_accept,  "accept",  forth_accept,  dict_key
 DEFWORD dict_number,  "number",  forth_number,  dict_accept
 DEFWORD dict_find,       "find",       forth_find,       dict_number
 DEFWORD dict_parse_word, "parse-word", forth_parse_word, dict_find
-DEFWORD dict_execute,    "execute",    forth_execute,    dict_parse_word
+DEFWORD dict_execute,    "execute",    forth_execute,    dict_parse_word, 0, F2_CALLED
 DEFWORD dict_dot,        ".",          forth_dot,        dict_execute
 DEFWORD dict_dot_s,      ".s",         forth_dot_s,      dict_dot
 DEFWORD dict_bye,        "bye",        forth_bye,        dict_dot_s
-DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN
+DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN, F2_CALLED
 DEFWORD dict_colon,      ":",          forth_colon,      dict_lit
 DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
@@ -8313,9 +8644,9 @@ DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth
-DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY
-DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY
-DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY
+DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_tick,       "'",          forth_tick,        dict_r_fetch, F_IMMEDIATE
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
@@ -8646,6 +8977,31 @@ locals_names:                       // their names
 .global leave_stack
 leave_stack:                        // patch addresses of the pending LEAVEs;
     .space MAX_LEAVES * 8           //   LEAVE refuses one more than fits
+// For tail calls (compile_return). TAIL_RESET clears all but the sites, and
+// counts on the order.
+.global tail_end
+tail_end:                           // HERE just after a call that may become a
+    .space 8                        //   jump; 0 when there is none
+tail_target:                        // what that call calls
+    .space 8
+.global tail_join
+tail_join:                          // HERE where a branch last landed
+    .space 8
+.global tail_unloops
+tail_unloops:                       // UNLOOPs since the last way out
+    .space 8
+.global tail_unclean
+tail_unclean:                       // true: this definition, or a word it calls,
+    .space 8                        //   may touch a return address not its own
+.global tail_by_hand
+tail_by_hand:                       // true: `,` `c,` or `allot` ran in it
+    .space 8
+.global tail_self_count
+tail_self_count:                    // `recurse exit`s waiting for `;`...
+    .space 8
+.global tail_self_sites
+tail_self_sites:                    // ...each its call and its return
+    .space MAX_SELF_EXITS * 16
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state

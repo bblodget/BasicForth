@@ -678,6 +678,19 @@ t.until(b"Hi Hi Hi"); t.keys(CTRL_C)
 report("a script can catch ctrl-c", t.ended() == 30)
 t.close()
 
+# A word that ends by calling itself is a loop with the optimizations on. The
+# second one ends in `recurse exit`, and holds a local.
+t = Session(); t.until(b"> ")
+t.run(b": kept 7500 31 + ;")
+t.run(b"true (optimize) !")
+t.run(b": spin  recurse ;")
+t.run(b": spin2  {: a :} a 1+ recurse exit ;")
+t.keys(b"spin\r")
+report("ctrl-c stops an endless tail recursion", t.stop() and t.alive(), t.last)
+t.keys(b"0 spin2\r")
+report("...and one with a local, at exit", t.stop() and t.alive(), t.last)
+t.close()
+
 # A load cut short leaves nothing behind that stops the file, once corrected,
 # from loading again. The retry must print a sum: "already loading -- skipped"
 # would also come back with a clean prompt.
