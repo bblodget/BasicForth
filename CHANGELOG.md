@@ -4,6 +4,43 @@
 
 Assembly changed on both architectures.
 
+### New: tail calls, and tail recursion that does not use the return stack
+
+A definition that ends by calling another word now jumps to it. A word
+that calls itself last, with `recurse`, loops:
+
+    : countdown  dup 0> if 1- recurse exit then drop ;
+    10000000 countdown
+
+runs ten million deep, where it overflowed the return stack. An endless
+`: forever recurse ;` runs until Ctrl-C.
+
+A word that reaches for return addresses (`r> drop` to leave its caller,
+and the like) keeps working: the compiler follows which words do that,
+and leaves their calls as calls. `dis` shows the jump in place of the
+call and the `ret`.
+
+With `BASICFORTH_OPTIMIZE=0` in the environment no call becomes a jump,
+so a deeply tail-recursive word can overflow there. That variable turns
+off this and the other compiler optimizations; it is for finding out
+whether one of them is behind a problem.
+
+### Changed: `*/`, `;`, `s"`, `."`, `abort"` and `word`, to the standard
+
+- **`*/` and `*/mod` round toward zero,** as `/`, `mod` and `/mod` do.
+  Only a negative result with a remainder changes: `-7 2 3 */ .` was
+  -5 and is -4, and `-7 2 3 */mod . .` was `-5 1` and is `-4 -2`.
+- **A postponed `;`, `s"`, `."` or `abort"` compiles whatever STATE is.**
+  A word that postpones `;` can end a definition from between `[` and
+  `]`. Typed ones are as before, at the prompt too. One thing that
+  worked is now refused: an immediate word that postpones `s"`, `."` or
+  `abort"`, run at the prompt with no definition open, says `no
+  definition is open` where it used to interpret.
+- **`word` keeps a space that is part of the text.** It dropped one
+  space before every parse, and drops only the one that ends a name:
+  `: two 2 0 do [char] , word count type [char] | emit loop ;` then
+  `two one, two,` printed `one|two|` and prints `one| two|`.
+
 ### Faster: constants, variables, values and deferred words
 
 A definition that names a constant, a variable, a value, a deferred word
@@ -71,9 +108,9 @@ run over any number of lines, in a file or typed at the prompt.
 ### New: the standard core tests
 
 `make run-standard` runs the core tests that most Forth systems are
-checked with, and `make gates` includes it. 812 of 824 test lines pass;
-the rest are listed in `tests/standard/expected-failures.txt` with the
-reason for each. `make coverage` reports which of the standard's words
+checked with, and `make gates` includes it. 822 of 824 test lines pass;
+the two that do not are `find`, which takes an address and a length
+here, and are listed in `tests/standard/expected-failures.txt`. `make coverage` reports which of the standard's words
 are defined: 231 of 435.
 
 ### Fixed: four bugs the standard tests found
