@@ -12397,6 +12397,11 @@ wx "an address out of reach of the code, in every word that takes one" \
 '100 allocate drop constant m : t 5 m ! 1 m +! m @ . 7 m +! m @ . 5000000000 m ! m l@ . m w@ . 300 m c! m c@ .
 70000 m w! m w@ . -1 m l! m @ . 9 m ! m +! m @ . m ! m @ . m c! m c@ . m w! m w@ . m l! m l@ . ; 14 13 12 11 10 t'  \
 "6 13 705032704 61952 44 4464 8589934591 19 11 12 13 14"
+# The same wrong address in all of them would agree with itself, so the plain call
+# writes what a known address reads, and reads what it writes.
+wx "...and it is that address"  '100 allocate drop constant m : x! ! ; : x@ @ ;
+: t 5 m x! m @ . m c@ . m w@ . m l@ . 6 m ! m x@ . 1 m +! m x@ . 8 m c! m x@ . 9 m w! m x@ . 10 m l! m x@ . m ! m x@ . m +! m x@ . ; 3 11 t'  \
+"5 5 5 5 6 7 8 9 10 11 14"
 wx "division is not worked out while compiling, by zero or not" \
 ': t 7 0 / . 7 0 /mod . . -9 4 mod . 1 63 lshift -1 / . 0 1 0 um/mod . . ; t'  "0 0 0 -1 -9223372036854775808 0 0"
 

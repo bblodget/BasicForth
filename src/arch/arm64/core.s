@@ -2081,7 +2081,9 @@ compile_call:
 // interpreter comes in at compile_ref, which may leave a number or an address
 // waiting (wait_push). POSTPONE, what it leaves to run and COMPILE, come in at
 // compile_word, which leaves nothing: a program's own code runs next, and that
-// may look at HERE. The calls the compiler makes to its own helpers (forth_lit, the runtime behind
+// may look at HERE.
+//
+// The calls the compiler makes to its own helpers (forth_lit, the runtime behind
 // does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
 // references and use compile_call directly.
 //

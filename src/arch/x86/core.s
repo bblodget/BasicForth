@@ -1968,7 +1968,9 @@ compile_call:
 # interpreter comes in at compile_ref, which may leave a number or an address
 # waiting (wait_push). POSTPONE, what it leaves to run and COMPILE, come in at
 # compile_word, which leaves nothing: a program's own code runs next, and that
-# may look at HERE. The calls the compiler makes to its own helpers (forth_lit, the runtime behind
+# may look at HERE.
+#
+# The calls the compiler makes to its own helpers (forth_lit, the runtime behind
 # does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
 # references and use compile_call directly.
 #
@@ -1977,7 +1979,7 @@ compile_call:
 #     always right. So is LATEST, the one word (does>) can still change: inside
 #     a definition LATEST is that definition, but `-1 state !` can compile with
 #     none open.
-# Clobbers RAX, RCX, RDX, RSI, RDI.
+# Clobbers RAX, RCX, RDX, RSI, RDI, R8, R9, R11.
 .global compile_word
 compile_word:
     call compile_ref
@@ -2297,16 +2299,19 @@ wait_append:
     incq wait_count(%rip)
     ret
 
-# wait_pop — take the newest item: RAX = value.  Changes nothing else.
-wait_pop:
-    decq wait_count(%rip)
-wait_top:                           # read it: at wait_items + wait_count * 16
+# wait_top — RAX = the newest item's value.  wait_pop takes it off as well.
+# Neither changes any other register.
+wait_top:
     push %rcx
     mov wait_count(%rip), %rcx
     shl $4, %rcx
-    lea wait_items(%rip), %rax
+    lea wait_items-16(%rip), %rax
     mov (%rax,%rcx), %rax
     pop %rcx
+    ret
+wait_pop:
+    call wait_top
+    decq wait_count(%rip)
     ret
 
 # wait_settle — the end of a word with F2_WAITS that may leave something waiting.
@@ -2696,9 +2701,7 @@ known_plus_store:
 # The item at that depth, if the instruction can hold how deep it is.
 #   mov n*8(%r15), %rax ; sub $8, %r15 ; mov %rax, (%r15)       11 or 14 bytes
 known_pick:
-    decq wait_count(%rip)
     call wait_top
-    incq wait_count(%rip)
     cmp $4095, %rax                 # as far as ARM64's LDR reaches
     ja 2f
     call known_take
