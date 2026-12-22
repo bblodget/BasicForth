@@ -1720,10 +1720,32 @@ forth_parse_word:
     STR X12, [X9]                 // update to_in
     // len = current position - start
     ADD X15, X10, X12
+    ADR X9, name_end
+    STR X15, [X9]                 // for (name-end?)
     SUB X15, X15, X14             // X15 = length
     // Push c-addr and u (c-addr second, u on top)
     STR X14, [X19, #-CELL]!       // push c-addr
     STR X15, [X19, #-CELL]!       // push u (on top)
+    RET
+
+// (name-end?) ( -- flag )
+// True if >IN is still where PARSE-WORD stopped, at the end of a name. The
+// interpreter reads every name with it and leaves >IN on the space after, which
+// the standard counts as part of parsing the name. So a word that parses text
+// by another delimiter (WORD) drops that one space, and only then: after a
+// PARSE, or a store to >IN, a space is text.
+.global forth_name_end_query
+forth_name_end_query:
+    ADR X9, source_addr
+    LDR X10, [X9]
+    ADR X9, to_in
+    LDR X11, [X9]
+    ADD X10, X10, X11
+    ADR X9, name_end
+    LDR X11, [X9]
+    CMP X10, X11
+    CSETM X9, EQ
+    STR X9, [X19, #-CELL]!
     RET
 
 // ---------- EXECUTE (Forth-level) ----------
@@ -3686,6 +3708,10 @@ forth_evaluate:
     // the inner string's wording. Bracket it like the source context.
     // NOT X9/X10/X11-X14: X9 is u, X10 is c-addr, and X11-X14 hold the
     // source-context addresses the block below stores through.
+    // name_end below it: the string's own names overwrite that.
+    ADR X15, name_end
+    LDR X15, [X15]
+    STP X15, XZR, [SP, #-16]!       // name_end (+ padding)
     ADR X15, err_pfx_addr
     LDR X15, [X15]
     ADR X16, err_pfx_len
@@ -3733,6 +3759,9 @@ forth_evaluate:
     STR X9, [X11]
     ADR X11, err_pfx_len
     STR X10, [X11]
+    LDP X9, X10, [SP], #16          // name_end, padding
+    ADR X11, name_end
+    STR X9, [X11]
 
     MOV X0, X26                     // restore result
     LDP X27, X28, [SP], #16
@@ -3769,6 +3798,9 @@ forth_evaluate:
 .global forth_evaluate_lines
 forth_evaluate_lines:
     STP X29, X30, [SP, #-16]!
+    ADR X9, name_end
+    LDR X10, [X9]
+    STP X10, XZR, [SP, #-16]!       // name_end (+ padding)
     ADR X9, source_addr
     LDR X10, [X9]
     ADR X9, source_len
@@ -3829,6 +3861,9 @@ forth_evaluate_lines:
     STR X10, [X9]
     ADR X9, source_len
     STR X11, [X9]
+    LDP X10, X11, [SP], #16
+    ADR X9, name_end
+    STR X10, [X9]
     LDP X29, X30, [SP], #16
     CBNZ X0, .Leval_failed
     RET
@@ -3980,7 +4015,7 @@ forth_included:
     // Save the outer interpreter's source pointers. The line walk overwrites
     // source_addr/source_len/to_in; the caller must keep parsing its own line
     // after we return, and the mmap is freed on exit, so these are restored on
-    // the loop-exit paths. 32 bytes keeps SP 16-aligned (3 used, 8 pad).
+    // the loop-exit paths, and name_end with them. 32 bytes, SP 16-aligned.
     SUB SP, SP, #32
     ADR X9, source_addr
     LDR X10, [X9]
@@ -3991,6 +4026,9 @@ forth_included:
     ADR X9, to_in
     LDR X10, [X9]
     STR X10, [SP, #16]
+    ADR X9, name_end
+    LDR X10, [X9]
+    STR X10, [SP, #24]
 
     // Process file line by line
     ADR X9, walk_base
@@ -4079,6 +4117,9 @@ forth_included:
     STR X10, [X9]
     LDR X10, [SP, #16]
     ADR X9, to_in
+    STR X10, [X9]
+    LDR X10, [SP, #24]
+    ADR X9, name_end
     STR X10, [X9]
     ADD SP, SP, #32
     MOV X0, #0                      // return 0 = success
@@ -4178,6 +4219,9 @@ forth_included:
     STR X10, [X9]
     LDR X10, [SP, #16]
     ADR X9, to_in
+    STR X10, [X9]
+    LDR X10, [SP, #24]
+    ADR X9, name_end
     STR X10, [X9]
     ADD SP, SP, #32
     MOV X0, #1                      // return 1 = error
@@ -6523,7 +6567,7 @@ forth_source:
 // Frame layout (relative to handler; return stack grows down, STP pairs so
 // SP stays 16-byte aligned):
 //   [  0] previous handler (chain link)
-//   [  8] cur_line_off   [ 16] term_reads     [ 24] (padding)
+//   [  8] cur_line_off   [ 16] term_reads     [ 24] name_end
 //   [ 32] walk_base      [ 40] walk_size      [ 48] in_load
 //   [ 56] walk_next      [ 64] cur_source_id  [ 72] file_line_num
 //   [ 80] file_name_len  [ 88] file_name_addr [ 96] il_sp
@@ -7262,7 +7306,9 @@ forth_catch:
     STP X10, X11, [SP, #-16]!       // frame: walk_base, walk_size
     ADR X10, term_reads             // is the typed line still in its buffer?
     LDR X10, [X10]
-    STP X10, XZR, [SP, #-16]!       // frame: term_reads (+ padding)
+    ADR X11, name_end
+    LDR X11, [X11]
+    STP X10, X11, [SP, #-16]!       // frame: term_reads, name_end
     ADR X11, cur_line_off
     LDR X11, [X11]
     B .Lcatch_link
@@ -7332,6 +7378,8 @@ throw_x9:                           // break_entry joins here, with n in X9
     ADR X10, cur_line_off
     STR X13, [X10]                  // restore input source + error context
     LDP X15, X13, [SP], #16         // X15 = term_reads as it was at CATCH
+    ADR X10, name_end
+    STR X13, [X10]
     LDP X12, X13, [SP], #16         // loading resumes after the line CATCH
     ADR X10, walk_base              //   was on
     STR X12, [X10]
@@ -8331,7 +8379,8 @@ DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
 DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
-DEFWORD dict_abort,      "abort",      forth_abort,       dict_refill
+DEFWORD dict_name_end_q, "(name-end?)", forth_name_end_query, dict_refill
+DEFWORD dict_abort,      "abort",      forth_abort,       dict_name_end_q
 DEFWORD dict_quit,       "quit",       forth_quit,        dict_abort
 DEFWORD dict_unused,     "unused",     forth_unused,      dict_quit
 DEFWORD dict_case,       "case",       forth_case,        dict_unused,    F_IMMEDIATE+F_COMPILE_ONLY
@@ -8711,6 +8760,8 @@ source_len:                         // PARSE-WORD: total length of input
 .global to_in
 to_in:                              // PARSE-WORD: current parse offset
     .quad 0
+name_end:                           // PARSE-WORD: where the last name ended, an
+    .quad 0                         //   address, so it is of one buffer only
 .global optimize
 optimize:                           // may compile_word choose anything but a call?
     .quad -1                        //   (optimize) in Forth; main.s clears it when

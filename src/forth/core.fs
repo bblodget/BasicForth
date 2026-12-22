@@ -172,11 +172,12 @@
 \ WORD ( char "<chars>ccc<char>" -- c-addr )
 \ Skip leading delimiters, parse up to the next one, return a counted string
 \ at HERE. A space stands for any white space, as it does for PARSE-WORD.
-\ With another delimiter, the one space or tab that ends the name of the word
-\ being run is still in front of the text. It is dropped, as S" drops a space.
+\ With another delimiter, the one space or tab that ends a name just read is
+\ still in front of the text, and is dropped. Anywhere else, as when one word
+\ runs WORD twice, a space in front is text.
 : WORD
     dup 32 = if  drop parse-word  else
-        (next-ch) 33 < if  1 >in +!  then
+        (name-end?)  (next-ch) 33 <  and if  1 >in +!  then
         begin  dup (next-ch) =  while  1 >in +!  repeat
         parse
     then                            ( c-addr u )

@@ -1983,6 +1983,27 @@ static void test_type_codes(void)
     }
 }
 
+/* (name-end?): true where PARSE-WORD left >IN, false once something else moved
+ * it, and true again after a nested EVALUATE. */
+static void test_name_end(void)
+{
+    static const struct { const char *name, *src; int64_t want; } t[] = {
+        { "(name-end?): after PARSE-WORD, not after PARSE",
+          ": t parse-word 2drop (name-end?) 10 * 41 parse 2drop (name-end?) + ;"
+          " t ab x)", -10 },
+        { "(name-end?): not when >IN has moved",
+          ": t 1 >in +! (name-end?) ; t  ", 0 },
+        { "(name-end?): kept across EVALUATE",
+          ": t s\" 1 drop\" evaluate (name-end?) ; t", -1 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int depth;
+        int64_t got = eval_1(t[i].src, &depth);
+        if (depth == 1 && got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got %ld depth=%d", got, depth);
+    }
+}
+
 /* `;` goes by the open header, not by STATE, which `[` has made 0. */
 static void test_semicolon_state_0(void)
 {
@@ -2256,6 +2277,7 @@ int main(void)
     test_lit_negative();
     test_type_codes();
     test_semicolon_state_0();
+    test_name_end();
     test_compiler_state();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)

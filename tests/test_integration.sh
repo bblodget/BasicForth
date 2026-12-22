@@ -3234,6 +3234,24 @@ assert_result "word: nothing left on the line" "$wd
 : w2 [char] , word [w] ; w2"                                    "[]"
 assert_result "word: only delimiters left" "$wd
 : w2 [char] , word [w] ; w2 ,,,"                                "[]"
+assert_result "word: a space after the first delimiter is text" "$wd
+: w3 2 0 do [char] , word [w] loop ; w3 a b, c d,5 ."          "[a b][ c d]5"
+assert_result "word: so is one that >IN was moved to" "$wd
+: w4 3 >in +! [char] , word [w] ; w4 ab cd,"                    "[ cd]"
+assert_result "word: the space that ends a name parse-word read is not" "$wd
+: w5 parse-word type [char] , word [w] ; w5 ab  cd,"            "ab[ cd]"
+assert_result "word: nor the one after its own name, after an evaluate" "$wd
+: w6 s\" 1 drop\" evaluate [char] , word [w] ; w6  ab,"         "[ ab]"
+assert_result "word: ...or a throw out of one" "$wd
+: x9 9 throw ;  : ev s\" x9\" evaluate ;
+: w7 ['] ev catch . [char] , word [w] ; w7  ab,"                "9 [ ab]"
+wd_inc="$(mktemp)"
+printf '1 drop\n\n2 drop\n' > "$wd_inc"
+assert_result "word: ...or a file it loads" "$wd
+: w8 s\" $wd_inc\" included [char] , word [w] ; w8  ab,"        "[ ab]"
+rm -f "$wd_inc"
+assert_result "word: ...or a buffer of lines it runs" "$wd
+: w9 s\" 1 drop\" (evaluate-lines) [char] , word [w] ; w9  ab,"  "[ ab]"
 # From a file, because a tab typed at the prompt asks for completion.
 wd_file="$(mktemp)"
 printf '%s\nbl word\t \tfoo\t7 . [w]\n: w2 [char] , word [w] ;\nw2\ta b, w2\n8 .\n' "$wd" > "$wd_file"
