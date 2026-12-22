@@ -12051,6 +12051,12 @@ tc "recurse at exit, with hand-laid code after it" \
 tc "recurse in a does> body calls the defining word" \
     ': mk dup 0= if drop pb exit then create , does> pa @ recurse ; 0 mk 5 mk x : t 0 [ '\'' x drop ] mk ; [[ t ]]'  "[B]"
 
+# --- a colon word that does> patches afterwards ---
+# (On x86-64 the patch lands inside an instruction of such a word, which then
+# cannot be run at all; its clean bit is looked at below.)
+[ $tc_arch = arm64 ] && tc "a patched word that returns past its caller" \
+    ': pt does> drop r> drop ; : w 1 2 3 4 2drop 2drop ; pt : t pa w ; : u t pb ; : v u pc ; [[ v ]]'  "[ABC]"
+
 # --- the switch, moved while running ---
 tc "a word compiled with the switch off keeps its rules" \
     '0 (optimize) ! : a1 pa r> drop ; true (optimize) ! : a2 a1 ; : a3 a2 pb ; : a4 a3 pc ; [[ a4 ]]'  "[ABC]"
@@ -12133,6 +12139,14 @@ swap 2* - + unit / 100 + ."  "$((100 + $3))"
 }
 tj_two "a deferred word last"              'd'                 0
 tj_two "a colon word last"                 'p'                 1
+
+# The newest word may still be patched by does>, which can only be reached with no
+# definition open: the first of these calls it, the second calls it once it is
+# not the newest any more. The marker makes it the newest again after another.
+assert_result "no jump to a word that does> may still patch" "$tj_pre
+true (optimize) ! : t0 1 drop ;  marker gone : t1 ; gone
+here -1 state ! t0 exit [ here swap - : t1 ;
+here -1 state ! t0 exit [ here swap - - unit / 100 + ."  "101"
 
 # A definition given up leaves nothing for the next one to inherit.
 tj "after an abandoned definition with hand-laid code"  'p'  1  ': bad [ 1 c, ] nosuchword'
