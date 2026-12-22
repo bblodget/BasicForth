@@ -8783,6 +8783,29 @@ else
         "$(printf '%s\n: greet ." hi there" ;\ndis greet' "$dis_pre")"  's" hi there"'
     assert_contains "dis names an xt literal" \
         "$(printf "%s\n: runner ['] dup execute ;\ndis runner" "$dis_pre")"  "xt: dup"
+    # An address compiled in place has the word's name looked up for it. The
+    # calls these replace were named too, so this holds in both modes.
+    dis_kinds="$dis_pre
+42 constant kk variable vv 5 value uu defer dd : mk create , does> @ ; 6 mk ww"
+    dis_in() { run_forth "$dis_kinds
+: t $1 ;
+dis t" | sed '/^> /d'; }
+    for dis_w in vv uu dd ww; do
+        hw_check "dis names $dis_w where it is compiled"  "$(dis_in $dis_w)"  "\\ $dis_w"
+    done
+    dis_calls=$(dis_in "kk vv uu ww" | grep -cE "(call|bl)[[:space:]].*[\\] (kk|vv|uu|ww)")
+    dis_num=$(dis_in kk | grep -c "0x2a")
+    if [ "$OPT_MODE" = "off" ]; then dis_exp="4 0"; else dis_exp="0 1"; fi
+    hw_check "dis: calls to a data word's stub, and a constant's number"  "$dis_calls $dis_num"  "$dis_exp"
+    [ "$OPT_MODE" = "off" ] || hw_check "dis names the code after does>"  "$(dis_in ww)"  '\ does> of mk'
+    hw_check "dis leaves small numbers and branches unnamed" \
+        "$(dis_in "if 5 else 8 then" | grep -c '[\] ')"  "0"
+    hw_check "dis names what postpone holds" \
+        "$(dis_in "postpone vv")"  '\ nt: vv'
+    hw_check "dis reads a word of every kind to its end" \
+        "$(run_forth "$dis_kinds
+: t kk vv uu dd ww s\" xyz\" 2drop ;
+dis t" | sed '/^> /d' | grep -E 'bytes at|s" xyz|ret' | wc -l)"  "3"
     assert_error  "dis unknown word" \
         "$(printf '%s\ndis nosuchword' "$dis_pre")"  "? nosuchword"
     assert_contains "dis without a name" \
@@ -9089,6 +9112,15 @@ variable d
 : go     ['"'"'] probe thread drop join 2drop  d @ . ;
 go' \
 "0"
+
+thr_check "code compiled before sees a value a worker sets, and the reverse" \
+'require threads.fs
+5 value u  variable got
+: shown  u 100 + . ;
+: work   u got !  7 to u ;
+: go     6 to u  ['"'"'] work thread drop join 2drop  got @ 100 + . shown ;
+go' \
+"106 107"
 
 thr_check "BASE is per-thread: a worker going hex leaves the REPL decimal" \
 'require threads.fs
@@ -11586,14 +11618,132 @@ assert_result "a word of each kind, compiled" \
 : mk create , does> @ ; 9 mk w create c 11 ,
 : t k v ! v @ u d w c @ + + + + ; t . 30 to u t .'  "33 56"
 
-# The table has an entry for every code the four bits can hold.
-assert_result "every type code compiles a reference that runs" \
+# The table has an entry for every code the four bits can hold. The ones that
+# belong to a data word read its stub, so a colon word can only try the others.
+assert_result "every other type code compiles a reference that runs" \
 ': w 3 ; (latest@) 9 + constant f2
 variable sum 0 sum !
-: try 16 0 do i f2 c! s" : x w ; x sum +!" evaluate loop ; try 0 f2 c! sum @ .'  "48"
+: try ( hi lo -- ) do i f2 c! s" : x w ; x sum +!" evaluate loop ;
+1 0 try 4 3 try 16 7 try 0 f2 c! sum @ .'  "33"
+
+# --- compiled in place ---
+# How many bytes a definition holding one reference takes, plus 100: the only
+# sign, without a disassembler, that the reference is not a call to the word.
+cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create w 4 , patch
+: sz here swap - 100 + . ;'
+cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
+case "$OPT_MODE $(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    "on 101"*)   cp_want="112 112 115 107 117" cp_onoff="106 112 106" ;;
+    "on 112"*)   cp_want="120 120 120 120 124" cp_onoff="116 120 116" ;;
+    "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 112 106" ;;
+    "off 112"*)  cp_want="116 116 116 116 116" cp_onoff="116 120 116" ;;
+    *)           cp_want="unknown"             cp_onoff="unknown" ;;
+esac
+assert_result "in place: constant, create, value, defer, does>" \
+    "$cp_kinds
+$cp_sizes"  "$cp_want"
+assert_result "in place: the same through postpone" \
+    "$cp_kinds
+: pk postpone k ; immediate : pc postpone c ; immediate : pu postpone u ; immediate
+: pd postpone d ; immediate : pw postpone w ; immediate
+$(echo "$cp_sizes" | sed 's/: \(t.\) \(.\) ;/: \1 p\2 ;/g')"  "$cp_want"
+assert_result "postpone asks for the kind when it runs, not before" \
+    ": patch does> @ 100 + ; create w 5 , : pw postpone w ; immediate
+$cp_kinds
+: t pw ; t @ ."  "5"
+assert_result "(optimize) off makes the next reference a call, and only that" \
+    "$cp_kinds
+0 (optimize) ! : t1 k ; ' t1 sz  true (optimize) ! : t2 k ; ' t2 sz  0 (optimize) ! : t3 k ; ' t3 sz"  "$cp_onoff"
+
+# A number too wide for one short immediate, on both sides of zero.
+assert_result "in place: constants of every width" \
+'5000000000 constant a -5000000000 constant b -7 constant c 2147483648 constant d -2147483648 constant e
+-1 1 rshift constant f f negate 1- constant g 0 constant z 65536 constant h
+: t a . b . c . d . e . f . g . z . h . ; t' \
+"5000000000 -5000000000 -7 2147483648 -2147483648 9223372036854775807 -9223372036854775808 0 65536"
+
+# does> changes the kind of the word it patches, and only LATEST can be patched.
+# Inside a definition LATEST is that definition. `-1 state !` is the one way to
+# compile a reference to LATEST itself, and that has to be a call, or the does>
+# that follows would leave it stale. The size of a bare compile, says which.
+assert_result "a reference to LATEST is a call" \
+'create w 5 , here -1 state ! w [ here swap - here '\'' w compile, here swap - = 100 + .'  "99"
+assert_result "a reference compiled after does> runs the does> code" \
+': patch does> @ 1+ ; create w 41 , patch : t w ; t .'  "42"
+assert_result "does> after a later definition leaves a compiled reference alone" \
+': patch does> 1+ ; create w 41 , : t w @ ; create x patch t . : t2 w @ 1+ ; t2 . x x - .'  "41 42 0"
+assert_error  "create is refused while a definition is open" \
+    ': t [ create w ] w ;'  "still open"
+assert_result "in place through evaluate, and [ ... ]" \
+': w@, s" w @ k +" evaluate ; immediate 40 constant k create w 2 , : t w@, ; t . : t2 [ k 1+ ] literal k + ; t2 .'  "42 81"
+assert_result "in place inside :noname" \
+'40 constant k variable v 2 v ! :noname k v @ + ; execute .'  "42"
+
+# A value and a deferred word are read when the code runs.
+assert_result "a compiled value sees a later to" \
+'5 value u : t u 100 + . ; : s to u ; t 6 to u t 7 s t'  "105 106 107"
+assert_result "a value on both sides of its own to" \
+'5 value u : t u 1+ to u u 100 + . ; t t'  "106 107"
+assert_result "a compiled deferred word sees a later is" \
+'defer d : a 101 . ; : b 102 . ; : t d ; : s is d ; '\'' a is d t '\'' b is d t '\'' a s t'  "101 102 101"
+assert_result "a deferred word takes and leaves its arguments" \
+'defer d : t 40 2 d 100 + ; '\'' + is d t . '\'' - is d t .'  "142 138"
+assert_result "a deferred word that calls itself" \
+'defer d : f dup if 1- d 1+ then ; '\'' f is d : t 50 d 100 + ; t . depth 100 + .'  "150 100"
+assert_result "an uninitialized deferred word names itself" \
+'defer dd : t 1 dd 2 ; t
+depth 100 + .'  "dd: uninitialized deferred word"
+assert_result "...with the word it was given before is" \
+'defer dd : t dd ; '\'' dd defer@ : one 101 . ; '\'' one is dd t is dd t'  "101 dd: uninitialized deferred word"
+
+# does> children: the body address, then the shared code.
+assert_result "a does> child, one cell" \
+': konst create , does> @ ; 42 konst a : t a a + ; t .'  "84"
+assert_result "a does> child that takes an index" \
+': arr create cells allot does> swap cells + ; 5 arr a : put 5 0 do i 10 * i a ! loop ; : t 5 0 do i a @ . loop ; put t'  "0 10 20 30 40"
+assert_result "a does> child and its >body agree" \
+': mk create , does> ; 7 mk a : t a ; t '\'' a >body - 100 + . '\'' a execute t - 100 + . t @ 100 + .'  "100 100 107"
+assert_result "does> code that calls another child" \
+': konst create , does> @ ; 40 konst a : add create , does> @ a + ; 2 add b : t b ; t . b .'  "42 42"
+assert_result "a 2constant and a 2variable" \
+'40 2 2constant tw 2variable tv : t tw + . tw tv 2! tv 2@ - . ; t'  "42 38"
+
+# A compiled reference keeps the word it was compiled against.
+assert_result "a redefinition leaves compiled references alone" \
+'1 constant k variable v 2 v ! 3 value u : f 4 ; defer d '\'' f is d
+: t k . v @ . u . d . ; 11 constant k variable v 12 v ! 13 value u defer d t 103 to u t'  "1 2 3 4 1 2 3 4"
+assert_result "marker leaves older references alone" \
+'41 constant k variable v 1 v ! 5 value u : t k v @ + . u . ; marker m 9 constant k create v 9 , 9 value u : t k ; m
+6 to u t : t2 k u + . ; t2'  "42 6 47"
+assert_result "...and what replaces the forgotten words is right" \
+'marker m 9 constant k : t k ; m marker m 8 constant k 7 value u : t k . u . ; t 6 to u t'  "8 7 8 6"
+
+# What does not go through the table.
+assert_result "in place next to locals, recurse, control flow and strings" \
+'3 constant k variable v 2 value u
+: a {: x :} x k + u * ; : f dup k > if k - recurse then ; : g k 0 do i v +! loop v @ ;
+: h k case 2 of ." two" endof 3 of ." three" endof endcase ; : s s" abc" nip k + ; : e u if k exit then 9 ;
+0 v ! 4 a . 11 f . g . h s . e .'  "14 2 3 three6 3"
+assert_result "in place inside begin while repeat and ?do" \
+'5 constant k variable v 0 value u : t 0 v ! begin v @ k < while 1 v +! u 2 + to u repeat u . v @ . k k ?do 9 . loop ; t'  "10 5"
+
+# Every routine stops at the end of the dictionary, and the line is rolled back.
+for cp_w in k c u d w; do
+    assert_result "dictionary full in a run of: $cp_w" \
+        "$cp_kinds
+: many 60 0 do s\" $cp_w\" evaluate loop ; immediate
+unused 200 - allot
+: t many ;
+unused 100 + .
+: t2 k 100 + . ; t2"  "dictionary full
+300  ok
+105"
+done
 
 assert_result "compile, compiles a call"    ': c+ ['\''] + compile, ; immediate : t 2 40 c+ ; t .'  "42"
 assert_result "compile, takes any kind"     '42 constant k : ck ['\''] k compile, ; immediate : t ck ; t .'  "42"
+assert_result "(compile-name) compiles from a header" \
+    '42 constant k (latest@) : t [ dup (compile-name) ] ; t . drop'  "42"
 assert_result "postpone in a defining word" ': plus: ( n -- ) >r : r> postpone literal postpone + postpone ; ;
 40 plus: more 2 more .'  "42"
 assert_result "postpone of a constant and a variable" \

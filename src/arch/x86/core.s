@@ -1843,7 +1843,9 @@ compile_call:
 #
 # In: RAX = xt, RDX = the word's header, or 0 when the caller has only an xt.
 #     With no header, or with (optimize) off, it is a plain call, which is
-#     always right.
+#     always right. So is LATEST, the one word (does>) can still change: inside
+#     a definition LATEST is that definition, but `-1 state !` can compile with
+#     none open.
 # Clobbers RAX, RCX, RDX.
 .global compile_word
 compile_word:
@@ -1851,27 +1853,81 @@ compile_word:
     jz compile_call
     cmpq $0, optimize(%rip)
     je compile_call
+    cmp %r12, %rdx
+    je compile_call
     movzbl 9(%rdx), %edx            # Flags2
     and $F2_TYPE_MASK, %edx
     lea compile_table(%rip), %rcx
     jmp *(%rcx,%rdx,8)              # RAX = xt
 
 # How each type code compiles, one entry for every value the code can hold, so
-# no header can index past the end. Every entry is a plain call.
+# no header can index past the end. The routines read the word's stub: its cell
+# is at xt+5, and the jump (does>) wrote into it at xt+13. Nothing is recorded;
+# the stub stays as it is for ', execute, >body, `to` and `is`.
 .section .data.rel.ro,"aw"
 .balign 8
 compile_table:
     .quad compile_call              # 0: plain code
-    .quad compile_call              # T_DEFER
-    .quad compile_call              # T_VALUE
+    .quad compile_defer_ref         # T_DEFER
+    .quad compile_value_ref         # T_VALUE
     .quad compile_call              # T_NONAME
-    .quad compile_call              # T_CONSTANT
-    .quad compile_call              # T_CREATE
-    .quad compile_call              # T_DOES
+    .quad compile_cell_imm          # T_CONSTANT: its number
+    .quad compile_cell_imm          # T_CREATE: its body address
+    .quad compile_does_ref          # T_DOES
     .rept F2_TYPE_MASK - T_DOES
     .quad compile_call              # unassigned
     .endr
 .text
+
+# Push what the stub's cell holds now, as an immediate. For a cell that nothing
+# writes once the word is complete.  11 bytes, or 17 for a wide number.
+compile_cell_imm:
+    mov 5(%rax), %rax
+    jmp compile_literal_imm
+
+# Load the cell when the code runs, since `to` may write it at any time.
+#   mov cell(%rip),%rax ; sub $8,%r15 ; mov %rax,(%r15)             14 bytes
+compile_value_ref:
+    CHECK_DICT 14
+    movb $0x48, 0(%r13)             # mov rel32(%rip), %rax
+    movb $0x8B, 1(%r13)
+    movb $0x05, 2(%r13)
+    lea 5(%rax), %rax               # the cell...
+    lea 7(%r13), %rcx               # ...from the end of the instruction
+    sub %rcx, %rax
+    mov %eax, 3(%r13)
+    movb $0x49, 7(%r13)             # sub $8, %r15
+    movb $0x83, 8(%r13)
+    movb $0xEF, 9(%r13)
+    movb $0x08, 10(%r13)
+    movb $0x49, 11(%r13)            # mov %rax, (%r15)
+    movb $0x89, 12(%r13)
+    movb $0x07, 13(%r13)
+    add $14, %r13
+    ret
+
+# Call through the cell, since `is` may write it at any time. Until it does, the
+# cell holds the stub that reports the word as uninitialized.
+#   call *cell(%rip)                                                 6 bytes
+compile_defer_ref:
+    CHECK_DICT 6
+    movb $0xFF, 0(%r13)
+    movb $0x15, 1(%r13)
+    lea 5(%rax), %rax
+    lea 6(%r13), %rcx
+    sub %rcx, %rax
+    mov %eax, 2(%r13)
+    add $6, %r13
+    ret
+
+# Push the body address, then call the does> code the stub jumps to.  16 bytes
+compile_does_ref:
+    push %rax
+    call compile_cell_imm
+    pop %rcx
+    movslq 14(%rcx), %rax           # the stub's jmp rel32...
+    lea 18(%rcx,%rax), %rax         # ...counts from the end of the jmp
+    jmp compile_call
 
 # ---------- compile_ret (internal) ----------
 # Compile a RET instruction at HERE.  Advances HERE by 1 byte.
@@ -6772,12 +6828,23 @@ forth_compile_comma:
     xor %edx, %edx                  # an xt alone: no header, so a plain call
     jmp compile_word                # tail call
 
+# (compile-name) ( nt -- )  Compile a reference to the word with this header.
+# What POSTPONE of a non-immediate word leaves to be run.
+.global forth_compile_name
+forth_compile_name:
+    mov (%r15), %rdx
+    add $CELL, %r15
+    mov %rdx, %rax
+    call meta_from_entry            # RAX = its metadata block; clobbers RCX
+    mov -12(%rax), %rax             # CodePtr = xt
+    jmp compile_word                # tail call
+
 # POSTPONE ( "<spaces>name" -- )  IMMEDIATE+COMPILE_ONLY.
 # If the word is IMMEDIATE: compile a CALL to it (so it runs at runtime).
-# If non-immediate: compile code that will compile a CALL at runtime.
-# This is: compile LITERAL(xt) + compile CALL(forth_compile_comma)
-# The deferred reference carries the xt and not the header, so it compiles as a
-# plain call whatever the word's type.
+# If non-immediate: compile code that will compile a reference to it at runtime.
+# This is: compile LITERAL(header) + compile CALL(forth_compile_name)
+# It carries the header and not the xt, so the reference it defers compiles by
+# the word's type, like any other.
 .global forth_postpone
 forth_postpone:
     push %rbx
@@ -6797,10 +6864,11 @@ forth_postpone:
     cmpq $2, %rbx
     je .Lpostpone_immediate
 
-    # Non-immediate: compile LITERAL(xt) + CALL(forth_compile_comma)
-    call compile_literal            # xt: keep the annotated form (see ')
-    lea forth_compile_comma(%rip), %rax
-    call compile_call               # compile call to forth_compile_comma
+    # Non-immediate: compile LITERAL(header) + CALL(forth_compile_name)
+    mov %rdx, %rax                  # the header, from FIND
+    call compile_literal            # keep the annotated form (see ')
+    lea forth_compile_name(%rip), %rax
+    call compile_call
     pop %rbx
     ret
 
@@ -7474,7 +7542,8 @@ DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
 DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
 DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_optimize
+DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_compile_name
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
