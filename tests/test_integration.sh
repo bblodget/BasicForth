@@ -8901,6 +8901,20 @@ dis t" | sed '/^> /d'; }
     for dis_w in vv uu dd ww; do
         hw_check "dis names $dis_w where it is compiled"  "$(dis_in $dis_w)"  "\\ $dis_w"
     done
+    for dis_w in 'vv @' '5 vv !' 'vv +!' 'vv c@' '1 vv c!' 'vv +' '3 to uu' 'to uu' 'uu 1+'; do
+        dis_n=${dis_w#* }; [[ $dis_w == vv* ]] && dis_n=vv; [[ $dis_w == *uu* ]] && dis_n=uu
+        hw_check "dis names what an instruction works on: $dis_w"  "$(dis_in "$dis_w")"  "\\ ${dis_n%% *}"
+    done
+    dis_buf="create buf 40 allot create nx 1 , : t"
+    if [ "$OPT_MODE" = "off" ]; then dis_exp='\ buf'; else dis_exp='\ buf + 16'; fi
+    hw_check "dis names a place inside a buffer" \
+        "$(run_forth "$dis_pre
+$dis_buf buf 16 + c@ ;
+dis t" | sed '/^> /d')"  "$dis_exp"
+    hw_check "dis: past the end of a buffer is not in it" \
+        "$(run_forth "$dis_pre
+$dis_buf buf 40 + ;
+dis t" | sed '/^> /d' | grep -c 'buf + ')"  "0"
     dis_calls=$(dis_in "kk vv uu ww" | grep -cE "(call|bl)[[:space:]].*[\\] (kk|vv|uu|ww)")
     dis_num=$(dis_in kk | grep -c "0x2a")
     if [ "$OPT_MODE" = "off" ]; then dis_exp="4 0"; else dis_exp="0 1"; fi
@@ -12212,7 +12226,7 @@ tj "exit in an if, and the end"            '0= if p exit then p'  2
 tj "exit twice"                            'dup if p exit then dup if p exit then p'  3
 tj "a return that then lands on"           '0= if p then'      0
 tj "a return that else and then land on"   '0= if p else p then'  0
-tj "a call after then"                     '0= if 5 drop then p'  1
+tj "a call after then"                     '0= if dup drop then p'  1
 tj "exit in a begin"                       'begin dup if p exit then 1- again'  1
 tj "after until"                           'begin dup until p'  1
 tj "a return that until falls to"          'begin p dup until'  0
@@ -12319,6 +12333,291 @@ for ck_arch in x86 arm64; do
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
         "$ck_status $ck_out"  "0 240 primitives, 5 have to be called: >r execute lit r> r@"
 done
+
+# =========================================================================
+section "Waiting Constants: Results"
+# =========================================================================
+# With the optimizations on, a number or an address waits to be compiled so that
+# the next word can use it (docs/Compiler.md, "Waiting Items"). tests/waiting.fs
+# compiles each word that does with its operands on the stack, with one known,
+# and with both known, over the ends of every range, and counts the times the
+# three disagree. Nothing in this section or the next two says what was compiled,
+# so all of it has to print the same with the switch off.
+# Everything printed, on one line, has to be what is expected and nothing more: a
+# number that landed in the wrong place can easily leave the right one inside a
+# wrong line.
+wx() {
+    local out; out=$(run_forth "$2" | sed '/^> /d; /^>$/d; /^\.\.\. /d; s/^> //; s/ *ok$//;
+        s/redefined [^ ]* //g' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Input:    %s\n    Expected: %s\n    Got:      %s\n" \
+            "$1" "$2" "$3" "$out"; ((failed++))
+    fi
+}
+wk_pre="include $REPO_ROOT/tests/waiting.fs"
+wk() {  # <runner> <how many cases each> <words...>
+    local runner="$1" cases="$2" w src="$wk_pre" out; shift 2
+    for w in "$@"; do src="$src
+s\" $w\" $runner"; done
+    out=$(run_forth "$src" | sed '/^> /d')
+    for w in "$@"; do
+        hw_check "$w: the same with its operands known ($cases cases)" \
+            "$(awk -v w="$w: " 'index($0, w) == 1' <<< "$out")"  "$w: 0 wrong of $cases"
+    done
+}
+wk two 2738      + - '*'
+wk two 2738      and or xor
+wk two 2738      lshift rshift =
+wk two 2738      '<>' '<' '>'
+wk two 2738      '<=' '>=' 'u<'
+wk two 2738      'u<=' 'u>=' min
+wk two 2738      max 'um*' 'm*'
+wk two 2738      swap over nip
+wk two 2738      tuck 2dup 2drop
+wk one 37        negate 1+ 1- abs 0= '0<>' '0<' '0>' invert popcount 2/ 's>d' dup '?dup' drop
+wk fetches 24    @ c@ w@ l@
+wk stores 666    ! c! w! l! +!
+wx "the same through a variable and a value"  "$wk_pre
+names"  "named: 0 wrong of 185"
+wx "pick with a known index, at every depth"  "$wk_pre
+picks"  "pick: 0 wrong of 19"
+
+wx "a chain of operations on known numbers" \
+': t 1 2 3 4 5 6 7 8 9 10 11 12 + + + + + + + + + + + ; t . : u 1 2 3 4 5 6 7 8 9 10 11 12 13 ; u depth . clearstack : w 1 2dup 2dup 2dup 2dup 2dup 2dup 2dup ; 0 w depth . '  "78 13 16"
+wx "known numbers from every kind of name" \
+'6 constant six 7 constant seven create c 5 , 40 c 8 + ! 3 allot variable v 9 v !
+: t six seven * . c @ six + . c 8 + @ 2 + . c 8 + c - . v @ seven - . six v +! v @ . ; t'  "42 11 42 8 2 15"
+wx "an address far away, and one computed from another" \
+'create far 300000 allot far 299992 + constant end : t 77 end ! end @ . 78 far 299992 + ! end @ . far 299992 + @ . far end - . ; t'  \
+"77 78 78 -299992"
+wx "division is not worked out while compiling, by zero or not" \
+': t 7 0 / . 7 0 /mod . . -9 4 mod . 1 63 lshift -1 / . 0 1 0 um/mod . . ; t'  "0 0 0 -1 -9223372036854775808 0 0"
+
+# --- a stack underflow has to stay one ---
+# Each line runs a definition with one item too few under it. A word compiled in
+# place has to touch the item it misses, as the primitive does.
+wu_words=('4 +' '4000000 +' '5000000000 +' '4 -' '5000000000 -' '3 *' '1000 *' '5000000000 *' '7 and'
+    '10 and' '5000000000 and' '-1 and' '1 or' '10 or' '1 xor' '10 xor' '0 lshift' '3 lshift' '0 rshift' '3 rshift'
+    '4 =' '4 <>' '4 <' '4 >' '4 <=' '4 >=' '4 u<' '4 u<=' '4 u>=' '-4 =' '5000000000 =' '4 min' '4 max'
+    '0 pick' '9 pick' 'v !' 'v c!' 'v w!' 'v l!' 'v +!' '$10 !' 'to u' 'v +' 'k +' 'k or')
+wu_src='variable v 5 value u 12345 constant k'
+for w in "${wu_words[@]}"; do wu_src="$wu_src
+: t $w ; t 1 .\" not caught: $w \"
+depth ."; done
+wu_out=$(run_forth "$wu_src" | sed '/^> /d')
+hw_check "one item too few underflows, in ${#wu_words[@]} forms" \
+    "$(grep -c 'stack underflow' <<< "$wu_out") $(grep -c '^0 ' <<< "$wu_out") $(grep 'not caught' <<< "$wu_out")" \
+    "${#wu_words[@]} ${#wu_words[@]} "
+for w in '4 +' 'v !' '3 lshift' '4 =' 'v +!' 'to u' '2 pick'; do
+    wx "...and in the middle of a definition: $w" \
+        "variable v 5 value u : p ; : t 65 emit p $w 66 emit ; t
+7 ."  "Astack underflow 7"
+done
+
+# =========================================================================
+section "Waiting Constants: Written Out in Time"
+# =========================================================================
+# What waits has to be compiled before anything that calls, branches, is branched
+# to, or looks at the end of the code. Each of these goes wrong if it is not: the
+# number lands after the thing it was for, or on one side only of a branch.
+ww() { wx "written out before $1" ": sq dup * ; : p. 100 + . ; variable v 3 value u defer d ' sq is d
+: mk create , does> @ + ; 40 mk ch 9 constant k
+$2"  "$3"; }
+ww "a call to a colon word"      ': t 5 sq 6 + . ; t'                              "31"
+ww "a call to a primitive"       ': t 17 5 / . 17 5 /mod . . ; t'                  "3 3 2"
+ww "a deferred word"             ': t 5 d . ; t'                                   "25"
+ww "a value"                     ': t 10 u - . 10 u . . ; t'                       "7 3 10"
+ww "a does> child"               ': t 2 ch . ; t'                                  "42"
+ww "a word compiled by its xt"   ": t 5 [ ' sq compile, ] . ; t"                   "25"
+ww "the last word, as a jump"    ': t 5 sq ; t .'                                  "25"
+ww "a local"                     ': t {: a :} 10 a - . 10 a . . ; 4 t'             "6 4 10"
+ww "to a local"                  ': t {: a :} 1 9 to a a . . ; 4 t'                "9 1"
+ww "the locals themselves"       ': t 3 4 {: a b :} a . b . ; t'                   "3 4"
+ww "i and j"                     ': t 2 0 do 2 0 do 10 i - . 20 j - . loop loop ; t'  "10 20 9 20 10 19 9 19"
+ww "if"                          ': t 0 if 1 . else 2 . then 5 if 3 . then ; t'    "2 3"
+ww "else and then"               ': t if 5 else 6 then . ; 1 t 0 t'                "5 6"
+ww "then, with a number before the if" ': t 7 swap if 1 + then . ; 1 t 0 t'        "8 7"
+ww "if, with a number for each side" ': t 10 over if 1 + else 2 + then . drop ; 1 t 0 t'  "11 12"
+ww "begin"                       ': t 0 begin 1 + dup 3 = until . ; t'             "3"
+ww "while and repeat"            ': t 3 begin dup while dup . 1 - repeat drop 9 . ; t'  "3 2 1 9"
+ww "until"                       ': t begin 65 emit 1 until 66 emit ; t'           "AB"
+ww "again"                       ': t begin + dup 5 > if . exit then 1 again ; 0 1 t'  "6"
+ww "do"                          ': t 3 0 do i . loop ; t'                         "0 1 2"
+ww "?do"                         ': t 0 0 ?do i . loop 2 0 ?do i . loop 8 . ; t'   "0 1 8"
+ww "loop"                        ': t 3 0 do i 5 loop . . . . . . ; t'             "5 2 5 1 5 0"
+ww "+loop"                       ': t 6 0 do i . 2 +loop ; t'                      "0 2 4"
+ww "leave"                       ': t 5 0 do i 2 = if 77 leave then loop . ; t'    "77"
+ww "unloop and exit"             ': t 5 0 do i 2 = if 77 unloop exit then loop 1 ; t .'  "77"
+ww "exit"                        ': t if 5 exit then 6 ; 1 t . 0 t .'              "5 6"
+ww "the end"                     ': t 5 ; : t2 6 ; t . t2 .'                       "5 6"
+ww "[, for here"                 ': t 5 [ here ] 6 + . [ here < p. ] ; t'          "99 11"
+ww "[, and literal after it"     ': t 5 [ 2 3 + ] literal - . ; t'                 "0"
+ww "[ ... ] with code in it"     ': t 5 [ 6 ] literal [ 7 ] literal . . . ; t'     "7 6 5"
+ww "literal in a word that compiles"  ': l+ postpone literal postpone + ; immediate : t 5 [ 6 ] l+ . ; t'  "11"
+ww "' and [']"                   ": t 5 ['] sq execute . 6 ' sq execute . ; t"     "25 36"
+ww "a string"                    ': t 5 s" ab" type . 6 ." cd" . ; t'              "ab5 cd6"
+ww 'abort"'                      ': t 5 0 abort" no" . 1 abort" yes" ; t'          "5 yes"
+ww "case, of, endof and endcase" ': t case 1 of 10 endof 2 of 20 endof 30 swap endcase . ; 1 t 2 t 3 t'  "10 20 30"
+ww "recurse"                     ': t dup if . 0 recurse 5 . else 9 . drop then ; 1 t'  "1 9 5"
+ww "postpone"                    ': c 5 postpone sq . ; immediate : t 3 c . ; t'   "5 9"
+ww "postpone of an immediate word" ': i5 5 . ; immediate : c 3 postpone i5 . ; c'  "5 3"
+ww "does>"                       ': mk2 create 5 , 6 does> @ 1 + . ; mk2 x . x'    "6 6"
+ww "a macro that reads here"     ': m here ; immediate : t 5 m [ here = p. ] . ; t'  "99 5"
+ww "a macro that lays down bytes, and removes them" \
+   ': m 1 c, -1 allot ; immediate : t 5 m 6 m + . ; t'                             "11"
+ww "a word that evaluates"       ': m s" 5 +" evaluate ; immediate : t 4 m 3 m . . ; t'  "8 9"
+ww "...and stops with a number"  ': m s" 5" evaluate ; immediate : t m 4 m + . . ; t'  "9 5"
+ww "...in front of code"         ': m s" 5" evaluate here ; immediate : t m [ here = p. ] . ; t'  "99 5"
+ww "the end of a line" ': t 5
+6 +
+[ here ] 7
+[ here < p. ] . . ; t'  "99 7 11"
+ww "a file's line"               ': t 5 \ five
+6 ( six ) + ( eleven )
+. ; t'  "11"
+ww "is"                          ": t 5 ['] negate is d d . ; t"                   "-5"
+ww "to, with more than it needs" ': t 5 6 to u u . . ; t'                          "6 5"
+ww "+to"                         ': t 5 4 +to u u . . ; t'                         "7 5"
+ww "!, with more than it needs"  ': t 5 6 7 v ! v @ . . . ; t'                     "7 6 5"
+ww "@, with more than it needs"  '8 v ! : t 5 6 v @ . . . ; t'                     "8 6 5"
+ww "throw and catch"             ": t 5 ['] sq catch . . 7 throw ; ' t catch ."    "0 25 7"
+ww "[char] and the word after"   ': t [char] A [char] B emit emit [char] C 1 + emit ; t'  "BAD"
+
+# --- one definition's items never reach the next ---
+wf() {
+    local out; out=$(run_forth ": boom -9 throw ; immediate : ab abort ; immediate variable v
+$2
+here clearstack : t 3 . ; t depth . here -1 state ! [ here = 100 + .
+: t2 2 + ; 40 t2 . depth ." | sed '/^> /d; /^>$/d; /^\.\.\. /d')
+    hw_check "nothing left waiting by $1" "$(tail -3 <<< "$out" | tr '\n' '|')"  "3 0 99  ok|42 0  ok|"
+}
+wf "an unknown word"             ': bad 5 6 nosuchword'
+wf "abort"                       ': bad 5 6 ab'
+wf "a throw"                     ': bad 5 6 boom'
+wf "a stack underflow"           ': bad 5 6 [ drop drop drop ] ;'
+wf "literal with nothing to take" ': bad 5 6 literal ;'
+wf "to with no such name"        ': bad 5 6 to nosuchword'
+wf "to a word that is no value"  ': bad 5 6 to v'
+wf "an unfinished if"            ': bad 5 if 6 ;'
+wf "a definition inside another" ': bad 5 : bad2 6 ;'
+wf "a caught error"              ': ev s" : bad 5 6 to v" evaluate ; '\'' ev catch drop [ ;'
+# A definition that survives a caught error keeps what it had, as it does when
+# nothing waits.
+wx "an error caught in the middle keeps the numbers before it" \
+"variable v : ev s\" 5 to v\" evaluate ; : m ['] ev catch drop ; immediate
+: t 4 m . . ; t"  "v: not a value or deferred word 5 4"
+
+# --- and what waits is not the last call ---
+wt() { wx "$1" ': pa 65 emit ; : pb 66 emit ; : [[ 91 emit ; : ]] 93 emit cr ;'"
+$2"  "$3"; }
+wt "a number after a call: the call is not a jump" ': t pa 7 ; [[ t ]] .'  "[A] 7"
+wt "a number used up after a call"        ': a1 pa r> drop ; : t a1 7 drop ; : u t pb ; [[ u ]]'  "[AB]"
+wt "a sum after a call"                   ': g 40 ; : t pa g 2 + ; [[ t ]] .'  "[A] 42"
+wt "a sum before a call"                  ': t 60 5 + emit ; : u t pb ; [[ u ]]'  "[AB]"
+wt "a store after a call"                 'variable v : t pa 5 v ! ; [[ t ]] v @ .'  "[A] 5"
+wt "a number after exit"                  ': t if pa 1 exit then pb 2 ; [[ 1 t 0 t ]] . .'  "[AB] 2 1"
+wt "a number that a then follows"         ': t if pa 5 else 6 then pb ; [[ 1 t 0 t ]] . .'  "[ABB] 6 5"
+wt "a sum with locals"                    ': t {: a :} a 2 + 3 * pa ; [[ 5 t ]] .'  "[A] 21"
+
+# =========================================================================
+section "Waiting Constants: What Gets Compiled"
+# =========================================================================
+# The switch is set by the definitions themselves, so these hold in both modes.
+# A size says which instructions were chosen: the same body with the switch off
+# holds a push and a call, and no other shape has these sizes.
+wz_pre=': sz ( xt -- n ) here swap - ; true (optimize) ! : t0 ; here '\'' t0 - constant empty
+variable v 5 value u 7 constant k'
+# Folded: the code is the code for the answer alone.
+wfold() { wx "worked out while compiling: $1" "$wz_pre
+: t1 $1 ; here ' t1 - : t2 $2 ; here ' t2 - - 100 + . t1 t2 - ."  "100 0"; }
+for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 xor:6' '1 4 lshift:16' '256 4 rshift:16' \
+         '3 3 =:-1' '3 3 <>:0' '3 4 <:-1' '3 4 >:0' '3 4 <=:-1' '3 4 >=:0' '3 -4 u<:-1' '3 4 u<=:-1' '3 4 u>=:0' \
+         '3 4 min:3' '3 4 max:4' '5 negate:-5' '5 1+:6' '5 1-:4' '-5 abs:5' '5 0=:0' '5 0<>:-1' '5 0<:0' '5 0>:-1' \
+         '5 invert:-6' '255 popcount:8' '-9 2/:-5' '9 4 nip:4' '0 ?dup:0' '1 2 3 * +:7' 'k 6 *:42' \
+         '[char] A 1+:66' '[ 6 ] literal k *:42' '6 ( six ) 7 *:42' '4 5 drop:4' '1 2 2drop 3:3' '10 3 swap -:-7'; do
+    wfold "${w%:*}" "${w##*:}"
+done
+wx "not worked out while compiling: division" "$wz_pre
+: t1 12 4 / ; here ' t1 - : t2 3 ; here ' t2 - - 0 > 100 + . t1 t2 - ."  "99 0"
+wx "a number that is dropped leaves no code"  "$wz_pre
+: t 5 drop 6 7 2drop ; here ' t - empty - 100 + ."  "100"
+# One operand known. The first size is x86-64's, the second ARM64's.
+case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    112*) wk_arch=arm64 ;;
+    *)    wk_arch=x86 ;;
+esac
+wsz() {
+    local want="$2"; [ $wk_arch = arm64 ] && want="$3"
+    wx "one operand known: $1" "$wz_pre
+: t $1 ; here ' t - empty - 100 + ."  "$((100 + want))"
+}
+wsz '4 +'               4 12
+wsz '-4 +'              4 12
+wsz '127 +'             4 12
+wsz '128 +'             7 12
+wsz '-128 +'            4 12
+wsz '4095 +'            7 12
+wsz '4096 +'            7 12
+wsz '4097 +'            7 16
+wsz '$FFF000 +'         7 12
+wsz '$1000000 +'        7 16
+wsz '5000000000 +'     13 24
+wsz '4 -'               4 12
+wsz '4096 -'            7 12
+wsz 'v +'               7 16
+wsz '3 *'               7 16
+wsz '1000 *'           10 16
+wsz '5000000000 *'     17 24
+wsz '7 and'             4 12
+wsz '-8 and'            4 12
+wsz '$FF0 and'          7 12
+wsz '10 and'            4 16
+wsz '1 or'              4 12
+wsz '$F0 xor'           7 12
+wsz '3 lshift'          4 12
+wsz '3 rshift'          4 12
+for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 15 16; done
+wsz '-4 ='             15 16
+wsz '1000 ='           18 16
+wsz '5000 ='           18 20
+wsz 'v @'              14 8
+wsz 'v c@'             14 12
+wsz 'v w@'             14 12
+wsz 'v l@'             13 8
+wsz 'v !'              14 12
+wsz 'v c!'             13 12
+wsz 'v w!'             14 12
+wsz 'v l!'             13 12
+wsz '5 v !'            11 12
+wsz '5 v c!'            7 12
+wsz '5 v w!'            9 12
+wsz '5 v l!'           10 12
+wsz '5000000000 v !'   17 20
+wsz 'v v !'            11 12
+wsz '2 pick'           11 8
+wsz '300 pick'         14 8
+wx "one operand known: to is a store"  "$wz_pre
+: t1 9 to u ; here ' t1 - : t2 9 v ! ; here ' t2 - - 100 + . : t3 to u ; here ' t3 - : t4 v ! ; here ' t4 - - 100 + ."  "100 100"
+wx "one operand known: k is as good as 7"  "$wz_pre
+: t1 k + k v ! ; here ' t1 - : t2 7 + 7 v ! ; here ' t2 - - 100 + ."  "100"
+# With the switch off nothing waits: a push and a call each.
+wx "with the switch off, nothing waits" "$wz_pre
+0 (optimize) ! : e ; here ' e - constant e#
+: t1 5 ; here ' t1 - e# - constant lit#
+: t2 dup ; here ' t2 - e# - constant call#
+: t3 3 5 + ; here ' t3 - e# - lit# 2* call# + - 100 + . : t4 5 + ; here ' t4 - e# - lit# call# + - 100 + ."  "100 100"
+wx "the switch, turned while something waits" "$wz_pre
+: t 5 [ 0 (optimize) ! ] 6 + [ true (optimize) ! ] 7 + ; t ."  "18"
+
+# --- the flags ---
+# Which primitives may be worked out while compiling, from what their code does,
+# and whether both architectures say the same of each.
+ck_out=$(python3 "$REPO_ROOT/tests/check_known_primitives.py" \
+    "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
+hw_check "the primitives that can be worked out are marked, the same on both architectures" \
+    "$ck_status $ck_out"  "0 43 are pure, 27 have a short form, 6 see to what waits"
 
 # =========================================================================
 # Summary

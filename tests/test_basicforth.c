@@ -2027,6 +2027,7 @@ extern int64_t do_depth, leave_count, locals_count;
 extern char locals_names, leave_stack;
 extern int64_t tail_end, tail_join, tail_unloops, tail_unclean, tail_by_hand;
 extern int64_t tail_self_count, tail_self_sites;
+extern int64_t wait_count, wait_direct, wait_items;
 extern int64_t optimize;
 extern void compiler_state_save(void *buf);
 extern void compiler_state_restore(const void *buf);
@@ -2039,7 +2040,8 @@ static void test_compiler_state(void)
     const void *parts[] = { &state, &colon_code_len_addr, &colon_dsp,
         &saved_latest, &saved_here, &do_depth, &leave_count, &locals_count,
         &locals_names, &leave_stack, &tail_end, &tail_join, &tail_unloops,
-        &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites };
+        &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites,
+        &wait_count, &wait_direct, &wait_items };
     int ok = n > 0 && n % 8 == 0 && n + 16 <= sizeof buf;
 
     for (i = 0; i < sizeof parts / sizeof parts[0]; i++)
@@ -2110,7 +2112,7 @@ static void test_tail_calls(void)
         { "tail call: a colon word is jumped to",
           ": p 1 drop ; : t p ; ' t here ' p", 1, 'j' },
         { "tail call: a primitive is jumped to",
-          ": t 1 drop ; ' t here ' drop", 1, 'j' },
+          ": t drop ; ' t here ' drop", 1, 'j' },
         { "tail call: recurse is jumped to",
           ": t 1 drop recurse ; ' t here over", 1, 'j' },
         { "tail call: r> stays a call",
@@ -2130,6 +2132,134 @@ static void test_tail_calls(void)
         int got = last_way_out(t[i].src);
         if (got == t[i].want) pass(t[i].name);
         else fail(t[i].name, "got '%c', expected '%c'", got, t[i].want);
+    }
+    optimize = was;
+}
+
+/* --- Waiting constants --- */
+
+#if defined(__x86_64__)
+#define SHAPE(x86, arm) x86
+#else
+#define SHAPE(x86, arm) arm
+#endif
+
+/* The code of `t` in hex, for a definition compiled by src, which leaves
+ * ( addr xt-of-t end-of-t ). On ARM64 it is one word at a time, without the STP
+ * it starts with. An instruction that holds addr has its offset replaced by "@",
+ * so what matches is that it reaches addr and not where t happens to be. */
+static void shape(const char *src, char *out, size_t room)
+{
+    int64_t *dsp_in, *dsp_out;
+    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    dsp_in = setup_2((int64_t)src, strlen(src));
+    call_primitive(forth_evaluate, dsp_in, &dsp_out);
+    *out = 0;
+    if (stack_depth(dsp_out) != 3) { snprintf(out, room, "did not compile"); return; }
+    int64_t end = dsp_out[0], xt = dsp_out[1], addr = dsp_out[2];
+    size_t n = 0;
+#if defined(__x86_64__)
+    for (uint8_t *p = (uint8_t *)xt; (int64_t)p < end && n + 8 < room; p++) {
+        int64_t next = (int64_t)p + 4 + *(int32_t *)p;
+        /* an immediate after the offset counts: up to four bytes */
+        if ((int64_t)p + 4 <= end && addr >= next && addr <= next + 4) {
+            n += snprintf(out + n, room - n, "@");
+            p += 3;
+        } else n += snprintf(out + n, room - n, "%02X", *p);
+    }
+#else
+    for (uint32_t *p = (uint32_t *)xt + 1; (int64_t)p < end && n + 12 < room; p++) {
+        uint32_t w = *p;
+        int64_t rel = (int64_t)((int32_t)(w << 8) >> 13);       /* bits 23:5 */
+        if ((w & 0x9F000000) == 0x10000000
+            && (int64_t)p + rel * 4 + (w >> 29 & 3) == addr)
+            n += snprintf(out + n, room - n, "ADR%u@ ", w & 31);
+        else if ((w & 0xBF000000) == 0x18000000 && (int64_t)p + rel * 4 == addr)
+            n += snprintf(out + n, room - n, "%s%u@ ", w >> 30 ? "LDR" : "LDRW", w & 31);
+        else n += snprintf(out + n, room - n, "%08X ", w);
+    }
+#endif
+}
+
+static void test_waiting_shapes(void)
+{
+#define T(code) "create v 0 , v : t " code " ; ' t here"
+#define TOP  "F9400269 "            /* LDR X9, [X19] */
+#define PUT  "F9000269 "            /* STR X9, [X19] */
+#define PUSH "F81F8E69 "            /* STR X9, [X19, #-8]! */
+#define POP  "F8408669 "            /* LDR X9, [X19], #8 */
+#define OUT  "A8C17BFD D65F03C0 "   /* LDP X29, X30, [SP], #16 ; RET */
+#define PUSHX "4983EF08498907"      /* sub $8, %r15 ; mov %rax, (%r15) */
+#define DROPX "4983C708"            /* add $8, %r15 */
+    static const struct { const char *name, *src, *want; } t[] = {
+        { "waiting: 1024 4 * is one number", T("1024 4 *"),
+          SHAPE("4983EF0849C70700100000C3", "D2820009 " PUSH OUT) },
+        { "waiting: 4 + is one add", T("4 +"),
+          SHAPE("49830704C3", TOP "91001129 " PUT OUT) },
+        { "waiting: -4 + is one subtract on ARM64", T("-4 +"),
+          SHAPE("498307FCC3", TOP "D1001129 " PUT OUT) },
+        { "waiting: 4095 + is the last plain immediate on ARM64", T("4095 +"),
+          SHAPE("498107FF0F0000C3", TOP "913FFD29 " PUT OUT) },
+        { "waiting: 4096 + is shifted on ARM64", T("4096 +"),
+          SHAPE("49810700100000C3", TOP "91400529 " PUT OUT) },
+        { "waiting: 4097 + needs a register on ARM64", T("4097 +"),
+          SHAPE("49810701100000C3", TOP "D282002A 8B0A0129 " PUT OUT) },
+        { "waiting: 127 and", T("127 and"),
+          SHAPE("4983277FC3", TOP "92401929 " PUT OUT) },
+        { "waiting: 4080 or, a run in the middle", T("4080 or"),
+          SHAPE("49810FF00F0000C3", TOP "B27C1D29 " PUT OUT) },
+        { "waiting: 10 xor, no run", T("10 xor"),
+          SHAPE("4983370AC3", TOP "D280014A CA0A0129 " PUT OUT) },
+        { "waiting: 3 lshift", T("3 lshift"),
+          SHAPE("49C12703C3", TOP "D37DF129 " PUT OUT) },
+        { "waiting: 67 rshift counts modulo 64", T("67 rshift"),
+          SHAPE("49C12F03C3", TOP "D343FD29 " PUT OUT) },
+        { "waiting: 5 <", T("5 <"),
+          SHAPE("31C949833F050F9CC148F7D949890FC3", TOP "F100153F DA9FA3E9 " PUT OUT) },
+        { "waiting: v @ is one load", T("v @"),
+          SHAPE("488B05@" PUSHX "C3", "LDR9@ " PUSH OUT) },
+        { "waiting: v c@", T("v c@"),
+          SHAPE("0FB605@" PUSHX "C3", "ADR10@ 39400149 " PUSH OUT) },
+        { "waiting: v ! is one store", T("v !"),
+          SHAPE("498B0F48890D@" DROPX "C3", POP "ADR10@ F9000149 " OUT) },
+        { "waiting: 5 v !", T("5 v !"),
+          SHAPE("48C705@05000000C3", "D28000A9 ADR10@ F9000149 " OUT) },
+        { "waiting: 1 v +!", T("1 v +!"),
+          SHAPE("488305@01C3", "ADR11@ F9400169 91000529 F9000169 " OUT) },
+        { "waiting: v alone is its address", T("v"),
+          SHAPE(NULL, "ADR9@ " PUSH OUT) },
+        { "waiting: 2 pick", T("2 pick"),
+          SHAPE("498B4710" PUSHX "C3", "F9400A69 " PUSH OUT) },
+    };
+    int64_t was = optimize;
+    char got[256];
+    optimize = -1;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        if (!t[i].want) continue;           /* x86-64 holds the address itself */
+        shape(t[i].src, got, sizeof got);
+        if (strcmp(got, t[i].want) == 0) pass(t[i].name);
+        else fail(t[i].name, "got %s, expected %s", got, t[i].want);
+    }
+    optimize = was;
+}
+
+/* After each line nothing may wait, however the line ended. */
+static void test_waiting_forgotten(void)
+{
+    static const struct { const char *name, *src; } t[] = {
+        { "waiting: nothing after `;`",               ": t 5 ;" },
+        { "waiting: nothing after an unfinished line", ": t 5" },
+        { "waiting: nothing after `[`",               ": t 5 [" },
+    };
+    int64_t was = optimize, *dsp_in, *dsp_out;
+    optimize = -1;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+        dsp_in = setup_2((int64_t)t[i].src, strlen(t[i].src));
+        call_primitive(forth_evaluate, dsp_in, &dsp_out);
+        if (wait_count == 0 && wait_direct == 0) pass(t[i].name);
+        else fail(t[i].name, "wait_count=%ld wait_direct=%ld", wait_count, wait_direct);
+        state = 0;
     }
     optimize = was;
 }
@@ -2350,6 +2480,10 @@ int main(void)
 
     section("Tail Calls");
     test_tail_calls();
+
+    section("Waiting Constants");
+    test_waiting_shapes();
+    test_waiting_forgotten();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)
      * in the real binary. Guard pages don't exist in the test binary, so

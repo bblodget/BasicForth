@@ -1493,6 +1493,8 @@ sigsegv_handler:
     STR X3, [X4]
     ADR X3, locals_count
     STR XZR, [X3]                      // the names die with the definition
+    ADR X3, wait_count
+    STP XZR, XZR, [X3]                 // so do the numbers waiting for it
     ADR X3, in_load
     STR XZR, [X3]                      // and any abandoned loader frame
     ADR X3, source_id

@@ -17,7 +17,8 @@
 \    (objdump -D -b binary over a temp file) and data spans printed as
 \    what they are (\ literal: 5, \ s" hi", \ xt: dup). An address that
 \    belongs to a dictionary word -- its code, a variable's body, the cell
-\    of a value or a deferred word -- is annotated with the word's name:
+\    of a value or a deferred word -- is annotated with the word's name,
+\    and one further into a body with how far:
 \    the readable half no external tool can do alone. The idiom
 \    addresses are self-calibrated from :noname probes at load time.
 \  - primitives (CodeLen == 0): the code sits in the (unstripped,
@@ -202,6 +203,23 @@ variable (d-xt)                             \ the listed word's code start
 : (d-addr>nt) ( addr -- nt | 0 )
     (latest@)
     begin dup while  2dup (d-owns?) if nip exit then  @  repeat nip ;
+\ The compiler works out `buf 16 +`, so what is compiled can be an address past
+\ the start of a body. A body ends where the next header starts.
+variable (d-newer)
+: (d-near>nt) ( addr -- n nt | 0 )          \ whose body it is in, and how far
+    here (d-newer) !  (latest@)
+    begin dup while
+        dup (nt-type) 5 7 within if
+            2dup (nt>cell) @ (d-newer) @ within if
+                swap over (nt>cell) @ - swap exit then
+        then
+        dup (d-newer) !  @
+    repeat nip ;
+\ Only where the line holds data and not a place to go: objdump writes `$0x` or
+\ `# 0x` on x86-64, and a second operand, `, 0x`, on ARM64.
+: (d-data?) ( -- f )
+    (d0x-a) @ 3 - c@ [char] $ =
+    (d0x-a) @ 4 - c@ dup [char] # = swap [char] , = or  or ;
 \ The code after does> has no header of its own: it is inside the defining
 \ word. The word being listed is left out, since what points into that is its
 \ own branches.
@@ -212,6 +230,8 @@ variable (d-xt)                             \ the listed word's code start
     (latest@)
     begin dup while  2dup (d-inside?) if nip exit then  @  repeat nip ;
 
+: (d-n.) ( u -- )  base @ >r decimal  0 <# #s #> type  r> base ! ;
+
 \ --- output: filter to code lines, annotate call targets ---
 : (d-code-line?) ( a u -- f )               \ instruction/symbol lines start
     (d-lead-bl) dup 0= if 2drop false exit then   \ with a hex address
@@ -221,7 +241,9 @@ variable (d-xt)                             \ the listed word's code start
     dup (d-sq) = if         \ the string runtime has no entry, but the
         drop ."   \ (s" [char] " emit ." )" exit then  \ scanner knows it
     dup (d-addr>nt) ?dup if  nip ."   \ " (nt>name) type exit then
-    (d-code>nt) ?dup if  ."   \ does> of " (nt>name) type then ;
+    dup (d-code>nt) ?dup if  nip ."   \ does> of " (nt>name) type exit then
+    (d-data?) 0= if drop exit then
+    (d-near>nt) ?dup if  ."   \ " (nt>name) type ."  + " (d-n.) then ;
 : (d-annotate) ( a u -- )   \ print the line; name the address it holds
     2dup type
     (d-last-0x) if (d-hexnum) if (d-name.) then then cr ;
