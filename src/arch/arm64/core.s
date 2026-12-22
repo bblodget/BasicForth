@@ -3319,6 +3319,133 @@ forth_backslash:
     STR X10, [X9]
     RET
 
+// ---------- The line walk: loading a buffer line by line, and REFILL ----------
+// A file being loaded is a buffer interpreted one line at a time. Where the
+// walk is lives in three globals, not in registers, because a word on the line
+// being interpreted may move it on: that is what REFILL does.
+//
+//   walk_base   the buffer, or 0 when no buffer is being walked
+//   walk_size   its length
+//   walk_next   offset of the first line not yet handed out
+//
+// forth_included saves all three around a load, so loads nest. forth_evaluate
+// clears walk_base around its string, which has no next line even when its text
+// lies inside the file being loaded (S" returns such a string). CATCH keeps
+// all three in its frame, and repl_loop clears walk_base, which covers every
+// path that abandons a load.
+
+// take_line: make the next line of the walk the current source line.
+// Returns X0 = 1, or 0 (nothing changed) at the end of the buffer.
+// Clobbers X9-X15.
+take_line:
+    ADR X9, walk_next
+    LDR X10, [X9]                   // X10 = where this line starts
+    ADR X11, walk_size
+    LDR X11, [X11]
+    CMP X10, X11
+    B.GE .Ltl_none
+    ADR X12, walk_base
+    LDR X12, [X12]
+    MOV X13, X10                    // X13 = scan position
+.Ltl_scan:
+    CMP X13, X11
+    B.GE .Ltl_eol                   // end of buffer = end of line
+    LDRB W14, [X12, X13]
+    CMP W14, #'\n'
+    B.EQ .Ltl_eol
+    ADD X13, X13, #1
+    B .Ltl_scan
+.Ltl_eol:
+    ADD X14, X13, #1
+    STR X14, [X9]                   // walk_next = past the newline
+    SUB X14, X13, X10
+    ADR X15, source_len
+    STR X14, [X15]
+    ADD X14, X12, X10
+    ADR X15, source_addr
+    STR X14, [X15]
+    ADR X15, to_in
+    STR XZR, [X15]
+    ADR X15, source_id              // a file's SOURCE-ID is its buffer
+    LDR X15, [X15]
+    CMP X15, X12
+    B.NE .Ltl_taken
+    ADR X15, cur_line_off           // this line's byte offset (source metadata)
+    STR X10, [X15]
+.Ltl_taken:
+    MOV X0, #1
+    RET
+.Ltl_none:
+    MOV X0, #0
+    RET
+
+// count_line: the walk moved on a line; a file's line number follows.
+// Clobbers X9, X10.
+count_line:
+    ADR X9, walk_base
+    LDR X9, [X9]
+    ADR X10, source_id
+    LDR X10, [X10]
+    CMP X9, X10
+    B.NE 1f
+    ADR X9, file_line_num
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
+1:  RET
+
+// walk_lines: interpret the buffer from walk_next to its end.
+// Returns X0 = 0, or 1 when a line failed (its error not yet printed, and
+// file_line_num still naming it).
+walk_lines:
+    STP X29, X30, [SP, #-16]!
+.Lwl_loop:
+    BL take_line
+    CBZ X0, .Lwl_ret                // past the end: X0 = 0 = success
+    ADR X9, source_len
+    LDR X9, [X9]
+    CBZ X9, .Lwl_next               // skip empty lines
+    BL forth_interpret_line
+    CBNZ X0, .Lwl_ret
+    ADR X9, walk_base
+    LDR X9, [X9]
+    ADR X10, source_id
+    LDR X10, [X10]
+    CMP X9, X10
+    B.NE .Lwl_loop                  // not a file: no metadata, no line number
+    // Finalize source spans for any definitions completed on this line, or on
+    // the ones REFILL added to it: walk_next is past the last of them.
+    ADR X9, walk_next
+    LDR X0, [X9]
+    BL src_finalize
+.Lwl_next:
+    BL count_line
+    B .Lwl_loop
+.Lwl_ret:
+    LDP X29, X30, [SP], #16
+    RET
+
+// REFILL ( -- flag )  Make the next line of the input source the current one,
+// or return false and change nothing when there is none.
+.global forth_refill
+forth_refill:
+    STP X29, X30, [SP, #-16]!
+    MOV X0, #0
+    TLS_ADDR X9, is_repl            // a worker has no input source: the globals
+    LDR X9, [X9]                    //   belong to the REPL thread
+    CBZ X9, .Lrf_done
+    ADR X9, walk_base
+    LDR X9, [X9]
+    CBZ X9, .Lrf_done
+    BL take_line
+    CBZ X0, .Lrf_done
+    BL count_line
+    MOV X0, #-1
+.Lrf_done:
+    STR X0, [X19, #-CELL]!
+    LDP X29, X30, [SP], #16
+    RET
+
 // ---------- EVALUATE ----------
 // ( c-addr u -- )
 // Interpret a string as Forth source. Saves and restores source context
@@ -3364,9 +3491,15 @@ forth_evaluate:
     MOV X9, #-1
     STR X9, [X14]                   // source_id = -1 (EVALUATE)
 
-    // Interpret the string
+    // Interpret the string. It has no next line for REFILL, so no buffer is
+    // being walked meanwhile.
+    ADR X9, walk_base
+    LDR X28, [X9]
+    STR XZR, [X9]
     BL forth_interpret_line
     MOV X26, X0                     // save result
+    ADR X9, walk_base
+    STR X28, [X9]
 
     // Report HERE, before the restore below puts the outer token's wording back.
     // The error being reported is the INNER one, so it must be printed while the
@@ -3454,6 +3587,23 @@ forth_included:
     ADR X9, incl_entry_latest
     LDR X10, [X9]
     ADR X9, incl_entry_state
+    LDR X11, [X9]
+    STP X10, X11, [SP, #-16]!
+    // And what the parent's errors name, its file and line, and how far the
+    // parent has been read.
+    ADR X9, file_name_addr
+    LDR X10, [X9]
+    ADR X9, file_name_len
+    LDR X11, [X9]
+    STP X10, X11, [SP, #-16]!
+    ADR X9, file_line_num
+    LDR X10, [X9]
+    ADR X9, walk_base
+    LDR X11, [X9]
+    STP X10, X11, [SP, #-16]!
+    ADR X9, walk_size
+    LDR X10, [X9]
+    ADR X9, walk_next
     LDR X11, [X9]
     STP X10, X11, [SP, #-16]!
     ADR X9, incl_entry_latest
@@ -3545,7 +3695,7 @@ forth_included:
     ADR X9, source_id
     STR X25, [X9]
 
-    // Save the outer interpreter's source pointers. The line loop overwrites
+    // Save the outer interpreter's source pointers. The line walk overwrites
     // source_addr/source_len/to_in; the caller must keep parsing its own line
     // after we return, and the mmap is freed on exit, so these are restored on
     // the loop-exit paths. 32 bytes keeps SP 16-aligned (3 used, 8 pad).
@@ -3561,8 +3711,12 @@ forth_included:
     STR X10, [SP, #16]
 
     // Process file line by line
-    // X25 = mmap base, X24 = file size, X26 = line_start offset
-    MOV X26, #0                     // line_start = 0
+    ADR X9, walk_base
+    STR X25, [X9]
+    ADR X9, walk_size
+    STR X24, [X9]
+    ADR X9, walk_next
+    STR XZR, [X9]
     MOV X9, #1
     ADR X10, file_line_num
     STR X9, [X10]                   // line counter = 1
@@ -3571,16 +3725,17 @@ forth_included:
     // executable script (#!/usr/bin/env basicforth). Only the first line, and
     // only on an exact "#!" so a leading '#' decimal literal is unaffected.
     CMP X24, #2
-    B.LT .Lincl_line_loop           // too short to be a shebang
+    B.LT .Lincl_walk                // too short to be a shebang
     LDRB W9, [X25]
     CMP W9, #'#'
-    B.NE .Lincl_line_loop
+    B.NE .Lincl_walk
     LDRB W9, [X25, #1]
     CMP W9, #'!'
-    B.NE .Lincl_line_loop
+    B.NE .Lincl_walk
+    MOV X26, #0
 .Lincl_sb_scan:
     CMP X26, X24
-    B.GE .Lincl_line_loop           // no newline → whole file was shebang
+    B.GE .Lincl_sb_skip             // no newline → whole file was shebang
     LDRB W9, [X25, X26]
     CMP W9, #'\n'
     B.EQ .Lincl_sb_eol
@@ -3591,77 +3746,13 @@ forth_included:
     MOV X9, #2
     ADR X10, file_line_num
     STR X9, [X10]                   // first real line is line 2
+.Lincl_sb_skip:
+    ADR X9, walk_next
+    STR X26, [X9]
 
-.Lincl_line_loop:
-    CMP X26, X24
-    B.GE .Lincl_done                // past end of file
-
-    // Scan for newline starting at X25 + X26
-    MOV X27, X26                    // scan position
-.Lincl_scan_nl:
-    CMP X27, X24
-    B.GE .Lincl_eol                 // end of file = end of line
-    LDRB W9, [X25, X27]
-    CMP W9, #'\n'
-    B.EQ .Lincl_eol
-    ADD X27, X27, #1
-    B .Lincl_scan_nl
-
-.Lincl_eol:
-    // Line goes from X25+X26 to X25+X27 (exclusive)
-    // X28 = next line start
-    ADD X28, X27, #1               // next line start
-    SUB X9, X27, X26               // X9 = line length
-
-    // Skip empty lines
-    CBZ X9, .Lincl_next_line
-
-    // Set source vars for this line
-    ADD X10, X25, X26
-    ADR X11, source_addr
-    STR X10, [X11]
-    ADR X11, source_len
-    STR X9, [X11]
-    ADR X11, to_in
-    STR XZR, [X11]
-
-    ADR X11, cur_line_off          // this line's byte offset (for source metadata)
-    STR X26, [X11]
-
-    // Save error-reporting globals across the call: a nested INCLUDE/INCLUDED
-    // would otherwise overwrite them and leave our own errors pointing at the
-    // wrong file and line. X0 (the result) is preserved across the restore.
-    ADR X9, file_name_addr
-    LDR X9, [X9]
-    ADR X10, file_name_len
-    LDR X10, [X10]
-    ADR X11, file_line_num
-    LDR X11, [X11]
-    STP X9, X10, [SP, #-16]!
-    STP X11, XZR, [SP, #-16]!
-    BL forth_interpret_line
-    LDP X11, XZR, [SP], #16
-    LDP X9, X10, [SP], #16
-    ADR X12, file_name_addr
-    STR X9, [X12]
-    ADR X12, file_name_len
-    STR X10, [X12]
-    ADR X12, file_line_num
-    STR X11, [X12]
-
+.Lincl_walk:
+    BL walk_lines
     CBNZ X0, .Lincl_error
-
-    // Finalize source spans for any definitions completed on this line.
-    MOV X0, X28                     // end = next-line start offset
-    BL src_finalize
-
-.Lincl_next_line:
-    MOV X26, X28                    // advance to next line
-    ADR X9, file_line_num
-    LDR X10, [X9]
-    ADD X10, X10, #1
-    STR X10, [X9]
-    B .Lincl_line_loop
 
 .Lincl_done:
     // Reached EOF. If a definition is still open — a missing ';' at the end of
@@ -3715,6 +3806,21 @@ forth_included:
 // line loop, so never saved the source pointers).
 .Lincl_pop_regs:
     LDP X10, X11, [SP], #16         // (reverse order of the entry pushes)
+    ADR X9, walk_size
+    STR X10, [X9]
+    ADR X9, walk_next
+    STR X11, [X9]
+    LDP X10, X11, [SP], #16
+    ADR X9, file_line_num
+    STR X10, [X9]
+    ADR X9, walk_base
+    STR X11, [X9]
+    LDP X10, X11, [SP], #16
+    ADR X9, file_name_addr
+    STR X10, [X9]
+    ADR X9, file_name_len
+    STR X11, [X9]
+    LDP X10, X11, [SP], #16
     ADR X9, incl_entry_latest
     STR X10, [X9]
     ADR X9, incl_entry_state
@@ -6079,11 +6185,13 @@ forth_source:
 //
 // Frame layout (relative to handler; return stack grows down, STP pairs so
 // SP stays 16-byte aligned):
-//   [ 0] previous handler (chain link)
-//   [ 8] cur_line_off   [16] cur_source_id  [24] file_line_num
-//   [32] file_name_len  [40] file_name_addr [48] il_sp
-//   [56] source_id      [64] to_in          [72] source_len
-//   [80] source_addr    [88] saved DSP      [96] X29  [104] X30
+//   [  0] previous handler (chain link)
+//   [  8] cur_line_off   [ 16] walk_base      [ 24] walk_size
+//   [ 32] in_load        [ 40] walk_next      [ 48] cur_source_id
+//   [ 56] file_line_num  [ 64] file_name_len  [ 72] file_name_addr
+//   [ 80] il_sp          [ 88] source_id      [ 96] to_in
+//   [104] source_len     [112] source_addr    [120] saved DSP
+//   [128] saved LP       [136] LATEST         [144] X29  [152] X30
 
 // The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
 // 8 that Forth 2012 requires a system to accept; LOCAL_NAME_MAX matches the
@@ -6750,6 +6858,10 @@ forth_thread_tramp_addr:
     STR X9, [X19, #-CELL]!
     RET
 
+// The interpreter's part of the frame: the pairs between the chain link's and
+// source_addr's. A worker reserves them without writing them.
+.equ CATCH_SOURCE, 6*16
+
 // CATCH ( xt -- 0 | n )  Run xt; 0 on normal completion, n if it THROWs.
 .global forth_catch
 forth_catch:
@@ -6800,13 +6912,22 @@ forth_catch:
     STP X10, X11, [SP, #-16]!       // frame: cur_source_id, file_line_num
     ADR X10, in_load
     LDR X10, [X10]
-    STP X10, XZR, [SP, #-16]!       // frame: in_load (+ padding)
+    ADR X11, walk_next
+    LDR X11, [X11]
+    STP X10, X11, [SP, #-16]!       // frame: in_load, walk_next (how far the
+                                    //   file has been read: REFILL may move it
+                                    //   before the THROW)
+    ADR X10, walk_base
+    LDR X10, [X10]
+    ADR X11, walk_size
+    LDR X11, [X11]
+    STP X10, X11, [SP, #-16]!       // frame: walk_base, walk_size
     ADR X11, cur_line_off
     LDR X11, [X11]
     B .Lcatch_link
 .Lcatch_no_source:
     STP XZR, X19, [SP, #-16]!       // no source to save, but DSP still must be
-    SUB SP, SP, #80                 //   reserved, never read (THROW discards)
+    SUB SP, SP, #CATCH_SOURCE       //   reserved, never read (THROW discards)
     MOV X11, XZR
 .Lcatch_link:
     TLS_ADDR X12, handler
@@ -6818,7 +6939,7 @@ forth_catch:
     LDR X10, [SP]                   // normal return: unlink the frame,
     TLS_ADDR X11, handler
     STR X10, [X11]
-    ADD SP, SP, #128                //   discard the snapshot (globals are live)
+    ADD SP, SP, #CATCH_SOURCE+48    //   discard the snapshot (globals are live)
                                     //   with the saved-LP/LATEST pair above it
     LDP X29, X30, [SP], #16
     STR XZR, [X19, #-CELL]!         // report success
@@ -6869,9 +6990,16 @@ throw_x9:                           // break_entry joins here, with n in X9
     CBZ X14, .Lthrow_no_source
     ADR X10, cur_line_off
     STR X13, [X10]                  // restore input source + error context
+    LDP X12, X13, [SP], #16         // loading resumes after the line CATCH
+    ADR X10, walk_base              //   was on
+    STR X12, [X10]
+    ADR X10, walk_size
+    STR X13, [X10]
     LDP X12, X13, [SP], #16
     ADR X10, in_load                // is a file loading? As it was at CATCH
     STR X12, [X10]
+    ADR X10, walk_next
+    STR X13, [X10]
     LDP X12, X13, [SP], #16
     ADR X10, cur_source_id
     STR X12, [X10]
@@ -6897,7 +7025,7 @@ throw_x9:                           // break_entry joins here, with n in X9
     STR X12, [X10]
     B .Lthrow_frame
 .Lthrow_no_source:
-    ADD SP, SP, #80                 // five reserved pairs, never written
+    ADD SP, SP, #CATCH_SOURCE       // the reserved pairs, never written
     LDP X12, X19, [SP], #16         // the DSP still comes back
 .Lthrow_frame:
     LDP X12, X13, [SP], #16         // saved LP and LATEST. LP releases every
@@ -7778,7 +7906,8 @@ DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_
 DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
-DEFWORD dict_abort,      "abort",      forth_abort,       dict_source
+DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
+DEFWORD dict_abort,      "abort",      forth_abort,       dict_refill
 DEFWORD dict_quit,       "quit",       forth_quit,        dict_abort
 DEFWORD dict_unused,     "unused",     forth_unused,      dict_quit
 DEFWORD dict_case,       "case",       forth_case,        dict_unused,    F_IMMEDIATE+F_COMPILE_ONLY
@@ -8207,6 +8336,16 @@ src_table_count:                    // number of registered source files (id = i
     .quad 0
 .global file_line_num
 file_line_num:                      // Line number for INCLUDED error reporting
+    .quad 0
+// The line walk (see take_line): the buffer being interpreted line by line.
+.global walk_base
+walk_base:                          // its address; 0 = no buffer is being walked
+    .quad 0
+.global walk_size
+walk_size:                          // its length
+    .quad 0
+.global walk_next
+walk_next:                          // offset of the first line not yet handed out
     .quad 0
 .global do_depth
 do_depth:                           // DO nesting depth (for LEAVE validation)

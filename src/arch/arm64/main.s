@@ -402,6 +402,8 @@ repl_loop:
     BL platform_unbuffered          // BUFFERED lasts until the prompt
     ADR X10, cur_source_id          // no file either: a load that faulted
     STR XZR, [X10]                  //   never put this back
+    ADR X10, walk_base              // nor this, which REFILL reads from
+    STR XZR, [X10]
     // If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED
     // propagate) threw out of a nested load, recovery lands here with
     // script_running still set — the clean-completion path clears it first.

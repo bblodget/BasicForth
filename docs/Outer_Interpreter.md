@@ -209,6 +209,47 @@ EVALUATE and INCLUDED save and restore these variables so nested input
 sources work correctly. EVALUATE saves them in callee-saved registers;
 INCLUDED sets them per-line as it processes the file.
 
+## Loading a file: the line walk
+
+INCLUDED maps the file and interprets it one line at a time. Where it is lives
+in globals, because a word on the line being interpreted may move it on:
+
+| Variable        | Purpose                                                   |
+|-----------------|-----------------------------------------------------------|
+| `walk_base`     | The buffer being walked, 0 when there is none             |
+| `walk_size`     | Its length                                                |
+| `walk_next`     | Offset of the first line not yet handed out               |
+| `file_line_num` | Number of the current line, for error messages            |
+| `cur_line_off`  | Offset of the current line, for `see` and `where`         |
+
+`take_line` hands out the line at `walk_next`: it sets the three input buffer
+variables and `cur_line_off`, and moves `walk_next` past the line. `walk_lines`
+is the loop: take a line, interpret it unless it is empty, let `src_finalize`
+record where the definitions completed on it end, count it, until the buffer
+runs out or a line fails.
+
+REFILL takes a line and counts it in the same way, from inside
+`forth_interpret_line`. The interpreter rereads the input buffer variables for
+every word, so it goes on with the new line, and the loop goes on after it. The
+loop gives `src_finalize` the value `walk_next` has *after* the line, which is
+past every line REFILL added, so a definition that closes on one of them is
+recorded whole.
+
+Who keeps the walk:
+
+- **INCLUDED** saves the walk, the line number and the file name on entry and
+  restores them on every exit, so a nested load leaves its parent's place alone.
+- **EVALUATE** sets `walk_base` to 0 for the length of its string, so REFILL is
+  false there. The address of the string would not do as a test: `s"` at the
+  prompt or in a file returns text inside the line itself, and so inside the
+  buffer being walked.
+- **CATCH** has the walk in its frame. A throw goes back to the line the
+  `catch` was on, and loading resumes with the one after it, even if REFILL had
+  gone further.
+- **`repl_loop`** sets `walk_base` to 0. Every path that abandons a load
+  without unwinding it (an uncaught throw, `quit`, a stack fault, a full
+  dictionary) ends there.
+
 ## Words Used by the Interpreter
 
 | Word             | Stack Effect                                       | Role                     |

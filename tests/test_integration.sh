@@ -10771,6 +10771,184 @@ bes_assert "2variable zero-inits, and round-trips" "$bes_cwd" \
 rm -rf "$bes_pkg" "$bes_cwd"
 
 # =========================================================================
+section "REFILL (the next line of the input source)"
+# =========================================================================
+
+# skip-to-end is the shape every line-spanning word has: read words, and call
+# refill each time a line runs out.
+rf_dir=$(mktemp -d)
+cat > "$rf_dir/skip.fs" <<'RF'
+: skip-to-end ( "... end-skip" -- )
+    begin
+        parse-word dup 0= if
+            2drop refill 0= if  ." [unended]" cr exit  then
+        else
+            s" end-skip" compare 0= if  exit  then
+        then
+    again ; immediate
+: next-line ( -- )
+    refill if  ." [" source type ." ]" source nip dup . >in !  else  ." [none]"  then ;
+RF
+# rf_file NAME: write stdin to a file that starts by loading the words above.
+# Their include is line 1, so the text begins on line 2.
+rf_file() { { printf 'include %s/skip.fs\n' "$rf_dir"; cat; } > "$rf_dir/$1"; }
+# rf_load NAME [LINES]: load it, then type LINES at the prompt. Only what was
+# printed comes back, on one line, with the prompts' echoes dropped.
+rf_load() {
+    printf '%s\n' "${2:-bye}" |
+        BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$rf_dir/$1" 2>&1 |
+        sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~'
+}
+
+rf_file lines.fs <<'RF'
+next-line
+nosuchword one
+." after " next-line
+
+." after " next-line
+last nosuchword
+." end " next-line
+RF
+hw_check "a file: refill takes the next line, an empty one too, and none at the end" \
+    "$(rf_load lines.fs)" \
+    '[nosuchword one]14 after []0 after [last nosuchword]15 end [none]'
+printf 'include %s/skip.fs\nnext-line\nnosuchword' "$rf_dir" > "$rf_dir/nonl.fs"
+hw_check "a file: refill takes a last line that has no newline" \
+    "$(rf_load nonl.fs)" '[nosuchword]10 '
+rf_file keeps.fs <<'RF'
+: t  source refill 0= >r source d= if ." same " then r> . >in @ . ;   t
+RF
+hw_check "a file: a refill that fails leaves the source alone" \
+    "$(rf_load keeps.fs)" 'same -1 71 '
+
+rf_file span.fs <<'RF'
+: before 1 ;
+: spans ( -- n )  40 skip-to-end
+    nosuchword here
+    or here end-skip 2 +
+    ;
+: closes ( -- n )  70 skip-to-end
+    nosuchword end-skip 7 + ;
+: after 3 ;
+." sum " before spans + closes + after + . cr
+RF
+rf_out=$(rf_load span.fs "see closes
+where closes
+see after
+where after
+bye")
+hw_check "a file: a definition may cross lines a word skips" "$rf_out" 'sum 123 '
+hw_check "a file: SEE shows all of a definition that closes on a refilled line" "$rf_out" \
+    ': closes ( -- n )  70 skip-to-end~    nosuchword end-skip 7 + ;~'
+hw_check "a file: WHERE is right for it" "$rf_out" 'span.fs:7'
+hw_check "a file: SEE shows the next definition alone" "$rf_out" '~: after 3 ;~'
+hw_check "a file: and WHERE is right for that" "$rf_out" 'span.fs:9'
+
+rf_file err.fs <<'RF'
+skip-to-end
+two
+three end-skip rf-bad-word
+RF
+hw_check "a file: an error on a refilled line names that line" \
+    "$(rf_load err.fs)" 'err.fs:4: ? rf-bad-word'
+rf_file err2.fs <<'RF'
+skip-to-end
+two
+three end-skip
+
+rf-bad-word
+RF
+hw_check "a file: and one after it names its own" \
+    "$(rf_load err2.fs)" 'err2.fs:6: ? rf-bad-word'
+
+printf 'skip-to-end\nx x\nx end-skip ." child " next-line\nchild text\n." child-end "\n' > "$rf_dir/child.fs"
+printf 'skip-to-end\nx\nx end-skip rf-bad-child\n' > "$rf_dir/badchild.fs"
+rf_file parent.fs <<RF
+skip-to-end
+x end-skip include $rf_dir/child.fs next-line
+parent text
+." parent " skip-to-end
+x end-skip ." done " rf-bad-word
+RF
+hw_check "a file: a nested include refills from its own text, and the parent goes on from its place" \
+    "$(rf_load parent.fs)" \
+    "child [child text]10 child-end [parent text]11 parent done $rf_dir/parent.fs:6: ? rf-bad-word"
+rf_file parent2.fs <<RF
+skip-to-end
+x end-skip : try s" $rf_dir/badchild.fs" included ;
+' try catch . next-line
+parent text
+rf-bad-word
+RF
+hw_check "a file: an error in the nested file, caught, leaves the parent's place" \
+    "$(rf_load parent2.fs)" \
+    "badchild.fs:3: ? rf-bad-child~-260 [parent text]11 $rf_dir/parent2.fs:6: ? rf-bad-word"
+
+# The input source is part of what THROW restores, so loading goes on after
+# the line CATCH was on, and the lines refill took are read again.
+rf_file catch.fs <<'RF'
+: t  refill drop refill drop 77 throw ;
+' t catch . ." rest "
+." two "
+." three "
+rf-bad-word
+RF
+hw_check "a file: a throw after refill puts the source back to where catch was" \
+    "$(rf_load catch.fs)" "77 rest two three $rf_dir/catch.fs:6: ? rf-bad-word"
+rf_file catch2.fs <<'RF'
+: t  refill drop ;
+' t catch . ." skipped "
+." two " .
+rf-bad-word
+RF
+hw_check "a file: a refill inside a catch that does not throw stands" \
+    "$(rf_load catch2.fs)" "two 0 $rf_dir/catch2.fs:5: ? rf-bad-word"
+
+# An evaluated string has no next line, whether or not a file is loading, and
+# whether or not its text lies in that file.
+rf_file eval.fs <<'RF'
+: compiled  s" refill . source type" evaluate ;
+compiled ." / "
+s" refill . source type" evaluate ." / " next-line
+the next line
+RF
+hw_check "evaluate: refill is false and changes nothing, in a file too" \
+    "$(rf_load eval.fs)" \
+    '0 refill . source type/ 0 refill . source type/ [the next line]13 '
+assert_result "evaluate: refill is false at the prompt" \
+    's" refill ." evaluate ." eval-done"' '0 eval-done'
+rf_file evalinc.fs <<RF
+: t  s" include $rf_dir/child.fs refill ." evaluate ;
+t next-line
+parent text
+RF
+hw_check "evaluate: a file included from a string refills, the string still does not" \
+    "$(rf_load evalinc.fs)" 'child [child text]10 child-end 0 [parent text]11 '
+
+# After a load that ended in a throw or a fault, nothing is being walked.
+printf ': t refill drop 5 throw ;\nt\nx\nx\n' > "$rf_dir/throws.fs"
+printf ': t refill drop drop drop drop ;\nt\nx\nx\n' > "$rf_dir/faults.fs"
+for rf_how in throws faults; do
+    assert_absent "a load that $rf_how leaves no lines for a later refill" \
+        "include $rf_dir/$rf_how.fs
+: t2 refill if .\" got[\" source type .\" ]\" then ;  t2
+\\ the next line" 'got[x]'
+done
+
+# A worker has no input source of its own, and must not take the loader's.
+rf_file thread.fs <<'RF'
+require threads.fs
+variable rf-w  7 rf-w !
+: rf-work  refill rf-w ! ;
+: go  ['] rf-work thread drop join 2drop ;
+go rf-w @ . next-line
+the line after
+RF
+hw_check "a worker thread: refill is false, and the file being loaded keeps its place" \
+    "$(rf_load thread.fs)" '0 [the line after]14 '
+rm -rf "$rf_dir"
+
+# =========================================================================
 section "BYE"
 # =========================================================================
 

@@ -345,6 +345,7 @@ repl_loop:
     call platform_unbuffered            # BUFFERED lasts until the prompt
     movq $0, cur_source_id(%rip)        # no file either: a load that faulted
                                         #   never put this back
+    movq $0, walk_base(%rip)            # nor this, which REFILL reads from
     # If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED
     # propagate) threw out of a nested load, recovery lands here with
     # script_running still set — the clean-completion path clears it first.

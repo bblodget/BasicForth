@@ -49,8 +49,8 @@ A `handler` global holds the return-stack address of the innermost live
 exception frame (0 = none). `catch` pushes a frame on the return stack and
 links it: the previous handler (chain link), the data-stack pointer, and the
 interpreter's input-source + file-error context (`source_addr`/`source_len`/
-`>in`/`source-id`, `il_rsp`/`il_sp`, whether a file is loading, and the
-INCLUDED error-reporting globals) — exactly the state `evaluate` and `included` save in their own
+`>in`/`source-id`, `il_rsp`/`il_sp`, whether a file is loading and how far it
+has been read, and the INCLUDED error-reporting globals) — exactly the state `evaluate` and `included` save in their own
 frames and restore cooperatively on normal return, which a throw unwinds
 past. It also holds LATEST, which only a -28 looks at (below). `throw` sets the return-stack pointer to `handler`, pops the frame
 back into the globals, and returns — landing in `catch`'s caller.
