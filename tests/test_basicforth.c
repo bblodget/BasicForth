@@ -48,6 +48,8 @@ extern void forth_parse_word(void);
 extern void forth_execute(void);
 extern void forth_mul(void);
 extern void forth_divmod(void);
+extern void forth_m_star(void);
+extern void forth_sm_rem(void);
 extern void forth_one_plus(void);
 extern void forth_one_minus(void);
 extern void forth_abs(void);
@@ -436,6 +438,46 @@ static void test_divmod_by_zero(void)
              "rem=%ld quot=%ld depth=%d",
              stack_depth(dsp_out) >= 2 ? dsp_out[1] : -1,
              dsp_out[0], stack_depth(dsp_out));
+}
+
+/* M* and then SM/REM is what star-slash and star-slash-MOD run. C divides
+ * toward zero too.
+ * A quotient that does not fit a cell is left out: the standard leaves the
+ * result open. */
+static void test_m_star_sm_rem(void)
+{
+    static const int64_t v[] = { 0, 1, -1, 2, -2, 3, -3, 7, -7, 1000, -1000,
+        INT64_MAX, INT64_MAX - 1, -INT64_MAX, INT64_MIN };
+    const int n = sizeof v / sizeof v[0];
+    int64_t *dsp_in, *dsp_out;
+    int tried = 0;
+
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            for (int k = 0; k < n; k++) {
+                __int128 p = (__int128)v[i] * v[j], q, r;
+                if (v[k] == 0)
+                    continue;
+                q = p / v[k];
+                r = p % v[k];
+                if (q > INT64_MAX || q < INT64_MIN)
+                    continue;
+                dsp_in = setup_3(v[i], v[j], v[k]);
+                call_primitive(forth_m_star, dsp_in + 1, &dsp_out);
+                call_primitive(forth_sm_rem, dsp_in, &dsp_out);
+                tried++;
+                if (stack_depth(dsp_out) != 2 || dsp_out[1] != (int64_t)r
+                        || dsp_out[0] != (int64_t)q) {
+                    fail("M* SM/REM: as C divides",
+                         "%ld %ld %ld: rem=%ld quot=%ld depth=%d", v[i], v[j],
+                         v[k], dsp_out[1], dsp_out[0], stack_depth(dsp_out));
+                    return;
+                }
+            }
+    if (tried > 1000)
+        pass("M* SM/REM: as C divides");
+    else
+        fail("M* SM/REM: as C divides", "only %d cases", tried);
 }
 
 static void test_one_plus(void)
@@ -2094,6 +2136,7 @@ int main(void)
     test_divmod_negative();
     test_divmod_overflow();
     test_divmod_by_zero();
+    test_m_star_sm_rem();
     test_one_plus();
     test_one_minus();
     test_abs();

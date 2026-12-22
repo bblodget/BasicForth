@@ -64,7 +64,8 @@
 : .R        >r dup >r s>d dabs <# #S r> sign #> r> over - spaces type ;
 
 \ Redefine */ using double-width intermediate
-: */MOD     >r m* r> fm/mod ;
+\ SM/REM rounds toward zero, as / and /MOD do.
+: */MOD     >r m* r> sm/rem ;
 : */        */mod nip ;
 
 \ Memory operations

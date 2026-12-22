@@ -132,8 +132,8 @@ run. So does anything but a load to the end with status 0.
 **Expected failures** are in `tests/standard/expected-failures.txt`, two lines
 each:
 
-    coretest.fs:518 fails  { 7 2 -3 */ -> 7 2 -3 T*/ }
-        bug: `*/` rounds toward minus infinity, and `/` toward zero
+    coretest.fs:638 stops  { GT1STRING FIND -> ' GT1 -1 }
+        deliberate: `find` takes an address and a length
 
 - `fails` is a test with a wrong answer.
 - `stops` is a line that ends the load, with an error or a stack underflow. It

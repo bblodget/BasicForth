@@ -72,14 +72,16 @@ Remainder and quotient together.
 
 ## */ ( n1 n2 n3 -- n4 )
 `n1 * n2 / n3`, computing the product in double precision so it doesn't overflow
-midway. Useful for scaling.
+midway. Rounds toward zero, as `/` does. Useful for scaling.
 
     10 3 4 */ .       \ 7   (30/4)
+    -10 3 4 */ .      \ -7
 
 ## */mod ( n1 n2 n3 -- rem quot )
-Like `*/`, but leaves the remainder too.
+Like `*/`, but leaves the remainder too. It has the sign of the product.
 
     10 3 4 */mod .s   \ <2> 2 7
+    -10 3 4 */mod .s  \ <2> -2 -7
 
 ## 1+ ( n -- n+1 )
 Add one.

@@ -2720,6 +2720,39 @@ assert_contains "um/mod"             "42 0 10 um/mod . ."               "4 2"
 assert_contains "fm/mod positive"    "7 s>d 2 fm/mod . ."               "3 1"
 assert_contains "fm/mod negative"    ": test 7 s>d -2 fm/mod . . ; test"  "-4 -1"
 assert_contains "sm/rem"             ": test 7 s>d -2 sm/rem . . ; test"  "-3 1"
+# */ and */mod round toward zero, as / and /mod do. Each line is the three
+# operands, the quotient and the remainder, the ends of the range among them.
+smd_cases='variable smd-bad  variable smd-n
+: smd ( n1 n2 n3 quot rem -- )  {: a b c q r :}
+    1 smd-n +!
+    a b c */ q <>  a b c */mod q <> swap r <> or  or
+    if 1 smd-bad +! smd-n @ . then ;
+7 2 -3 -4 2 smd
+-7 2 3 -4 -2 smd
+-7 -2 3 4 2 smd
+-7 2 -3 4 -2 smd
+0 -5 3 0 0 smd
+5 0 -3 0 0 smd
+-1 1 2 0 -1 smd
+1 1 -2 0 1 smd
+9223372036854775807 9223372036854775807 9223372036854775807 9223372036854775807 0 smd
+-9223372036854775808 -9223372036854775808 -9223372036854775808 -9223372036854775808 0 smd
+9223372036854775807 2 -3 -6148914691236517204 2 smd
+-9223372036854775808 2 3 -6148914691236517205 -1 smd
+-9223372036854775808 9223372036854775807 -9223372036854775808 9223372036854775807 0 smd
+9223372036854775807 -9223372036854775808 9223372036854775807 -9223372036854775808 0 smd
+9223372036854775807 -1 1 -9223372036854775807 0 smd
+-9223372036854775808 1 1 -9223372036854775808 0 smd
+-9223372036854775808 -1 3 3074457345618258602 2 smd
+9223372036854775807 9223372036854775807 -9223372036854775808 -9223372036854775806 1 smd
+.( bad=) smd-bad @ . .( of=) smd-n @ .'
+assert_result "*/ and */mod: round toward zero" "$smd_cases" "bad=0  of=18"
+assert_result "*/ and */mod: with a factor of 1 they are / and /mod" \
+"variable bad
+: same ( n d -- )  {: n d :}  n 1 d */ n d / <>  if 1 bad +! then
+    n 1 d */mod  n d /mod  rot <> -rot <> or  if 1 bad +! then ;
+: all  21 -20 do  8 -7 do  i if j i same then  loop loop ;
+all .( bad=) bad @ ."                                           "bad=0"
 # A divisor above 2^63 lets the partial remainder reach 65 bits. ARM64 divides
 # in a loop and has to keep the 65th; x86-64 has an instruction. Each line is a
 # dividend (low cell, high cell), a divisor, and the quotient and remainder.

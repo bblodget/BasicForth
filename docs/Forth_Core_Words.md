@@ -73,8 +73,8 @@ Status: ( ) = not yet implemented, (x) = implemented
 | /      | ( n1 n2 -- n3 )                               | forth | (x)    | /MOD NIP (in core.fs)   |
 | MOD    | ( n1 n2 -- rem )                              | forth | (x)    | /MOD DROP (in core.fs)  |
 | /MOD   | ( n1 n2 -- rem quot )                         | asm   | (x)    | div-by-zero safe        |
-| */     | ( n1 n2 n3 -- n4 )                            | forth | (x)    | core.fs: >R * R> /      |
-| */MOD  | ( n1 n2 n3 -- n4 n5 )                         | forth | (x)    | core.fs: >R M* R> FM/MOD |
+| */     | ( n1 n2 n3 -- n4 )                            | forth | (x)    | core.fs: */MOD NIP       |
+| */MOD  | ( n1 n2 n3 -- n4 n5 )                         | forth | (x)    | core.fs: >R M* R> SM/REM |
 | 1+     | ( n -- n+1 )                                  | asm   | (x)    |                         |
 | 1-     | ( n -- n-1 )                                  | asm   | (x)    |                         |
 | ABS    | ( n -- u )                                    | asm   | (x)    |                         |
