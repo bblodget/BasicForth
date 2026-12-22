@@ -378,6 +378,26 @@ test_throw7:
     movq $7, (%r15)
     jmp forth_throw
 
+# Two words laid out as DEFER lays one out, in memory that can be written: a
+# call, the action's cell at +5, and a jump, which must go to forth_execute.
+# The second one's goes somewhere else.
+.data
+.global test_defer_word
+test_defer_word:
+    .byte 0xE8
+    .long forth_lit - . - 4
+    .quad 11
+    .byte 0xE9
+    .long forth_execute - . - 4
+.global test_not_defer_word
+test_not_defer_word:
+    .byte 0xE8
+    .long forth_lit - . - 4
+    .quad 11
+    .byte 0xE9
+    .long forth_dup - . - 4
+.text
+
 # test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —
 # CATCH must restore the pre-CATCH stack depth.
 .global test_throw_deep

@@ -407,6 +407,29 @@ test_throw7:
     STR X9, [X19, #-CELL]!
     B forth_throw
 
+// Two words laid out as DEFER lays one out, in memory that can be written: a
+// call, the action's cell at +8, and at +20 a branch, which must go to
+// forth_execute. The second one's goes somewhere else.
+.data
+.balign 8
+.global test_defer_word
+test_defer_word:
+    BL forth_lit
+    NOP
+    .quad 11
+    NOP
+    B forth_execute
+.balign 8
+.global test_not_defer_word
+test_not_defer_word:
+    BL forth_lit
+    NOP
+    .quad 11
+    NOP
+    B forth_dup
+.balign 8
+.text
+
 // test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —
 // CATCH must restore the pre-CATCH stack depth.
 .global test_throw_deep

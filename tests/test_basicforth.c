@@ -1967,6 +1967,50 @@ static void test_catch_clean(void)
              stack_depth(dsp_out));
 }
 
+/* --- DEFER! tests --- */
+
+extern void forth_defer_store(void);
+extern void forth_defer_fetch(void);
+extern char test_defer_word[], test_not_defer_word[];
+
+static void test_defer_store(void)
+{
+    static const struct { const char *name; int64_t action; } t[] = {
+        { "an xt",       (int64_t)forth_dup },
+        { "all bits",    -1 },
+        { "the top bit", INT64_MIN },
+        { "zero",        0 },
+    };
+    int64_t *dsp_in, *dsp_out, *got;
+    char before[24], name[60];
+
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        memcpy(before, test_defer_word, 18);
+        dsp_in = setup_3(42, t[i].action, (int64_t)test_defer_word);
+        call_primitive(forth_defer_store, dsp_in, &dsp_out);
+        int ok = stack_depth(dsp_out) == 1 && dsp_out[0] == 42;
+        dsp_in = setup_1((int64_t)test_defer_word);
+        call_primitive(forth_defer_fetch, dsp_in, &got);
+        /* The call in front of the cell is as it was. */
+        ok = ok && got[0] == t[i].action && !memcmp(before, test_defer_word, 4);
+        snprintf(name, sizeof name, "DEFER!: %s, read back by DEFER@", t[i].name);
+        if (ok) pass(name);
+        else    fail(name, "got=%ld", got[0]);
+    }
+
+    /* The same code but for where it jumps: refused, and not written to. */
+    dsp_in = setup_3(5, (int64_t)test_not_defer_word, (int64_t)forth_defer_store);
+    call_primitive(forth_catch, dsp_in, &dsp_out);
+    int64_t thrown = dsp_out[0];
+    dsp_in = setup_1((int64_t)test_not_defer_word);
+    call_primitive(forth_defer_fetch, dsp_in, &got);
+    if (thrown != 0 && got[0] == 11)
+        pass("DEFER!: another word is refused, and left alone");
+    else
+        fail("DEFER!: another word is refused, and left alone",
+             "thrown=%ld cell=%ld", thrown, got[0]);
+}
+
 static void test_catch_throw(void)
 {
     int64_t *dsp_in, *dsp_out;
@@ -2507,6 +2551,7 @@ int main(void)
 
     section("Catch/Throw");
     test_catch_clean();
+    test_defer_store();
     test_catch_throw();
     test_catch_depth_restore();
     test_throw_zero();
