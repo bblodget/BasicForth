@@ -64,6 +64,38 @@ carry no such limit and run in parallel freely.
       faster than the v0.24.0 baselines on both machines, with no row
       slower beyond its spread.
 
+- [ ] **The standard Forth test suite, before step 2 of the engine plan.**
+      The core tests written by John Hayes, which most Forth systems run.
+      Two uses: a safety net for the engine work, since the results have to
+      be the same with optimizations on and off on both architectures; and
+      a fuller list of where BasicForth differs from the standard than the
+      two ported benchmark programs gave (the item under Future /
+      Usability). Tried 2026-12-21 with Gforth 0.7.3's copies: the tester
+      stops at its first `[IF]`, and the core tests stop at once for want
+      of the tester.
+      In order:
+      1. *A coverage list:* the standard's words by word set, each looked
+         up in the dictionary, missing ones printed. A list of names and a
+         lookup; no test file needed.
+      2. *`[if]` `[else]` `[then]` `[defined]` `[undefined]`,* which the
+         tester needs and portable programs use. The tester also asks
+         `environment?` about floating point.
+      3. *The tester and the core tests loading,* with each change they
+         needed written down.
+      4. *In the normal test run,* both architectures, with a list of
+         expected failures that gives a reason for each. A difference that
+         is deliberate (`'` being immediate, `find` taking an address and
+         a length) goes on that list and stays.
+      The files: the tester is public domain, and the core tests and the
+      `postpone` tests may be distributed freely with their copyright
+      notice kept. Gforth's own additions beside them (`coreext`,
+      `dbltest`, `string`, `search`) are under Gforth's license, so they
+      are read from an installed Gforth as the benchmarks are, or left out.
+      Which differences get fixed is decided item by item, not here.
+      Done when: `make gates` runs the core tests on x86-64 and
+      `make gates-all` on ARM64, every failure is either fixed or on the
+      list with its reason, and the coverage list prints.
+
 - [x] **Ctrl-C returns to the prompt — DONE 2026-12-16.** It is `-28 throw`,
       so a program can catch it; uncaught it prints `interrupted`. How it works
       and what it cannot stop: `docs/Exceptions.md` §Ctrl-C.
