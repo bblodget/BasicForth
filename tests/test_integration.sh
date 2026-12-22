@@ -3483,6 +3483,14 @@ assert_contains "is re-vector"         'defer p : c p . ; :noname 1 ; is p c :no
 assert_result "is compile-mode"      'defer p : c p . ; : two 2 ; : sw '\'' two is p ; sw c'  "2"
 assert_error  "defer uninitialized names the word"       'defer p p'          "p: uninitialized deferred word"
 assert_error  "defer uninitialized names the right word" 'defer p defer q q'  "q: uninitialized deferred word"
+# A deferred word runs its action in its own place: the action finds the
+# caller's return address on top, however the deferred word was reached. So an
+# action that drops it leaves the CALLER, and the three ways of reaching it
+# agree -- compiled, EXECUTEd, and with the optimizations off (this suite runs
+# both ways). `Z` after the action would mean the stub was a frame of its own.
+assert_result "a deferred action runs in the deferred word's place" \
+    'defer dq : act 81 emit r> drop ; '"'"' act is dq : t1 dq 90 emit ; : t2 ['"'"'] dq execute 90 emit ; t1 t2 88 emit' \
+    "QQX ok"
 # Flags2 (header offset 9) carries a word-type code: 0 = ordinary, 1 = defer,
 # 2 = value. "The Compile Path" has the rest.
 assert_contains "Flags2 tags a defer as type 1"     'defer p (latest@) 9 + c@ .'  "1"

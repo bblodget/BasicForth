@@ -4994,9 +4994,17 @@ forth_defer:
     MOV X0, #0                      // placeholder action (patched below)
     BL compile_literal              // BL forth_lit + 8-byte action cell
     SUB X24, X21, #8                // X24 = &action cell
+    // The action runs in this word's place: the frame is dropped first and
+    // forth_execute is reached by a branch, so the action finds the caller's
+    // return address in X30, exactly as a reference compiled in place leaves it
+    // (compile_defer_ref). R> DROP in an action then means the same thing
+    // whichever way it was reached.
+    CHECK_DICT 8
+    MOV W9, #0x7BFD                 // LDP X29, X30, [SP], #16 = 0xA8C17BFD
+    MOVK W9, #0xA8C1, LSL #16
+    STR W9, [X21], #4
     ADR X0, forth_execute
-    BL compile_call                 // BL forth_execute
-    BL compile_ret
+    BL compile_branch_back          // B forth_execute
 
     // Per-word uninit stub: push our header, report-and-abort (never returns,
     // so it needs no prolog/epilog).

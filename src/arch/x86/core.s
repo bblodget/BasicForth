@@ -4453,8 +4453,17 @@ forth_defer:
     call compile_literal                # CALL forth_lit + 8-byte action cell
     lea -8(%r13), %rbx                  # RBX = &action cell
     lea forth_execute(%rip), %rax
-    call compile_call                   # CALL forth_execute
-    call compile_ret                    # RET
+    call compile_call                   # CALL forth_execute...
+    movb $0xE9, -5(%r13)                # ...made a JMP: the action runs in this
+                                        #   word's place, with the caller's
+                                        #   return address on top, exactly as a
+                                        #   reference compiled in place runs it
+                                        #   (compile_defer_ref). R> DROP in an
+                                        #   action then means the same thing
+                                        #   whichever way it was reached.
+    call compile_ret                    # RET: never reached; kept so the cell
+                                        #   and the stub below stay where the
+                                        #   disassembler expects them
 
     # Per-word uninit stub: push our header, report-and-abort (never returns).
     mov %r13, (%rbx)                    # action cell ← the stub (starts at HERE)
