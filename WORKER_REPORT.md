@@ -4,13 +4,14 @@ Branch `fix/standard-rest`, from `origin/staging` at 4787faf.
 `make run-standard` gives 822 passed and 2 expected failures (both `find`) on
 x86-64 and on ARM64 under qemu, optimizations on and off. All four fixes are in.
 
-## Decide first
+## Read first
 
 1. **An immediate word that postpones `s"`, `."` or `abort"` is now refused at
    the prompt.** It used to interpret there. It follows from "a postponed one
    compiles whatever STATE is": with no definition open there is nothing to
    compile into. I made it the error `]` gives, and not a silent write into the
-   dictionary. Example under "User-visible changes", 3b.
+   dictionary. Example under "User-visible changes", 3b. **Decided: it
+   stays refused.**
 2. **x86-64, there before this branch, not fixed: a quotient that does not fit
    a cell kills the process.** `-9223372036854775808 1 -1 */ .` ends BasicForth
    with a floating point exception; ARM64 prints -9223372036854775808, and
@@ -186,8 +187,3 @@ baseline fails for a reason of its own.
   same, `*/` apart.
 - Early on I ran one section of the integration script directly, against the
   rule. Nothing above rests on it: those tests were run again through `make`.
-
-## Unsure of
-
-- 3b above: whether an immediate word that postpones `s"` should go on
-  interpreting at the prompt. Standard programs cannot rely on it either way.
