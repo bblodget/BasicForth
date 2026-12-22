@@ -8775,12 +8775,16 @@ fi
 # Clearing the old output can itself FAIL — a read-only directory, or a path
 # that is a directory — and (sh-rm) drops the shell's status, so nothing says
 # so. A surviving stale file must not then be counted as this render's work.
+# Root may delete from a read-only directory, but nobody may from /proc.
 mkdir -p "$vc_dir/ro" && printf 'previous take' > "$vc_dir/ro/old.txt"
 chmod 555 "$vc_dir/ro"
+vc_old="ro/old.txt"
+if [ "$(id -u)" = 0 ]; then vc_old="/proc/version"; fi
+vc_was=$(cd "$vc_dir" && cat "$vc_old")
 vc_o=$(vc_run 's" ./silent %t %o" voice-cmd!
-s" new phrase" s" ro/old.txt" voice-render . voice-why type')
+s" new phrase" s" '"$vc_old"'" voice-render . voice-why type')
 if printf '%s' "$vc_o" | grep -q "^5 could not clear the previous output" \
-   && [ "$(cat "$vc_dir/ro/old.txt" 2>/dev/null)" = "previous take" ]; then
+   && [ -n "$vc_was" ] && [ "$(cd "$vc_dir" && cat "$vc_old" 2>/dev/null)" = "$vc_was" ]; then
     printf "  ${GREEN}PASS${NC}  voice-render reports a clearance it could not make\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  undeletable stale output\n    Got: %q\n" "$vc_o"; ((failed++))
@@ -10898,10 +10902,14 @@ if [[ "$pks_out" == *"upgrade: could not link"* && "$pks_out2" == *"gx rolled ba
     pkgi_pass "an upgrade that fails partway, begun from stale links, still leaves a package rollback can put right"
 else pkgi_fail "upgrade failing partway from stale links" "$pks_out $pks_out2 $pks_man"; fi
 else
+# Root writes to any directory, so nothing makes the upgrade fail. Do it whole:
+# after the rollback, what the tests below start from is the same.
+pks_manifest "$pks_sha1"
 pks_run "$pkgi_yes
+refresh
 upgrade gx
-rollback gx" >/dev/null; pks_manifest "$pks_sha1"
-pkgi_pass "an upgrade that fails partway (skipped as root: needs an unwritable directory)"
+rollback gx" >/dev/null
+printf "  ${YELLOW}SKIP${NC}  an upgrade that fails partway (needs a directory this user cannot write to, and root can write to any)\n"
 fi
 rm -rf "$pks_c1"
 pks_out=$(pks_run "$pkgi_yes
