@@ -75,7 +75,8 @@ counters, median of three runs:
 - The inner loop ends with `cell +loop`, and `cell` is a constant the
   program defines. Its `forth_lit` stub mispredicts a return on every
   pass, which is half the time.
-- `2@` and `2!` are Forth words in `core.fs` that make five calls each.
+- In v0.24.0 `2@` and `2!` are Forth words in `core.fs` that make five
+  calls each.
 - Padding the data away from the code made no difference to this program,
   so this is the misprediction alone and not false sharing.
 

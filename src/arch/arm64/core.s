@@ -852,6 +852,40 @@ forth_store:
     STR X10, [X9]              // [addr] = x
     RET
 
+// +! ( n addr -- )
+// Add n to the cell at address
+.global forth_plus_store
+forth_plus_store:
+
+    LDR X9, [X19], #CELL      // pop addr
+    LDR X10, [X19], #CELL     // pop n
+    LDR X11, [X9]
+    ADD X11, X11, X10
+    STR X11, [X9]              // [addr] += n
+    RET
+
+// 2! ( x1 x2 addr -- )
+// Store x2 at address and x1 in the cell after it
+// LDP and STP put their FIRST register at the LOWER address.
+.global forth_two_store
+forth_two_store:
+
+    LDP X9, X10, [X19]         // X9 = addr (top), X10 = x2
+    LDR X11, [X19, #2*CELL]    // X11 = x1
+    STP X10, X11, [X9]         // [addr] = x2, [addr+CELL] = x1
+    ADD X19, X19, #3*CELL      // pop all three
+    RET
+
+// 2@ ( addr -- x1 x2 )
+// Fetch x2 from address and x1 from the cell after it
+.global forth_two_fetch
+forth_two_fetch:
+
+    LDR X9, [X19]              // addr
+    LDP X10, X11, [X9]         // X10 = x2 = [addr], X11 = x1 = [addr+CELL]
+    STP X10, X11, [X19, #-CELL]!  // push: x2 on top, x1 replaces addr
+    RET
+
 // C@ (char fetch) ( addr -- byte )
 // Read 1 byte from address, zero-extended
 .global forth_cfetch
@@ -7635,7 +7669,10 @@ DEFWORD dict_sub,     "-",       forth_sub,     dict_add
 DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub
 DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate
 DEFWORD dict_store,   "!",       forth_store,   dict_fetch
-DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_store
+DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store
+DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store
+DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store
+DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch
 DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
 DEFWORD dict_key,     "key",     forth_key,     dict_emit

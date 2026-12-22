@@ -415,6 +415,39 @@ assert_contains "0= non-zero"        "42 0= ."             "0  ok"
 assert_contains "0< negative"        "-7 0< ."             "-1  ok"
 assert_contains "0< positive"        "7 0< ."              "0  ok"
 assert_contains "0< zero"            "0 0< ."              "0  ok"
+# Negative operands and the ends of the signed range: MIN = 1 63 lshift,
+# MAX = -1 1 rshift. MIN - MAX overflows a cell, so a comparison that
+# subtracts and tests the sign fails here.
+assert_result "= less, negative"       '-5 -4 = .'                            "0  ok"
+assert_result "= equal, negative"      '-5 -5 = .'                            "-1  ok"
+assert_result "= greater, negative"    '-4 -5 = .'                            "0  ok"
+assert_result "= zero cross"           '-1 0 = .'                             "0  ok"
+assert_result "= min/max"              '1 63 lshift -1 1 rshift = .'          "0  ok"
+assert_result "= max/min"              '-1 1 rshift 1 63 lshift = .'          "0  ok"
+assert_result "= min/min"              '1 63 lshift dup = .'                  "-1  ok"
+assert_result "= max/max"              '-1 1 rshift dup = .'                  "-1  ok"
+assert_result "< less, negative"       '-5 -4 < .'                            "-1  ok"
+assert_result "< equal, negative"      '-5 -5 < .'                            "0  ok"
+assert_result "< greater, negative"    '-4 -5 < .'                            "0  ok"
+assert_result "< zero cross"           '-1 0 < .'                             "-1  ok"
+assert_result "< min/max"              '1 63 lshift -1 1 rshift < .'          "-1  ok"
+assert_result "< max/min"              '-1 1 rshift 1 63 lshift < .'          "0  ok"
+assert_result "< min/min"              '1 63 lshift dup < .'                  "0  ok"
+assert_result "< max/max"              '-1 1 rshift dup < .'                  "0  ok"
+assert_result "> less, negative"       '-5 -4 > .'                            "0  ok"
+assert_result "> equal, negative"      '-5 -5 > .'                            "0  ok"
+assert_result "> greater, negative"    '-4 -5 > .'                            "-1  ok"
+assert_result "> zero cross"           '-1 0 > .'                             "0  ok"
+assert_result "> min/max"              '1 63 lshift -1 1 rshift > .'          "0  ok"
+assert_result "> max/min"              '-1 1 rshift 1 63 lshift > .'          "-1  ok"
+assert_result "> min/min"              '1 63 lshift dup > .'                  "0  ok"
+assert_result "> max/max"              '-1 1 rshift dup > .'                  "0  ok"
+assert_result "0= negative"            '-1 0= .'                              "0  ok"
+assert_result "0= min"                 '1 63 lshift 0= .'                     "0  ok"
+assert_result "0= max"                 '-1 1 rshift 0= .'                     "0  ok"
+assert_result "0= high half only"      '1 32 lshift 0= .'                     "0  ok"
+assert_result "0< min"                 '1 63 lshift 0< .'                     "-1  ok"
+assert_result "0< max"                 '-1 1 rshift 0< .'                     "0  ok"
 
 # =========================================================================
 section "Boolean Logic"
@@ -2667,8 +2700,10 @@ assert_result "2/ -1"             '-1 2/ .'                             "-1"
 # U<
 assert_contains "u< true"           '3 10 u< .'                          "-1"
 assert_result "u< false"          '10 3 u< .'                          "0"
-assert_contains "u< equal"          '5 5 u< .'                           "0"
-assert_contains "u< unsigned"       '-1 1 u< .'                          "0"
+assert_result "u< equal"          '5 5 u< .'                           "0  ok"
+assert_result "u< unsigned"       '-1 1 u< .'                          "0  ok"
+assert_result "u< wrap other"     '1 -1 u< .'                          "-1  ok"
+assert_result "u>= less"          '4 5 u>= .'                          "0  ok"
 
 # <= / >= / U<= / U>=  (extensions, not Forth 2012 CORE)
 # The interesting cases are the ones a naive `a b - 0<` would get wrong:
@@ -2717,9 +2752,18 @@ assert_result "cmp differential" \
 
 # +!
 assert_contains "+!"                'variable x 10 x ! 5 x +! x @ .'    "15"
+assert_result "+! negative"       'variable x 10 x ! -15 x +! x @ .'   "-5  ok"
+assert_result "+! leaves the rest" '7 variable x 10 x ! 5 x +! .s'     "<1> 7"
+assert_result "+! underflow"      'variable x x +!'                    "underflow"
 
 # 2! / 2@
 assert_contains "2! 2@"             'variable p 8 allot 10 20 p 2! p 2@ . .' "20 10"
+# Each half against plain @ and !, so an order wrong in both cannot cancel out.
+assert_result "2! cell order"     'create p 2 cells allot 10 20 p 2! p @ . p cell+ @ .' "20 10"
+assert_result "2@ cell order"     'create p 10 , 20 , p 2@ .s'         "<2> 20 10"
+assert_result "2! leaves the rest" 'create p 2 cells allot 7 10 20 p 2! .s' "<1> 7"
+assert_result "2! underflow"      'create p 2 cells allot 1 p 2!'      "underflow"
+assert_result "2@ underflow"      '2@'                                 "underflow"
 
 # CHAR+ / CHARS
 assert_contains "char+"             '100 char+ .'                         "101"

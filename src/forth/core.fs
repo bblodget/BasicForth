@@ -72,9 +72,6 @@
 : */        */mod nip ;
 
 \ Memory operations
-: +!        dup @ rot + swap ! ;
-: 2!        swap over ! cell+ ! ;
-: 2@        dup cell+ @ swap @ ;
 : CHAR+     1+ ;
 : CHARS     ;
 : FILL      ( c-addr u char -- )
