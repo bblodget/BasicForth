@@ -100,7 +100,7 @@ which may become a jump at the end of the definition (see
 |---|---|
 | the outer interpreter, a normal word while compiling | the one FIND matched |
 | `postpone` of an immediate word | the one FIND matched |
-| `postpone` of `s"`, `."` or `abort"` | none: `core.fs` compiles a call to the word's compiling half, by its xt |
+| `postpone` of `s"`, `s\"`, `."` or `abort"` | none: `core.fs` compiles a call to the word's compiling half, by its xt |
 | `postpone` of any other word | the one FIND matched, kept as a literal in front of a call to `(compile-name)` |
 | `compile,` | none: it has only an xt |
 
@@ -236,7 +236,7 @@ is ever a jump. An action or an executed word that ends in `r> drop` therefore
 leaves the word that ran it, wherever in the definition that was.
 
 `F2_CALLED` (bit 5) marks the primitives that depend on having been called:
-`>r` `r>` `r@` and `lit`, which work on what is under their own return address,
+`>r` `r>` `r@`, `2>r` `2r>` `2r@` and `lit`, which work on what is under their own return address,
 and `execute`. The runtimes of `s"` and `does>` depend on it too. They have no
 header, and the compiler calls them itself with a plain `compile_call`. A new
 primitive that pops, moves or reads past its own frame, or jumps to an xt, needs

@@ -19,6 +19,8 @@ At a glance:
     source       ( -- c-addr u )        the current input line
     source-id    ( -- 0|-1|fileid )     where input is coming from
     refill       ( -- flag )            make the next line the current one
+    save-input   ( -- xn .. x1 n )      note the place in the input source
+    restore-input ( xn .. x1 n -- flag ) go back to it; true if it cannot
     >in          ( -- a-addr )          variable: parse position in source
     >body        ( xt -- a-addr )       a CREATEd word's data field (only those)
     unused       ( -- u )               dictionary space remaining
@@ -158,6 +160,34 @@ In a worker thread `refill` is always `false`: the input source belongs to the
 prompt's thread. A `throw` puts the input source back to where the `catch` was,
 so a file's lines that `refill` took since then are read again. Lines typed or
 piped in are not.
+
+## save-input ( -- xn ... x1 n )
+Leave a description of the current place in the input source: `n` cells and
+their count, for `restore-input`. What the cells hold is BasicForth's business;
+a program only keeps them.
+
+## restore-input ( xn ... x1 n -- flag )
+Go back to the place `save-input` described, so that the text after it is read
+again. `false` means it was done. `true` means it cannot be, and then nothing
+has changed. What stands after `restore-input` on its line is not read, unless
+the way back leads through it again, so test the flag inside a definition:
+
+    variable passes   0 passes !
+    : rewind ( xn ... x1 n -- )  restore-input abort" cannot go back" ;
+    save-input   .( hello )
+    passes @ 0= [if]  1 passes !  rewind  [then]   \ in a file: hello hello
+
+How far back it can go depends on where input is coming from:
+
+- **A file being loaded**: any line of the same file, however many have been
+  read since. Error messages name the right line again.
+- **A string under `evaluate`**: anywhere in the same string.
+- **The prompt or a pipe**: the line `save-input` ran on. Once another line has
+  been read the answer is `true`.
+
+It is also `true` when input comes from somewhere else than it did then, inside
+an `evaluate`d string or a nested file, and in a worker thread. After that
+string or file has ended it works again.
 
 ## >in ( -- a-addr )
 A variable holding the parse position — the offset into `source` where the

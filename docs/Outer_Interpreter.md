@@ -287,6 +287,25 @@ the end of the input), otherwise through `accept_line`.
   error, or Ctrl-C, drops the group through `(capture-reset)`.
 - **Ctrl-C.** A program is running, so it is a `-28 throw` like any other.
 
+## SAVE-INPUT and RESTORE-INPUT
+
+SAVE-INPUT leaves eleven cells and their count: the input buffer variables with
+`name_end`, `source_id`, the walk, `file_line_num`, `cur_line_off`, and
+`input_lines`, the number of lines the terminal or a pipe has handed out.
+RESTORE-INPUT first asks whether it is a place in the current source, and
+answers true without touching anything if it is not:
+
+- **A buffer being walked** (a file, or captured source being replayed): the
+  same `source_id`, `walk_base` and `walk_size`. The buffer is all in memory, so
+  any line of it will do, before or after the current one. In a file
+  `src_finalize` runs first, because the definitions completed on the lines
+  being left end there, and the loop will only see `walk_next` moved back.
+- **Anything else** has only its current line: the same `source_addr`,
+  `source_len` and `input_lines`. The count is what tells a typed line from the
+  next one, which is read into the same place.
+
+A worker thread has no input source, as for REFILL.
+
 ## Words Used by the Interpreter
 
 | Word             | Stack Effect                                       | Role                     |

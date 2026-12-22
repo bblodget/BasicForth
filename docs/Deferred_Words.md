@@ -101,7 +101,9 @@ reads the cell each time it runs, so a later `is` reaches it.
 ## Introspection: `action-of`, `defer@`, and `see`
 
 `action-of <name>` pushes a deferred word's current action (checked); `defer@`
-is its raw ( xt1 -- xt2 ) form. `see <name>` on a deferred word appends what it
+is its raw ( xt1 -- xt2 ) form. `defer!` ( xt2 xt1 -- ) is `is` by xt. It has no
+header to check, so it looks at the code: only a deferred word has a jump to
+`execute` right after its cell, and anything else is refused. `see <name>` on a deferred word appends what it
 currently does:
 
 ```

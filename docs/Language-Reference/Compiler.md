@@ -13,6 +13,7 @@ At a glance:
     literal   ( x -- )     compile a computed value as a literal
     postpone  ( "name" -- ) compile a word's compilation behavior
     compile,  ( xt -- )    compile a call to an xt
+    [compile] ( "name" -- ) older form of postpone
     [if]      ( flag -- )  read on when true, else skip the text
     [else]    ( -- )       the other branch of [if]
     [then]    ( -- )       end of [if]
@@ -50,7 +51,7 @@ build words that build words.
     : test   5 0> if 111 else 222 endif . ;
     test              \ 111
 
-`s"`, `."` and `abort"` act at once at the prompt and compile in a definition,
+`s"`, `s\"`, `."` and `abort"` act at once at the prompt and compile in a definition,
 but a postponed one always compiles, even between `[` and `]`:
 
     : hush"  postpone s"  postpone 2drop ; immediate
@@ -69,6 +70,18 @@ being compiled — the low-level "compile a call" used by defining words.
 
 It is always a call. `postpone` knows which word it was given, so a constant or
 a variable is compiled as it would be by name, without one.
+
+## [compile] ( "name" -- )  (compile-only)
+Compile the next word even if it is immediate. For an immediate word it is
+`postpone`; an ordinary word it just compiles, as if `[compile]` were not
+there. That is the difference: `postpone dup` compiles a `dup` *later*.
+
+    : endif  [compile] then ; immediate
+    : test   5 0> if 111 else 222 endif . ;
+    test              \ 111
+
+It is here for older programs. The standard calls it obsolescent; write
+`postpone` in new ones.
 
 ## [if] ( flag -- )
 Choose source text by a flag. When it is true, reading goes on as usual. When

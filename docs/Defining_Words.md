@@ -321,8 +321,8 @@ my-var counter
 42 counter !
 counter @ .   \ prints 42
 
-\ Sized buffer
-: buffer:  create allot does> + ;
-256 buffer: line
+\ Array of bytes
+: bytes:  create allot does> + ;
+256 bytes: line
 0 line c@ .   \ access first byte
 ```
