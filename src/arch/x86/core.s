@@ -122,6 +122,9 @@
 .endm
 
 # ---------- Primitives ----------
+# On a cache line of their own, so that code added ahead of them (main.s) does
+# not move them. 38 bytes there once cost fib 5% and mandel 8%.
+.balign 64
 
 # DUP ( a -- a a )
 .global forth_dup
