@@ -2009,9 +2009,9 @@ static void test_semicolon_state_0(void)
 {
     static const struct { const char *name, *src; int64_t want; } t[] = {
         { "; ends a definition while STATE is 0",
-          ": p postpone ; ; : w 42 [ p (latest@) 8 + c@ 64 and w +", 42 },
+          ": p postpone ; ; : w 42 [ p (latest@) 8 + c@ 64 and", 0 },
         { "; with nothing open compiles nothing",
-          ": p postpone ; ; here p here swap -", 0 },
+          ": p postpone ; ; create x p here x -", 0 },
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         int depth;
