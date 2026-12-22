@@ -93,9 +93,28 @@ For `: test BEGIN ... WHILE ... REPEAT ;`:
 
 ```
 After BEGIN:   ( begin-addr CF_DEST )
-After WHILE:   ( begin-addr CF_DEST while-patch CF_ORIG )
+After WHILE:   ( while-patch CF_ORIG begin-addr CF_DEST )
 After REPEAT:  ( )  — both consumed
 ```
+
+WHILE puts its branch *under* the loop's start, so the loop is still the
+innermost thing open. That is what lets a loop have several WHILEs, and lets
+UNTIL or AGAIN close one that has a WHILE. REPEAT resolves the last WHILE; each
+other one is resolved after the loop, by a THEN or an ELSE ... THEN. For
+`: test BEGIN ... WHILE ... WHILE ... REPEAT ... ELSE ... THEN ;`:
+
+```
+After BEGIN:   ( begin-addr CF_DEST )
+After WHILE:   ( while1 CF_ORIG begin-addr CF_DEST )
+After WHILE:   ( while1 CF_ORIG while2 CF_ORIG begin-addr CF_DEST )
+After REPEAT:  ( while1 CF_ORIG )  — while2 lands here
+After ELSE:    ( else-patch CF_ORIG )  — while1 lands here
+After THEN:    ( )
+```
+
+An IF and a WHILE have the same tag, so REPEAT also compares addresses: the
+branch it takes has to come after the loop's start. `IF BEGIN REPEAT` is
+refused, and so is a REPEAT that would take a WHILE left by an earlier loop.
 
 If a tag doesn't match, the compiler prints
 `"mismatched control flow: <word>"` — naming the closer you typed — and rolls
@@ -108,8 +127,9 @@ Three levels of protection:
 1. **Compile-only enforcement**: Using IF, THEN, BEGIN, etc. outside a
    definition prints `"compile only"`.
 
-2. **Tag mismatch**: `BEGIN ... THEN` or `IF ... UNTIL` prints
-   `"mismatched control flow: then"` and rolls back the definition. A closer
+2. **Tag mismatch**: `BEGIN ... THEN` prints
+   `"mismatched control flow: then"` and rolls back the definition. So do
+   `IF ... UNTIL`, and a THEN or ELSE for a WHILE whose loop is still open. A closer
    with *nothing* open (`: q THEN ;`) reports the same way — `cf_check_tag`
    bounds its read by `colon_dsp`, so it never walks off the top of the
    compile-time stack.
@@ -174,11 +194,13 @@ Compile: emit unconditional backward branch to BEGIN.
 Runtime: always loop back to BEGIN (infinite loop).
 
 ### WHILE ( flag -- )
-Compile: emit conditional forward branch (exit test), push patch address.
-Runtime: pop flag; if false, exit loop (jump past REPEAT).
+Compile: emit conditional forward branch (exit test), push patch address
+under the loop's start.
+Runtime: pop flag; if false, exit loop. The last WHILE before a REPEAT jumps
+past the REPEAT; any other jumps to the THEN or ELSE that resolves it.
 
 ### REPEAT ( -- )
-Compile: emit unconditional backward branch to BEGIN, patch WHILE's
+Compile: emit unconditional backward branch to BEGIN, patch the last WHILE's
 forward branch to land here.
 Runtime: always loop back to BEGIN.
 
@@ -263,6 +285,10 @@ since DO pushes above it.
 
 \ Countdown using BEGIN/WHILE/REPEAT
 : countdown2  5 begin dup 0 > while dup . 1- repeat drop ;
+
+\ Two WHILEs: which test ended the loop?
+: near  begin dup 0 > while dup 10 < while 1+ repeat
+        ." reached ten" else ." not positive" then drop ;
 
 \ Factorial using RECURSE
 : fact  dup 1 > if dup 1- recurse * then ;

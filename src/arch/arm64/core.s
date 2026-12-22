@@ -4455,35 +4455,49 @@ forth_again:
     LDP X29, X30, [SP], #16
     RET
 
-// WHILE ( C: dest -- dest orig )  IMMEDIATE, COMPILE_ONLY
+// WHILE ( C: dest -- orig dest )  IMMEDIATE, COMPILE_ONLY
+// Compile conditional forward branch (exit test). Like IF inside a loop.
+// The branch goes UNDER the loop's start, so the loop stays the innermost thing
+// open: another WHILE can follow, and any of REPEAT, UNTIL and AGAIN can close
+// it. REPEAT resolves one WHILE, and THEN or ELSE after the loop each other one.
 .global forth_while
 forth_while:
     STP X29, X30, [SP, #-16]!
-    // Verify BEGIN's tag is below (peek, don't consume). cf_check_tag never
+    // Verify BEGIN's tag is on top (peek, don't consume). cf_check_tag never
     // consumes either, so call it rather than inlining the compare -- inlining
     // is how WHILE alone kept reporting a stack underflow with no BEGIN open.
     MOV X0, #CF_DEST
     BL cf_check_tag
     BL compile_0branch              // X0 = while-patch
-    STR X0, [X19, #-CELL]!         // push while-patch
+    LDR X10, [X19, #CELL]           // begin-addr
+    STR X0, [X19, #CELL]            // while-patch and its tag go below it
     MOV X9, #CF_ORIG
+    STR X9, [X19]
+    STR X10, [X19, #-CELL]!        // the loop's start stays on top
+    MOV X9, #CF_DEST
     STR X9, [X19, #-CELL]!         // push tag
     LDP X29, X30, [SP], #16
     RET
 
-// REPEAT ( C: dest orig -- )  IMMEDIATE, COMPILE_ONLY
+// REPEAT ( C: orig dest -- )  IMMEDIATE, COMPILE_ONLY
+// Compile backward branch to BEGIN, patch WHILE's forward branch.
 .global forth_repeat
 forth_repeat:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
+    MOV X0, #CF_DEST                // check BEGIN's tag
+    BL cf_check_tag
+    ADD X19, X19, #CELL             // drop tag
+    LDR X24, [X19], #CELL          // pop begin-addr
     MOV X0, #CF_ORIG                // check WHILE's tag
     BL cf_check_tag
     ADD X19, X19, #CELL             // drop tag
     LDR X23, [X19], #CELL          // pop while-patch
-    MOV X0, #CF_DEST                // check BEGIN's tag
-    BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X0, [X19], #CELL           // pop begin-addr
+    // An IF from before the loop has the same tag, and so has a WHILE left by an
+    // earlier loop. Only a WHILE of this loop branches from after its start.
+    CMP X23, X24
+    B.LO .Lcf_mismatch
+    MOV X0, X24                     // X0 = begin-addr
     BL compile_branch_back          // B back to begin
     MOV X0, X23                     // X0 = while-patch
     BL patch_forward                // patch WHILE's CBZ to HERE

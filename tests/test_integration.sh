@@ -938,6 +938,57 @@ assert_contains "countdown" \
     ': countdown 3 begin dup 0 > while dup . 1- repeat drop ; countdown'      "3 2 1"
 assert_contains "begin again (via while)" \
     ": test 5 begin dup while dup . 1- repeat drop ; test"                    "5 4 3 2 1"
+# More than one `while` in a loop. `repeat` resolves the last; each one before it
+# needs a `then`, or an `else ... then`, after the loop. The numbers printed
+# say which way the loop was left.
+assert_result "two whiles, else: both ways out" \
+    ": t begin dup 2 > while dup 5 < while 1+ repeat 123 else 345 then . . ;
+1 t 3 t 7 t"                                                    "345 1 123 5 123 7"
+assert_result "two whiles, then: both ways out" \
+    ": t 0 swap begin dup while dup 5 <> while 1- swap 1+ swap repeat 100 + then . . ;
+3 t 8 t"                                                        "0 3 105 3"
+assert_result "three whiles in one loop" \
+    ": t begin 1+ dup 10 < while dup 7 <> while dup 4 <> while repeat 1 else 2 then else 3 then . . ;
+0 t 4 t 7 t"                                                    "1 4 2 7 3 10"
+assert_result "while closed by until: both ways out" \
+    ": t begin dup while 1- dup 5 = until 1 else 2 then . . ;
+9 t 3 t"                                                        "1 5 2 0"
+assert_result "while closed by again" \
+    ": t begin dup while dup . 1- again then . ; 3 t"           "3 2 1 0"
+assert_result "two whiles inside if and else" \
+    ": t if begin dup while dup 3 <> while 1- repeat 1 else 2 then else 9 then . . ;
+5 1 t 2 1 t 6 0 t"                                              "1 3 2 0 9 6"
+assert_result "two whiles inside a do loop" \
+    ": t 4 0 do i begin dup while dup 2 <> while 1- repeat 7 else 8 then . . loop ; t" \
+    "8 0 8 0 7 2 7 2"
+assert_result "do loop, if and a one-while loop between two whiles" \
+    ": t begin dup while 2 0 do i . loop dup 3 = if 33 . then dup 2 <> while
+dup begin dup while 1- repeat drop 1- repeat 7 else 8 then . . ; 3 t"  "0 1 33 0 1 7 2"
+assert_result "leave from a two-while loop in a do loop" \
+    ": t 5 0 do i begin dup while dup 3 = if leave then dup 2 <> while 1- repeat then . loop 99 . ;
+t ."                                                            "0 0 2 99 3"
+assert_result "exit from a two-while loop" \
+    ": t begin dup while dup 3 = if exit then dup 6 <> while 1- repeat 100 + then ;
+5 t . 2 t . 8 t ."                                              "3 0 106"
+# What must still be refused: every `while` resolved once, by a closer of its own.
+assert_error  "two whiles, no then"      ": q begin 1 while 1 while repeat ;"  "unresolved control flow: q"
+assert_error  "while until, no then"     ": q begin 1 while 1 until ;"         "unresolved control flow: q"
+assert_error  "while, loop not closed"   ": q begin 1 while ;"                 "unresolved control flow: q"
+assert_error  "one while, a then too many" ": q begin 1 while repeat then ;"   "mismatched control flow: then"
+assert_error  "then before the loop is closed" ": q begin 1 while then ;"      "mismatched control flow: then"
+assert_error  "else before the loop is closed" ": q begin 1 while else repeat ;" "mismatched control flow: else"
+assert_error  "repeat with no while"     ": q begin repeat ;"                  "mismatched control flow: repeat"
+assert_error  "if closed by repeat"      ": q if repeat ;"                     "mismatched control flow: repeat"
+assert_error  "repeat does not take an if from outside" \
+    ": q if begin repeat ;"                                    "mismatched control flow: repeat"
+assert_error  "repeat does not take an earlier loop's while" \
+    ": q begin 1 while 1 until begin repeat ;"                 "mismatched control flow: repeat"
+assert_error  "while under an open if"   ": q begin if while ;"                "mismatched control flow: while"
+assert_error  "until over an open if"    ": q begin 1 while if until ;"        "mismatched control flow: until"
+assert_error  "do loop with a while"     ": q do 1 while loop ;"               "mismatched control flow: loop"
+assert_error  "while closed by endcase"  ": q begin 1 while 1 until endcase ;" "mismatched control flow: endcase"
+assert_result "define after a mismatched while" ": q begin 1 while then ;
+: ok4 44 . ; ok4"                                              "44"
 
 # =========================================================================
 section "RECURSE"

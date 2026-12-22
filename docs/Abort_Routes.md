@@ -104,7 +104,7 @@ carry the same seven in the same order:
 | `.Lpostpone_not_found` | `postpone` naming an unknown word |
 | `.Lsq_no_close` | `s"` with no closing quote |
 
-**Into `.Lcf_mismatch` → `.Lcf_abort`** — three ways in, and only the first
+**Into `.Lcf_mismatch` → `.Lcf_abort`** — four ways in, and only the first
 goes through `cf_check_tag`:
 
 - **`cf_check_tag`**, called by `then`, `else`, `until`, `again`, `while`,
@@ -114,10 +114,12 @@ goes through `cf_check_tag`:
   itself, bounded by `colon_dsp`, and jumps to `.Lcf_mismatch` from
   `.Lendcase_bad` — popping its own frame first, since it is jumping out of a
   call rather than returning from one.
+- **`forth_repeat`** jumps there directly when the branch it would resolve comes
+  from before the loop's start, and so is not this loop's WHILE.
 - **`forth_leave`** jumps there directly when it is not inside a `DO` loop.
 
 Worth stating because "the closers all funnel through `cf_check_tag`" is the
-obvious summary and it is wrong: two of the sites bypass it, and a change made
+obvious summary and it is wrong: three of the sites bypass it, and a change made
 to `cf_check_tag` alone would miss them.
 
 **Into `.Lil_err_maybe_abort`** from `forth_interpret_line`'s own loop:

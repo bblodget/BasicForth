@@ -3982,35 +3982,46 @@ forth_again:
     call compile_branch_back
     ret
 
-# WHILE ( C: dest -- dest orig )  IMMEDIATE, COMPILE_ONLY
+# WHILE ( C: dest -- orig dest )  IMMEDIATE, COMPILE_ONLY
 # Compile conditional forward branch (exit test). Like IF inside a loop.
+# The branch goes UNDER the loop's start, so the loop stays the innermost thing
+# open: another WHILE can follow, and any of REPEAT, UNTIL and AGAIN can close
+# it. REPEAT resolves one WHILE, and THEN or ELSE after the loop each other one.
 .global forth_while
 forth_while:
-    # Verify BEGIN's tag is below (peek, don't consume). cf_check_tag never
+    # Verify BEGIN's tag is on top (peek, don't consume). cf_check_tag never
     # consumes either, so call it rather than inlining the compare -- inlining
     # is how WHILE alone kept reporting a stack underflow with no BEGIN open.
     mov $CF_DEST, %rax
     call cf_check_tag
     call compile_0branch            # RAX = while-patch
+    mov CELL(%r15), %rcx            # begin-addr
     sub $2*CELL, %r15
-    mov %rax, CELL(%r15)            # push while-patch
-    movq $CF_ORIG, (%r15)           # push tag
+    mov %rcx, CELL(%r15)            # the loop's start stays on top
+    movq $CF_DEST, (%r15)
+    mov %rax, 3*CELL(%r15)          # while-patch and its tag below it
+    movq $CF_ORIG, 2*CELL(%r15)
     ret
 
-# REPEAT ( C: dest orig -- )  IMMEDIATE, COMPILE_ONLY
+# REPEAT ( C: orig dest -- )  IMMEDIATE, COMPILE_ONLY
 # Compile backward branch to BEGIN, patch WHILE's forward branch.
 .global forth_repeat
 forth_repeat:
+    mov $CF_DEST, %rax              # check BEGIN's tag
+    call cf_check_tag
+    add $CELL, %r15                 # drop tag
+    mov (%r15), %rcx                # pop begin-addr
+    add $CELL, %r15
     mov $CF_ORIG, %rax              # check WHILE's tag
     call cf_check_tag
     add $CELL, %r15                 # drop tag
     mov (%r15), %rbx                # pop while-patch
     add $CELL, %r15
-    mov $CF_DEST, %rax              # check BEGIN's tag
-    call cf_check_tag
-    add $CELL, %r15                 # drop tag
-    mov (%r15), %rax                # pop begin-addr
-    add $CELL, %r15
+    # An IF from before the loop has the same tag, and so has a WHILE left by an
+    # earlier loop. Only a WHILE of this loop branches from after its start.
+    cmp %rcx, %rbx
+    jb .Lcf_mismatch
+    mov %rcx, %rax                  # RAX = begin-addr
     push %rbx                       # save while-patch
     call compile_branch_back        # JMP back to begin
     pop %rax                        # RAX = while-patch
