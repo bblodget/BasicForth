@@ -1204,9 +1204,18 @@ parked here so they stay visible without pretending to be queue items.
   Forth-2012 form for a nameless definition inside another, leaving its xt.
   Inside one dictionary the inner code has to be jumped over. With a code
   section it has somewhere to go, and nested quotations need a stack of
-  sections (`docs/Papers/Sections.md`). To read before designing it: Ertl
-  and Paysan, "Closures — the Forth way", EuroForth 2018, which lets a
-  quotation use the outer word's locals.
+  sections (`docs/Papers/Sections.md`).
+  - *Closures build on them* (`docs/Papers/Closures-the-Forth-Way.md`): a
+    quotation that takes named values from the stack when it is made, so
+    it can outlive the word that made it. Quotations first, then closures
+    kept in the dictionary, then on the heap if games or callbacks need
+    them. Their open question is what a closure's xt is, since each needs
+    its own callable address while sharing code.
+  - *To allow for in the engine work before either exists:* the compiler
+    being able to pause a definition, compile another inside it and
+    resume (its locals, control flow, waiting constants and code start
+    saved and restored); and `see`, `dis` and the compact ELF not assuming
+    that every xt has a name or code of its own.
 
 - **Terminal words for terminal games. DISCUSSED 2026-12-18, nothing agreed
   or built.** What a game that plays in the terminal runs into today, found
