@@ -179,6 +179,14 @@ platform_isatty:
 # Standalone ESC (no following bytes) returns 27.
 .global platform_key
 platform_key:
+    call platform_key_or_eof
+    cmp $-1, %rdi
+    je platform_bye             # silent exit on EOF
+    ret
+
+# The same, for a caller that can use the news: returns RDI = -1 on EOF.
+.global platform_key_or_eof
+platform_key_or_eof:
     call platform_flush         # about to wait: show what led up to it
     sub $16, %rsp               # allocate buffer on stack
     # From here to the syscall a Ctrl-C at the prompt is sent to .Lkey_break by
@@ -275,8 +283,9 @@ platform_key:
     ret
 
 .Lkey_eof:
+    mov $-1, %rdi
     add $16, %rsp
-    jmp platform_bye            # silent exit on EOF
+    ret
 
 # ---------- EMIT ----------
 # ---------- The owed newline ----------

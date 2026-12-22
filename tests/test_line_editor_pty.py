@@ -1030,5 +1030,89 @@ report("terminal lesson: sketch colors its trail and ends normal",
        out.count(b"@") >= 2 and b"\x1b[3" in out and out.rstrip().endswith(b"\x1b[0m ok\r\n>"), out[-80:])
 send(fd, b"bye\r"); os.close(fd)
 
+# --- REFILL at the prompt: another line, from the same editor, under "... ".
+RF_WORDS = [
+    b": stop? s\" end-skip\" compare 0= ;",
+    b": skip begin parse-word dup 0= if 2drop refill 0= if 98 1+ . exit then"
+    b" else stop? if exit then then again ; immediate",
+    b": 2lines refill drop refill drop ;",
+]
+def rf_spawn():
+    fd = spawn()
+    for l in RF_WORDS:
+        out = send(fd, l + b"\r", 0.4)
+        if b"ok" not in out:
+            report("refill: the test's own words load", False, out[-80:])
+    return fd
+
+fd = rf_spawn()
+out = send(fd, b"skip one\r", 0.4)
+report("refill shows the continuation prompt", out.endswith(b"\r\n... "), out)
+out = send(fd, b"\r", 0.4)
+report("refill takes an empty line and asks for the next", out.endswith(b"\r\n... "), out)
+# The editor's margin has to match the four-column prompt. A line that fills the
+# window exactly would wrap, or scroll late, if it still counted two.
+out = send(fd, b"abcdefghijklm", 0.4)
+report("a refilled line scrolls at the margin of its prompt",
+       out.endswith(b"\x08defghijklm"), out)
+out = send(fd, b"\x15" + BS * 13 + b"end-skip 40 2 + .\r", 0.6)
+report("what follows on the refilled line is interpreted", b"42  ok\r\n> " in out, out)
+out = send(fd, UP, 0.4)
+report("a refilled line is in the history", b"2 + ." in out, out)
+send(fd, BS * 20, 0.3)
+send(fd, b"\r", 0.3)
+out = send(fd, b"skip one\r", 0.4) + send(fd, b"\x04", 0.6)
+report("Ctrl-D on an empty line ends refill, and the session goes on",
+       b"99  ok\r\n> " in out and b"Goodbye" not in out, out)
+out = send(fd, b"40 3 + .\r", 0.4)
+report("the prompt reads on after that", b"43  ok" in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
+
+# Ctrl-C while refill reads: the whole group is dropped, from the log too, and
+# the session is as it was.
+gfd, gpath = tempfile.mkstemp(suffix=".fs", prefix="bf-refill-")
+os.close(gfd)
+fd = rf_spawn()
+send(fd, b": kept 17 ;\r", 0.4)
+send(fd, b": gone 18 skip\r", 0.4)
+send(fd, b"some text\r", 0.4)
+out = send(fd, b"half" + CTRL_C, 0.6)
+report("Ctrl-C while refill reads returns to the prompt",
+       b"interrupted\r\n" in out and out.endswith(b"> "), out)
+out = send(fd, b"kept 1+ .\r", 0.4)
+report("the session is intact after it", b"18  ok" in out, out)
+out = send(fd, b"gone\r", 0.4)
+report("the group it stopped defined nothing", b"? gone" in out, out)
+# The same word in one group, over three lines, then see it and save it.
+send(fd, b": whole 30 skip\r", 0.4)
+send(fd, b"nosuchword\r", 0.4)
+out = send(fd, b"end-skip 4 + ;\r", 0.4)
+report("a definition may cross a refill", out.endswith(b"ok\r\n> "), out)
+out = send(fd, b"see whole\r", 0.6)
+report("see shows every line of the typed group",
+       b"\r\n: whole 30 skip\r\nnosuchword\r\nend-skip 4 + ;\r\n" in out, out)
+send(fd, b"save " + gpath.encode() + b"\r", 0.6)
+send(fd, b"bye\r"); os.close(fd)
+saved = open(gpath, "rb").read()
+want = b"".join(l + b"\n" for l in RF_WORDS
+                + [b": kept 17 ;", b": whole 30 skip", b"nosuchword", b"end-skip 4 + ;"])
+report("the saved file holds the groups in order, and not the one stopped",
+       saved == want, saved)
+fd = spawn()
+send(fd, b"load " + gpath.encode() + b"\r", 0.8)
+out = send(fd, b"whole kept + .\r", 0.4)
+report("and loads to the same words in a fresh session", b"51  ok" in out, out)
+send(fd, b"bye\r"); os.close(fd)
+os.remove(gpath)
+
+# A catch around it: Ctrl-C is an ordinary throw, and the line that called
+# catch goes on from where it was, whatever refill had read since.
+fd = rf_spawn()
+send(fd, b"' 2lines catch . 40 4 + .\r", 0.4)
+send(fd, b"nosuchword nosuchword nosuchword\r", 0.4)
+out = send(fd, b"nosuch" + CTRL_C, 0.6)
+report("a catch around refill sees Ctrl-C and its line goes on", b"-28 44  ok" in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

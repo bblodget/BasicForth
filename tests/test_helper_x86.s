@@ -77,6 +77,16 @@ platform_key:
     xor %edi, %edi
     ret
 
+.global platform_key_or_eof
+platform_key_or_eof:
+    mov $-1, %rdi
+    ret
+
+.global repl_refill
+repl_refill:
+    xor %eax, %eax
+    ret
+
 .global platform_raw_mode
 platform_raw_mode:
     ret
@@ -408,6 +418,11 @@ forth_version_str:
 # stores to it — and never read, since this harness has no terminal.
 .data
 .balign 8
+# THROW checks whether a saved source line lies in here (main.s).
+.global refill_bufs, refill_bufs_end
+refill_bufs: .quad 0
+refill_bufs_end:
+
 .global pending_nl
 pending_nl: .quad 0
 # forth_bye reads it (main.s owns the real one): never a command-line script here.

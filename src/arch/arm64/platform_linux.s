@@ -196,6 +196,16 @@ platform_isatty:
 // Standalone ESC (no following bytes) returns 27.
 .global platform_key
 platform_key:
+    STP X29, X30, [SP, #-16]!
+    BL platform_key_or_eof
+    LDP X29, X30, [SP], #16
+    CMN X0, #1
+    B.EQ platform_bye              // silent exit on EOF
+    RET
+
+// The same, for a caller that can use the news: returns X0 = -1 on EOF.
+.global platform_key_or_eof
+platform_key_or_eof:
     STP X29, X30, [SP, #-32]!      // 32 bytes: LR + scratch space
     BL platform_flush              // about to wait: show what led up to it
     // Read one byte. From here to the syscall a Ctrl-C at the prompt is sent
@@ -296,8 +306,9 @@ platform_key:
     RET
 
 .Lkey_eof:
+    MOV X0, #-1
     LDP X29, X30, [SP], #32
-    B platform_bye
+    RET
 
 // ---------- EMIT ----------
 // Write one character to stdout.

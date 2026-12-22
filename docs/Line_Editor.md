@@ -212,12 +212,15 @@ The editor is written in Forth in `core.fs` (`(edit-line)` and its helpers), so
 both the x86-64 and ARM64 builds share one implementation. The REPL reaches it
 through a hook: `main.s` resolves once at startup whether the editor should
 engage and, if so, calls the registered `(edit-line)` for each input line
-instead of the assembly `forth_accept`. Key reading and arrow-key decoding live
+instead of the assembly `forth_accept`. A line that `refill` asks for comes from
+the same editor through a second hook, `(refill-line)`, for which Ctrl-D on an
+empty line is the end of the input. Key reading and arrow-key decoding live
 in the platform layer (`platform_key`); the history ring is a heap buffer from
 `ALLOCATE`. Each edit just mutates the buffer and calls `(el-redraw)`, which
 paints the horizontally-scrolled window using only backspace/space/printables (no
 escape sequences). The `... ` continuation prompt is printed by `main.s` based on
-`STATE`, and the editor's scroll margin tracks `STATE` to stay aligned with it.
+`STATE` or for `refill`, and the editor's scroll margin tracks both to stay
+aligned with it.
 
 Automated coverage: the pipe-based suite (`tests/test_integration.sh`, with
 `BASICFORTH_EDITOR=1`) covers editing and history; `edit` is covered in its own

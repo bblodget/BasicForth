@@ -10925,6 +10925,73 @@ RF
 hw_check "evaluate: a file included from a string refills, the string still does not" \
     "$(rf_load evalinc.fs)" 'child [child text]10 child-end 0 [parent text]11 '
 
+# --- a pipe -------------------------------------------------------------
+# What a pipe is fed is echoed, so expect text the input cannot contain: a
+# count beside it, or a sum. rf_pipe strips the prompts' echoes like rf_load.
+rf_pipe() {
+    printf "$1" | env $2 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1
+    printf 'status %s' "$?"
+}
+rf_strip() { sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~'; }
+rf_words=$(cat "$rf_dir/skip.fs")
+hw_check "a pipe: refill takes the next line, an empty one too, and does not interpret it" \
+    "$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\nnosuchword\nnext-line\n\n." alive" 1 2 + .\n' | rf_strip)" \
+    '[nosuchword]10  ok~[]0  ok~alive3  ok~'
+hw_check "a pipe: a skipped group, and the rest of its last line runs" \
+    "$(rf_pipe "$rf_words"'\nskip-to-end one\nnosuchword two\nx end-skip 40 2 + .\n' | rf_strip)" '42  ok~'
+rf_out=$(rf_pipe "$rf_words"'\nnext-line 40 2 + .' )
+hw_check "a pipe: input that ends without a newline still ends the process as before" "$rf_out" 'status 0'
+rf_out=$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\n')
+hw_check "a pipe: refill is false at the end of the input, and the line goes on" "$(rf_strip <<< "$rf_out")" '[none]42  ok~'
+hw_check "a pipe: and then the process ends with status 0" "$rf_out" 'status 0'
+hw_check "a pipe: refill takes a last line that has no newline" \
+    "$(rf_pipe "$rf_words"'\nnext-line\nlast one' | rf_strip)" '[last one]8  ok~'
+
+# THROW goes back to the line CATCH was on: the typed one is always intact.
+hw_check "a pipe: a throw after refills returns to the typed line" \
+    "$(rf_pipe ': t refill drop refill drop refill drop 77 throw ;\n'"' t catch . 40 2 + .\na\nb\nc\n50 3 + .\n" | rf_strip)" \
+    '77 42  ok~53  ok~'
+# A refilled line is intact after one more refill; after two its buffer has
+# been used again, and the rest of it is skipped rather than misread.
+hw_check "a pipe: and to a refilled line, one refill on" \
+    "$(rf_pipe ': n refill drop ;\n: t n 77 throw ;\nn\n'"' t catch . 40 2 + .\nnosuchword nosuchword nosuchword\n50 3 + .\n" | rf_strip)" \
+    '77 42  ok~53  ok~'
+hw_check "a pipe: but skips what is left of it when it has been read over" \
+    "$(rf_pipe ': n refill drop ;\n: t n n 77 throw ;\nn\n'"' t catch . 40 2 + .\na\nnosuchword nosuchword nosuchword\n.\" n=\" . 50 3 + .\n" | rf_strip)" \
+    'n=77 53  ok~'
+
+# --- the capture log -----------------------------------------------------
+# Forced on over a pipe, with the plain reader and with the line editor. The
+# group holds every line, SEE shows it, and SAVE writes a file that loads to
+# the same word.
+{ cat "$rf_dir/skip.fs"
+  printf '%s\n' ': spans ( -- n )  40 skip-to-end' '    nosuchword here' '    or here end-skip 2 +' '    ;' \
+      ': one 1 ; skip-to-end' 'x' '' 'end-skip : two 2 ;' ; } > "$rf_dir/want.fs"
+for rf_ed in 0 1; do
+    rm -f "$rf_dir/saved.fs"
+    rf_out=$( { cat "$rf_dir/want.fs"
+                printf 'next-line 7 .\nnosuchword transient\n'
+                printf 'skip-to-end\nx end-skip rf-bad-word\n'
+                printf ': three 3 ;\nsee spans\nsee two\nsave %s/saved.fs\n' "$rf_dir"; printf 'bye\n'; } |
+        BASICFORTH_SESSION=1 BASICFORTH_EDITOR=$rf_ed BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+        sed 's/\r//g' | tr '\n' '~' )
+    hw_check "capture (editor=$rf_ed): SEE shows every line of a typed group" "$rf_out" \
+        'see spans~: spans ( -- n )  40 skip-to-end~    nosuchword here~    or here end-skip 2 +~    ;~'
+    hw_check "capture (editor=$rf_ed): and of one that defines two words" "$rf_out" \
+        'see two~: one 1 ; skip-to-end~x~~end-skip : two 2 ;~'
+    if diff <(cat "$rf_dir/want.fs"; echo ': three 3 ;') "$rf_dir/saved.fs" > "$rf_dir/diff" 2>&1; then
+        printf "  ${GREEN}PASS${NC}  capture (editor=$rf_ed): SAVE writes the lines in order, without a transient or a failed group\n"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  capture (editor=$rf_ed): the saved file\n%s\n" "$(head -20 "$rf_dir/diff")"; ((failed++))
+    fi
+    hw_check "capture (editor=$rf_ed): the saved file loads to the same words" \
+        "$(rf_load saved.fs 'spans one + two + three + .')" '48  ok'
+done
+# Ctrl-D on an empty line is the end of the input for the line editor.
+hw_check "the line editor: Ctrl-D ends refill, not the session" \
+    "$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\n\004next-line\n50 3 + .\n1 2 + .\nbye\n' BASICFORTH_EDITOR=1 | sed 's/\r//g' | rf_strip)" \
+    '[none]42  ok~[50 3 + .]8  ok~3  ok~'
+
 # After a load that ended in a throw or a fault, nothing is being walked.
 printf ': t refill drop 5 throw ;\nt\nx\nx\n' > "$rf_dir/throws.fs"
 printf ': t refill drop drop drop drop ;\nt\nx\nx\n' > "$rf_dir/faults.fs"

@@ -1249,10 +1249,34 @@ forth_key:
 // ( c-addr +n1 -- +n2 )
 // Read a line from stdin into buffer at c-addr, max n1 chars.
 // Handles backspace editing and echo. Returns actual count.
-// Calls platform_key and platform_emit directly (register level).
+// At the end of the input it exits, as KEY does.
 .global forth_accept
 forth_accept:
 
+    STP X29, X30, [SP, #-16]!
+    BL accept_line              // X0 = count, X1 = the input ended
+    LDP X29, X30, [SP], #16
+    CBNZ X1, .Laccept_bye
+
+    // Do NOT echo the newline — record that one is owed, so the next thing
+    // written pays it. A line that prints nothing then keeps its ` ok` on the
+    // command line. (platform_linux.s has the full rule.)
+    ADR X9, pending_nl
+    MOV X10, #1
+    STR X10, [X9]
+
+    // Push result: count
+    STR X0, [X19, #-CELL]!
+    RET
+.Laccept_bye:
+    B platform_bye
+
+// accept_line: ACCEPT's work, for a caller that wants to know about the end of
+// the input. Takes ( c-addr +n1 -- ) from the data stack; returns X0 = count
+// and X1 = 1 if the input ended before a newline, else 0.
+// Calls platform_key_or_eof and platform_emit directly (register level).
+.global accept_line
+accept_line:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
@@ -1265,7 +1289,9 @@ forth_accept:
     MOV X25, #0                 // X25 = count
 
 .Laccept_loop:
-    BL platform_key             // X0 = char
+    BL platform_key_or_eof      // X0 = char
+    CMN X0, #1
+    B.EQ .Laccept_eof
 
     // Check for LF (Enter)
     CMP X0, #10
@@ -1317,16 +1343,12 @@ forth_accept:
     MOV X25, #0
 
 .Laccept_done:
-    // Do NOT echo the newline — record that one is owed, so the next thing
-    // written pays it. A line that prints nothing then keeps its ` ok` on the
-    // command line. (platform_linux.s has the full rule.)
-    ADR X9, pending_nl
-    MOV X10, #1
-    STR X10, [X9]
-
-    // Push result: count
-    STR X25, [X19, #-CELL]!
-
+    MOV X1, #0
+    B .Laccept_ret
+.Laccept_eof:
+    MOV X1, #1
+.Laccept_ret:
+    MOV X0, X25
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -3436,11 +3458,17 @@ forth_refill:
     CBZ X9, .Lrf_done
     ADR X9, walk_base
     LDR X9, [X9]
-    CBZ X9, .Lrf_done
+    CBZ X9, .Lrf_no_walk
     BL take_line
     CBZ X0, .Lrf_done
     BL count_line
     MOV X0, #-1
+    B .Lrf_done
+.Lrf_no_walk:
+    ADR X9, source_id               // a string under EVALUATE has no next line
+    LDR X9, [X9]
+    CBNZ X9, .Lrf_done
+    BL repl_refill                  // the prompt or a pipe: X0 = flag
 .Lrf_done:
     STR X0, [X19, #-CELL]!
     LDP X29, X30, [SP], #16
@@ -6186,12 +6214,13 @@ forth_source:
 // Frame layout (relative to handler; return stack grows down, STP pairs so
 // SP stays 16-byte aligned):
 //   [  0] previous handler (chain link)
-//   [  8] cur_line_off   [ 16] walk_base      [ 24] walk_size
-//   [ 32] in_load        [ 40] walk_next      [ 48] cur_source_id
-//   [ 56] file_line_num  [ 64] file_name_len  [ 72] file_name_addr
-//   [ 80] il_sp          [ 88] source_id      [ 96] to_in
-//   [104] source_len     [112] source_addr    [120] saved DSP
-//   [128] saved LP       [136] LATEST         [144] X29  [152] X30
+//   [  8] cur_line_off   [ 16] term_reads     [ 24] (padding)
+//   [ 32] walk_base      [ 40] walk_size      [ 48] in_load
+//   [ 56] walk_next      [ 64] cur_source_id  [ 72] file_line_num
+//   [ 80] file_name_len  [ 88] file_name_addr [ 96] il_sp
+//   [104] source_id      [112] to_in          [120] source_len
+//   [128] source_addr    [136] saved DSP      [144] saved LP
+//   [152] LATEST         [160] X29            [168] X30
 
 // The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
 // 8 that Forth 2012 requires a system to accept; LOCAL_NAME_MAX matches the
@@ -6860,7 +6889,7 @@ forth_thread_tramp_addr:
 
 // The interpreter's part of the frame: the pairs between the chain link's and
 // source_addr's. A worker reserves them without writing them.
-.equ CATCH_SOURCE, 6*16
+.equ CATCH_SOURCE, 7*16
 
 // CATCH ( xt -- 0 | n )  Run xt; 0 on normal completion, n if it THROWs.
 .global forth_catch
@@ -6922,6 +6951,9 @@ forth_catch:
     ADR X11, walk_size
     LDR X11, [X11]
     STP X10, X11, [SP, #-16]!       // frame: walk_base, walk_size
+    ADR X10, term_reads             // is the typed line still in its buffer?
+    LDR X10, [X10]
+    STP X10, XZR, [SP, #-16]!       // frame: term_reads (+ padding)
     ADR X11, cur_line_off
     LDR X11, [X11]
     B .Lcatch_link
@@ -6990,6 +7022,7 @@ throw_x9:                           // break_entry joins here, with n in X9
     CBZ X14, .Lthrow_no_source
     ADR X10, cur_line_off
     STR X13, [X10]                  // restore input source + error context
+    LDP X15, X13, [SP], #16         // X15 = term_reads as it was at CATCH
     LDP X12, X13, [SP], #16         // loading resumes after the line CATCH
     ADR X10, walk_base              //   was on
     STR X12, [X10]
@@ -7023,6 +7056,26 @@ throw_x9:                           // break_entry joins here, with n in X9
     LDP X12, X19, [SP], #16         // source_addr + DSP saved by CATCH
     ADR X10, source_addr
     STR X12, [X10]
+    // A line REFILL read from the terminal cannot be handed out again, but the
+    // line CATCH was on usually still can: REFILL reads into two buffers in
+    // turn, and not into the one the typed line is in. Only when CATCH was on a
+    // refilled line and REFILL has read twice since has that line been written
+    // over. Then the rest of it is gone, so skip it.
+    ADR X10, term_reads
+    LDR X13, [X10]
+    SUB X13, X13, X15
+    CMP X13, #2
+    B.LO .Lthrow_frame
+    ADR X10, refill_bufs
+    CMP X12, X10
+    B.LO .Lthrow_frame
+    ADR X10, refill_bufs_end
+    CMP X12, X10
+    B.HS .Lthrow_frame
+    ADR X10, source_len
+    LDR X13, [X10]
+    ADR X10, to_in
+    STR X13, [X10]
     B .Lthrow_frame
 .Lthrow_no_source:
     ADD SP, SP, #CATCH_SOURCE       // the reserved pairs, never written
@@ -8263,8 +8316,10 @@ assign_flag:                        // one-shot: a direct (interpret-mode) TO/IS
     .quad 0                         //   this line. Read+cleared by (assign?).
 .global session_hooks
 session_hooks:                      // [0]=session-seed [1]=capture-line [2]=capture-reset
-    .quad 0                         //   [3]=line-editor (edit-line). xts; 0 = not
-    .quad 0                         //   registered. Set by (hook!).
+    .quad 0                         //   [3]=line-editor (edit-line)
+    .quad 0                         //   [4]=refill-line [5]=capture-refill
+    .quad 0                         //   xts; 0 = not registered. Set by (hook!).
+    .quad 0
     .quad 0
     .quad 0
 .global session_mark_here
@@ -8347,6 +8402,9 @@ walk_size:                          // its length
 .global walk_next
 walk_next:                          // offset of the first line not yet handed out
     .quad 0
+.global term_reads
+term_reads:                         // how many times REFILL has read the terminal
+    .quad 0                         //   or a pipe; THROW compares it
 .global do_depth
 do_depth:                           // DO nesting depth (for LEAVE validation)
     .quad 0

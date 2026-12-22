@@ -132,11 +132,17 @@ What the next line is depends on where input is coming from:
 - **A file being loaded**: the file's next line, an empty one included. Loading
   goes on after the last line taken. A definition may start on one line and
   close on a refilled one; `see` shows all of it.
+- **The prompt**: another line from the keyboard, read under the `... ` prompt
+  with the same editing and history. Ctrl-D on an empty line answers `false`.
+  Ctrl-C drops the whole group of lines and returns to the prompt. `see` and
+  `save` keep a group's lines together.
+- **A pipe**: the next line of standard input, `false` at its end.
 - **A string under `evaluate`**: there is none, so `false`.
 
 In a worker thread `refill` is always `false`: the input source belongs to the
 prompt's thread. A `throw` puts the input source back to where the `catch` was,
-so a file's lines that `refill` took since then are read again.
+so a file's lines that `refill` took since then are read again. Lines typed or
+piped in are not.
 
 ## >in ( -- a-addr )
 A variable holding the parse position — the offset into `source` where the

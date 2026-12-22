@@ -1147,10 +1147,30 @@ forth_key:
 # ( c-addr +n1 -- +n2 )
 # Read a line from stdin into buffer at c-addr, max n1 chars.
 # Handles backspace editing and echo. Returns actual count.
-# Calls platform_key and platform_emit directly (register level).
+# At the end of the input it exits, as KEY does.
 .global forth_accept
 forth_accept:
 
+    call accept_line            # RAX = count, RDX = the input ended
+    test %rdx, %rdx
+    jnz platform_bye
+
+    # Do NOT echo the newline — record that one is owed, so the next thing
+    # written pays it. A line that prints nothing then keeps its ` ok` on the
+    # command line. (platform_linux.s has the full rule.)
+    movq $1, pending_nl(%rip)
+
+    # Push result: count
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
+
+# accept_line: ACCEPT's work, for a caller that wants to know about the end of
+# the input. Takes ( c-addr +n1 -- ) from the data stack; returns RAX = count
+# and RDX = 1 if the input ended before a newline, else 0.
+# Calls platform_key_or_eof and platform_emit directly (register level).
+.global accept_line
+accept_line:
     call platform_raw_mode      # lazily enter raw mode on first interactive input
     push %rbx
     push %rbp
@@ -1163,7 +1183,9 @@ forth_accept:
     xor %r14d, %r14d            # R14 = count = 0
 
 .Laccept_loop:
-    call platform_key           # RDI = char
+    call platform_key_or_eof    # RDI = char
+    cmp $-1, %rdi
+    je .Laccept_eof
 
     # Check for LF (Enter)
     cmp $10, %rdi
@@ -1215,15 +1237,12 @@ forth_accept:
     xor %r14d, %r14d
 
 .Laccept_done:
-    # Do NOT echo the newline — record that one is owed, so the next thing
-    # written pays it. A line that prints nothing then keeps its ` ok` on the
-    # command line. (platform_linux.s has the full rule.)
-    movq $1, pending_nl(%rip)
-
-    # Push result: count
-    sub $CELL, %r15
-    mov %r14, (%r15)
-
+    xor %edx, %edx
+    jmp .Laccept_ret
+.Laccept_eof:
+    mov $1, %edx
+.Laccept_ret:
+    mov %r14, %rax
     pop %r14
     pop %rbp
     pop %rbx
@@ -3141,12 +3160,17 @@ forth_refill:
     cmpq $0, %fs:is_repl@tpoff      # a worker has no input source: the globals
     je .Lrf_done                    #   belong to the REPL thread
     cmpq $0, walk_base(%rip)
-    je .Lrf_done
+    je .Lrf_no_walk
     call take_line
     test %rax, %rax
     jz .Lrf_done
     call count_line
     mov $-1, %rax
+    jmp .Lrf_done
+.Lrf_no_walk:
+    cmpq $0, source_id(%rip)        # a string under EVALUATE has no next line
+    jne .Lrf_done
+    call repl_refill                # the prompt or a pipe: RAX = flag
 .Lrf_done:
     sub $CELL, %r15
     mov %rax, (%r15)
@@ -5569,7 +5593,7 @@ forth_source:
 #
 # Frame layout (relative to handler; return stack grows down):
 #   [  0] previous handler (chain link)
-#   [  8] (padding)      [ 16] walk_next     [ 24] walk_size
+#   [  8] term_reads     [ 16] walk_next     [ 24] walk_size
 #   [ 32] walk_base      [ 40] in_load       [ 48] cur_line_off
 #   [ 56] cur_source_id  [ 64] file_line_num [ 72] file_name_len
 #   [ 80] file_name_addr [ 88] il_rsp        [ 96] source_id
@@ -6259,7 +6283,7 @@ forth_catch:
     pushq walk_base(%rip)           # how far the file has been read: REFILL
     pushq walk_size(%rip)           #   may move it before the THROW
     pushq walk_next(%rip)
-    sub $CELL, %rsp                 # keeps the parity of the call below
+    pushq term_reads(%rip)          # is the typed line still in its buffer?
     jmp .Lcatch_link
 .Lcatch_no_source:
     sub $CATCH_SOURCE, %rsp         # reserve, never read (THROW discards it)
@@ -6311,7 +6335,7 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq %fs:handler@tpoff              # relink the previous handler
     cmpq $0, %fs:is_repl@tpoff      # a worker's snapshot is reserved, not real
     je .Lthrow_no_source            #   -- discard it rather than write it back
-    add $CELL, %rsp                 # padding
+    popq %rcx                       # term_reads as it was at CATCH
     popq walk_next(%rip)            # loading resumes after the line CATCH was on
     popq walk_size(%rip)
     popq walk_base(%rip)
@@ -6326,6 +6350,23 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
+    # A line REFILL read from the terminal cannot be handed out again, but the
+    # line CATCH was on usually still can: REFILL reads into two buffers in
+    # turn, and not into the one the typed line is in. Only when CATCH was on a
+    # refilled line and REFILL has read twice since has that line been written
+    # over. Then the rest of it is gone, so skip it.
+    mov term_reads(%rip), %rdx
+    sub %rcx, %rdx
+    cmp $2, %rdx
+    jb .Lthrow_dsp
+    lea refill_bufs(%rip), %rdx
+    cmp %rdx, source_addr(%rip)
+    jb .Lthrow_dsp
+    lea refill_bufs_end(%rip), %rdx
+    cmp %rdx, source_addr(%rip)
+    jae .Lthrow_dsp
+    mov source_len(%rip), %rdx
+    mov %rdx, to_in(%rip)
     jmp .Lthrow_dsp
 .Lthrow_no_source:
     add $CATCH_SOURCE, %rsp
@@ -7503,8 +7544,10 @@ assign_flag:                        # one-shot: a direct (interpret-mode) TO/IS 
     .quad 0                         #   this line. Read+cleared by (assign?).
 .global session_hooks
 session_hooks:                      # [0]=session-boot [1]=capture-line [2]=capture-reset
-    .quad 0                         #   [3]=line-editor (edit-line). xts; 0 = not
-    .quad 0                         #   registered. Set by (hook!).
+    .quad 0                         #   [3]=line-editor (edit-line)
+    .quad 0                         #   [4]=refill-line [5]=capture-refill
+    .quad 0                         #   xts; 0 = not registered. Set by (hook!).
+    .quad 0
     .quad 0
     .quad 0
 .global session_mark_here
@@ -7591,6 +7634,9 @@ walk_size:                          # its length
 .global walk_next
 walk_next:                          # offset of the first line not yet handed out
     .quad 0
+.global term_reads
+term_reads:                         # how many times REFILL has read the terminal
+    .quad 0                         #   or a pipe; THROW compares it
 .global do_depth
 do_depth:                           # DO nesting depth (for LEAVE validation)
     .quad 0

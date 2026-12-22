@@ -570,7 +570,8 @@ create   (rl-ch) 1 allot                \ 1-byte scratch for each read
 \ Capture the source text of interactive definitions into a heap-backed log,
 \ which SAVE writes to session.fs. At startup an interactive session seeds the
 \ log from an existing session.fs and re-INCLUDEs it. The asm REPL drives this
-\ through three hook words registered with (hook!) (0=boot 1=line 2=reset).
+\ through hook words registered with (hook!) (0=boot 1=line 2=reset, and
+\ 5=refill for a line that REFILL is about to replace).
 \
 \ A buffer is a 3-cell struct: [ addr  len  cap ]. addr is a heap block (0 until
 \ first use), len the bytes in use, cap the bytes allocated. It doubles on grow.
@@ -704,6 +705,12 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     then
     true (dirty) ! ;
 
+\ (capture-refill): add a line, and its newline, to the group being entered.
+\ The asm REFILL calls this with the line it is about to replace, so the group
+\ keeps every line in the order it was typed; (capture-line) adds the last.
+: (capture-refill) ( c-addr u -- )
+    (pend) (buf-append)  (nl) 1 (pend) (buf-append) ;
+
 \ (capture-line): the asm REPL calls this after each successfully interpreted
 \ line, passing the current LATEST. Accumulate the line in (pend); when STATE
 \ returns to interpret, decide whether the group defined a word — flush it to the
@@ -727,8 +734,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     false (cap-keep) !                           \ anyway" flags: a direct TO/IS
                                                  \ ran this line, or KEEP did
     >r                                  ( c-addr u )   \ R: latest
-    (pend) (buf-append)                 \ append the raw line...
-    (nl) 1 (pend) (buf-append)          \ ...plus a newline
+    (capture-refill)                    \ append the raw line plus a newline
     state @ if  r> drop exit  then      \ still compiling → wait for more lines
     (skip-capture) @ if                 \ RELOAD etc.: discard, don't log
         false (skip-capture) !
@@ -1528,6 +1534,7 @@ variable (rd-n)                         \ bytes consumed by the current line
 ' (session-init)  0 (hook!)
 ' (capture-line)  1 (hook!)
 ' (capture-reset) 2 (hook!)
+' (capture-refill) 5 (hook!)
 
 \ ===== Interactive line editor (REPL input hook, slot 3) =====
 \ Engaged only when stdin is an interactive terminal (main.s gates on isatty);
@@ -1546,8 +1553,10 @@ variable (el-pos)   \ cursor index, 0..len
 \ Horizontal-scroll state: the editable area shows a window buf[vstart..) that
 \ fits one terminal row. (el-scol) is the terminal cursor's column offset from
 \ the prompt margin; (el-vshown) the number of chars currently drawn there.
+variable (el-cont)                 \ true: the line is one REFILL asked for
 : (el-margin) ( -- n )  \ columns the REPL prompt occupies: "... " while a
-    state @ if  4  else  2  then ;  \ definition is open (main.s prints it), else "> "
+    state @ (el-cont) @ or          \ definition is open or REFILL is reading
+    if  4  else  2  then ;          \ (main.s prints it), else "> "
 variable (el-vstart)               \ leftmost visible buffer index (scroll offset)
 variable (el-scol)                 \ cursor column, as an offset from the margin
 variable (el-vshown)               \ chars currently drawn in the editable area
@@ -1662,7 +1671,7 @@ variable (el-hpos)                    \ browse cursor within one edit
     (hist-head) @ 1+ (hist-cap) mod (hist-head) !
     (hist-count) @ (hist-cap) < if  1 (hist-count) +!  then ;
 
-: (edit-line) ( c-addr max -- count )
+: (el-read) ( c-addr max -- count | -1 )
     (el-max) !  (el-buf) !  0 (el-len) !  0 (el-pos) !
     0 (el-vstart) !  0 (el-scol) !  0 (el-vshown) !   \ fresh prompt: cursor at margin
     (hist-count) @ (el-hpos) !
@@ -1678,6 +1687,8 @@ variable (el-hpos)                    \ browse cursor within one edit
         \ Ctrl-C (platform_key reports it as 3): give up the line. The REPL
         \ prints the ^C and drops a definition that was still open.
         dup 3 = if  drop  (el-end)  0 exit  then
+        \ Ctrl-D on an empty line REFILL asked for: there is no more input.
+        dup 4 =  (el-len) @ 0= and  (el-cont) @ and if  drop  -1 exit  then
         \ Ctrl-D on an empty line (no definition open) submits "bye", so the
         \ exit everyone's fingers expect goes through the dirty guard exactly
         \ like a typed bye — y saves, n discards, anything else cancels back
@@ -1702,6 +1713,9 @@ variable (el-hpos)                    \ browse cursor within one edit
         then then then then then then then then then
     again ;
 
+: (edit-line)   ( c-addr max -- count )       false (el-cont) !  (el-read) ;
+: (refill-line) ( c-addr max -- count | -1 )  true (el-cont) !  (el-read) ;
+
 \ Allocate the history ring + stash buffer (best-effort; failure disables
 \ history). Both-or-nothing: (hist-buf) is the sentinel the rest of the code
 \ tests, so if the stash allocation fails we free the ring and leave (hist-buf)
@@ -1715,6 +1729,7 @@ variable (el-hpos)                    \ browse cursor within one edit
     else  (hist-stash) !  then ;
 (hist-init)
 ' (edit-line)  3 (hook!)
+' (refill-line) 4 (hook!)
 
 \ ===== Help system: docs browser (help / tutorials / apropos) =====
 \ Reads the docs/*.md files in the colon-separated directories named by
