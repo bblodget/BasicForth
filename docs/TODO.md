@@ -109,6 +109,15 @@ carry no such limit and run in parallel freely.
          refilled lines with the line that started them so a replay
          works. With `refill` in place the five bracket words are Forth
          in `core.fs`.
+         **Design agreed 2026-12-21, in work on `engine/refill`:** a file
+         refills its next line, empty ones included; `evaluate` and a
+         worker thread get false; the keyboard reads another line under
+         the `... ` prompt, and Ctrl-C there abandons the group; a pipe
+         returns false at its end without exiting. A typed line is
+         appended to the pending capture group before `refill` replaces
+         it. Replay (`redo`, `:e`) runs over the same line loop as the
+         file loader, so `refill` hands out the next captured line.
+         `(` is left as it is (the item under Future / Usability).
       3. *The tester and the core tests loading,* with each change they
          needed written down.
       4. *In the normal test run,* both architectures, with a list of
@@ -2791,6 +2800,15 @@ docs/Graphics.md for the API.
 ---
 
 ## Future / Usability
+
+- [ ] **`(` across lines in a file. DECIDED 2026-12-21: not now.** The
+  standard's File word set has `(` carry on to the next line of a file
+  when no `)` closes it, and `refill` makes that a few lines of work.
+  Here `(` ends at the end of its line everywhere, so a forgotten `)`
+  costs one line and not the rest of the file, which then loads silently
+  short. A program ported from another Forth with a comment spanning
+  lines meets this. If it is taken up, the open question is what an
+  unclosed `(` at the end of a file says.
 
 - [ ] **Words a standard program expects, and two places we differ. FOUND
   2026-12-21, nothing agreed.** Porting two outside programs for the
