@@ -326,18 +326,25 @@ that a branch also lands on cannot be converted there, since the `LDP`
 has to come first: that gives up 52 of the returns in `core.fs` and
 about half of `fib`'s gain.
 
-*Decisions before it is built, all Brandon's:*
+*Decided 2026-12-22:*
 
-1. Deferred words and `execute` as the last call: leave them as calls
-   (an action ending in `r> drop` keeps working; costs 3 returns in
-   `core.fs`), or jump.
-2. Primitives as callees: all but a listed few (most of the gain, and a
-   list to keep), or colon words only (little left but `mandel` and
-   `tail3`).
-3. Returns that a branch lands on, x86-64 only: convert (better `fib`,
-   the two architectures compile differently), or skip.
-4. The two holes: close them in the compiler, or document them.
-5. Recursion depth differing between on and off: accept it, or not.
+1. A deferred word or `execute` as the last call stays a call, so an
+   action ending in `r> drop` keeps leaving the deferred word's caller.
+2. Primitives may be jumped to, all but the few that depend on being
+   called. Each of those carries a flag in its header, so a test can
+   check the list.
+3. A return that a branch also lands on is left alone on both
+   architectures, so they compile the same shape. It can be added for
+   x86-64 later.
+4. Both holes are closed in the compiler: `unloop` is counted against
+   loop depth, and a definition that lays down bytes by hand with `c,`
+   or `,` is not eligible.
+5. Tail recursion is a feature. A tail-recursive word runs in constant
+   return stack with the optimizations on and may overflow with them
+   off, and the docs say so.
+
+The step starts with tests for the return-stack cases above, since the
+suites passed both unsound rules.
 
 ### 5. Waiting constants, then folding
 
