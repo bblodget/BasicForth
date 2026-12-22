@@ -21,9 +21,21 @@ def stand_in(folder, name, status):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
     return path
 
-def bench(forth, *more):
+def strict(folder, name):
+    """A stand-in that answers only if every file it is told to include exists,
+    reading each name as Forth does: up to the first space."""
+    path = os.path.join(folder, name)
+    with open(path, "w") as f:
+        f.write("#!/bin/sh\nok=1\nwhile read -r word file rest; do\n"
+                '  if [ "$word" = include ] && [ ! -f "$file" ]; then ok=0; fi\n'
+                f"done\n[ $ok = 1 ] && echo '{ANSWERS}'\nexit 0\n")
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+    return path
+
+def bench(forth, *more, env=None):
     p = subprocess.run([sys.executable, RUN, "--forth", forth, "--runs", "1",
-                        "--loops", "1", *more], capture_output=True, text=True)
+                        "--loops", "1", *more], capture_output=True, text=True,
+                       env=dict(os.environ, **(env or {})))
     return p.returncode, p.stdout + p.stderr
 
 failures = []
@@ -66,5 +78,19 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a larger program that exits 1 is not timed",
           rc != 0 and "cd16sim               FAILED" in out, out)
 
-print(f"{10 - len(failures)} passed, {len(failures)} failed")
+    picky = strict(tmp, "picky")
+    spaced = os.path.join(tmp, "more programs")
+    os.mkdir(spaced)
+    for name in ("cd16sim", "fcp"):
+        open(os.path.join(spaced, name + ".fs"), "w").close()
+    rc, out = bench(picky, "--more", spaced)
+    check("--more works from a directory with a space in its name",
+          rc == 0 and "cd16sim" in out and "WRONG" not in out and "FAILED" not in out, out)
+    scratch = os.path.join(tmp, "scratch files")
+    os.mkdir(scratch)
+    rc, out = bench(picky, env={"TMPDIR": scratch})
+    check("the suite works with a space in the temporary directory",
+          rc == 0 and "WRONG" not in out and "FAILED" not in out, out)
+
+print(f"{12 - len(failures)} passed, {len(failures)} failed")
 sys.exit(bool(failures))

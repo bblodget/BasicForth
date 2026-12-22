@@ -66,6 +66,9 @@ create pair 1 , 2 ,
 defer dfr  ' nop is dfr
 """
 MARK = "987654321"
+# Prints MARK without containing it, so a Forth that echoes its input cannot
+# show the mark unless `go` really ran to its end.
+FINISH = f"{int(MARK) - 1} 1+ ."
 
 def gforth_dir():
     """The directory of an installed Gforth that holds its benchmark files."""
@@ -92,6 +95,9 @@ def program(directory, name):
 def run(forth, text, cwd=None):
     """Run Forth source, in directory `cwd` if given; return (user CPU seconds, output).
 
+    Forth's `include` takes a name that ends at the first space, so a file is
+    always named bare and found through `cwd`, never by a full path.
+
     A run that ends with a nonzero status is an error, whatever it printed: its
     time must not reach a result or a saved baseline."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
@@ -103,11 +109,11 @@ def run(forth, text, cwd=None):
         raise RuntimeError(f"exit status {p.returncode}: " + out.strip()[-200:])
     return used, out
 
-def timed(forth, path, n, runs, cwd=None):
-    """Median and spread of seconds for `n go`, checking that it finished."""
+def timed(forth, setup, n, runs, cwd):
+    """Median and spread of seconds for `setup` then `n go`, checking that it finished."""
     out = []
     for _ in range(runs):
-        t, text = run(forth, f"include {path}\n{n} go\nbye\n", cwd)
+        t, text = run(forth, f"{setup}\n{n} go\nbye\n", cwd)
         if MARK not in text:
             raise RuntimeError("did not finish: " + text.strip()[-200:])
         out.append(t)
@@ -139,22 +145,19 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         def source(name, body):
-            path = os.path.join(tmp, name)
-            with open(path, "w") as f:
+            with open(os.path.join(tmp, name), "w") as f:
                 f.write(body)
-            return path
 
-        def whole(name, prog, reps, want, cwd=None):
-            """Check a program's answer, then time its `main`; False if it failed."""
+        def whole(name, reps, want, cwd):
+            """Check the answer of NAME.fs in `cwd`, then time its `main`; False if it failed."""
             try:
-                _, text = run(forth, f"include {prog}\ncheck\nbye\n", cwd)
+                _, text = run(forth, f"include {name}.fs\ncheck\nbye\n", cwd)
                 if not re.search(rf"\b{re.escape(str(want))}\b", text):
                     print(f"{name:22}WRONG ANSWER (wanted {want})")
                     return False
-                path = source("p.fs", f"include {prog}\n"
-                              f": go 0 ?do main loop {MARK} . ;\n")
-                base, _ = timed(forth, path, 0, a.runs, cwd)
-                t, spread = timed(forth, path, reps, a.runs, cwd)
+                setup = f"include {name}.fs\n: go 0 ?do main loop {FINISH} ;"
+                base, _ = timed(forth, setup, 0, a.runs, cwd)
+                t, spread = timed(forth, setup, reps, a.runs, cwd)
                 report(name, (t - base) / reps * 1e3, spread / reps * 1e3, "ms")
                 return True
             except (RuntimeError, subprocess.TimeoutExpired) as e:
@@ -179,21 +182,20 @@ def main():
                 print(f"{name:22}MISSING or not as expected in {directory}")
                 failed = True
                 continue
-            failed |= not whole(name, source(name + ".fs", text), reps, want)
+            source(name + ".fs", text)
+            failed |= not whole(name, reps, want, tmp)
 
         folder = os.path.abspath(a.more) if a.more else None
         for name, (reps, want) in MORE.items() if folder else ():
-            prog = os.path.join(folder, name + ".fs")
-            if not os.path.isfile(prog):
+            if not os.path.isfile(os.path.join(folder, name + ".fs")):
                 print(f"{name:22}MISSING in {folder}")
                 failed = True
                 continue
-            failed |= not whole(name, prog, reps, want, folder)
+            failed |= not whole(name, reps, want, folder)
 
         def micro(body):
-            path = source("m.fs", MICRO_SETUP +
-                          f": go 0 ?do {body} loop {MARK} . ;\n")
-            t, spread = timed(forth, path, a.loops, a.runs)
+            source("m.fs", MICRO_SETUP + f": go 0 ?do {body} loop {FINISH} ;\n")
+            t, spread = timed(forth, "include m.fs", a.loops, a.runs, tmp)
             return t / a.loops * 1e9, spread / a.loops * 1e9
 
         try:
