@@ -7,7 +7,7 @@ Assembly changed on both architectures.
 ### Faster: `2@`, `2!`, `+!` and comparisons
 
 `2@`, `2!` and `+!` are machine code now, on x86-64 and ARM64. They were
-Forth words that made four or five calls each. A loop that reads a pair
+Forth words that made five or six calls each. A loop that reads a pair
 with `2@` takes a little over half the time it did, on both machines.
 
 On x86-64, `=` `<` `>` `<=` `>=` `0=` `u<` `u<=` and `u>=` no longer
