@@ -1776,6 +1776,8 @@ msg_does_locals: .ascii "does> cannot see the defining word's locals: "
 .equ msg_does_locals_len, . - msg_does_locals
 msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
+msg_leave_full: .ascii "too many pending (limit 32): "   # the limit is MAX_LEAVES
+.equ msg_leave_full_len, . - msg_leave_full
 msg_redefined: .ascii "redefined "
 .equ msg_redefined_len, . - msg_redefined
 msg_redef_load: .ascii ": redefined "
@@ -3840,7 +3842,8 @@ incl_err_open:   .ascii "Error: cannot open "
 .equ CF_CASE, 4                     # CASE sentinel: the bottom of this CASE
 .equ CF_OF, 5                       # OF's pending 0branch, consumed by ENDOF
 .equ CF_ENDOF, 6                    # ENDOF's arm-exit branch, consumed by ENDCASE
-.equ MAX_LEAVES, 8                  # max LEAVE per nesting
+.equ MAX_LEAVES, 32                 # most LEAVEs pending at once, in all the
+                                    #   loops open (msg_leave_full says 32)
 
 # cf_check_tag — verify top of stack matches expected tag.
 # Input: RAX = expected tag.  On mismatch, aborts compilation and
@@ -7203,6 +7206,8 @@ forth_j:
 forth_leave:
     cmpq $0, do_depth(%rip)         # inside a DO loop?
     je .Lcf_mismatch                # no — trigger mismatch error
+    cmpq $MAX_LEAVES, leave_count(%rip)
+    jae .Lleave_full                # no room to note another
     CHECK_DICT 4                    # UNLOOP = 4 bytes (compile_branch does its own CHECK_DICT)
     movb $0x48, 0(%r13)            # add $16, %rsp  (UNLOOP inline)
     movb $0x83, 1(%r13)
@@ -7216,6 +7221,11 @@ forth_leave:
     inc %rcx
     mov %rcx, leave_count(%rip)
     ret
+.Lleave_full:
+    lea msg_leave_full(%rip), %rax
+    mov %rax, err_pfx_addr(%rip)
+    movq $msg_leave_full_len, err_pfx_len(%rip)
+    jmp .Lcf_abort
 
 # UNLOOP ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
 .global forth_unloop
@@ -7616,9 +7626,8 @@ locals_count:                       # locals this definition has declared
 locals_names:                       # their names
     .space LOCALS_MAX * LOCAL_ENTRY
 .global leave_stack
-leave_stack:                        # patch addresses of the pending LEAVEs. Last,
-    .space MAX_LEAVES * 8           #   because LEAVE does not check the limit: past
-                                    #   it is only the padding to the next page
+leave_stack:                        # patch addresses of the pending LEAVEs;
+    .space MAX_LEAVES * 8           #   LEAVE refuses one more than fits
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state

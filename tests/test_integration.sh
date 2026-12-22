@@ -1020,6 +1020,51 @@ assert_contains "leave nested outer" \
     ": test 3 0 do i 1 = if leave then 3 0 do i . loop 32 emit loop ; test"  "0 1 2"
 assert_contains "leave +loop"        ": test 20 0 do i 10 > if leave then i . 3 +loop ; test"  "0 3 6 9"
 assert_error  "leave outside do"  ": test leave ;"                                         "mismatched control flow: leave"
+# A `leave` is pending until its loop ends, and 32 can be. `leaves 0 31` is the
+# source for 32 of them, where the one numbered n is taken when both the loop
+# index and `k` are n. The words add 1 for each pass, so what they answer says
+# which pass each `leave` ended and that it went to the end of its own loop:
+# with `k` running from 0 to 39 over 40 passes, 1 + 2 + ... + 32 and 8 * 40.
+leaves() {  # leaves FIRST LAST, four to a line
+    local i
+    for ((i = $1; i <= $2; i++)); do
+        printf 'i %d = k @ %d = and if leave then ' "$i" "$i"
+        (( i % 4 == 3 )) && printf '\n'
+    done
+}
+lv_run=': all  0  40 0 do  i k !  t +  loop . ; all'
+assert_result "32 leaves in one loop, each taken" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 31)loop ;
+$lv_run"                                                        "848"
+assert_error  "33 leaves in one loop" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 32)loop ;"                                           "too many pending (limit 32): leave"
+# LATEST is what it was before the refused one, and the next one compiles.
+assert_result "define after a leave too many" "variable k  (latest@)
+: t 0 40 0 do 1+
+$(leaves 0 32)
+(latest@) = .
+: ok5 45 . ; ok5"                                               "-1  ok
+45"
+# The limit is on what is pending, so loops one after another do not add up...
+assert_result "32 leaves in each of two loops" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 31)loop 40 0 do 1+
+$(leaves 0 31)loop ;
+$lv_run"                                                        "1696"
+# ...and loops inside one another do, until the inner one ends.
+assert_result "nested loops, 16 and 16 and 16 leaves" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 15)40 0 do 1+
+$(leaves 16 31)loop
+$(leaves 32 39)
+$(leaves 0 7)loop ;
+9 k ! t . 20 k ! t . 35 k ! t ."                                "370 880 1476"
+assert_error  "nested loops, 20 and 13 leaves" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 19)40 0 do 1+
+$(leaves 0 12)loop loop ;"                                      "too many pending (limit 32): leave"
 
 # =========================================================================
 section "Defining Words"

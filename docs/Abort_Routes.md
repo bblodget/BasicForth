@@ -91,8 +91,8 @@ one hides.
 
 ## The sites
 
-**Into `.Lcf_abort`** (roll back, then longjmp) — seven, and both architectures
-carry the same seven in the same order:
+**Into `.Lcf_abort`** (roll back, then longjmp) — eight, and both architectures
+carry the same eight in the same order:
 
 | Label | Raised by |
 |---|---|
@@ -103,6 +103,7 @@ carry the same seven in the same order:
 | `forth_does` | `does>` in a definition with locals — refused |
 | `.Lpostpone_not_found` | `postpone` naming an unknown word |
 | `.Lsq_no_close` | `s"` with no closing quote |
+| `.Lleave_full` | `leave` with 32 already waiting for their loops to end |
 
 **Into `.Lcf_mismatch` → `.Lcf_abort`** — four ways in, and only the first
 goes through `cf_check_tag`:
@@ -116,7 +117,8 @@ goes through `cf_check_tag`:
   call rather than returning from one.
 - **`forth_repeat`** jumps there directly when the branch it would resolve comes
   from before the loop's start, and so is not this loop's WHILE.
-- **`forth_leave`** jumps there directly when it is not inside a `DO` loop.
+- **`forth_leave`** jumps to `.Lcf_mismatch` directly when it is not inside a
+  `DO` loop.
 
 Worth stating because "the closers all funnel through `cf_check_tag`" is the
 obvious summary and it is wrong: three of the sites bypass it, and a change made

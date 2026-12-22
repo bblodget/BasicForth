@@ -262,7 +262,7 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `saved_latest`       | LATEST before current `:` (for error recovery)   |
 | `saved_here`         | HERE before current `:` (for error recovery)     |
 | `do_depth`           | how many DO loops are open                       |
-| `leave_count`, `leave_stack` | the LEAVE branches waiting for their loop to end |
+| `leave_count`, `leave_stack` | the LEAVE branches waiting for their loop to end, at most 32 (`MAX_LEAVES`) |
 | `locals_count`, `locals_names` | the locals this definition has declared  |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
 

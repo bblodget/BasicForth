@@ -247,7 +247,9 @@ Runtime: push outer loop index. Reads from `[RSP+16]` (x86-64) or
 Compile: emit UNLOOP (drop loop params from return stack) followed by an
 unconditional forward branch. The branch is patched by LOOP or +LOOP to
 land after the loop. Multiple LEAVEs per loop are supported; all are
-patched when LOOP/+LOOP compiles.
+patched when LOOP/+LOOP compiles. Up to 32 (`MAX_LEAVES`) can be waiting at
+once, counting every loop that is open. One more is refused with
+`"too many pending (limit 32): leave"`, and the definition is rolled back.
 Runtime: exit the innermost DO loop immediately, continuing after LOOP/+LOOP.
 
 ### UNLOOP ( -- ) (R: limit index -- )

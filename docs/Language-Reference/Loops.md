@@ -109,6 +109,9 @@ It is counted-loop-only: inside a plain `begin` loop it is a compile error
 loop it compiles and ends the **`do`** loop, abandoning the rest of the
 `begin` body — to leave just the inner loop, use its own exit test.
 
+A loop can have up to 32, counting those in the loops around it. One more is a
+compile error: `too many pending (limit 32): leave`.
+
 ## unloop ( -- )
 Counted loops only, and only before `exit`. `do`/`?do` park their control
 parameters on the return stack. `loop` and `leave` clear those themselves, but
