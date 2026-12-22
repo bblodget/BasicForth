@@ -6567,6 +6567,24 @@ forth_redef_quiet:
     mov %rax, (%r15)
     ret
 
+# ---------- compiler_state_save / compiler_state_restore (internal) ----------
+# Copy the compiler-state block (see "Compiler state" below) to or from the
+# COMPILER_STATE_SIZE bytes at RDI. The registers and the data stack are the
+# caller's to keep; the comment at the block lists them.
+# Clobbers RCX, RSI, RDI.
+.global compiler_state_save
+compiler_state_save:
+    lea compiler_state(%rip), %rsi
+    jmp 1f
+.global compiler_state_restore
+compiler_state_restore:
+    mov %rdi, %rsi
+    lea compiler_state(%rip), %rdi
+1:  mov $(COMPILER_STATE_SIZE / 8), %ecx
+    cld
+    rep movsq
+    ret
+
 # [ ( -- )  Switch to interpret mode.  IMMEDIATE.
 .global forth_left_bracket
 forth_left_bracket:
@@ -7432,14 +7450,77 @@ data_stack_top:
 guard_page_underflow:
     .space 4096
 
-# Compile-time locals list. Per DEFINITION, not per thread: only the REPL
-# thread compiles (see the rule in threads.fs), so this is not TLS.
+# ---------- Compiler state ----------
+# Everything the compiler holds in memory while a definition is open, in one
+# block, so that compiler_state_save and compiler_state_restore can set it
+# aside while another definition is compiled inside this one. Nothing calls them
+# yet. All of it belongs to the REPL thread, the only one that compiles, so none
+# of it is TLS.
+#
+# What is NOT here, and what nesting a definition has to handle itself:
+#
+#   R12 LATEST    the open header is LATEST with F_HIDDEN set. build_header
+#                 refuses while one is open, `;` clears HIDDEN on LATEST, and
+#                 drop_partial_header unlinks one hidden header, not two.
+#   R13 HERE      code is laid down here; the inner code lands in the middle
+#                 of the outer, which has to jump over it.
+#   R15 DSP       open control flow (address and tag pairs) is on the data
+#                 stack, between DSP and colon_dsp. It can stay there: a new
+#                 colon_dsp below it hides it from the inner definition.
+#   the anchor    saved_latest/saved_here are the global fault anchor, not a
+#                 snapshot of this definition. `;`, every prompt and
+#                 (restore-dict) move them forward, so an inner `;` leaves them
+#                 inside the outer definition until they are restored.
+#   source spans  cur_source_id and cur_line_off say where the input is, not
+#                 what is open, and are stamped into the header as it is built.
+#                 src_finalize fills in Len at the end of the line, and stops
+#                 at the first header that already has one.
+#   a load        incl_entry_latest and incl_entry_state say what was open when
+#                 the file began; forth_included keeps them in its frame.
+#   an error      il_rsp, the CATCH frames and err_pfx/err_token belong to the
+#                 line being interpreted. Every abort path resets this block
+#                 for one definition, the outermost.
+#   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+#                 typed group of lines, however many definitions are in it.
+#   the frame     a definition's locals are released by code `;` and EXIT lay
+#                 down from locals_count; the inner one starts from 0.
+.balign 8
+.global compiler_state
+compiler_state:
+.global state
+state:                              # 0 = interpret, non-zero = compile
+    .space 8
+.global colon_code_len_addr
+colon_code_len_addr:                # the newest header's CodeLen field: `;` fills
+    .space 8                        #   it in, RECURSE and (does>) start from it
+.global colon_dsp
+colon_dsp:                          # DSP at `:`, for the control-flow balance check
+    .space 8
+.global saved_latest
+saved_latest:                       # the fault anchor: LATEST and HERE to go back
+    .space 8                        #   to when a definition is abandoned
+.global saved_here
+saved_here:
+    .space 8
+.global do_depth
+do_depth:                           # DO nesting depth (for LEAVE validation)
+    .space 8
+.global leave_count
+leave_count:                        # number of pending LEAVE patch addresses
+    .space 8
 .global locals_count
-locals_count:
+locals_count:                       # locals this definition has declared
     .space 8
 .global locals_names
-locals_names:
+locals_names:                       # their names
     .space LOCALS_MAX * LOCAL_ENTRY
+.global leave_stack
+leave_stack:                        # patch addresses of the pending LEAVEs. Last,
+    .space MAX_LEAVES * 8           #   because LEAVE does not check the limit: past
+                                    #   it is only the padding to the next page
+.global compiler_state_end
+compiler_state_end:
+.equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state
 
 # ---------- Locals Stack Memory ----------
 # Same shape as the data stack above, and fenced the same way, so overflowing a
@@ -7549,15 +7630,6 @@ source_len:                         # PARSE-WORD: total length of input
 .global to_in
 to_in:                              # PARSE-WORD: current parse offset
     .quad 0
-.global state
-state:                              # Compiler state (0=interpret, non-zero=compile)
-    .quad 0
-.global colon_code_len_addr
-colon_code_len_addr:                # Saved code_len field address for ; to fill
-    .quad 0
-.global colon_dsp
-colon_dsp:                          # DSP at start of : for control-flow balance check
-    .quad 0
 redef_quiet:                        # one-shot: skip the next "redefined" warning
     .quad 0                         # (set by :e, whose whole job is redefinition)
 # Ctrl-C. Set by the signal handler (platform_linux.s), answered here.
@@ -7578,12 +7650,6 @@ at_prompt:                          # the REPL itself is running, not a program
     .quad 0
 .global prompt_broken
 prompt_broken:                      # the line being typed was given up
-    .quad 0
-.global saved_latest
-saved_latest:                       # LATEST before current : for error recovery
-    .quad 0
-.global saved_here
-saved_here:                         # HERE before current : for error recovery
     .quad 0
 .global incl_opened
 incl_opened:                        # set to 1 by forth_included when it opens a file
@@ -7685,15 +7751,6 @@ walk_next:                          # offset of the first line not yet handed ou
 .global term_reads
 term_reads:                         # how many times REFILL has read the terminal
     .quad 0                         #   or a pipe; THROW compares it
-.global do_depth
-do_depth:                           # DO nesting depth (for LEAVE validation)
-    .quad 0
-.global leave_count
-leave_count:                        # Number of pending LEAVE patch addresses
-    .quad 0
-.global leave_stack
-leave_stack:                        # Patch addresses for pending LEAVEs
-    .space MAX_LEAVES * 8
 .global hld
 hld:                                # Current HOLD pointer for pictured numeric output
     .quad 0

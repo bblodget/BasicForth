@@ -1816,6 +1816,51 @@ static void test_lit_negative(void)
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
 }
 
+extern char compiler_state, compiler_state_end;
+extern int64_t colon_code_len_addr, colon_dsp, saved_latest, saved_here;
+extern int64_t do_depth, leave_count, locals_count;
+extern char locals_names, leave_stack;
+extern void compiler_state_save(void *buf);
+extern void compiler_state_restore(const void *buf);
+
+static void test_compiler_state(void)
+{
+    static uint8_t was[4096], buf[4096];
+    uint8_t *cs = (uint8_t *)&compiler_state;
+    size_t n = &compiler_state_end - &compiler_state, i;
+    const void *parts[] = { &state, &colon_code_len_addr, &colon_dsp,
+        &saved_latest, &saved_here, &do_depth, &leave_count, &locals_count,
+        &locals_names, &leave_stack };
+    int ok = n > 0 && n % 8 == 0 && n + 16 <= sizeof buf;
+
+    for (i = 0; i < sizeof parts / sizeof parts[0]; i++)
+        ok = ok && (uint8_t *)parts[i] >= cs && (uint8_t *)parts[i] < cs + n;
+    if (!ok) { fail("compiler state: one block", "size=%zu", n); return; }
+    pass("compiler state: one block");
+
+    memcpy(was, cs, n);
+    for (i = 0; i < n; i++) cs[i] = (uint8_t)(i * 7 + (i >> 8) + 1);
+    state = 1; do_depth = 2; leave_count = 3; locals_count = 4;
+    memset(buf, 0xA5, sizeof buf);
+    compiler_state_save(buf + 8);
+    ok = memcmp(buf + 8, cs, n) == 0;
+    for (i = 0; i < 8; i++) ok = ok && buf[i] == 0xA5 && buf[8 + n + i] == 0xA5;
+    if (ok) pass("compiler state: save copies the block and no more");
+    else    fail("compiler state: save copies the block and no more", "size=%zu", n);
+
+    uint8_t before = cs[-1], after = cs[n];
+    memset(cs, 0, n);
+    compiler_state_restore(buf + 8);
+    if (memcmp(buf + 8, cs, n) == 0 && state == 1 && do_depth == 2
+        && leave_count == 3 && locals_count == 4
+        && cs[-1] == before && cs[n] == after)
+        pass("compiler state: restore puts it all back");
+    else
+        fail("compiler state: restore puts it all back",
+             "state=%ld do_depth=%ld", state, do_depth);
+    memcpy(cs, was, n);
+}
+
 /* --- Stack guard tests --- */
 
 /* Helper: call primitive with given stack setup and return the error_flag */
@@ -2022,6 +2067,7 @@ int main(void)
     }
     test_lit();
     test_lit_negative();
+    test_compiler_state();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)
      * in the real binary. Guard pages don't exist in the test binary, so
