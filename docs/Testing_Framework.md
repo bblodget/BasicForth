@@ -185,8 +185,8 @@ any Forth:
 
 | Layer              | Approach           | Status                          |
 |--------------------|--------------------|---------------------------------|
-| `core.s`           | C harness (unit)   | 143 tests, both arches          |
-| Full binary        | Shell integration  | 1547 x86 / 1473 ARM64           |
+| `core.s`           | C harness (unit)   | 152 tests, both arches          |
+| Full binary        | Shell integration  | 1661 x86 / 1587 ARM64           |
 | Terminal behavior | PTY harness        | 135 tests, both arches          |
 | Lessons + examples | Replay harness     | 34 tests, both arches           |
 | Standard core tests | Hayes tester      | 824 tests, both arches          |
