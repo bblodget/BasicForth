@@ -512,17 +512,21 @@ forth_max:
     mov %rax, (%r15)            # a < b, so store b
 1:  ret
 
+# The comparisons below build their flag with SETcc and NEG, not a conditional
+# jump, so their cost does not depend on how well the result can be predicted.
+# The XOR that clears RCX comes before the CMP because it changes the flags.
+
 # = ( a b -- flag )
 .global forth_equal
 forth_equal:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jne 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    sete %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # < ( a b -- flag )
@@ -531,11 +535,11 @@ forth_less:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jge 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setl %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # > ( a b -- flag )
@@ -544,11 +548,11 @@ forth_greater:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jle 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setg %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # <= ( a b -- flag )
@@ -559,11 +563,11 @@ forth_le:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jg 1f                       # a > b, leave false
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setle %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # >= ( a b -- flag )
@@ -572,22 +576,22 @@ forth_ge:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jl 1f                       # a < b, leave false
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setge %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # 0= ( a -- flag )
 .global forth_zero_equal
 forth_zero_equal:
 
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmpq $0, (%r15)
-    jne 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    sete %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # 0< ( a -- flag )
@@ -708,12 +712,11 @@ forth_u_less:
 
     mov (%r15), %rax            # rax = u2
     add $CELL, %r15             # pop u2
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare u1 - u2 (unsigned)
-    mov $0, %rax
-    jnb .Lu_less_done
-    mov $-1, %rax
-.Lu_less_done:
-    mov %rax, (%r15)
+    setb %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # U<= ( u1 u2 -- flag )
@@ -723,12 +726,11 @@ forth_u_le:
 
     mov (%r15), %rax            # rax = u2
     add $CELL, %r15             # pop u2
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare u1 - u2 (unsigned)
-    mov $0, %rax
-    ja .Lu_le_done              # u1 > u2, leave false
-    mov $-1, %rax
-.Lu_le_done:
-    mov %rax, (%r15)
+    setbe %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # U>= ( u1 u2 -- flag )
@@ -738,12 +740,11 @@ forth_u_ge:
 
     mov (%r15), %rax            # rax = u2
     add $CELL, %r15             # pop u2
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare u1 - u2 (unsigned)
-    mov $0, %rax
-    jb .Lu_ge_done              # u1 < u2, leave false
-    mov $-1, %rax
-.Lu_ge_done:
-    mov %rax, (%r15)
+    setae %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
     ret
 
 # ---------- Memory ----------
@@ -767,6 +768,47 @@ forth_store:
     mov CELL(%r15), %rcx        # rcx = x
     mov %rcx, (%rax)            # [addr] = x
     add $2*CELL, %r15           # pop both
+    ret
+
+# +! ( n addr -- )
+# Add n to the cell at address
+# A separate load, add and store, not one ADD to memory: a variable's cell sits
+# beside its own running code, and there the single instruction costs about 70
+# cycles more a call (Zen 4).
+.global forth_plus_store
+forth_plus_store:
+
+    mov (%r15), %rax            # rax = addr
+    mov CELL(%r15), %rcx        # rcx = n
+    add (%rax), %rcx            # rcx = [addr] + n
+    mov %rcx, (%rax)            # [addr] = the sum
+    add $2*CELL, %r15           # pop both
+    ret
+
+# 2! ( x1 x2 addr -- )
+# Store x2 at address and x1 in the cell after it
+.global forth_two_store
+forth_two_store:
+
+    mov (%r15), %rax            # rax = addr
+    mov CELL(%r15), %rcx        # rcx = x2
+    mov 2*CELL(%r15), %rdx      # rdx = x1
+    mov %rcx, (%rax)            # [addr] = x2
+    mov %rdx, CELL(%rax)        # [addr+CELL] = x1
+    add $3*CELL, %r15           # pop all three
+    ret
+
+# 2@ ( addr -- x1 x2 )
+# Fetch x2 from address and x1 from the cell after it
+.global forth_two_fetch
+forth_two_fetch:
+
+    mov (%r15), %rax            # rax = addr
+    mov (%rax), %rcx            # rcx = x2 = [addr]
+    mov CELL(%rax), %rdx        # rdx = x1 = [addr+CELL]
+    mov %rdx, (%r15)            # replace addr with x1
+    sub $CELL, %r15
+    mov %rcx, (%r15)            # push x2
     ret
 
 # C@ (char fetch) ( addr -- byte )
@@ -6914,7 +6956,10 @@ DEFWORD dict_sub,     "-",       forth_sub,     dict_add
 DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub
 DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate
 DEFWORD dict_store,   "!",       forth_store,   dict_fetch
-DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_store
+DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store
+DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store
+DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store
+DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch
 DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
 DEFWORD dict_key,     "key",     forth_key,     dict_emit

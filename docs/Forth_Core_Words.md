@@ -80,7 +80,7 @@ Status: ( ) = not yet implemented, (x) = implemented
 | ABS    | ( n -- u )                                    | asm   | (x)    |                         |
 | 2*     | ( x -- x*2 )                                  | forth | (x)    | 1 LSHIFT (core.fs)      |
 | 2/     | ( x -- x/2 )                                  | asm   | (x)    | Arithmetic shift right   |
-| +!     | ( n a-addr -- )                               | forth | (x)    | core.fs                  |
+| +!     | ( n a-addr -- )                               | asm   | (x)    | Add to a cell           |
 | CELL+  | ( a-addr -- a-addr+8 )                        | forth | (x)    | 8 + (in core.fs)        |
 | CELLS  | ( n -- n*8 )                                  | forth | (x)    | 8 * (in core.fs)        |
 | CHAR+  | ( c-addr -- c-addr+1 )                        | forth | (x)    | 1+ (in core.fs)         |
@@ -129,8 +129,8 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | !       | ( x a-addr -- )                               | asm   | (x)    | Store cell              |
 | C@      | ( c-addr -- char )                            | asm   | (x)    | Fetch byte              |
 | C!      | ( char c-addr -- )                            | asm   | (x)    | Store byte              |
-| 2@      | ( a-addr -- x1 x2 )                          | forth | (x)    | core.fs                 |
-| 2!      | ( x1 x2 a-addr -- )                          | forth | (x)    | core.fs                 |
+| 2@      | ( a-addr -- x1 x2 )                          | asm   | (x)    | x2 at a-addr, x1 after  |
+| 2!      | ( x1 x2 a-addr -- )                          | asm   | (x)    | x2 at a-addr, x1 after  |
 | FILL    | ( c-addr u char -- )                          | forth | (x)    | core.fs                 |
 | MOVE    | ( addr1 addr2 u -- )                          | forth | (x)    | core.fs, overlap-safe   |
 | ALIGN   | ( -- )                                        | forth | (x)    | core.fs                 |

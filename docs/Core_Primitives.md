@@ -321,6 +321,9 @@ AND, OR, XOR, INVERT, =, <, >, 0=, 0<, U<
 
 | Word     | Stack effect                | Notes                           |
 |----------|-----------------------------|---------------------------------|
+| +!       | ( n a-addr -- )             | Add n to the cell at a-addr     |
+| 2!       | ( x1 x2 a-addr -- )         | x2 at a-addr, x1 in next cell   |
+| 2@       | ( a-addr -- x1 x2 )         | x2 from a-addr, x1 from next cell |
 | HERE     | ( -- addr )                 | Push HERE register              |
 | ALLOT    | ( n -- )                    | Bounds-checked both directions  |
 | ,        | ( x -- )                    | Store cell at HERE, advance     |

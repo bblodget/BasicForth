@@ -242,7 +242,7 @@ instead of two, three if you wrap it in a colon definition. It tracks the
 0.84 ns-per-word slope measured above.
 
 The primitive itself is free to provide. `forth_le` is `forth_less` with
-one condition code changed — `jg` for `jge` on x86, `CSETM LE` for `LT` on
+one condition code changed — `setle` for `setl` on x86, `CSETM LE` for `LT` on
 ARM64 — so `<=` costs exactly what `<` costs. Same for `>=`, `u<=`, `u>=`.
 
 The tempting shortcut is worth naming so nobody re-derives it: `: <= 1+ < ;`
