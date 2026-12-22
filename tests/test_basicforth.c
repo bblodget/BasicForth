@@ -1983,6 +1983,23 @@ static void test_type_codes(void)
     }
 }
 
+/* `;` goes by the open header, not by STATE, which `[` has made 0. */
+static void test_semicolon_state_0(void)
+{
+    static const struct { const char *name, *src; int64_t want; } t[] = {
+        { "; ends a definition while STATE is 0",
+          ": p postpone ; ; : w 42 [ p (latest@) 8 + c@ 64 and w +", 42 },
+        { "; with nothing open compiles nothing",
+          ": p postpone ; ; here p here swap -", 0 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int depth;
+        int64_t got = eval_1(t[i].src, &depth);
+        if (depth == 1 && got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got %ld depth=%d", got, depth);
+    }
+}
+
 extern char compiler_state, compiler_state_end;
 extern int64_t colon_code_len_addr, colon_dsp, saved_latest, saved_here;
 extern int64_t do_depth, leave_count, locals_count;
@@ -2238,6 +2255,7 @@ int main(void)
     test_lit();
     test_lit_negative();
     test_type_codes();
+    test_semicolon_state_0();
     test_compiler_state();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)

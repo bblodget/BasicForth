@@ -805,6 +805,23 @@ assert_contains "stray ; aborts the line, stack untouched" "1 2 ; + .
 # and it is still perfectly good at the end of a definition
 assert_contains "; still ends a definition"    ": sq dup * ; 5 sq ."          "25"
 assert_result "; still ends a :noname"       ":noname 9 ; execute ."        "9"
+# A word that postpones `;` ends the definition from between [ and ] too, where
+# STATE is 0. With nothing open it still does nothing.
+assert_result "a postponed ; ends a definition between [ and ]" \
+': p; postpone ; ;
+: a 42 [ p;
+a . ." st=" state @ . : b 7 ; a b + .'                      "42 st=0 49"
+assert_result "...a :noname, and one with locals and a loop" \
+': p; postpone ; ;
+:noname 9 [ p; execute .
+: s {: n | t :} n 0 ?do i t + to t loop t [ p;
+5 s . depth .'                                              "10 0"
+assert_error "...but not with control flow still open" \
+': p; postpone ; ;
+: a if [ p;'                                                "unresolved control flow: a"
+assert_result "...and with nothing open does nothing" \
+': p; postpone ; ;
+: a 1 ;  here p; here = . a .'                              "-1 1"
 # The same rejection inside EVALUATE, which runs the same outer interpreter.
 # UPDATED 2026-08-17 with the propagation fix: EVALUATE no longer swallows the
 # report, so the error prints AND stops the caller. This assertion used to

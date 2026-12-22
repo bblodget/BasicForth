@@ -3047,10 +3047,17 @@ forth_colon:
 //
 .global forth_semicolon
 forth_semicolon:
-    // Guard: must be in compile mode
+    // Guard: a definition must be open. That is LATEST's HIDDEN bit and not
+    // STATE, which `[` makes 0 inside a definition: a word that postpones `;`
+    // ends the definition from there too. STATE alone counts as well, for a
+    // program that set it with nothing open.
+    LDRB W9, [X22, #8]
+    TST W9, #F_HIDDEN
+    B.NE .Lsemi_open
     ADR X9, state
     LDR X9, [X9]
     CBZ X9, .Lsemi_err
+.Lsemi_open:
 
     // Check control-flow stack balance: DSP must match what : saved
     ADR X9, colon_dsp
@@ -3156,9 +3163,10 @@ forth_semicolon:
                                     //   label used to open-code
 
 .Lsemi_err:
-    // ; reached in interpret mode. The outer interpreter rejects it before
-    // here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is the
-    // backstop for the paths that bypass that check, notably ' ; EXECUTE.
+    // ; reached with nothing to end. The outer interpreter rejects a typed one
+    // before here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is
+    // the backstop for the paths that bypass that check, notably ' ; EXECUTE
+    // and a word that postpones it.
     // Do nothing: compiling a RET at HERE would corrupt whatever is there.
     RET
 
