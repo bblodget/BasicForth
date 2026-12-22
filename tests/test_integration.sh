@@ -6167,6 +6167,62 @@ else
     printf "  ${RED}FAIL${NC}  deps did not accept the path where printed\n    path: %q\n" "$wh_path"; ((failed++))
 fi
 
+# A long path, as an install under a deep prefix or a checkout in a worktree
+# has. The directory name alone is 200 characters, so the file's path is past
+# any 64-byte slot. Two files, so that both the name typed and a name queued
+# from a REQUIRE line have to fit.
+dl_dir="$(mktemp -d)"
+dl_long="$dl_dir/$(printf 'd%.0s' $(seq 200))"
+mkdir "$dl_long"
+printf 'require dl-b.fs\n: dl-a ;\n' > "$dl_long/dl-a.fs"
+printf ': dl-b ;\n' > "$dl_long/dl-b.fs"
+dl_out=$(printf 'deps %s\nbye\n' "$dl_long/dl-a.fs" \
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
+if [ "${#dl_long}" -ge 200 ] && [[ "$dl_long" != *[[:space:]]* ]] \
+   && printf '%s' "$dl_out" | grep -q "dl-a.fs: all 1 requirement met"; then
+    printf "  ${GREEN}PASS${NC}  deps takes a path of 200 characters and more\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  deps did not take a long path\n    Got:      %s\n" \
+        "$(printf '%s' "$dl_out" | head -3)"; ((failed++))
+fi
+dl_out=$(printf 'require %s\nword-deps dl-a\nbye\n' "$dl_long/dl-a.fs" \
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
+if printf '%s' "$dl_out" | grep -q "dl-a.fs: all 1 requirement met"; then
+    printf "  ${GREEN}PASS${NC}  word-deps answers for a word from a long path\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  word-deps did not answer for a long path\n    Got:      %s\n" \
+        "$(printf '%s' "$dl_out" | head -3)"; ((failed++))
+fi
+# The limit itself: a finished name of 255 characters is taken and one of 256
+# is refused, whether the ".fs" was typed or had to be added. A typed line
+# stops at 256 bytes, so each command is a line of a loaded file.
+dl_try() {  # $1 = length of the finished path, $2 = "bare" to leave off ".fs"
+    local pad=$(( $1 - ${#dl_dir} - 9 )) d typed
+    d="$dl_dir/$(printf 'e%.0s' $(seq "$pad"))"
+    mkdir -p "$d"
+    printf 'require dl-b.fs\n: dl-a ;\n' > "$d/dl-a.fs"
+    printf ': dl-b ;\n' > "$d/dl-b.fs"
+    typed="$d/dl-a.fs"; [ "$2" = bare ] && typed="$d/dl-a"
+    printf 'deps %s\n' "$typed" > "$dl_dir/go.fs"
+    printf 'include %s\nbye\n' "$dl_dir/go.fs" \
+        | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1
+    rm -rf "$d"
+}
+dl_check() {  # $1 = label, $2 = output, $3 = text it must contain
+    if printf '%s' "$2" | grep -q -- "$3"; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Got:      %s\n" "$1" \
+            "$(printf '%s' "$2" | tail -3 | cut -c1-60)"; ((failed++))
+    fi
+}
+dl_check "deps takes a path of 253 characters" "$(dl_try 253)"      "all 1 requirement met"
+dl_check "deps takes a path of 255 characters" "$(dl_try 255)"      "all 1 requirement met"
+dl_check "deps takes 252 characters and adds .fs" "$(dl_try 255 bare)" "all 1 requirement met"
+dl_check "deps refuses a path of 256 characters" "$(dl_try 256)"    "deps: name too long"
+dl_check "deps refuses 253 characters needing .fs" "$(dl_try 256 bare)" "deps: name too long"
+rm -rf "$dl_dir"
+
 section "REDO (recompile a captured word from its source)"
 # =========================================================================
 # Capture is interactive-only, so force it on via BASICFORTH_SESSION=1 (as the

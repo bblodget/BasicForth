@@ -17,6 +17,13 @@ time on a laptop and 0.55 on a Pi 400.
 
 Nothing changes in what any of these words do.
 
+### Fixed: `deps` and a long path
+
+`deps` and `word-deps` refused a file whose path was longer than 63
+characters, with `deps: name too long` or a check that "did not finish".
+An install under a deep directory met it. A path of up to 255 characters
+is taken now.
+
 ## v0.24.0 — 2026-12-18
 
 **Ctrl-C stops the program, not BasicForth, and output can be `buffered`.**

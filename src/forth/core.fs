@@ -4245,7 +4245,7 @@ variable (dp-note-a) variable (dp-note-u)   \ detail to show when it IS met
 \ ones with something missing print at all: quiet when it is fine, verbose
 \ exactly where the problem is.
 
-64 constant (dp-nmax)                       \ longest file name we will queue
+256 constant (dp-nmax)                      \ longest file name we will queue
 64 constant (dp-qmax)                       \ files considered in one run
 create (dp-q) (dp-qmax) (dp-nmax) * allot   \ the queue: counted strings
 variable (dp-qn)
@@ -4428,7 +4428,8 @@ variable (dp-du)
 \ Always take our own copy: the name comes from the input source, and EVALUATE
 \ runs over the block below before the verdict prints it back.
 : (dp-name!) ( c-addr u -- c-addr' u' )     \ ".fs" appended if it is not there
-    dup (dp-nmax) 4 - > if  2drop (dp-nbuf) 0 exit  then
+    2dup (dp-ends-fs?) if  dup  else  dup 3 +  then    \ its length, finished
+    (dp-nmax) 1- > if  2drop (dp-nbuf) 0 exit  then     \ a count byte holds 255
     dup >r  (dp-nbuf) swap cmove  r> (dp-nu) !
     (dp-nbuf) (dp-nu) @ (dp-ends-fs?) 0= if
         s" .fs" dup >r  (dp-nbuf) (dp-nu) @ +  swap cmove  r> (dp-nu) +!

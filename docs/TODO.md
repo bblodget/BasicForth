@@ -1457,20 +1457,16 @@ parked here so they stay visible without pretending to be queue items.
 
 ## Known Bugs
 
-- [ ] **`deps` refuses a file whose path is longer than 63 characters.**
-      Found 2026-12-21 running the suites in a worktree. `(dp-nmax)` in
-      `core.fs` is 64, the width of one slot in the queue of files to
-      scan, so `deps /a/long/path/disasm.fs` answers
-      `deps: name too long`, and `word-deps` fails the same way. An
-      install under a deep prefix would meet it. Two integration tests
-      fail for this reason in any checkout with a long path ("word-deps
-      reports for the file a word came from", "deps did not accept the
-      path where printed"), which makes `make gates` fail in a worker's
-      worktree; the gates are run at the main checkout's path until it
-      is fixed.
-      Done when: a path of 200 characters is accepted, a test builds
-      such a path, and `make gates` passes in a worktree under
-      `.claude/worktrees/`.
+- [x] **`deps` refused a file whose path was longer than 63 characters.
+      FIXED 2026-12-21.** Found running the suites in a worktree:
+      `(dp-nmax)` in `core.fs`, the width of one slot in the queue of
+      files to scan, was 64, so `deps /a/long/path/disasm.fs` answered
+      `deps: name too long` and `word-deps` could not finish. It is 256
+      now, which is what a count byte holds: a finished name of 255
+      characters is taken and 256 is refused, with or without the `.fs`
+      typed. The queue costs 12 KB more of the dictionary. Seven tests,
+      and `make gates` passes from a worktree under `.claude/worktrees/`,
+      so a worker's gates run where the worker is.
 
 - [ ] **`begin ... while ... until ... then` is rejected.** Found 2026-12-21
       porting a chess program for the benchmarks. The standard allows it:
