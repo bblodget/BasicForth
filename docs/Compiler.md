@@ -108,8 +108,8 @@ ARM64) for its assembly callers. What the Forth word `find` returns is only
 the xt and the flag. With no header, `compile_word` compiles a plain call,
 which is right for any word. It never searches the dictionary for one.
 
-These emit calls that are not references to a word, and use `compile_call`
-directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`, the bodies
+These emit calls that are not references to a word, and use `compile_call` or
+`compile_call_tail` directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`, the bodies
 `defer` builds, locals, the primitives `of` and `endcase` lay down, and
 `recurse`, whose target is always the open definition.
 
@@ -159,11 +159,11 @@ ends, so the case comes up only for code that sets `state` by hand.
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
-`(optimize)` is false, and every definition ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the
-environment turns it off before `core.fs` loads, so the whole system is
-compiled that way; any other value leaves it on. A change while running applies
-to what is compiled after it. `make gates` runs the integration, lessons and
-standard suites both ways.
+`(optimize)` is false, and every definition ends in a return. It is on by
+default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
+`core.fs` loads, so the whole system is compiled that way; any other value
+leaves it on. A change while running applies to what is compiled after it.
+`make gates` runs the integration, lessons and standard suites both ways.
 
 ## Tail Calls
 
