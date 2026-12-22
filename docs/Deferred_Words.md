@@ -89,6 +89,9 @@ that slot. A freshly deferred word's cell points at a small per-word stub compil
 after the body, which reports `<name>: uninitialized deferred word` and aborts
 (`is` overwrites the cell, after which the stub is dead code).
 
+A definition that uses the deferred word calls through that cell directly. It
+reads the cell each time it runs, so a later `is` reaches it.
+
 ## Introspection: `action-of`, `defer@`, and `see`
 
 `action-of <name>` pushes a deferred word's current action (checked); `defer@`

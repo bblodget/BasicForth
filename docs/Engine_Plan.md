@@ -188,11 +188,14 @@ cleared at startup by `BASICFORTH_OPTIMIZE=0`; it has no public word yet.
 A compiled reference stops calling the word's stub.
 
 - A constant compiles its number as an immediate.
-- A variable or other `create`d word compiles its body address.
+- A variable or other `create`d word compiles its body address: an immediate on
+  x86-64, one `ADR` on ARM64, which is shorter than building the number.
 - A value compiles a load from its cell. Not its number, which `to` can
   change.
 - A `does>` word compiles its body address and a call to the shared code.
 - A deferred word compiles a call through its cell.
+- `postpone` keeps the header, so what it compiles later goes by type too.
+- A reference to LATEST stays a call, since `does>` can still change that word.
 - The word itself stays as it is, for `'`, `execute`, `>body`, `to` and
   `is`. Nothing moves, so no layout changes in this step.
 - **Needs:** 2. Care with a word `does>` changes after it is `create`d,

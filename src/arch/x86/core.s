@@ -1836,7 +1836,7 @@ compile_call:
 
 # ---------- compile_word (internal) ----------
 # The one place that decides how a reference to a word compiles. The outer
-# interpreter, POSTPONE of an immediate word and COMPILE, all come here; the
+# interpreter, POSTPONE, what it leaves to run and COMPILE, all come here; the
 # calls the compiler makes to its own helpers (forth_lit, the runtime behind
 # does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
 # references and use compile_call directly.

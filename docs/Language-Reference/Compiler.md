@@ -56,6 +56,9 @@ being compiled — the low-level "compile a call" used by defining words.
 
     \ ' + compile,     \ compile a call to +  (inside a compiling word)
 
+It is always a call. `postpone` knows which word it was given, so a constant or
+a variable is compiled as it would be by name, without one.
+
 ## [if] ( flag -- )
 Choose source text by a flag. When it is true, reading goes on as usual. When
 it is false, everything up to the matching `[else]` or `[then]` is skipped,

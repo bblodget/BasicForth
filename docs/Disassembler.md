@@ -64,6 +64,38 @@ the header `CodePtr` fields) and appends the word's name:
 
 That turns the listing into a readable decompile of the definition.
 
+**A word that holds data leaves an address, not a call.** A reference to a
+variable, a value, a deferred word or a `does>` word is compiled in place (see
+docs/Compiler.md), and nothing records which word it was. `dis` looks for the
+word that owns the address:
+
+```
+> variable hits   5 value lives   defer brain
+ ok
+> : t hits @ lives brain ;
+ ok
+> dis t
+t: 37 bytes at 0045AFDC (dictionary)
+  45afdc:  49 83 ef 08           sub    $0x8,%r15
+  45afe0:  49 c7 07 28 af 45 00  movq   $0x45af28,(%r15)  \ hits
+  45afe7:  e8 f5 6e fa ff        call   0x401ee1  \ @
+  45afec:  48 8b 05 66 ff ff ff  mov    -0x9a(%rip),%rax        # 0x45af59  \ lives
+  45aff3:  49 83 ef 08           sub    $0x8,%r15
+  45aff7:  49 89 07              mov    %rax,(%r15)
+  45affa:  ff 15 91 ff ff ff     call   *-0x6f(%rip)        # 0x45af91  \ brain
+  45b000:  c3                    ret
+```
+
+| Address found | Shown as |
+|---|---|
+| a word's code | `\ name` |
+| the body of a `create`d or `does>` word | `\ name` |
+| the cell of a value or a deferred word | `\ name` |
+| the middle of another word: the code after its `does>` | `\ does> of name` |
+
+A constant leaves only its number, so its name is not shown. A number that
+happens to equal one of these addresses is named as if it were one.
+
 ## Idiom-aware listings
 
 Compiled code embeds data in the instruction stream in exactly two shapes:
@@ -79,7 +111,7 @@ inline cell — so there is nothing to split and nothing to annotate; the value
 is legible in the instruction itself. The `call lit` shape survives only where
 the cell is *storage* someone reads or patches later: a `constant`, a `value`,
 a `create` body, a deferred word, and `[']`/`postpone`, which keep it so the
-xt can still be named. Those are what the splitting below is for.
+word can still be named. Those are what the splitting below is for.
 
 `dis` knows both idioms. The dict path *scans* the word first, splitting
 it into code spans (each decoded by objdump with `--start/--stop-address`
@@ -93,11 +125,12 @@ are — hex column intact, meaning in the margin:
 ```
 
 A literal that matches a word's `CodePtr` is named (`['] dup` reads as
-`\ xt: dup`); the string runtime's own call is annotated `\ (s")` even
+`\ xt: dup`), and so is the header that `postpone` leaves in front of a call to
+`(compile-name)` (`\ nt: dup`); the string runtime's own call is annotated `\ (s")` even
 though it has no dictionary entry.
 
 The idiom addresses are **self-calibrated**: at load time the module
-compiles two `:noname` probes (`0` and `s" x"`) and reads the call targets
+compiles two probes (a constant and a `:noname` holding `s" x"`) and reads the call targets
 back out of its own compiled bytes. No dependence on internal names, and
 if the core ever moves those helpers, `dis` recalibrates on the next
 load. If calibration fails, the addresses stay 0, no call ever matches,
@@ -155,6 +188,8 @@ recover when you install binutils mid-session, and the declaration is what lets
   though the annotator still names them when they are call targets.
 - A **stripped or PIE build** would break the primitive path (no symbols /
   shifted addresses). The stock build is neither.
+- **On ARM64 the cell a compiled `to` or `is` writes is not named.** Its address
+  is built by two instructions, and `dis` looks up one line at a time.
 - Long strings show their first 40 characters (and 16 hex bytes) with an
   ellipsis; unprintable bytes display as dots, like `dump`.
 

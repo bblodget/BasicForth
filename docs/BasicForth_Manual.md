@@ -789,7 +789,9 @@ as data instead of letting the decoder chew them into garbage:
 A plain number needs none of that: it compiles to an immediate, so the
 value is legible in the instruction itself. The `call lit` form is left
 where the cell is storage — a `constant`, a `value`, a `create` body, a
-deferred word. See `docs/Disassembler.md`, or take the interactive lesson:
+deferred word. A definition that uses one of those does not call it: the
+number or address is built in, and `dis` puts the word's name beside the
+address. See `docs/Disassembler.md`, or take the interactive lesson:
 `tutorial machine-code`.
 
 ## How Fast Is It (time)
