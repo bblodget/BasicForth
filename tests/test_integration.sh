@@ -11794,6 +11794,273 @@ assert_result "(optimize) can be changed while running" \
 '42 constant k 0 (optimize) ! : a k ; true (optimize) ! : b k ; a b + .'  "84"
 
 # =========================================================================
+section "Tail Calls: What a Program Can See"
+# =========================================================================
+# With the optimizations on, a definition that ends in a call ends in a jump, and
+# the word it jumps to finds its caller's return address gone. Everything here
+# has to print the same with them off, so none of it says which was compiled.
+# Each word named p and a letter prints that letter: a letter missing is a word
+# that was returned past.
+tc_p=': pa 65 emit ; : pb 66 emit ; : pc 67 emit ; : pd 68 emit ; : pe 69 emit ; : pf 70 emit ; : [[ 91 emit ; : ]] 93 emit cr ;'
+tc() { assert_result "$1" "$tc_p
+$2"  "$3"; }
+# The size of an empty definition says which architecture this is.
+case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    101*) tc_arch=x86 ;;
+    112*) tc_arch=arm64 ;;
+    *)    tc_arch=unknown ;;
+esac
+
+# --- words that drop return addresses ---
+# The first two are what a rule must get right that looks at the callee alone, or
+# only at the callee's own body: each of those printed one letter less.
+tc "a callee that returns past its caller" \
+    ': a1 65 emit r> drop ; : a2 a1 ; : a3 a2 66 emit ; : a4 a3 67 emit ; [[ a4 ]]'  "[ABC]"
+tc "a callee that returns past two callers" \
+    ': b1 r> r> 2drop ; : b2 b1 68 emit ; : b3 b2 ; : b4 b3 69 emit ; : b5 b4 70 emit ; [[ b5 ]]'  "[EF]"
+tc_t=': t1 pa c ; : t2 t1 ; : t3 t2 ;'
+tc "r> drop one tail call down" \
+    ": c r> drop ; : t1 c ; : u t1 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[BCD]"
+tc "r> drop, reached through two tail calls" \
+    ": c r> drop ; $tc_t : u t2 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "r> drop, reached through three tail calls" \
+    ": c r> drop ; $tc_t : u t3 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "two dropped, one tail call down" \
+    ": c r> r> 2drop ; : t1 pa c ; : u t1 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ACD]"
+tc "two dropped, reached through two tail calls" \
+    ": c r> r> 2drop ; $tc_t : u t2 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "two dropped, reached through three tail calls" \
+    ": c r> r> 2drop ; $tc_t : u t3 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "three dropped, reached through three tail calls" \
+    ": c r> r> r> 2drop drop ; $tc_t : u t3 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "a tail call at exit to a word that returns past it" \
+    ": c r> drop ; : t1 pa if c exit then pe ; : u t1 pb ; : v u pc ; [[ 1 v 0 v ]]"  "[ABCAEBC]"
+tc "r> drop under a word that calls it in the middle" \
+    ": c r> drop ; : t1 c pe ; : t2 t1 ; : u t2 pb ; : v u pc ; [[ v ]]"  "[BC]"
+tc "a word that keeps its caller's address and puts it back" \
+    ": c r> pa >r ; : t1 c ; : t2 t1 ; : u t2 pb ; [[ u ]]"  "$([ $tc_arch = x86 ] && echo '[AB]' || echo '[A')"
+tc "a balanced >r r> is not in the way" \
+    ": c >r pa r> ; : t1 c ; : t2 t1 1+ ; : u 5 t2 r@ drop 100 + ; [[ u . ]]"  "[A106 ]"
+# >r puts back one cell and an ARM64 frame is two, so the usual rdrop is a word
+# only x86-64 can have.
+if [ $tc_arch = x86 ]; then
+    tc "a word of the program's own that drops for its caller" \
+        ': rdrop r> r> drop >r ; : t1 pa rdrop ; : t2 t1 ; : u t2 pb ; : v u pc ; [[ v ]]'  "[ABC]"
+    tc "...and one more caller up" \
+        ': rdrop r> r> drop >r ; : r2 rdrop ; : t1 5 >r pa rdrop pb ; : t2 t1 ; : v t2 pc ; [[ v ]]'  "[ABC]"
+    tc "a word that pushes for its caller" \
+        ': to-r r> swap >r >r ; : from-r r> r> swap >r ; : t1 7 to-r pa from-r ; : t2 t1 100 + ; [[ t2 . ]]'  "[A107 ]"
+fi
+
+# --- a word reached by its xt ---
+tc_d=': act pd r> drop ; : act2 pd r> r> 2drop ;'
+tc "a deferred action that ends in r> drop" \
+    "$tc_d defer d ' act is d : w pa d ; : v w pb ; : u v pc ; [[ u ]]"  "[ADBC]"
+tc "a deferred action that drops two" \
+    "$tc_d defer d ' act2 is d : w pa d ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "a deferred action, in the middle of a word" \
+    "$tc_d defer d ' act2 is d : w pa d pe ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "an executed word that ends in r> drop" \
+    "$tc_d : w pa ['] act execute ; : v w pb ; : u v pc ; [[ u ]]"  "[ADBC]"
+tc "an executed word that drops two" \
+    "$tc_d : w pa ['] act2 execute ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "the same through compile," \
+    "$tc_d : w pa [ ' act2 compile, ] ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "the same through postpone" \
+    "$tc_d : pact postpone act2 ; immediate : w pa pact ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "a deferred word that takes on a new action" \
+    "$tc_d defer d : w pa d ; : v w pb ; : u v pc ; ' pe is d [[ u ' act is d u ' pf is d u ]]"  "[AEBCADBCAFBC]"
+
+# --- loops ---
+# What is past the open loop on the return stack is the way back, and how much
+# of it a pair of cells covers depends on the machine.
+tc "unloop exit, with a call before it" \
+    ': t 5 0 do i 2 = if unloop pa exit then pb loop pc ; [[ t pd ]]'  "[BBAD]"
+tc "unloop unloop exit out of two loops" \
+    ': t 2 0 do 2 0 do i j + 2 = if unloop unloop pa exit then pb loop loop pc ; : u t pd ; [[ u ]]'  "[BBBAD]"
+tc "unloop in each arm" \
+    ': t 3 0 do i 1 = if unloop pa exit else i 2 = if unloop pb exit then then pc loop pd ; : u t pe ; [[ u ]]'  "[CAE]"
+tc "leave, and a tail call after the loop" \
+    ': t 5 0 do i 2 = if leave then pb loop pa ; : u t pc ; [[ u ]]'  "[BBAC]"
+tc_u=': u1 q ; : u2 u1 pb ; : u3 u2 pc ; : u4 u3 pd ; : u5 u4 pe ; : u6 u5 pf ; [[ u6 ]]'
+if [ $tc_arch = x86 ]; then tc_w="CDEF" tc_w3="EF"; else tc_w="BCDEF" tc_w3="CDEF"; fi
+tc "unloop unloop exit out of one loop" \
+    ": q 1 0 do pa unloop unloop exit loop ; $tc_u"  "[A$tc_w]"
+tc "three unloops out of one loop" \
+    ": q 1 0 do pa unloop unloop unloop exit loop ; $tc_u"  "[A$tc_w3]"
+tc "one unloop too many, past an exit that was not taken" \
+    ": q 1 0 do pa unloop 0 if exit then unloop exit loop ; $tc_u"  "[A$tc_w]"
+tc "one unloop too many, on one path of two" \
+    ": q 1 0 do pa 1 if unloop then unloop exit loop ; $tc_u"  "[A$tc_w]"
+tc "unloop with no loop open" \
+    ": q pa unloop ; $tc_u"  "[A$tc_w]"
+tc "unloop after its loop has ended" \
+    ": q 1 0 do pa loop unloop ; $tc_u"  "[A$tc_w]"
+# A loop's index is where the return address is when no loop is open: x86-64 has
+# the address itself there.
+if [ $tc_arch = x86 ]; then
+    tc_in=": in-k1 ['] k1 dup 8 + within if pa else pb then ;"
+    tc "i with no loop open reads a return address" \
+        ": q i ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+    tc "j in one loop reads a return address" \
+        ": q 0 1 0 do drop j loop ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+    tc "i after unloop reads a return address" \
+        ": q 1 0 do unloop i exit loop ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+    tc "r@ reads a return address" \
+        ": q r@ ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+fi
+
+# --- machine code by hand ---
+# One instruction that drops a return address: pop %rax, and ldp x29, x30.
+if [ $tc_arch = x86 ]; then tc_pop='$58 c,'; else tc_pop='$fd c, $7b c, $c1 c, $a8 c,'; fi
+if [ $tc_arch = x86 ]; then tc_nop='$90 c,'; else tc_nop='$1f c, $20 c, $03 c, $d5 c,'; fi
+tc "a return address dropped by hand-laid code" \
+    ": h pa [ $tc_pop ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...laid down by a word" \
+    ": pop, $tc_pop ; : h pa [ pop, ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...by an immediate word" \
+    ": pop, $tc_pop ; immediate : h pa pop, ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...with allot" \
+    ": h pa [ here $([ $tc_arch = x86 ] && echo '1 allot $58 swap c!' || echo '4 allot $a8c17bfd swap l!') ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "hand-laid code around calls" \
+    ": h [ $tc_nop ] pa [ $tc_nop ] pb ; : h1 h ; : h2 h1 pc ; [[ h2 ]]"  "[ABC]"
+tc "hand-laid code between a call and the end" \
+    ": h pa [ $tc_nop ] ; : h1 h pb ; [[ h1 ]]"  "[AB]"
+tc "data laid down inside a definition, and jumped over" \
+    ": h 0 if [ 1234 , 5678 , ] then pa ; : h1 h ; : h2 h1 pb ; [[ h2 ]]"  "[AB]"
+
+# --- does> ---
+tc "a does> child in tail position" \
+    ': mk create , does> @ ; 5 mk five : t five ; : t2 t ; : u t2 100 + ; [[ u . ]]'  "[105 ]"
+tc "a does> child that returns past its caller" \
+    ': mk create does> drop pa r> drop ; mk ch : c1 ch ; : c2 c1 pb ; : c3 c2 pc ; [[ c3 ]]'  "[ABC]"
+tc "a does> child that calls such a word" \
+    ': c pa r> r> 2drop ; : mk create does> drop c ; mk ch : c1 ch ; : c2 c1 pb ; : c3 c2 pc ; [[ c3 ]]'  "[ABC]"
+tc "a does> body that ends in a tail call" \
+    ': mk create , does> @ 100 + . ; 5 mk ch : c1 ch ; : c2 c1 pb ; [[ c2 ]]'  "[105 B]"
+tc "a defining word in tail position" \
+    ': mk create , does> @ ; : mk5 5 mk ; : mk5b mk5 ; mk5 v1 mk5b v2 : t v1 v2 + 100 + . ; [[ t ]]'  "[110 ]"
+tc "create and constant in tail position" \
+    ': con constant ; : arr create cells allot ; : var 7 create , ; 5 con c5 3 arr a3 var v7 [[ c5 v7 @ 100 + + . ]]'  "[112 ]"
+tc "a word that uses does> through postpone" \
+    ': mk create , postpone does> ; immediate : dd create , does> @ pa ; 9 dd x : t x ; : u t 100 + . ; [[ u ]]'  "[A109 ]"
+tc "does> with nothing after it" \
+    ': mk create , does> ; 6 mk x : t x ; [[ t @ 100 + . ]]'  "[106 ]"
+
+# --- locals ---
+tc "a word with locals ends in a call" \
+    ': t {: a b :} b a - 100 + . ; : u t pb ; [[ 3 9 u (lp@) (lp0@) = . ]]'  "[106 B-1 ]"
+tc "locals released before each way out" \
+    ': t {: a :} a 0= if pa exit then a 1 = if pb exit then a 100 + . ; [[ 0 t 1 t 7 t (lp@) (lp0@) = . ]]'  "[AB107 -1 ]"
+tc "a word with locals calls another in tail position" \
+    ': s {: x y :} x y * 100 + . ; : t {: a b c :} a b + c s ; : u {: q :} q q q t ; [[ 3 u (lp@) (lp0@) = . ]]'  "[118 -1 ]"
+tc "a word with locals calls itself at exit" \
+    ': t {: n acc :} n if n 1- acc n + recurse exit then acc 100 + . ; [[ 10 0 t (lp@) (lp0@) = . ]]'  "[155 -1 ]"
+tc "a word with locals calls itself at the end" \
+    ': t {: n acc :} n 0= if acc 100 + . exit then n 1- acc n + recurse ; [[ 10 0 t (lp@) (lp0@) = . ]]'  "[155 -1 ]"
+tc "locals and a word that returns past its caller" \
+    ': c pa r> drop ; : t {: x :} x . c ; : u 7 t pb ; : v u pc ; [[ v ]]'  "[7 ABC]"
+
+# --- catch and throw ---
+tc "throw through tail calls" \
+    ": t 105 throw ; : t1 t ; : t2 pa t1 ; [[ ' t2 catch . depth . ]]"  "[A105 0 ]"
+tc "throw itself in tail position" \
+    ": t throw ; : t1 pa t ; : c ['] t1 catch ; : c1 105 c ; [[ c1 . drop ]]"  "[A105 ]"
+tc "catch in tail position" \
+    ": t pa 105 throw ; : c ['] t catch ; : c1 c ; : c2 c1 . pb ; [[ c2 ]]"  "[A105 B]"
+tc "catch in tail position, and nothing thrown" \
+    ": c ['] pa catch ; : c1 c ; : c2 c1 . pb ; [[ c2 ]]"  "[A0 B]"
+tc "throw out of tail calls that hold locals" \
+    ": t {: a :} a throw ; : t1 {: b c :} b t ; : t2 {: d :} d 9 t1 ; [[ 105 ' t2 catch . drop (lp@) (lp0@) = . ]]"  "[105 -1 ]"
+tc "catch inside a tail-called word, twice over" \
+    ": t 105 throw ; : c ['] t catch 100 + throw ; : d c ; [[ ' d catch . ]]"  "[205 ]"
+tc "abort in tail position goes to the prompt" \
+    ': t pa abort ; : u t pb ;
+u
+[[ pc ]]'  "[C]"
+
+# --- exit ---
+tc "a tail call at exit in an if" \
+    ': t if pa exit then pb ; : u t pc ; [[ 1 u 0 u ]]'  "[ACBC]"
+tc "a tail call at exit in an else" \
+    ': t if pa else pb exit then pc ; : u t pd ; [[ 1 u 0 u ]]'  "[ACDBD]"
+tc "a tail call in both arms, and one return" \
+    ': t if pa else pb then ; : u t pd ; [[ 1 u 0 u ]]'  "[ADBD]"
+tc "a tail call before then" \
+    ': t if pa then ; : u t pd ; [[ 1 u 0 u ]]'  "[ADD]"
+tc "a tail call at exit in begin again" \
+    ': t begin 1- dup 0= if drop pa exit then pb again ; : u t pc ; [[ 3 u ]]'  "[BBAC]"
+tc "a tail call at exit in begin while repeat" \
+    ': t begin dup while 1- dup 1 = if drop pa exit then pb repeat drop pc ; : u t pd ; [[ 3 u 0 u ]]'  "[BADCD]"
+tc "a tail call after begin until" \
+    ': t begin pb 1- dup 0= until pa drop ; : u t pd ; [[ 2 u ]]'  "[BBAD]"
+tc "a call, then begin: the loop comes back to the exit" \
+    ': t pa begin exit again ; : u t pb ; [[ u ]]'  "[AB]"
+tc "a tail call at exit in do" \
+    ': t 3 0 do i 1 = if unloop pa exit then pb loop pc ; : u t pd ; [[ u ]]'  "[BAD]"
+tc "a tail call at exit in case" \
+    ': t case 1 of pa exit endof 2 of pb endof 3 of pc exit endof pd endcase ; : u t pe ; [[ 1 u 2 u 3 u 4 u ]]'  "[AEBECEDE]"
+tc "exit and then the end" \
+    ': t pa exit ; : u t pb ; [[ u ]]'  "[AB]"
+tc "two exits in a row" \
+    ': t pa exit exit ; : u t pb ; [[ u ]]'  "[AB]"
+tc "a :noname that ends in a call" \
+    ':noname pa pb ; constant x : t x execute pc ; [[ t x execute ]]'  "[ABCAB]"
+
+# --- what the compiler lays down itself ---
+tc "strings, to and postpone at the end of a definition" \
+    ': s ." xy" ; : s1 s ; 5 value v : sv to v ; : sv1 sv ; : dup, postpone dup ; immediate : t 4 dup, + ;
+[[ s1 107 sv1 v . t 100 + . ]]'  "[xy107 108 ]"
+tc 's" at the end of a definition' \
+    ': s s" xyz" ; : s1 s ; : s2 s1 type ; [[ s2 ]]'  "[xyz]"
+tc "a constant, a variable and a value at the end" \
+    ': c1 k ; 
+105 constant k variable v 106 value u : c1 k ; : c2 v ; : c3 u ; 107 v ! [[ c1 . c2 @ . c3 . ]]'  "[105 107 106 ]"
+tc "a word redefined over itself" \
+    ': pa pa pb ; : pa pa pc ; [[ pa ]]'  "[ABC]"
+
+# --- recursion ---
+tc "recurse at the end" \
+    ': t dup 0= if drop pb exit then pa 1- recurse ; : u t pc ; [[ 3 u ]]'  "[AAABC]"
+tc "recurse at exit" \
+    ': t dup if pa 1- recurse exit then drop pb ; : u t pc ; [[ 3 u ]]'  "[AAABC]"
+tc "recurse before then" \
+    ': t dup if pa 1- recurse then ; : u t drop pc ; [[ 3 u ]]'  "[AAAC]"
+tc "recurse that is not last" \
+    ': t dup if 1- recurse pa then ; : u t drop pc ; [[ 3 u ]]'  "[AAAC]"
+tc "recurse at more exits than are noted" \
+    "$(printf ': t dup 40 > if drop pb exit then '; for tc_i in $(seq 0 40); do printf 'dup %d = if 1+ recurse exit then\n' $tc_i; done; echo 'pc ; : u t pd ; [[ 0 u 7 u 39 u ]]')"  "[BDBDBD]"
+# In a definition that touches return addresses the depth it is at is something
+# it can see, whichever side of the recurse the r> is on.
+tc "recurse at the end of a word that returns past its caller" \
+    ': t dup 0= if drop pb r> drop exit then pa 1- recurse ; : u t pc ; : v u pd ; [[ 0 v 2 v ]]'  "[BDAABCD]"
+tc "recurse at exit in a word that returns past its caller" \
+    ': t dup if pa 1- recurse exit then drop pb r> drop ; : u t pc ; : v u pd ; [[ 0 v 2 v ]]'  "[BDAABCD]"
+tc "recurse at exit, with hand-laid code after it" \
+    ": t dup if pa 1- recurse exit then drop pb [ $tc_pop ] ; : u t pc ; : v u pd ; [[ 0 v 2 v ]]"  "[BDAABCD]"
+tc "recurse in a does> body calls the defining word" \
+    ': mk dup 0= if drop pb exit then create , does> pa @ recurse ; 0 mk 5 mk x : t 0 [ '\'' x drop ] mk ; [[ t ]]'  "[B]"
+
+# --- the switch, moved while running ---
+tc "a word compiled with the switch off keeps its rules" \
+    '0 (optimize) ! : a1 pa r> drop ; true (optimize) ! : a2 a1 ; : a3 a2 pb ; : a4 a3 pc ; [[ a4 ]]'  "[ABC]"
+tc "...through one that was compiled with it on" \
+    ': a1 pa r> r> 2drop ; 0 (optimize) ! : a2 a1 pd ; true (optimize) ! : a3 a2 ; : a4 a3 pb ; : a5 a4 pc ; [[ a5 ]]'  "[ABC]"
+tc "the switch turned inside a definition" \
+    ': t [ 0 (optimize) ! ] dup if 1- recurse exit then [ true (optimize) ! ] drop pa ; : u t pb ; [[ 3 u ]]'  "[AB]"
+
+# --- a definition given up ---
+tc "an abandoned definition leaves nothing for the next" \
+    ': bad r> [ 1 c, ] 2 0 do unloop unloop nosuchword
+: t pa ; : u t pb ; [[ u ]]'  "[AB]"
+tc "a word that returns past its caller, after an abandoned one" \
+    ': bad pa pb nosuchword
+: a1 65 emit r> drop ; : a2 a1 ; : a3 a2 66 emit ; : a4 a3 67 emit ; [[ a4 ]]'  "[ABC]"
+tc "a loop left open by abort is not open in the next definition" \
+    ": bad 2 0 do [ abort
+: q pa unloop ; $tc_u"  "[A$tc_w]"
+
+# =========================================================================
 # Summary
 # =========================================================================
 
