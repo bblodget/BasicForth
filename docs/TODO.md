@@ -118,6 +118,25 @@ carry no such limit and run in parallel freely.
          it. Replay (`redo`, `:e`) runs over the same line loop as the
          file loader, so `refill` hands out the next captured line.
          `(` is left as it is (the item under Future / Usability).
+         **`refill` DONE 2026-12-21** on both architectures, as designed
+         with two changes: `evaluate` turns the line walk off around its
+         string (an interpreted `s"` in a file returns text inside the
+         file, so testing the address would have answered true), and a
+         refilled typed line goes into one of two buffers of its own, so
+         a throw caught after a refill resumes on text that is still
+         there. `make gates-all` and the Pi 400 passed; CORE EXT is 38
+         of 49. Left open, each small:
+         - With the line editor forced on over a pipe
+           (`BASICFORTH_EDITOR=1`), the end of input during a refill
+           still exits the process, because the editor reads with `key`.
+         - Ctrl-C during a refill made by an `on-start` word while `:e`
+           reloads has handling code and no test.
+         - A captured group that throws past a refill and catches it can
+           replay differently from how it ran: a file hands the refilled
+           lines out again, and typed lines cannot be.
+         - Ctrl-C during a refill clears the data stack, as for any
+           interrupted program; at the plain prompt it keeps it.
+         The five bracket words are what remains of this part.
       3. *The tester and the core tests loading,* with each change they
          needed written down.
       4. *In the normal test run,* both architectures, with a list of

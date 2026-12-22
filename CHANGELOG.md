@@ -17,6 +17,17 @@ time on a laptop and 0.55 on a Pi 400.
 
 Nothing changes in what any of these words do.
 
+### New: `refill`
+
+`refill ( -- flag )` takes the next line of the input and makes it the
+line being read: the next line of a file being loaded, another line from
+the keyboard (under the `... ` prompt) or from a pipe. It answers false
+when there is no more, and always inside `evaluate`. A word can now read
+past the end of its own line, which is what `[if]` will be built on.
+
+Lines read this way at the prompt are kept with the line that started
+them, so `see`, `save` and `redo` have the whole group. `help refill`.
+
 ### Fixed: `deps` and a long path
 
 `deps` and `word-deps` refused a file whose path was longer than 63
