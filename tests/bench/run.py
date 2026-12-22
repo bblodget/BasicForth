@@ -79,11 +79,17 @@ def program(directory, name):
     return first + text + "\n" + check + "\n"
 
 def run(forth, text):
-    """Run Forth source; return (user CPU seconds, output)."""
+    """Run Forth source; return (user CPU seconds, output).
+
+    A run that ends with a nonzero status is an error, whatever it printed: its
+    time must not reach a result or a saved baseline."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
     p = subprocess.run(forth, input=text, text=True, capture_output=True, timeout=120)
     used = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before
-    return used, p.stdout + p.stderr
+    out = p.stdout + p.stderr
+    if p.returncode != 0:
+        raise RuntimeError(f"exit status {p.returncode}: " + out.strip()[-200:])
+    return used, out
 
 def timed(forth, path, n, runs):
     """Median and spread of seconds for `n go`, checking that it finished."""
@@ -122,8 +128,12 @@ def main():
                 f.write(body)
             return path
 
-        t = [run(forth, "bye\n")[0] for _ in range(a.runs)]
-        report("startup", statistics.median(t) * 1e3, (max(t) - min(t)) * 1e3, "ms")
+        try:
+            t = [run(forth, "bye\n")[0] for _ in range(a.runs)]
+            report("startup", statistics.median(t) * 1e3, (max(t) - min(t)) * 1e3, "ms")
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            print(f"{'startup':22}FAILED: {e}")
+            failed = True
 
         directory = a.programs or gforth_dir()
         if not directory:
@@ -137,16 +147,20 @@ def main():
                 failed = True
                 continue
             prog = source(name + ".fs", text)
-            _, text = run(forth, f"include {prog}\ncheck\nbye\n")
-            if not re.search(rf"\b{want}\b", text):
-                print(f"{name:22}WRONG ANSWER (wanted {want})")
+            try:
+                _, text = run(forth, f"include {prog}\ncheck\nbye\n")
+                if not re.search(rf"\b{want}\b", text):
+                    print(f"{name:22}WRONG ANSWER (wanted {want})")
+                    failed = True
+                    continue
+                path = source("p.fs", f"include {prog}\n"
+                              f": go 0 ?do main loop {MARK} . ;\n")
+                base, _ = timed(forth, path, 0, a.runs)
+                t, spread = timed(forth, path, reps, a.runs)
+                report(name, (t - base) / reps * 1e3, spread / reps * 1e3, "ms")
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                print(f"{name:22}FAILED: {e}")
                 failed = True
-                continue
-            path = source("p.fs", f"include {prog}\n"
-                          f": go 0 ?do main loop {MARK} . ;\n")
-            base, _ = timed(forth, path, 0, a.runs)
-            t, spread = timed(forth, path, reps, a.runs)
-            report(name, (t - base) / reps * 1e3, spread / reps * 1e3, "ms")
 
         def micro(body):
             path = source("m.fs", MICRO_SETUP +
@@ -154,15 +168,21 @@ def main():
             t, spread = timed(forth, path, a.loops, a.runs)
             return t / a.loops * 1e9, spread / a.loops * 1e9
 
-        empty, _ = micro("")
-        for body in MICRO:
+        try:
+            empty, _ = micro("")
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            print(f"{'empty loop':22}FAILED: {e}")
+            failed, empty = True, None
+        for body in MICRO if empty is not None else ():
             try:
                 t, spread = micro(body)
                 report(body, t - empty, spread, "ns")
             except (RuntimeError, subprocess.TimeoutExpired) as e:
                 print(f"{body:22}FAILED: {e}")
                 failed = True
-    if a.save:
+    if a.save and failed:
+        print(f"not saved: {a.save} (a run failed)")
+    elif a.save:
         with open(a.save, "w") as f:
             json.dump(results, f, indent=1)
     sys.exit(failed)
