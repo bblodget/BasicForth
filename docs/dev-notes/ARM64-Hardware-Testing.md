@@ -206,6 +206,7 @@ x86 under qemu, and are not what you want here:
     make run-integration         # expect 0 failures
     make run-pty                 # terminal/editor behavior
     make run-lessons             # replays every tutorial + examples/*.fs
+    make run-standard            # the standard core tests
 
 One thing that bites:
 

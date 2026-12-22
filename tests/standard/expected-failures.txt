@@ -1,0 +1,127 @@
+# The standard core tests that BasicForth is expected to fail, and why.
+#
+# Two lines for each. The first is the file and line; then "fails" for a test
+# with a wrong answer, or "stops" for a line that ends the load; then "on ARM64"
+# or "on x86-64" if it is so there only; then the text of the line. The second
+# is the reason: "deliberate: " for a difference that is meant, "bug: " for one
+# that is not, "missing: " for something not there yet.
+#
+# tests/test_standard.py fails on a failure that is not here, and on a line here
+# that passes. docs/Testing_Framework.md has the rest.
+
+# `find` takes ( c-addr u ), not a counted string. With the address alone it
+# uses up the stack, which ends the load.
+coretest.fs:638 stops  { GT1STRING FIND -> ' GT1 -1 }
+    deliberate: `find` takes an address and a length
+coretest.fs:639 stops  { GT2STRING FIND -> ' GT2 1 }
+    deliberate: `find` takes an address and a length
+
+# `/` and `mod` round toward zero, `*/` and `*/mod` toward minus infinity. The
+# standard lets a system choose, but one way for all of them.
+coretest.fs:518 fails  { 7 2 -3 */ -> 7 2 -3 T*/ }
+    bug: `*/` rounds toward minus infinity, and `/` toward zero
+coretest.fs:519 fails  { -7 2 3 */ -> -7 2 3 T*/ }
+    bug: `*/` rounds toward minus infinity, and `/` toward zero
+coretest.fs:538 fails  { 7 2 -3 */MOD -> 7 2 -3 T*/MOD }
+    bug: `*/mod` rounds toward minus infinity, and `/mod` toward zero
+coretest.fs:539 fails  { -7 2 3 */MOD -> -7 2 3 T*/MOD }
+    bug: `*/mod` rounds toward minus infinity, and `/mod` toward zero
+
+# A 128-bit value divided by one above 2^63. x86-64 has an instruction
+# for it. The ARM64 loop drops the top bit of the remainder as it shifts.
+coretest.fs:418 fails on ARM64  { MAX-UINT MAX-UINT UM* MAX-UINT UM/MOD -> 0 MAX-UINT }
+    bug: `um/mod` is wrong for a divisor above 2^63
+
+# `word` stops at white space whatever delimiter it is given.
+coretest.fs:803 fails  { CHAR " GS3 GOODBYE" -> 7 CHAR G }
+    bug: `word` ignores its delimiter, so the quote is part of the word
+
+# A second `while` in one loop, closed by an `else` or `then` after `repeat`,
+# is refused: "mismatched control flow". What uses the word cannot find it.
+coretest.fs:680 stops  { : GI5 BEGIN DUP 2 > WHILE DUP 5 < WHILE DUP 1+ REPEAT 123 ELSE 345 THEN ; -> }
+    missing: a loop takes only one `while`
+coretest.fs:681 stops  { 1 GI5 -> 1 345 }
+    missing: a loop takes only one `while`, so GI5 is not defined
+coretest.fs:682 stops  { 2 GI5 -> 2 345 }
+    missing: a loop takes only one `while`, so GI5 is not defined
+coretest.fs:683 stops  { 3 GI5 -> 3 4 5 123 }
+    missing: a loop takes only one `while`, so GI5 is not defined
+coretest.fs:684 stops  { 4 GI5 -> 4 5 123 }
+    missing: a loop takes only one `while`, so GI5 is not defined
+coretest.fs:685 stops  { 5 GI5 -> 5 123 }
+    missing: a loop takes only one `while`, so GI5 is not defined
+postpone.fs:117 stops  { : PB5 [ POSTPONE-BEGIN ] DUP 2 > WHILE DUP 5 < WHILE DUP 1+ REPEAT 123 ELSE 345 THEN ; -> }
+    missing: a loop takes only one `while`
+postpone.fs:118 stops  { 1 PB5 -> 1 345 }
+    missing: a loop takes only one `while`, so PB5 is not defined
+postpone.fs:119 stops  { 2 PB5 -> 2 345 }
+    missing: a loop takes only one `while`, so PB5 is not defined
+postpone.fs:120 stops  { 3 PB5 -> 3 4 5 123 }
+    missing: a loop takes only one `while`, so PB5 is not defined
+postpone.fs:121 stops  { 4 PB5 -> 4 5 123 }
+    missing: a loop takes only one `while`, so PB5 is not defined
+postpone.fs:122 stops  { 5 PB5 -> 5 123 }
+    missing: a loop takes only one `while`, so PB5 is not defined
+postpone.fs:191 stops  { : PELSE2 BEGIN DUP 2 > WHILE DUP 5 < WHILE DUP 1+ REPEAT 123 [ postpone-ELSE ] 345 THEN ; -> }
+    missing: a loop takes only one `while`
+postpone.fs:192 stops  { 1 PELSE2 -> 1 345 }
+    missing: a loop takes only one `while`, so PELSE2 is not defined
+postpone.fs:193 stops  { 2 PELSE2 -> 2 345 }
+    missing: a loop takes only one `while`, so PELSE2 is not defined
+postpone.fs:194 stops  { 3 PELSE2 -> 3 4 5 123 }
+    missing: a loop takes only one `while`, so PELSE2 is not defined
+postpone.fs:195 stops  { 4 PELSE2 -> 4 5 123 }
+    missing: a loop takes only one `while`, so PELSE2 is not defined
+postpone.fs:196 stops  { 5 PELSE2 -> 5 123 }
+    missing: a loop takes only one `while`, so PELSE2 is not defined
+postpone.fs:290 stops  { : PREP5 BEGIN DUP 2 > WHILE DUP 5 < WHILE DUP 1+ [ POSTPONE-REPEAT ] 123 ELSE 345 THEN ; -> }
+    missing: a loop takes only one `while`
+postpone.fs:291 stops  { 1 PREP5 -> 1 345 }
+    missing: a loop takes only one `while`, so PREP5 is not defined
+postpone.fs:292 stops  { 2 PREP5 -> 2 345 }
+    missing: a loop takes only one `while`, so PREP5 is not defined
+postpone.fs:293 stops  { 3 PREP5 -> 3 4 5 123 }
+    missing: a loop takes only one `while`, so PREP5 is not defined
+postpone.fs:294 stops  { 4 PREP5 -> 4 5 123 }
+    missing: a loop takes only one `while`, so PREP5 is not defined
+postpone.fs:295 stops  { 5 PREP5 -> 5 123 }
+    missing: a loop takes only one `while`, so PREP5 is not defined
+postpone.fs:318 stops  { : PTH5 BEGIN DUP 2 > WHILE DUP 5 < WHILE DUP 1+ REPEAT 123 ELSE 345 [ POSTPONE-THEN ] ; -> }
+    missing: a loop takes only one `while`
+postpone.fs:319 stops  { 1 PTH5 -> 1 345 }
+    missing: a loop takes only one `while`, so PTH5 is not defined
+postpone.fs:320 stops  { 2 PTH5 -> 2 345 }
+    missing: a loop takes only one `while`, so PTH5 is not defined
+postpone.fs:321 stops  { 3 PTH5 -> 3 4 5 123 }
+    missing: a loop takes only one `while`, so PTH5 is not defined
+postpone.fs:322 stops  { 4 PTH5 -> 4 5 123 }
+    missing: a loop takes only one `while`, so PTH5 is not defined
+postpone.fs:323 stops  { 5 PTH5 -> 5 123 }
+    missing: a loop takes only one `while`, so PTH5 is not defined
+postpone.fs:351 stops  { : PWH5 BEGIN DUP 2 > [ POSTPONE-WHILE ] DUP 5 < [ POSTPONE-WHILE ] DUP 1+ REPEAT 123 ELSE 345 THEN ; -> }
+    missing: a loop takes only one `while`
+postpone.fs:352 stops  { 1 PWH5 -> 1 345 }
+    missing: a loop takes only one `while`, so PWH5 is not defined
+postpone.fs:353 stops  { 2 PWH5 -> 2 345 }
+    missing: a loop takes only one `while`, so PWH5 is not defined
+postpone.fs:354 stops  { 3 PWH5 -> 3 4 5 123 }
+    missing: a loop takes only one `while`, so PWH5 is not defined
+postpone.fs:355 stops  { 4 PWH5 -> 4 5 123 }
+    missing: a loop takes only one `while`, so PWH5 is not defined
+postpone.fs:356 stops  { 5 PWH5 -> 5 123 }
+    missing: a loop takes only one `while`, so PWH5 is not defined
+
+# Words that look at STATE when they run, where the standard has `postpone`
+# append what they do while compiling. Between [ and ] STATE is 0.
+postpone.fs:92 stops  { : psc [ postpone-; -> }
+    bug: `;` does nothing while STATE is 0, so the definition stays open
+postpone.fs:93 stops  { psc -> }
+    bug: `;` does nothing while STATE is 0, so psc is not defined
+postpone.fs:100 stops  { : paq1 [ postpone-abort" this should not abort" ] ; -> }
+    bug: `abort"` acts on STATE when it runs, and takes a flag that is not there
+postpone.fs:301 stops  { : PSQ4 [ postpone-S" XY" ] ; -> }
+    bug: `s"` acts on STATE when it runs, so a postponed one between [ and ] does not compile
+postpone.fs:302 stops  { PSQ4 SWAP DROP -> 2 }
+    bug: `s"` acts on STATE when it runs, so a postponed one between [ and ] does not compile, and PSQ4 is not defined
+postpone.fs:303 stops  { PSQ4 DROP DUP C@ SWAP CHAR+ C@ -> 58 59 }
+    bug: `s"` acts on STATE when it runs, so a postponed one between [ and ] does not compile, and PSQ4 is not defined

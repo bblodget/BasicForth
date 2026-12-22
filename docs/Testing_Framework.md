@@ -112,6 +112,48 @@ on state an earlier section builds and will fail when run alone; the run labels
 itself `FILTERED RUN` at both ends for that reason. Release verification runs
 the whole file, which is what the `make` targets do.
 
+## The standard core tests
+
+`make run-standard` runs the core tests that John Hayes wrote for ANS Forth,
+and Anton Ertl's tests of `postpone`, which follow them. They are part of
+`make gates`. The files are in `tests/standard/`, copied unchanged; its
+`README.md` says where each is from.
+
+A test is `{ 1 2 + -> 3 }`: what is left by the words before the arrow has to
+equal what is left by the words after it. The tester prints `INCORRECT RESULT:`
+or `WRONG NUMBER OF RESULTS:` and the line when it does not, and goes on.
+
+`tests/standard/prelude.fs` is loaded first. It defines the floating-point names
+that the tester compiles in any case, loads the tester, and numbers the tests
+as they run. `tests/test_standard.py` compares those numbers with the files, so
+it can name the line of a failure, and a test that was passed over fails the
+run. So does anything but a load to the end with status 0.
+
+**Expected failures** are in `tests/standard/expected-failures.txt`, two lines
+each:
+
+    coretest.fs:518 fails  { 7 2 -3 */ -> 7 2 -3 T*/ }
+        bug: `*/` rounds toward minus infinity, and `/` toward zero
+
+- `fails` is a test with a wrong answer.
+- `stops` is a line that ends the load, with an error or a stack underflow. It
+  is left blank in the main run, so that the rest can load. Then it gets a run
+  of its own, which has to stop there.
+- `fails on ARM64` or `stops on x86-64` applies on that architecture only.
+- The reason starts with `deliberate:` for a difference that is meant, `bug:`
+  for one that is not, or `missing:` for something that is not there yet.
+
+The run passes when the failures are exactly the ones listed. A failure that is
+not listed fails it. A listed one that passes fails it too: when a change makes
+one pass, take its two lines out.
+
+The environment is handed on to the Forth as it is, except for the search paths
+and session capture, which the runner sets.
+
+`python3 tests/test_standard_selftest.py` checks the runner itself, against a
+stand-in Forth that fails, stops, crashes and hangs. Run it after a change to
+the runner; it is not part of the gates.
+
 ## Standard word coverage
 
 `make coverage` asks the native build which words of the Forth 2012 standard it
@@ -133,10 +175,11 @@ any Forth:
 
 | Layer              | Approach           | Status                          |
 |--------------------|--------------------|---------------------------------|
-| `core.s`           | C harness (unit)   | 123 tests, both arches          |
-| Full binary        | Shell integration  | 1223 x86 / 1153 ARM64           |
-| Terminal behavior | PTY harness        | 36 tests, both arches           |
-| Lessons + examples | Replay harness     | 32 tests, both arches           |
+| `core.s`           | C harness (unit)   | 143 tests, both arches          |
+| Full binary        | Shell integration  | 1547 x86 / 1473 ARM64           |
+| Terminal behavior | PTY harness        | 135 tests, both arches          |
+| Lessons + examples | Replay harness     | 34 tests, both arches           |
+| Standard core tests | Hayes tester      | 824 tests, both arches          |
 | `core.fs`          | Forth testbench    | Future                          |
 
 The integration counts differ by architecture on purpose. A handful of checks

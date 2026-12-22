@@ -29,6 +29,7 @@ sharedir = $(DESTDIR)$(PREFIX)/share/basicforth
         run-integration run-integration-x86 run-integration-arm64 \
         run-pty run-pty-x86 run-pty-arm64 \
         run-lessons run-lessons-x86 run-lessons-arm64 \
+        run-standard run-standard-x86 run-standard-arm64 \
         gates gates-all coverage \
         install uninstall \
         clean help
@@ -98,6 +99,15 @@ run-lessons-arm64:
 run-lessons:
 	$(MAKE) -C src/arch/$(NATIVE) run-lessons
 
+run-standard-x86:
+	$(MAKE) -C src/arch/x86 run-standard
+
+run-standard-arm64:
+	$(MAKE) -C src/arch/arm64 run-standard
+
+run-standard:
+	$(MAKE) -C src/arch/$(NATIVE) run-standard
+
 # Which Forth 2012 words the native build defines. A report, not a gate, so it
 # is not part of `gates`. core.fs is read straight from src/forth.
 coverage: $(NATIVE)
@@ -122,6 +132,7 @@ gates:
 	$(GATE_ENV) $(MAKE) run-integration
 	$(GATE_ENV) $(MAKE) run-pty
 	$(GATE_ENV) $(MAKE) run-lessons
+	$(GATE_ENV) $(MAKE) run-standard
 
 ifeq ($(NATIVE),x86)
 gates-all: gates
@@ -129,6 +140,7 @@ gates-all: gates
 	$(GATE_ENV) $(MAKE) run-integration-arm64
 	$(GATE_ENV) $(MAKE) run-pty-arm64
 	$(GATE_ENV) $(MAKE) run-lessons-arm64
+	$(GATE_ENV) $(MAKE) run-standard-arm64
 else
 gates-all: gates
 endif
@@ -204,7 +216,8 @@ help:
 	@echo "  make run-integration Run integration tests for native arch"
 	@echo "  make run-pty         Run line-editor PTY tests (scrolling) for native arch"
 	@echo "  make run-lessons     Replay the docs/Tutorials lessons and examples"
-	@echo "  make gates           The four suites, environment cleared: run before a merge"
+	@echo "  make run-standard    Run the standard core tests against the list of expected failures"
+	@echo "  make gates           The five suites, environment cleared: run before a merge"
 	@echo "  make gates-all       gates, plus the ARM64 suites under qemu"
 	@echo "  make coverage        Report which standard Forth words are defined"
 	@echo ""
