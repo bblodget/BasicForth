@@ -2,7 +2,7 @@
 
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
-optimizer path was reopened on 2026-12-21. Steps 1 and 2 are built; the steps
+optimizer path was reopened on 2026-12-21. Steps 1 to 3 are built; the steps
 after it are not.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
@@ -188,17 +188,74 @@ cleared at startup by `BASICFORTH_OPTIMIZE=0`; it has no public word yet.
 A compiled reference stops calling the word's stub.
 
 - A constant compiles its number as an immediate.
-- A variable or other `create`d word compiles its body address.
+- A variable or other `create`d word compiles its body address: an immediate on
+  x86-64, one `ADR` on ARM64, which is shorter than building the number.
 - A value compiles a load from its cell. Not its number, which `to` can
   change.
 - A `does>` word compiles its body address and a call to the shared code.
 - A deferred word compiles a call through its cell.
+- `postpone` keeps the header, so what it compiles later goes by type too.
+- A reference to LATEST stays a call, since `does>` can still change that word.
 - The word itself stays as it is, for `'`, `execute`, `>body`, `to` and
   `is`. Nothing moves, so no layout changes in this step.
 - **Needs:** 2. Care with a word `does>` changes after it is `create`d,
   and with `dis`, whose literal calibration reads a constant's stub.
 - **Shows in:** `bubble`, `siev`, `cd16sim`, `fcp`, and the `con`, `var`,
   `val`, `cr8` and `dfr` rows on both machines.
+
+**Built 2026-12-22.** Against the v0.24.0 baselines, programs in ms and
+loops in ns; gforth-fast 0.7.3 on the laptop for scale:
+
+| Row | Laptop | Pi 400 | gforth-fast, laptop |
+|---|---|---|---|
+| `fib` | 97, 0.92x | 291, 0.99x | 92 |
+| `siev` | 119, 0.75x | 530, 0.91x | 76 |
+| `matrix` | 13.0, 0.47x | 36, 0.72x | 15 |
+| `bubble` | 66, 0.12x | 496, 0.48x | 109 |
+| `mandel` | 56, 0.68x | 169, 0.95x | 104 |
+| `cd16sim` | 218, 0.35x | 727, 0.56x | 301 |
+| `fcp` | 545, 0.31x | 2203, 0.58x | 1213 |
+| `con drop` | 0.5, 0.09x | at the floor | |
+| `var @ drop` | 1.3, 0.15x | 1.5, 0.10x | |
+| `i var !` | 0.8, 0.03x | 1.1, 0.08x | |
+| `1 var +!` | 0.9, 0.03x | 1.2, 0.04x | |
+| `dfr` | 0.5, 0.04x | 0.6, 0.04x | |
+| `cr8 drop` (a `does>` child) | 2.0, 0.27x | 3.9, 0.24x | |
+| `pair 2@ 2drop` | 1.5, 0.13x | 1.6, 0.06x | |
+
+- **What a reference costs in the dictionary:** a call is 5 bytes on
+  x86-64 and 4 on ARM64. In place, a constant or body address is 11
+  bytes (17 for a wide number) and 8; a value 14 and 8; a deferred word
+  6 and 8; a `does>` child 16 and 12. `core.fs` grew 8.3 KB on x86-64
+  and 5.7 KB on ARM64, leaving 360 KB and 370 KB free.
+- **The store penalty is gone with the stub call,** as the hand
+  measurement said: `i var !` fell from 30 ns to under 1 on the laptop
+  with nothing moved.
+- **The laptop gains more than the Pi** on the programs. What is left on
+  the Pi is the call to each primitive and the trip through memory for
+  each stack item: `i 1+ 1+ 1+ 1+ drop` is 13.3 ns there, unchanged.
+- **With the switch off** the dictionary is what it was before this
+  step, apart from 13 bytes (14 on ARM64) in the two words of `core.fs`
+  that `postpone` a non-immediate word.
+- **A deferred word now jumps to its action** in its stub as well, so the
+  action finds the caller's return address on top however the word was
+  reached. Before this step the stub was a frame of its own, and a
+  reference compiled in place would have differed from one run with
+  `execute` or with the switch off.
+- **`dis` names what it can find:** an address compiled in place is
+  looked up in the dictionary when `dis` runs, and nothing is recorded
+  at compile time. Two limits: on ARM64 the cell address inside a
+  compiled `to` or `is` is built by two instructions and is not named;
+  and a plain number that happens to equal such an address is named as
+  if it were one.
+- **ARM64 reaches a body or cell with `ADR` or a literal `LDR`,** which
+  span 1 MB. The dictionary is 512 KB and the build stops if it grows
+  past that reach. The split track has to answer this when code and
+  data part.
+- **Seen and not chased:** on the Pi `i 7 / drop` and `i 7 mod drop`
+  have read about 1 ns higher (8.4 against 7.3) since step 2, with no
+  change to those primitives. Step 2 found that where the x86-64
+  primitives sit decides their speed; the ARM64 ones were not aligned.
 
 ### 4. Tail calls
 

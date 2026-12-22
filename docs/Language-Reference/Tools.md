@@ -134,7 +134,8 @@ the join.
 ## dis ( "name" -- )
 Disassemble a word's machine code — the other side of `see`. Colon words show
 their compiled code straight from the dictionary, each `call` annotated with
-the word it targets; primitives show their assembly from the binary, bounded
+the word it targets, and each address of a variable, a value or a deferred word
+with its name; primitives show their assembly from the binary, bounded
 by symbol. Needs `require disasm.fs` and binutils `objdump` on PATH. See
 docs/Disassembler.md.
 

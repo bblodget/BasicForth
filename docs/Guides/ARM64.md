@@ -239,6 +239,22 @@ subroutine. There is no inner interpreter and no dispatch loop:
 The `\ dup` is `dis` reverse-mapping the target through the dictionary —
 `objdump` supplies the address, BasicForth supplies the name.
 
+**A word that holds data is not called.** Its number or address is built in
+where it is used, and `dis` names the word the address belongs to:
+
+    adr x9, 0x461c68  \ hits   // variable, create: push the body's address
+    str x9, [x19, #-8]!
+
+    ldr x9, 0x461c9c  \ lives  // value: load its cell
+    str x9, [x19, #-8]!
+
+    ldr x9, 0x461cdc  \ brain  // deferred word: call through its cell
+    blr x9
+
+A constant is just its number, with no name to show. A word made with `does>`
+is its body's address and then a call to the code after `does>`, shown as
+`\ does> of` and the defining word.
+
 Control flow compiles to ordinary branches over the same stack idioms.
 `if` pops a flag and tests it, usually with `cbz`, which compares against
 zero and branches in one instruction:

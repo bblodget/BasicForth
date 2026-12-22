@@ -10,7 +10,8 @@ indistinguishable from built-in primitives.
 
 BasicForth uses STC — compiled words are sequences of native CALL (x86) or
 BL (ARM64) instructions.  Each call targets the code address of the word
-being compiled:
+being compiled, unless the word only holds data (see
+[below](#words-compiled-in-place)):
 
 ```
 x86-64:                     ARM64:
@@ -41,7 +42,7 @@ arbitrary 64-bit value, plus the push.
 The `CALL LIT` + cell form remains where the cell is **storage** rather than a
 value: `>body` reads it, `TO` writes it, `IS` patches a deferred word's xt, and
 a `CREATE` body holds its data-field address there. `[']` and `POSTPONE` also
-keep it, so `dis` can still name the xt.
+keep it, so `dis` can still name the word.
 
 ARM64 prolog (STP) and epilog (LDP + RET) add 4 + 8 = 12 bytes of overhead
 per compiled word.
@@ -87,14 +88,14 @@ architecture. It takes the xt and the word's dictionary header, reads the type
 code from the header's Flags2 byte (see
 [Defining_Words.md](Defining_Words.md)), and jumps through `compile_table`,
 which holds one compile routine for each of the sixteen values the code can
-have. Every entry is `compile_call`, so every word compiles as a plain call.
+have. A colon word, a primitive and an unassigned code compile as a plain call.
 
 | Comes from | Header |
 |---|---|
 | the outer interpreter, a normal word while compiling | the one FIND matched |
 | `postpone` of an immediate word | the one FIND matched |
+| `postpone` of any other word | the one FIND matched, kept as a literal in front of a call to `(compile-name)` |
 | `compile,` | none: it has only an xt |
-| `postpone` of any other word | none: it compiles the xt as a literal and a call to `compile,` |
 
 `forth_find` leaves the header it matched in a register (RDX on x86-64, X1 on
 ARM64) for its assembly callers. What the Forth word `find` returns is only
@@ -106,13 +107,57 @@ directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`, the bodies
 `defer` builds, locals, the primitives `of` and `endcase` lay down, and
 `recurse`, whose target is always the open definition.
 
+### Words Compiled in Place
+
+A word that holds data has a small stub of code, which pushes the word's cell
+or calls through it (see [Defining_Words.md](Defining_Words.md)). A compiled
+reference does the stub's work itself and does not call it.
+
+| Kind | Compiled code | x86-64 | ARM64 |
+|---|---|---|---|
+| constant | push its number, an immediate | 11 or 17 bytes | 8 to 20 bytes |
+| `create`, `variable` | push the body's address, an immediate | 11 | 8 |
+| value | load its cell, push that | 14 | 8 |
+| deferred word | call through its cell | 6 | 8 |
+| `does>` word | push the body's address, call the code after `does>` | 16 | 12 |
+
+```
+x86-64                               ARM64
+  sub  $8,%r15                         adr x9, body           \ variable
+  movq $body,(%r15)                    str x9, [x19,#-8]!
+
+  mov  cell(%rip),%rax                 ldr x9, cell           \ value
+  sub  $8,%r15                         str x9, [x19,#-8]!
+  mov  %rax,(%r15)
+
+  call *cell(%rip)                     ldr x9, cell           \ deferred word
+                                       blr x9
+```
+
+- **Read when compiled:** a constant's number, a body's address and the address
+  of the `does>` code. None of them changes once the word is complete.
+- **Read when run:** a value's cell and a deferred word's, so `to` and `is`
+  reach code that is already compiled.
+- **The word itself is not touched.** Its stub is what `'`, `execute`,
+  `compile,`, `>body`, `to` and `is` work on, and what runs at the prompt.
+- **No record is kept** of what was compiled in place. `dis` finds the name by
+  looking the address up.
+- **ARM64 reach:** `ADR` and `LDR` of a label reach 1 MB. Both ends are in the
+  dictionary, and the assembly stops with an error if that ever grows past it.
+
+A reference to LATEST is always a call. `does>` can only change the word that is
+LATEST, so any older word is settled and safe to compile in place. Inside a
+definition LATEST is the definition itself, and `create` is refused until it
+ends, so the case comes up only for code that sets `state` by hand.
+
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
 `(optimize)` is false. It is on by default. `BASICFORTH_OPTIMIZE=0` in the
 environment turns it off before `core.fs` loads, so the whole system is
-compiled that way; any other value leaves it on. `make gates` runs the
-integration and lessons suites both ways.
+compiled that way; any other value leaves it on. A change while running applies
+to what is compiled after it. `make gates` runs the integration, lessons and
+standard suites both ways.
 
 ## Defining a Word: `:` and `;`
 
@@ -306,7 +351,7 @@ internally:
 
 | Helper            | x86-64        | ARM64         | Purpose                    |
 |-------------------|---------------|---------------|----------------------------|
-| `compile_word`    | 5 bytes       | 4 bytes       | Compile a reference to a word, by its type |
+| `compile_word`    | 5-17 bytes    | 4-20 bytes    | Compile a reference to a word, by its type |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at HERE       |
 | `compile_ret`     | 1 byte        | 8 bytes       | Emit RET or LDP+RET epilog |
 | `compile_literal_imm` | 11/17 bytes | 8-20 bytes | Build a value into an immediate — no call |

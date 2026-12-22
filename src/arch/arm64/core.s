@@ -1930,21 +1930,25 @@ compile_call:
 
 // ---------- compile_word (internal) ----------
 // The one place that decides how a reference to a word compiles. The outer
-// interpreter, POSTPONE of an immediate word and COMPILE, all come here; the
+// interpreter, POSTPONE, what it leaves to run and COMPILE, all come here; the
 // calls the compiler makes to its own helpers (forth_lit, the runtime behind
 // does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
 // references and use compile_call directly.
 //
 // In: X0 = xt, X1 = the word's header, or 0 when the caller has only an xt.
 //     With no header, or with (optimize) off, it is a plain call, which is
-//     always right.
-// Clobbers X9, X10.
+//     always right. So is LATEST, the one word (does>) can still change: inside
+//     a definition LATEST is that definition, but `-1 state !` can compile with
+//     none open.
+// Clobbers X0, X9, X10, X11.
 .global compile_word
 compile_word:
     CBZ X1, compile_call
     ADR X9, optimize
     LDR X9, [X9]
     CBZ X9, compile_call
+    CMP X1, X22
+    B.EQ compile_call
     LDRB W9, [X1, #9]              // Flags2
     AND W9, W9, #F2_TYPE_MASK
     ADR X10, compile_table
@@ -1952,21 +1956,101 @@ compile_word:
     BR X10                         // X0 = xt
 
 // How each type code compiles, one entry for every value the code can hold, so
-// no header can index past the end. Every entry is a plain call.
+// no header can index past the end. The routines read the word's stub: its cell
+// is at xt+8, and the branch (does>) wrote into it at xt+20. Nothing is recorded;
+// the stub stays as it is for ', execute, >body, `to` and `is`.
 .section .data.rel.ro,"aw"
 .balign 8
 compile_table:
     .quad compile_call              // 0: plain code
-    .quad compile_call              // T_DEFER
-    .quad compile_call              // T_VALUE
+    .quad compile_defer_ref         // T_DEFER
+    .quad compile_value_ref         // T_VALUE
     .quad compile_call              // T_NONAME
-    .quad compile_call              // T_CONSTANT
-    .quad compile_call              // T_CREATE
-    .quad compile_call              // T_DOES
+    .quad compile_constant_ref      // T_CONSTANT
+    .quad compile_create_ref        // T_CREATE
+    .quad compile_does_ref          // T_DOES
     .rept F2_TYPE_MASK - T_DOES
     .quad compile_call              // unassigned
     .endr
 .text
+
+// ADR and LDR (literal) reach 1 MB either way. The code compiled and the cell or
+// body it names are both in dict_space, so its size is what keeps them in reach
+// (checked where the space is reserved).
+
+// Push the number, as an immediate.                        2 to 5 instructions
+compile_constant_ref:
+    LDR X0, [X0, #8]
+    B compile_literal_imm
+
+// Push the body address.  ADR X9, body ; STR X9, [X19, #-8]!     2 instructions
+compile_create_ref:
+    CHECK_DICT 8
+    LDR X0, [X0, #8]
+    SUB X9, X0, X21                 // byte offset from the ADR
+    AND X10, X9, #3                 // immlo, bits 30:29
+    UBFX X9, X9, #2, #19            // immhi, bits 23:5
+    ADR X11, ref_adr_tmpl
+    LDR W11, [X11]
+    ORR W11, W11, W10, LSL #29
+    ORR W11, W11, W9, LSL #5
+    B .Lcref_push
+
+// Load the cell when the code runs, since `to` may write it at any time.
+//   LDR X9, cell ; STR X9, [X19, #-8]!                           2 instructions
+compile_value_ref:
+    CHECK_DICT 8
+    ADD X0, X0, #8                  // the cell
+    SUB X9, X0, X21
+    UBFX X9, X9, #2, #19            // word offset
+    ADR X11, ref_ldr_tmpl
+    LDR W11, [X11]
+    ORR W11, W11, W9, LSL #5
+.Lcref_push:
+    STR W11, [X21], #4
+    ADR X9, lit_push_tmpl
+    LDR W11, [X9]
+    STR W11, [X21], #4
+    RET
+
+// Call through the cell, since `is` may write it at any time. Until it does, the
+// cell holds the stub that reports the word as uninitialized.
+//   LDR X9, cell ; BLR X9                                        2 instructions
+compile_defer_ref:
+    CHECK_DICT 8
+    ADD X0, X0, #8
+    SUB X9, X0, X21
+    UBFX X9, X9, #2, #19
+    ADR X11, ref_ldr_tmpl
+    LDR W11, [X11]
+    ORR W11, W11, W9, LSL #5
+    STR W11, [X21], #4
+    ADR X9, ref_blr_tmpl
+    LDR W11, [X9]
+    STR W11, [X21], #4
+    RET
+
+// Push the body address, then call the does> code the stub branches to.
+//                                                                3 instructions
+compile_does_ref:
+    STP X29, X30, [SP, #-16]!
+    STP X0, XZR, [SP, #-16]!
+    BL compile_create_ref
+    LDP X9, X10, [SP], #16
+    LDP X29, X30, [SP], #16
+    ADD X0, X9, #20                 // the stub's B...
+    LDR W10, [X0]
+    SBFX X10, X10, #0, #26          // ...counts words from itself
+    ADD X0, X0, X10, LSL #2
+    B compile_call
+
+// Templates for the above, as for compile_literal_imm.
+ref_adr_tmpl:
+    ADR X9, .
+ref_ldr_tmpl:
+    LDR X9, .
+ref_blr_tmpl:
+    BLR X9
 
 // ---------- compile_prolog (internal) ----------
 // Compile STP X29, X30, [SP, #-16]! at HERE.  Advances HERE by 4 bytes.
@@ -4910,9 +4994,17 @@ forth_defer:
     MOV X0, #0                      // placeholder action (patched below)
     BL compile_literal              // BL forth_lit + 8-byte action cell
     SUB X24, X21, #8                // X24 = &action cell
+    // The action runs in this word's place: the frame is dropped first and
+    // forth_execute is reached by a branch, so the action finds the caller's
+    // return address in X30, exactly as a reference compiled in place leaves it
+    // (compile_defer_ref). R> DROP in an action then means the same thing
+    // whichever way it was reached.
+    CHECK_DICT 8
+    MOV W9, #0x7BFD                 // LDP X29, X30, [SP], #16 = 0xA8C17BFD
+    MOVK W9, #0xA8C1, LSL #16
+    STR W9, [X21], #4
     ADR X0, forth_execute
-    BL compile_call                 // BL forth_execute
-    BL compile_ret
+    BL compile_branch_back          // B forth_execute
 
     // Per-word uninit stub: push our header, report-and-abort (never returns,
     // so it needs no prolog/epilog).
@@ -7540,6 +7632,19 @@ forth_compile_comma:
     LDP X29, X30, [SP], #16
     RET
 
+// (compile-name) ( nt -- )  Compile a reference to the word with this header.
+// What POSTPONE of a non-immediate word leaves to be run.
+.global forth_compile_name
+forth_compile_name:
+    STP X29, X30, [SP, #-16]!
+    LDR X1, [X19], #CELL           // pop the header
+    MOV X10, X1
+    BL meta_from_entry             // X10 = its metadata block; clobbers X11
+    LDUR X0, [X10, #-12]           // CodePtr = xt
+    BL compile_word
+    LDP X29, X30, [SP], #16
+    RET
+
 // POSTPONE ( "<spaces>name" -- )  IMMEDIATE+COMPILE_ONLY.
 .global forth_postpone
 forth_postpone:
@@ -7559,11 +7664,12 @@ forth_postpone:
     CMP X23, #2
     B.EQ .Lpostpone_immediate
 
-    // Non-immediate: compile LITERAL(xt) + BL(forth_compile_comma). It carries
-    // the xt and not the header, so the reference it defers compiles as a plain
-    // call whatever the word's type.
+    // Non-immediate: compile LITERAL(header) + BL(forth_compile_name). It carries
+    // the header and not the xt, so the reference it defers compiles by the
+    // word's type, like any other.
+    MOV X0, X1                      // the header, from FIND
     BL compile_literal
-    ADR X0, forth_compile_comma
+    ADR X0, forth_compile_name
     BL compile_call
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -8297,7 +8403,8 @@ DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
 DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
 DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_optimize
+DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_compile_name
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -8478,6 +8585,9 @@ lguard_page_underflow:
 // machine code into it; see platform_init_guard_pages).
 .equ DICT_SPACE_SIZE, 524288    // 512KB (128 whole pages)
 .balign 4096
+.if DICT_SPACE_SIZE > 0x100000
+.error "dict_space is past the reach of ADR: see compile_create_ref"
+.endif
 .global dict_space
 dict_space:
     .space DICT_SPACE_SIZE

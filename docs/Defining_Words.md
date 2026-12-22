@@ -5,6 +5,12 @@ BasicForth follows the Subroutine Threaded Code (STC) approach — each
 defining word compiles real machine code into the dictionary entry, so
 calling the defined word executes native instructions directly.
 
+That code is the word's **stub**. It runs when the word is typed, ticked and
+executed, or reached by `compile,`. A definition that names a constant, a
+variable or another data word does not call the stub: the compiler reads the
+stub's cell and does the same work in place. See
+[Compiler.md](Compiler.md#words-compiled-in-place).
+
 ## Dictionary Entry Layout
 
 Every word in the dictionary has this layout:
@@ -176,7 +182,8 @@ The `(does>)` runtime helper:
 1. Calculates the does-body address from its return address
 2. Finds the most recently CREATE'd word's code via `colon_code_len_addr`
 3. Patches the CREATE'd word's code: replaces RET with JMP/B to does-body
-4. Sets the word's type code to `T_DOES`
+4. Sets the word's type code to `T_DOES`, so a reference compiled from then on
+   pushes the data field address and calls the does-body
 5. Returns normally to the defining word's caller
 
 The type code is 0 while the patch is written, since a Ctrl-C can stop in the
@@ -241,7 +248,7 @@ Offset 20: 14xxxxxx          ; B does_body
 
 ### Execution Flow After Patching
 
-When `answer` is called:
+When `answer`'s stub runs:
 
 1. `CALL forth_lit` pushes the data field address onto the stack
 2. `JMP/B does_body` transfers to the does-body (no return address pushed)
@@ -253,6 +260,10 @@ LDP (offset 16) restores X30 before the branch, so the does-body
 receives the correct return address and can save/restore it with its
 own prolog/epilog.
 
+A definition that uses `answer` pushes the data field address itself and calls
+the does-body, which cannot tell the difference: the stack is the same, and it
+returns to the definition.
+
 ## Word Reference
 
 ### CREATE ( "name" -- )
@@ -262,7 +273,8 @@ compiled code (aligned to 8 bytes).
 
 ### CONSTANT ( x "name" -- )
 Pop value, parse name, build dictionary header, compile code that pushes
-the value at runtime. No data field — value is embedded in the code.
+the value at runtime. No data field — value is embedded in the code, and in
+every definition that uses the word.
 
 ### VARIABLE ( "name" -- )
 Defined in core.fs. Equivalent to `CREATE 1 CELLS ALLOT`. The word

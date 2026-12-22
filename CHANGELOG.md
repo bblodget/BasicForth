@@ -4,6 +4,31 @@
 
 Assembly changed on both architectures.
 
+### Faster: constants, variables, values and deferred words
+
+A definition that names a constant, a variable, a value, a deferred word
+or a word made with `create ... does>` no longer calls that word. The
+number or the address is compiled into the definition itself; a value is
+read from its cell and a deferred word is called through its cell, so
+`to` and `is` still take effect on code already compiled.
+
+Against v0.24.0, on a laptop and on a Pi 400:
+
+    bubble sort        0.12   0.48
+    chess (fcp)        0.31   0.58
+    CPU simulator      0.35   0.56
+    matrix multiply    0.47   0.72
+    mandelbrot         0.68   0.95
+
+A store to a variable inside a loop went from 30 ns to under 1 on the
+laptop. Nothing changes in what a program does. `dis` shows the new code
+and still names the word (`\ hits`); `tutorial Machine-Code` has a step
+on it.
+
+One thing a program could notice: a deferred word now runs its action in
+its own place. An action that ends with `r> drop` leaves the word that
+called the deferred word; before, it only left the deferred word.
+
 ### Faster: `2@`, `2!`, `+!` and comparisons
 
 `2@`, `2!` and `+!` are machine code now, on x86-64 and ARM64. They were

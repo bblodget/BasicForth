@@ -174,49 +174,36 @@ machine, same compiler: choosing the right loop structure is worth 7×. No
 amount of cleverness inside the body recovers what the wrong loop shape
 costs.
 
-## Storing into a `value` vs a `variable`
+## Constants, variables and values cost a push
 
-Measured 2026-07-29, same laptop, 20×10^6 iterations, three runs each
-(spread under 15%). The loop body is one store or one read:
+A definition that names a constant, a variable, a `value` or a deferred word
+does not call it. The number or the address is built into the instructions, a
+value is one load, and a deferred word is a call through its cell
+(docs/Compiler.md, "Words Compiled in Place").
 
-    read a value      ( : rval 0 do n drop loop ; )      0.55 s   ~11 ns
-    read a variable   ( : rvar 0 do v @ drop loop ; )     0.59 s   ~12 ns
-    write a value     ( : wval 0 do i to n loop ; )       0.05 s   ~2 ns
-    write a variable  ( : wvar 0 do i v ! loop ; )        0.56 s   ~28 ns
+Measured 2026-12-22, same laptop, 200×10^6 iterations, best of three. `base` is
+the same loop with `i drop` as its body:
 
-Reads are within a few percent. **Writes are 12× apart**, and not for the
-reason you would guess: both compile to *three* calls, and the `to` version
-is the bigger code (32 bytes against 24), because `to` compiles the address
-as an inline literal where `v` is a call.
+    base              ( : emp  0 do i drop loop ; )       0.20 s   1.0 ns
+    read a value      ( : rval 0 do n drop loop ; )       0.20 s   1.0 ns
+    read a variable   ( : rvar 0 do v @ drop loop ; )     0.36 s   1.8 ns
+    write a value     ( : wval 0 do i to n loop ; )       0.28 s   1.4 ns
+    write a variable  ( : wvar 0 do i v ! loop ; )        0.24 s   1.2 ns
 
-    : wval  7 to n ;      lit 7 | lit <addr> | !        \ 32 bytes
-    : wvar  7 v ! ;       lit 7 | call v    | !        \ 24 bytes
+A variable costs one more word to read, the `@`. The two writes compile to the
+same instructions with a different address in them:
 
-What differs is *where the store lands relative to code being executed*.
-`v !` calls `v`'s push-the-address stub and then stores into the cell
-sitting immediately next to that stub — in a dictionary that is RWX with
-code and data interleaved. That is the pattern a CPU treats as
-self-modifying code, and it pays for it with pipeline machine clears.
-`to n` inlines the address, so the loop never executes code adjacent to
-the cell it writes.
+    : wval  7 to n ;      push 7 | push <addr> | call !
+    : wvar  7 v ! ;       push 7 | push <addr> | call !
 
-Supporting evidence, and its limit: pointing the store at a **heap** cell
-instead (via `allocate`) took it from 0.56 s to 0.21 s — most of the gap,
-which confirms the store's location matters. It does not account for the
-remaining 4× against `to`, so treat the mechanism as well-supported rather
-than settled. Hardware counters since show a second cause in that
-remainder, a return misprediction on every call to the variable's stub;
-`docs/Papers/How-to-Implement-Words-Efficiently.md` has the numbers and
-what is still open.
+So choose between them by meaning and not by speed (`help defining-words`).
 
-Two things follow. For a hot per-frame scalar, `value` + `to` is the
-faster shape as well as the safer one (`help defining-words` covers when
-you need a `variable` anyway — anything that must have an address). And
-this is a performance argument for the hardening item that would replace
-`ld -N` (OMAGIC, all segments RWX) with `mprotect` on just the dictionary:
-separating code from data pages is exactly what would remove the effect.
-
-Below a tight loop this is noise. 28 ns is nothing against a frame.
+**Called through its stub, the same variable costs far more.** That is what
+`execute` does, and what every reference does with `BASICFORTH_OPTIMIZE=0`: the
+`i v !` loop then takes 27 ns a pass. The stub pushes an address that sits
+beside it in memory, and the store lands next to code that is about to run
+again. An x86-64 processor takes that for code changing itself and empties its
+pipeline. A stub that is not called is not in the way.
 
 ## `<=` as a primitive, versus spelling it `> 0=`
 
@@ -350,8 +337,5 @@ measures qemu's translation cost, not the board's.
 - docs/Conditionals.md — how `do`/`loop` and `begin`/`until` are compiled.
 - `help tools` — the reference entries for `time`, `dis`, and `see`.
 - docs/TODO.md, "Performance / Optimizer" — the open optimizer work.
-- docs/TODO.md, "Future / Hardening" — the `ld -N` → `mprotect` item, which
-  the `variable`-store measurement above turns into a performance question
-  as well as a hygiene one.
 - `help defining-words` — `value` vs `variable` semantics, and when only a
   variable will do (anything that needs an address).

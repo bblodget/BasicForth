@@ -15,8 +15,9 @@
 \    compiler's two inline-data idioms (call lit + value:8, and the s"
 \    runtime + len:8 + chars), then decoded as alternating code spans
 \    (objdump -D -b binary over a temp file) and data spans printed as
-\    what they are (\ literal: 5, \ s" hi", \ xt: dup). Call targets
-\    matching dictionary words are annotated with the word's name --
+\    what they are (\ literal: 5, \ s" hi", \ xt: dup). An address that
+\    belongs to a dictionary word -- its code, a variable's body, the cell
+\    of a value or a deferred word -- is annotated with the word's name:
 \    the readable half no external tool can do alone. The idiom
 \    addresses are self-calibrated from :noname probes at load time.
 \  - primitives (CodeLen == 0): the code sits in the (unstripped,
@@ -179,27 +180,51 @@ create (d-od) 64 allot     variable (d-od#)     \ which objdump to run
     then
     1 to (d-ready)  true ;
 
+\ --- naming an address compiled in place ---
+\ A compiled reference to a variable, a value or a deferred word holds an
+\ address and not a call to the word (docs/Compiler.md). Nothing records which
+\ word it was, so the dictionary is searched for the one that owns the address.
+\ A constant leaves only its number, which is shown as that.
+variable (d-xt)                             \ the listed word's code start
+: (nt>cell) ( nt -- a-addr )                \ the cell in a data word's stub
+    (nt>xt)  (d-x86?) if 5 else 8 then + ;
+: (d-owns?) ( addr nt -- f )                \ its body, or a cell to/is write?
+    dup (nt-type) case
+        1 of (nt>cell) = endof              \ deferred word
+        2 of (nt>cell) = endof              \ value
+        5 of (nt>cell) @ = endof            \ create, variable: body address
+        6 of (nt>cell) @ = endof            \ a does> word: the same
+        >r 2drop false r>
+    endcase ;
+: (d-addr>nt) ( addr -- nt | 0 )
+    (latest@)
+    begin dup while  2dup (d-owns?) if nip exit then  @  repeat nip ;
+\ The code after does> has no header of its own: it is inside the defining
+\ word. The word being listed is left out, since what points into that is its
+\ own branches.
+: (d-inside?) ( addr nt -- f )
+    dup (nt>xt) (d-xt) @ =  over (nt>clen) 0= or if 2drop false exit then
+    dup (nt>xt) 1+  swap dup (nt>xt) swap (nt>clen) +  within ;
+: (d-code>nt) ( addr -- nt | 0 )
+    (latest@)
+    begin dup while  2dup (d-inside?) if nip exit then  @  repeat nip ;
+
 \ --- output: filter to code lines, annotate call targets ---
 : (d-code-line?) ( a u -- f )               \ instruction/symbol lines start
     (d-lead-bl) dup 0= if 2drop false exit then   \ with a hex address
     drop c@ (hex-digit?) ;
-: (d-annotate) ( a u -- )   \ print the line; name the address it targets
+: (d-name.) ( addr -- )     \ "  \ name" for an address a word owns
+    dup (dis-xt>nt) ?dup if  nip ."   \ " (nt>name) type exit then
+    dup (d-sq) = if         \ the string runtime has no entry, but the
+        drop ."   \ (s" [char] " emit ." )" exit then  \ scanner knows it
+    dup (d-addr>nt) ?dup if  nip ."   \ " (nt>name) type exit then
+    (d-code>nt) ?dup if  ."   \ does> of " (nt>name) type then ;
+: (d-annotate) ( a u -- )   \ print the line; name the address it holds
     2dup type
-    (d-last-0x) if
-        (d-hexnum) if
-            dup (dis-xt>nt) ?dup if
-                nip ."   \ " (nt>name) type
-            else                        \ the string runtime has no entry,
-                (d-sq) = if             \ but the scanner knows its address
-                    ."   \ (s" [char] " emit ." )"
-                then
-            then
-        then
-    then cr ;
+    (d-last-0x) if (d-hexnum) if (d-name.) then then cr ;
 
 \ --- dictionary words: split into code spans (objdump) + data spans ---
 : (d-rm-tmp) ( -- ) (d-tmp) (d-tmp#) @ (sh-rm) ;
-variable (d-xt)                             \ the word's code start (for vma)
 : (d-objdump) ( start end -- )              \ decode one code span
     (cmd0) (d-od) (d-od#) @ (cmd+)
     s"  -D -b binary -m " (cmd+)  (d-arch) (d-arch#) @ (cmd+)
@@ -225,8 +250,11 @@ variable (d-xt)                             \ the word's code start (for vma)
         over i + c@ dup 32 < over 126 > or if drop [char] . then emit
     loop
     40 > if ." ..." then  drop ;
+: (d-nt-lit?) ( a -- f )    \ postpone: a header, then a call to compile it
+    8 + (d-call@) if ['] (compile-name) = else false then ;
 : (d-lit-line) ( a -- )     \ a = the 8 inline bytes of a literal
     dup 8 (d-data.)
+    dup (d-nt-lit?) if @ ." \ nt: " (nt>name) type cr exit then
     @ dup (dis-xt>nt) ?dup if nip ." \ xt: " (nt>name) type cr exit then
     ." \ literal: "
     dup -65536 65536 within if . else ." 0x" (d-h.) then cr ;

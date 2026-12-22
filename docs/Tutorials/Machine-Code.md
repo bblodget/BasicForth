@@ -115,8 +115,8 @@ your text back out of the code. `next`.
 After the `call` to `and` comes a short test-and-branch sequence, and the
 jump's target is an address *inside this same listing* — skip ahead and
 you'll find the instruction it lands on. `if`/`else`/`then` vanish at
-compile time; only jumps remain. (The three literals show up as
-`\ literal:` lines, as you now expect.) `next`.
+compile time; only jumps remain. (The three numbers are built into
+instructions, as you now expect.) `next`.
 
 ## A variable is code too
 
@@ -126,10 +126,23 @@ compile time; only jumps remain. (The three literals show up as
 Even a variable compiles code: a call to `lit` with the *address* of its
 cell inline — shown as a `\ literal:` whose hex value is exactly where
 your data lives — then `ret`. That's how `hits` pushes its address when
-you run it. The stub also leaves `does>` (see `help defining-words`) room
+you type it. The stub also leaves `does>` (see `help defining-words`) room
 to graft new behavior onto a created word later: on x86-64 that's the
 trailing `nop`s you see after the `ret`; on ARM64 `does>` instead
 overwrites the `ret` itself with a branch. `next`.
+
+## Using a variable
+
+What happens when another word uses it?
+
+    : bump  1 hits +! ;
+    dis bump
+
+`hits` appears in the margin, and normally beside an address instead of a
+`call`. The compiler knows where the cell is and that it will never move, so
+it builds the address in, just as it built in the 5. Running `hits` itself is
+for when you type its name. A constant's number and a `value`'s contents are
+reached the same way, with no call. `next`.
 
 ## Reading a big one
 
