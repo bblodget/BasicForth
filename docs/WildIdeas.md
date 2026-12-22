@@ -98,6 +98,30 @@ which expands small words into their callers before compiling.
 - The interactive compiler stays as it is, since this runs only when the
   ELF is built.
 
+**Lists as the record** (2026-12-21). One record can serve the compact
+ELF, the flattening and any later inlining: a list per colon word of what
+was compiled into it (calls, literals and branches, with names already
+looked up), saved while the program loads
+(`docs/Papers/The-Structure-of-a-Forth-Native-Code-Compiler.md`).
+
+1. Load the program as usual and save the lists.
+2. Start from the main word, follow the lists to everything it needs, and
+   count the uses of each word.
+3. Generate code: run a word's list in place where the word is used once
+   or is very short, otherwise compile a call.
+
+- A word whose xt is ticked, or stored in a table or a deferred word,
+  needs its own copy even if it is called once. An xt stored in data has
+  to be found too, or the word is left out of the ELF.
+- A word that reaches its caller through the return stack (`r> drop`)
+  cannot be inlined. `exit` in an inlined word becomes a jump to its end.
+- Words with locals stay as calls at first.
+- Immediate words have already run, so the list holds what they compiled,
+  such as the branches from `if`. Compiled code is laid down by a short
+  list of emitters in `core.s`, and `compile,` and `postpone` go through
+  them, so recording there would catch what compiling words produce.
+  Machine code laid down by hand with `c,` is what it would miss.
+
 ## A J1 Target
 
 Idea, 2026-12-21. A target for the J1, the small Forth processor for FPGAs:

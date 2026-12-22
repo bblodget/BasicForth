@@ -38,6 +38,21 @@ given with `--programs`. To each it adds a `check` word that prints an
 answer, and it runs `matrix` at 100x100, not 200x200, to fit the
 dictionary. Without the files it says so and times only the loops below.
 
+## Two Larger Programs
+
+    tests/bench/run.py --more DIR
+
+adds `cd16sim`, a CPU simulator (many tiny words, `defer`, constants,
+`does>`), and `fcp`, a chess search (values, tables, recursion). Both are
+other people's programs from a published collection of Forth application
+benchmarks, changed to run here, and they carry no license statement, so
+they are not kept in this repository. `DIR` holds `cd16sim.fs`,
+`cd16sim.hex` and `fcp.fs`; each `.fs` defines `main`, which is timed, and
+`check`, which prints the answer. The programs run with `DIR` as the
+current directory. With them the suite takes about 35 seconds.
+
+`cd16sim` needs about 300 KB of dictionary, which leaves about 80 KB free.
+
 ## The Loops
 
 The rows after the programs time one short loop body each, in ns per pass:
@@ -48,6 +63,6 @@ show whether it matters. `tests/bench-locals.fs` covers locals.
 ## Baselines
 
 `v0.24.0-laptop.json` and `gforth-fast-laptop.json` (Gforth 0.7.3) were
-saved on 2026-12-21 on a Ryzen 9 8945HS. The gforth-fast runs varied a
+saved on 2026-12-21 on a Ryzen 9 8945HS, with `--more`. The gforth-fast runs varied a
 lot, so treat its numbers as approximate. A baseline from one machine says
 nothing about another: save a new one on the machine being measured.
