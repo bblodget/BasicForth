@@ -1925,7 +1925,7 @@ static int64_t eval_1(const char *src, int *depth)
 static void test_type_codes(void)
 {
     static const struct { const char *name, *src; int64_t want; } t[] = {
-        { "type code: colon word 0",  ": w 1 ; (latest@) 9 + c@", 0 },
+        { "type code: colon word 0",  ": w 1 ; (latest@) 9 + c@ 15 and", 0 },
         { "type code: defer 1",       "defer w (latest@) 9 + c@", 1 },
         { "type code: value 2",       "5 value w (latest@) 9 + c@", 2 },
         { "type code: constant 4",    "5 constant w (latest@) 9 + c@", 4 },
@@ -1945,6 +1945,9 @@ extern char compiler_state, compiler_state_end;
 extern int64_t colon_code_len_addr, colon_dsp, saved_latest, saved_here;
 extern int64_t do_depth, leave_count, locals_count;
 extern char locals_names, leave_stack;
+extern int64_t tail_end, tail_join, tail_unloops, tail_unclean, tail_by_hand;
+extern int64_t tail_self_count, tail_self_sites;
+extern int64_t optimize;
 extern void compiler_state_save(void *buf);
 extern void compiler_state_restore(const void *buf);
 
@@ -1955,7 +1958,8 @@ static void test_compiler_state(void)
     size_t n = &compiler_state_end - &compiler_state, i;
     const void *parts[] = { &state, &colon_code_len_addr, &colon_dsp,
         &saved_latest, &saved_here, &do_depth, &leave_count, &locals_count,
-        &locals_names, &leave_stack };
+        &locals_names, &leave_stack, &tail_end, &tail_join, &tail_unloops,
+        &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites };
     int ok = n > 0 && n % 8 == 0 && n + 16 <= sizeof buf;
 
     for (i = 0; i < sizeof parts / sizeof parts[0]; i++)
@@ -1984,6 +1988,70 @@ static void test_compiler_state(void)
         fail("compiler state: restore puts it all back",
              "state=%ld do_depth=%ld", state, do_depth);
     memcpy(cs, was, n);
+}
+
+/* --- Tail calls --- */
+
+/* What the last instructions of `t` are, for a definition compiled by src, which
+ * leaves ( xt-of-t end-of-t callee ). A jump: x86-64 E9 rel32; ARM64 the LDP of
+ * the return address and then B. Returns 'j', 'c' for a call and a return, or
+ * '?' for anything else; the target has to be the callee in both. */
+static int last_way_out(const char *src)
+{
+    int64_t *dsp_in, *dsp_out;
+    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    dsp_in = setup_2((int64_t)src, strlen(src));
+    call_primitive(forth_evaluate, dsp_in, &dsp_out);
+    if (stack_depth(dsp_out) != 3) return '?';
+    int64_t callee = dsp_out[0], end = dsp_out[1], xt = dsp_out[2];
+#if defined(__x86_64__)
+    uint8_t *e = (uint8_t *)end;
+    if (end - 5 >= xt && e[-5] == 0xE9 && end + *(int32_t *)(e - 4) == callee)
+        return 'j';
+    if (end - 6 >= xt && e[-1] == 0xC3 && e[-6] == 0xE8
+        && end - 1 + *(int32_t *)(e - 5) == callee)
+        return 'c';
+#else
+    uint32_t *e = (uint32_t *)end;
+    #define REL26(w) ((int64_t)((int32_t)((w) << 6) >> 6) * 4)
+    if (end - 8 >= xt && e[-2] == 0xA8C17BFD && (e[-1] & 0xFC000000) == 0x14000000
+        && end - 4 + REL26(e[-1]) == callee)
+        return 'j';
+    if (end - 12 >= xt && e[-1] == 0xD65F03C0 && e[-2] == 0xA8C17BFD
+        && (e[-3] & 0xFC000000) == 0x94000000 && end - 12 + REL26(e[-3]) == callee)
+        return 'c';
+#endif
+    return '?';
+}
+
+static void test_tail_calls(void)
+{
+    static const struct { const char *name, *src; int on; int want; } t[] = {
+        { "tail call: a colon word is jumped to",
+          ": p 1 drop ; : t p ; ' t here ' p", 1, 'j' },
+        { "tail call: a primitive is jumped to",
+          ": t 1 drop ; ' t here ' drop", 1, 'j' },
+        { "tail call: recurse is jumped to",
+          ": t 1 drop recurse ; ' t here over", 1, 'j' },
+        { "tail call: r> stays a call",
+          ": t r> ; ' t here ' r>", 1, 'c' },
+        { "tail call: execute stays a call",
+          ": t execute ; ' t here ' execute", 1, 'c' },
+        { "tail call: a word that is not clean stays a call",
+          ": p r> drop ; : t p ; ' t here ' p", 1, 'c' },
+        { "tail call: a return a branch lands on stays",
+          ": p 1 drop ; : t if p then ; ' t here ' p", 1, 'c' },
+        { "tail call: none with the switch off",
+          ": p 1 drop ; : t p ; ' t here ' p", 0, 'c' },
+    };
+    int64_t was = optimize;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        optimize = t[i].on ? -1 : 0;
+        int got = last_way_out(t[i].src);
+        if (got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got '%c', expected '%c'", got, t[i].want);
+    }
+    optimize = was;
 }
 
 /* --- Stack guard tests --- */
@@ -2196,6 +2264,9 @@ int main(void)
     test_lit_negative();
     test_type_codes();
     test_compiler_state();
+
+    section("Tail Calls");
+    test_tail_calls();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)
      * in the real binary. Guard pages don't exist in the test binary, so

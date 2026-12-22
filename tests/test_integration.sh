@@ -3519,7 +3519,7 @@ assert_result "a deferred action runs in the deferred word's place" \
 # Flags2 (header offset 9) carries a word-type code: 0 = ordinary, 1 = defer,
 # 2 = value. "The Compile Path" has the rest.
 assert_contains "Flags2 tags a defer as type 1"     'defer p (latest@) 9 + c@ .'  "1"
-assert_contains "Flags2 leaves a colon word type 0" ': c 1 ; (latest@) 9 + c@ .'  "0"
+assert_result "Flags2 leaves a colon word type 0" ': c 1 ; (latest@) 9 + c@ 15 and 100 + .'  "100"
 assert_contains "Flags2 tags a value as type 2"     '5 value v (latest@) 9 + c@ .'  "2"
 # to/is are type-checked against Flags2: is wants a defer; to takes a value or
 # a defer; anything else is refused (the store used to corrupt compiled code).
@@ -8791,8 +8791,15 @@ else
         "$(printf '%s\n: sq dup * ;\ndis sq' "$dis_pre")"  "bytes at"
     assert_contains "dis colon word: call targets annotated" \
         "$(printf '%s\n: sq dup * ;\ndis sq' "$dis_pre")"  '\ dup'
+    # `sq` ends in a jump to `*`, or in a call to it and a return.
     assert_contains "dis colon word: ends at ret" \
-        "$(printf '%s\n: sq dup * ;\ndis sq' "$dis_pre")"  "ret"
+        "$(printf '%s\n: sq dup 5 ;\ndis sq' "$dis_pre")"  "ret"
+    dis_sq=$(run_forth "$dis_pre
+: sq dup * ;
+dis sq" | grep -F '\ ')
+    if [ "$OPT_MODE" = "off" ]; then dis_exp='call|bl'; else dis_exp='jmp|b'; fi
+    hw_check "dis colon word: a last call is a jump, and named" \
+        "$(echo "$dis_sq" | tail -1 | grep -cE "[[:space:]]($dis_exp)[[:space:]].*[\] \*$")"  "1"
     assert_contains "dis primitive: bounded by symbol" \
         "$(printf '%s\ndis dup' "$dis_pre")"  "<forth_dup>:"
     assert_contains "dis primitive: banner" \
@@ -8834,10 +8841,12 @@ dis t" | sed '/^> /d'; }
     hw_check "dis leaves small numbers and branches unnamed" \
         "$(dis_in "if 5 else 8 then" | grep -c '[\] ')"  "0"
     hw_check "dis names what postpone holds" \
-        "$(dis_in "postpone vv")"  '\ nt: vv'
+        "$(dis_in "postpone vv 5 drop")"  '\ nt: vv'
+    hw_check "dis names what a last postpone holds" \
+        "$(dis_in "postpone vv 5 0= drop" | grep -c '[\] nt: vv') $(dis_in "postpone vv" | grep -c '[\] nt: vv') $(dis_in "{: a b :} postpone vv" | grep -c '[\] nt: vv')"  "1 1 1"
     hw_check "dis reads a word of every kind to its end" \
         "$(run_forth "$dis_kinds
-: t kk vv uu dd ww s\" xyz\" 2drop ;
+: t kk vv uu dd ww s\" xyz\" 2drop 5 ;
 dis t" | sed '/^> /d' | grep -E 'bytes at|s" xyz|ret' | wc -l)"  "3"
     assert_error  "dis unknown word" \
         "$(printf '%s\ndis nosuchword' "$dis_pre")"  "? nosuchword"
@@ -11622,7 +11631,8 @@ section "The Compile Path"
 # by the type code in the word's header (Flags2, offset 9). 100 is added so that
 # no answer can be found in the input.
 
-nt='(latest@) 9 + c@ 100 + .'
+# The bits above it are other flags.
+nt='(latest@) 9 + c@ 15 and 100 + .'
 assert_result "type code: a colon word is 0"      ": w 1 ; $nt"               "100"
 assert_result "type code: a deferred word is 1"   "defer w $nt"               "101"
 assert_result "type code: a value is 2"           "5 value w $nt"             "102"
@@ -11666,8 +11676,8 @@ cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create
 : sz here swap - 100 + . ;'
 cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
 case "$OPT_MODE $(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
-    "on 101"*)   cp_want="112 112 115 107 117" cp_onoff="106 112 106" ;;
-    "on 112"*)   cp_want="120 120 120 120 124" cp_onoff="116 120 116" ;;
+    "on 101"*)   cp_want="112 112 115 107 116" cp_onoff="106 112 106" ;;
+    "on 112"*)   cp_want="120 120 120 120 120" cp_onoff="116 120 116" ;;
     "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 112 106" ;;
     "off 112"*)  cp_want="116 116 116 116 116" cp_onoff="116 120 116" ;;
     *)           cp_want="unknown"             cp_onoff="unknown" ;;
@@ -12059,6 +12069,138 @@ tc "a word that returns past its caller, after an abandoned one" \
 tc "a loop left open by abort is not open in the next definition" \
     ": bad 2 0 do [ abort
 : q pa unloop ; $tc_u"  "[A$tc_w]"
+
+# =========================================================================
+section "Tail Calls: What Gets Compiled"
+# =========================================================================
+# Each body is compiled twice, with the switch off and then on, and the answer is
+# how many of its ways out became jumps: every one saves the return after the
+# call, 1 byte on x86-64 and 4 on ARM64. The definitions set the switch
+# themselves, so these hold in both modes, and the answers are the same on both
+# architectures. The words p and r are clean and not clean.
+tj_pre=': p 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
+: mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
+: u1 ; here '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
+tj() {  # <name> <body> <ways out that are jumps> [<lines to run first>]
+    assert_result "$1" "$tj_pre
+$4
+0 (optimize) ! : t1 $2 ; here ' t1 -
+true (optimize) ! : t2 $2 ; here ' t2 - - unit / 100 + ."  "$((100 + $3))"
+}
+tj "a colon word"                          'p'                 1
+tj "a primitive"                           'dup'               1
+tj "a word that is not clean"              'r'                 0
+tj "a word that calls one that is not"     'q'                 0
+tj "execute"                               "['] p execute"     0
+tj "a primitive that has to be called"     '1 >r r>'           0
+tj "a word compiled by its xt"             "[ ' p compile, ]"  0
+tj "nothing, after a call"                 'p 5'               0
+tj "an empty definition"                   ''                  0
+tj "a string after its call"               's" abc"'           0
+tj "type, after a string"                  '." abc"'           1
+tj "exit in an if, and the end"            '0= if p exit then p'  2
+tj "exit twice"                            'dup if p exit then dup if p exit then p'  3
+tj "a return that then lands on"           '0= if p then'      0
+tj "a return that else and then land on"   '0= if p else p then'  0
+tj "a call after then"                     '0= if 5 drop then p'  1
+tj "exit in a begin"                       'begin dup if p exit then 1- again'  1
+tj "after until"                           'begin dup until p'  1
+tj "a return that until falls to"          'begin p dup until'  0
+tj "after a loop"                          '5 0 do p loop p'   1
+tj "a return that leave lands on"          '5 0 do p leave loop'  0
+tj "exit in a loop, unlooped"              '5 0 do unloop p exit loop'  1
+tj "exit in a loop, not unlooped"          '5 0 do p exit loop'  1
+tj "after endcase"                         'case 1 of p endof endcase p'  1
+tj "one word with locals"                  '{: a :} a p'       1
+tj "exit and end with locals"              '{: a :} a if p exit then p'  2
+tj "recurse at the end"                    'dup if 1- recurse then p'  1
+tj "recurse, in the word's last place"     '1- recurse'        1
+tj "recurse in a word that is not clean"   'r> drop recurse'   0
+tj "code laid by hand"                     'p [ here 0 c, -1 allot drop ] p'  0
+tj "c, once the definition is closed"      'p'                 1  ': x p ; 5 c, 5 , here drop'
+tj "a does> child is no word to jump to by its xt" "[ ' w compile, ]"  0
+# (does>) is followed by a return that does> compiles, and children enter behind
+# it: the call must stay a call. What follows does> is a way out like another.
+tj "a defining word"                       'create , does> @ drop p'  1
+tj "a defining word called last"           '5 mk'              1
+
+# A reference to a deferred word is not a call to it, so its size is asked another
+# way: the second of two takes as much room as the first.
+tj_two() {  # <name> <word> <0: the last is a call too, 1: a jump>
+    assert_result "$1" "$tj_pre
+true (optimize) ! : t0 ; here ' t0 -  : t1 $2 ; here ' t1 -  : t2 $2 $2 ; here ' t2 -
+swap 2* - + unit / 100 + ."  "$((100 + $3))"
+}
+tj_two "a deferred word last"              'd'                 0
+tj_two "a colon word last"                 'p'                 1
+
+# A definition given up leaves nothing for the next one to inherit.
+tj "after an abandoned definition with hand-laid code"  'p'  1  ': bad [ 1 c, ] nosuchword'
+tj "after an abandoned definition that was not clean"   'p'  1  ': bad r> nosuchword'
+tj "after an abandoned definition with loops open"      'p'  1  ': bad 2 0 do unloop unloop nosuchword'
+tj "after a definition left by abort"                   'p'  1  ': bad r> [ 1 c, abort'
+
+# The same question asked of the header: is this word clean? The bit is kept with
+# the switch on and off, since the switch may be turned for the next definition.
+tb() {  # <name> <definition> <y|n>
+    assert_result "clean bit: $1" \
+        ": p 1 drop ; : r r> drop ; : pb postpone p ; defer d
+: ?clean (latest@) 9 + c@ 16 and if .\" y\" else .\" n\" then ;
+$2 58 emit ?clean"  ":$3"
+}
+tb "a colon word"                      ': t 1 p ;'                          y
+tb "a :noname"                         ':noname 1 p ;'                      y
+tb "r>"                                ': t r> drop ;'                      n
+tb ">r r> in balance"                  ': t 1 >r 2 r> 2drop ;'              n
+tb "r@"                                ': t 1 r@ drop ;'                    n
+tb "a call to a word that is not"      ': t p r p ;'                        n
+tb "a deferred word"                   ': t d ;'                            n
+tb "execute"                           ": t ['] p execute ;"                n
+tb "compile,"                          ": t [ ' p compile, ] ;"             n
+tb "a loop"                            ': t 3 0 do i drop loop ;'           y
+tb "loops, i and j"                    ': t 3 0 do 3 0 do i j 2drop loop loop ;'  y
+tb "unloop exit"                       ': t 3 0 do unloop exit loop ;'      y
+tb "unloop unloop exit from two"       ': t 3 0 do 3 0 do unloop unloop exit loop loop ;'  y
+tb "unloop exit in an if"              ': t 3 0 do i if unloop exit then loop ;'  y
+tb "an unloop too many"                ': t 3 0 do unloop unloop exit loop ;'  n
+tb "unloop with no loop"               ': t unloop ;'                       n
+tb "exit with a loop still open"       ': t 3 0 do exit loop ;'             n
+tb "unloop, and on round the loop"     ': t 3 0 do unloop loop ;'           n
+tb "i with no loop"                    ': t i drop ;'                       n
+tb "j in one loop"                     ': t 3 0 do j drop loop ;'           n
+tb "i after unloop"                    ': t 3 0 do unloop i drop exit loop ;'  n
+tb "code laid by hand, with c,"        ': t [ 0 c, ] ;'                     n
+tb "code laid by hand, with ,"         ': t [ 0 , ] ;'                      n
+tb "room made by allot"                ': t [ 8 allot ] ;'                  n
+tb "bytes laid down after it"          ': t p ; 5 c, 5 ,'                   y
+tb "recurse"                           ': t 1- recurse ;'                   y
+tb "locals"                            ': t {: a b :} a b 2drop ;'          y
+tb "a word does> has patched"          ': pt does> drop ; : t 1 2 3 4 2drop 2drop ; pt'  n
+tb "a word after an abandoned one"     ': bad r> [ 1 c, ] nosuchword
+: t p ;'                               y
+
+# --- constant return stack ---
+# Ten million deep: a frame each would take a hundred times the stack there is.
+assert_result "recurse at the end, ten million deep" \
+    'true (optimize) ! : t dup if 1- recurse else drop 65 emit then ; : u ;
+: t dup 0= if drop 65 emit exit then 1- recurse ; 10000000 t'  "A"
+assert_result "recurse exit, ten million deep" \
+    'true (optimize) ! : t begin dup if 1- recurse exit then drop 65 emit exit again ; 10000000 t'  "A"
+assert_result "recurse with locals, a million deep" \
+    'true (optimize) ! : t {: a :} a 0= if 65 emit exit then a 1- recurse ; 1000000 t : v {: a b :} a b - . ; 9 2 v'  "A7"
+assert_result "two words that call each other last, by way of a loop" \
+    'true (optimize) ! : s1 1- ; : s2 s1 ; : s3 s2 ; : t 0 1000000 0 do s3 loop ; t .'  "-1000000"
+
+# --- which primitives have to be called ---
+# F2_CALLED in a primitive's header says it depends on having been called. This
+# reads core.s, both of them, and finds the ones that do from what they do to the
+# return stack: one left unmarked fails here and may fail nowhere else.
+for ck_arch in x86 arm64; do
+    ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
+        "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
+    hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
+        "$ck_status $ck_out"  "0 239 primitives, 5 have to be called: >r execute lit r> r@"
+done
 
 # =========================================================================
 # Summary
