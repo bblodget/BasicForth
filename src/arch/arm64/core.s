@@ -42,8 +42,8 @@
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 // Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
-// nibble reserved for future flags. The code says what kind of word this is, and
-// so what `to`, `is` and `see` may assume of it.
+// nibble reserved for future flags. The code says how a compiled reference to
+// the word may be made (compile_word), and what `to`, `is` and `see` may assume.
 // Whatever builds a header sets it before clearing HIDDEN; (does>) changes the
 // code of the word it patches. 0, plain code, is always a safe answer.
 .equ F2_TYPE_MASK,  0x0F
@@ -1513,6 +1513,7 @@ forth_number:
 // Search dictionary for word by name. Case-insensitive.
 // Returns: xt and 1 (immediate), xt and -1 (normal), or
 //          original c-addr u and 0 (not found).
+// An assembly caller also gets the header it matched in X1, 0 on a miss.
 .global forth_find
 forth_find:
 
@@ -1577,6 +1578,7 @@ forth_find:
 .Lfind_match:
     ADR X10, found_entry          // record the entry for TO/IS's type check
     STR X25, [X10]
+    MOV X1, X25                 // and hand it to an assembly caller
     // CodePtr is at offset align8(10 + name_len) from entry start
     ADD X9, X24, #(10 + 7)      // 10 + len + 7
     AND X9, X9, #~7             // round down to 8-byte boundary
@@ -1621,6 +1623,7 @@ forth_find:
     STR X23, [X19, #-CELL]!     // push c-addr
     STR X24, [X19, #-CELL]!     // push u
     STR XZR, [X19, #-CELL]!     // push 0
+    MOV X1, #0                  // no header
 
 .Lfind_done:
     LDP X27, X28, [SP], #16
@@ -1918,6 +1921,46 @@ compile_call:
     STR W10, [X21]                 // write instruction at HERE
     ADD X21, X21, #4               // advance HERE
     RET
+
+// ---------- compile_word (internal) ----------
+// The one place that decides how a reference to a word compiles. The outer
+// interpreter, POSTPONE of an immediate word and COMPILE, all come here; the
+// calls the compiler makes to its own helpers (forth_lit, the runtime behind
+// does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
+// references and use compile_call directly.
+//
+// In: X0 = xt, X1 = the word's header, or 0 when the caller has only an xt.
+//     With no header, or with (optimize) off, it is a plain call, which is
+//     always right.
+// Clobbers X9, X10.
+.global compile_word
+compile_word:
+    CBZ X1, compile_call
+    ADR X9, optimize
+    LDR X9, [X9]
+    CBZ X9, compile_call
+    LDRB W9, [X1, #9]              // Flags2
+    AND W9, W9, #F2_TYPE_MASK
+    ADR X10, compile_table
+    LDR X10, [X10, X9, LSL #3]
+    BR X10                         // X0 = xt
+
+// How each type code compiles, one entry for every value the code can hold, so
+// no header can index past the end. Every entry is a plain call.
+.section .data.rel.ro,"aw"
+.balign 8
+compile_table:
+    .quad compile_call              // 0: plain code
+    .quad compile_call              // T_DEFER
+    .quad compile_call              // T_VALUE
+    .quad compile_call              // T_NONAME
+    .quad compile_call              // T_CONSTANT
+    .quad compile_call              // T_CREATE
+    .quad compile_call              // T_DOES
+    .rept F2_TYPE_MASK - T_DOES
+    .quad compile_call              // unassigned
+    .endr
+.text
 
 // ---------- compile_prolog (internal) ----------
 // Compile STP X29, X30, [SP, #-16]! at HERE.  Advances HERE by 4 bytes.
@@ -3156,10 +3199,11 @@ forth_interpret_line:
     CMP X9, #2
     B.EQ .Lil_found_execute         // IMMEDIATE+COMPILE_ONLY → execute
 
-    // Normal word in compile mode — compile a BL to it
+    // Normal word in compile mode — compile a reference to it. X1 is still the
+    // header forth_find left there.
     ADD X19, X19, #CELL             // drop flag
     LDR X0, [X19], #CELL            // pop xt into X0
-    BL compile_call                 // emit BL xt at HERE
+    BL compile_word
     B .Lil_loop
 
 .Lil_found_interpret:
@@ -7350,6 +7394,15 @@ forth_redef_quiet:
     STR X9, [X19, #-CELL]!
     RET
 
+// (optimize) ( -- a-addr )
+// Address of the flag compile_word reads: true lets a word compile the way its
+// type allows, false makes every reference a plain call.
+.global forth_optimize
+forth_optimize:
+    ADR X9, optimize
+    STR X9, [X19, #-CELL]!
+    RET
+
 // ---------- compiler_state_save / compiler_state_restore (internal) ----------
 // Copy the compiler-state block (see "Compiler state" below) to or from the
 // COMPILER_STATE_SIZE bytes at X0. The registers and the data stack are the
@@ -7461,7 +7514,8 @@ forth_exit:
 forth_compile_comma:
     STP X29, X30, [SP, #-16]!
     LDR X0, [X19], #CELL           // pop xt
-    BL compile_call
+    MOV X1, #0                     // an xt alone: no header, so a plain call
+    BL compile_word
     LDP X29, X30, [SP], #16
     RET
 
@@ -7484,7 +7538,9 @@ forth_postpone:
     CMP X23, #2
     B.EQ .Lpostpone_immediate
 
-    // Non-immediate: compile LITERAL(xt) + BL(forth_compile_comma)
+    // Non-immediate: compile LITERAL(xt) + BL(forth_compile_comma). It carries
+    // the xt and not the header, so the reference it defers compiles as a plain
+    // call whatever the word's type.
     BL compile_literal
     ADR X0, forth_compile_comma
     BL compile_call
@@ -7493,8 +7549,8 @@ forth_postpone:
     RET
 
 .Lpostpone_immediate:
-    // IMMEDIATE: just compile a BL to it
-    BL compile_call
+    // IMMEDIATE: just compile a reference to it (X1 = its header, from FIND)
+    BL compile_word
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -8207,7 +8263,8 @@ DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
 DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
 DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_sharp_s
+DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_optimize
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -8470,6 +8527,10 @@ source_len:                         // PARSE-WORD: total length of input
 .global to_in
 to_in:                              // PARSE-WORD: current parse offset
     .quad 0
+.global optimize
+optimize:                           // may compile_word choose anything but a call?
+    .quad -1                        //   (optimize) in Forth; main.s clears it when
+                                    //   BASICFORTH_OPTIMIZE is 0
 redef_quiet:                        // one-shot: skip the next "redefined" warning
     .quad 0                         // (set by :e, whose whole job is redefinition)
 // Ctrl-C. Set by the signal handler (platform_linux.s), answered here.

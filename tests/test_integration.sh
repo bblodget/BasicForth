@@ -170,6 +170,15 @@ case "$smoke_out" in
         printf "         BASICFORTH_PATH is set to %s\n\n" "$FORTH_LIB" ;;
 esac
 
+# The gates run this suite with the compiler's optimizations on and again with
+# them off (BASICFORTH_OPTIMIZE=0). Ask the binary which this is.
+case "$(printf '(optimize) @ 7 + . bye\n' | timeout 10 $FORTH 2>/dev/null | sed '/^> /d')" in
+    *6*) OPT_MODE="on" ;;
+    *7*) OPT_MODE="off" ;;
+    *)   OPT_MODE="unknown" ;;
+esac
+echo "Compiler optimizations: $OPT_MODE"
+
 # elapsed_ms: compute milliseconds between two %s.%N timestamps
 elapsed_ms() {
     local start="$1" end="$2"
@@ -3320,8 +3329,8 @@ assert_contains "is re-vector"         'defer p : c p . ; :noname 1 ; is p c :no
 assert_result "is compile-mode"      'defer p : c p . ; : two 2 ; : sw '\'' two is p ; sw c'  "2"
 assert_error  "defer uninitialized names the word"       'defer p p'          "p: uninitialized deferred word"
 assert_error  "defer uninitialized names the right word" 'defer p defer q q'  "q: uninitialized deferred word"
-# Flags2 (header offset 9) carries a word-type code: 1 = defer, 0 = ordinary,
-# 2 = value.
+# Flags2 (header offset 9) carries a word-type code: 0 = ordinary, 1 = defer,
+# 2 = value. "The Compile Path" has the rest.
 assert_contains "Flags2 tags a defer as type 1"     'defer p (latest@) 9 + c@ .'  "1"
 assert_contains "Flags2 leaves a colon word type 0" ': c 1 ; (latest@) 9 + c@ .'  "0"
 assert_contains "Flags2 tags a value as type 2"     '5 value v (latest@) 9 + c@ .'  "2"
@@ -11388,13 +11397,74 @@ else
 fi
 
 # =========================================================================
+section "The Compile Path"
+# =========================================================================
+# Every reference to a word compiles through compile_word, which picks a routine
+# by the type code in the word's header (Flags2, offset 9). 100 is added so that
+# no answer can be found in the input.
+
+nt='(latest@) 9 + c@ 100 + .'
+assert_result "type code: a colon word is 0"      ": w 1 ; $nt"               "100"
+assert_result "type code: a deferred word is 1"   "defer w $nt"               "101"
+assert_result "type code: a value is 2"           "5 value w $nt"             "102"
+assert_result "type code: a :noname is 3"         ":noname 1 ; $nt"           "103"
+assert_result "type code: a constant is 4"        "5 constant w $nt"          "104"
+assert_result "type code: a created word is 5"    "create w $nt"              "105"
+assert_result "type code: a variable is 5"        "variable w $nt"            "105"
+assert_result "type code: does> makes it 6"       ": mk create , does> @ ; 5 mk w $nt"  "106"
+assert_result "type code: a 2constant is 6"       "1 2 2constant w $nt"       "106"
+assert_result "type code: does> on a constant"    ": d does> 1+ ; 5 constant w d $nt"   "106"
+# does> on a colon definition overwrites the middle of it: still plain code.
+assert_result "type code: does> leaves a colon word 0" \
+    ": d does> 1+ ; : w 1 2 3 4 5 ; d $nt"  "100"
+# A marker run between create and does> leaves LATEST at an older word, which is
+# not the word being patched and must keep its own code.
+assert_result "type code: does> spares an unrelated word" \
+    "5 constant k marker gone : mk create gone does> ; mk w $nt"  "104"
+# Nothing that reads the code may take a new one for a value or a deferred word.
+assert_error  "to refuses a variable"       'variable w 5 to w'     "w: not a value or deferred word"
+assert_error  "to refuses a does> word"     ': mk create , does> @ ; 5 mk w 6 to w'  "w: not a value or deferred word"
+assert_error  "is refuses a created word"   'create w '\'' + is w'  "w: not a deferred word"
+assert_error  "action-of refuses a constant" '5 constant w action-of w'  "w: not a deferred word"
+
+assert_result "a word of each kind, compiled" \
+'5 constant k variable v 7 value u defer d : one 1 ; '\'' one is d
+: mk create , does> @ ; 9 mk w create c 11 ,
+: t k v ! v @ u d w c @ + + + + ; t . 30 to u t .'  "33 56"
+
+# The table has an entry for every code the four bits can hold.
+assert_result "every type code compiles a reference that runs" \
+': w 3 ; (latest@) 9 + constant f2
+variable sum 0 sum !
+: try 16 0 do i f2 c! s" : x w ; x sum +!" evaluate loop ; try 0 f2 c! sum @ .'  "48"
+
+assert_result "compile, compiles a call"    ': c+ ['\''] + compile, ; immediate : t 2 40 c+ ; t .'  "42"
+assert_result "compile, takes any kind"     '42 constant k : ck ['\''] k compile, ; immediate : t ck ; t .'  "42"
+assert_result "postpone in a defining word" ': plus: ( n -- ) >r : r> postpone literal postpone + postpone ; ;
+40 plus: more 2 more .'  "42"
+assert_result "postpone of a constant and a variable" \
+'6 constant k variable v 7 v ! : body postpone k postpone v postpone @ postpone * ; immediate
+: t body ; t .'  "42"
+assert_result "postpone of an immediate constant" '42 constant k immediate : t postpone k ; t .'  "42"
+
+# The off switch. Set here, whichever way the suite itself is being run.
+opt_run() { printf '%s\n' "$1" | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | sed '/^> /d'; }
+opt_src='(optimize) @ 100 + . : t 6 7 * ; t . bye'
+hw_check "BASICFORTH_OPTIMIZE unset: on"  "$(unset BASICFORTH_OPTIMIZE; opt_run "$opt_src")"       "99 42"
+hw_check "BASICFORTH_OPTIMIZE=0: off"     "$(export BASICFORTH_OPTIMIZE=0; opt_run "$opt_src")"    "100 42"
+hw_check "BASICFORTH_OPTIMIZE=1: on"      "$(export BASICFORTH_OPTIMIZE=1; opt_run "$opt_src")"    "99 42"
+assert_result "(optimize) can be changed while running" \
+'42 constant k 0 (optimize) ! : a k ; true (optimize) ! : b k ; a b + .'  "84"
+
+# =========================================================================
 # Summary
 # =========================================================================
 
 total=$((passed + failed))
 echo ""
 echo "======================="
-printf "%d passed, %d failed, %d total\n" "$passed" "$failed" "$total"
+printf "%d passed, %d failed, %d total (optimizations %s)\n" \
+    "$passed" "$failed" "$total" "$OPT_MODE"
 if [ -n "$BF_TEST_ROOT" ]; then
     printf "${YELLOW}(filtered run — not the whole suite)${NC}\n"
 fi
