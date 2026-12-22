@@ -60,8 +60,9 @@ return on both architectures. What it takes:
 
 - The compiler has to know the last thing compiled was a call, by tracking
   it, not by reading the bytes back.
-- Not when the word has locals to release, since `;` compiles the release
-  between the call and the return.
+- A word with locals has its release compiled between the call and the
+  return. It can release first and then jump; see
+  [Automatic Scoping of Local Variables](Automatic-Scoping-of-Local-Variables.md).
 - Not when the called word uses its return address: `forth_lit`, the `s"`
   runtime, the `does>` runtime, or a word that does `r> drop` to skip its
   caller.
