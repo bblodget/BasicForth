@@ -94,9 +94,13 @@ carry no such limit and run in parallel freely.
          file and for `evaluate` (always false) it is contained. At the
          prompt it also has to feed the capture log, and replaying a
          captured line goes through `evaluate`, where it is false; on a
-         pipe, end of input exits the process today. Whether the first
-         version covers files only is Brandon's to decide. With `refill`
-         in place the five bracket words are Forth in `core.fs`.
+         pipe, end of input exits the process today. **Decided
+         2026-12-21: `refill` is to be standard for every input source,**
+         so the prompt reads another line (with a continuation prompt),
+         a pipe returns false at its end, and the capture log keeps the
+         refilled lines with the line that started them so a replay
+         works. With `refill` in place the five bracket words are Forth
+         in `core.fs`.
       3. *The tester and the core tests loading,* with each change they
          needed written down.
       4. *In the normal test run,* both architectures, with a list of
