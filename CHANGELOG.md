@@ -40,6 +40,10 @@ contain a conditional jump, so they cost the same whichever way the
 answer goes. A bubble sort of 6000 numbers runs in 0.59 of its v0.24.0
 time on a laptop and 0.55 on a Pi 400.
 
+`min` and `max` on x86-64 have no conditional jump either, and `<>`,
+`0<>` and `0>` are machine code on both architectures. `see <>` now
+reports a primitive where it showed Forth source.
+
 Nothing changes in what any of these words do.
 
 ### New: `refill`

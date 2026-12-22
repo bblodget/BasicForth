@@ -54,6 +54,7 @@ extern void forth_abs(void);
 extern void forth_min(void);
 extern void forth_max(void);
 extern void forth_equal(void);
+extern void forth_not_equal(void);
 extern void forth_less(void);
 extern void forth_greater(void);
 extern void forth_le(void);
@@ -62,7 +63,9 @@ extern void forth_u_less(void);
 extern void forth_u_le(void);
 extern void forth_u_ge(void);
 extern void forth_zero_equal(void);
+extern void forth_zero_not_equal(void);
 extern void forth_zero_less(void);
+extern void forth_zero_greater(void);
 extern void forth_and(void);
 extern void forth_or(void);
 extern void forth_xor(void);
@@ -547,6 +550,45 @@ static void test_max_negative(void)
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
 }
 
+/* MIN and MAX against what C says, over all pairs from a set that reaches both
+ * ends of the signed range. The cell below the operands must survive. */
+static void test_min_max_table(void)
+{
+    static const int64_t v[] = { INT64_MIN, INT64_MIN + 1, -2, -1, 0, 1, 2,
+                                 INT64_MAX - 1, INT64_MAX };
+    static const struct { const char *name; void (*fn)(void); } ops[] = {
+        { "MIN", forth_min }, { "MAX", forth_max },
+    };
+    const int n = sizeof v / sizeof v[0];
+
+    for (int op = 0; op < 2; op++) {
+        char name[64];
+        int bad = 0;
+        int64_t bad_a = 0, bad_b = 0, bad_got = 0;
+
+        for (int i = 0; i < n * n; i++) {
+            int64_t a = v[i / n], b = v[i % n];
+            int64_t want = op == 0 ? (a < b ? a : b) : (a > b ? a : b);
+            int64_t *dsp_in, *dsp_out;
+
+            dsp_in = setup_3(77, a, b);
+            call_primitive(ops[op].fn, dsp_in, &dsp_out);
+            if (stack_depth(dsp_out) != 2 || dsp_out[1] != 77
+                || dsp_out[0] != want) {
+                bad++;
+                bad_a = a; bad_b = b; bad_got = dsp_out[0];
+            }
+        }
+        snprintf(name, sizeof name, "%s agrees with C on %d boundary pairs",
+                 ops[op].name, n * n);
+        if (bad == 0)
+            pass(name);
+        else
+            fail(name, "%d wrong, last ( %ld %ld -- %ld )",
+                 bad, bad_a, bad_b, bad_got);
+    }
+}
+
 /* --- Comparison tests --- */
 
 static void test_equal_true(void)
@@ -672,6 +714,7 @@ static void test_comparison_table(void)
         { "=", forth_equal }, { "<", forth_less }, { ">", forth_greater },
         { "<=", forth_le }, { ">=", forth_ge },
         { "U<", forth_u_less }, { "U<=", forth_u_le }, { "U>=", forth_u_ge },
+        { "<>", forth_not_equal },
     };
     const int n = sizeof v / sizeof v[0];
 
@@ -695,6 +738,7 @@ static void test_comparison_table(void)
             case 5: truth = ua < ub; break;
             case 6: truth = ua <= ub; break;
             case 7: truth = ua >= ub; break;
+            case 8: truth = a != b; break;
             }
             dsp_in = setup_3(77, a, b);
             call_primitive(ops[op].fn, dsp_in, &dsp_out);
@@ -711,6 +755,51 @@ static void test_comparison_table(void)
         else
             fail(name, "%d wrong, last ( %ld %ld -- %ld )",
                  bad, bad_a, bad_b, bad_got);
+    }
+}
+
+/* The same for the comparisons with zero. */
+static void test_zero_comparison_table(void)
+{
+    static const int64_t v[] = { INT64_MIN, INT64_MIN + 1, -2, -1, 0, 1, 2,
+                                 (int64_t)1 << 32, -((int64_t)1 << 32),
+                                 INT64_MAX - 1, INT64_MAX };
+    static const struct { const char *name; void (*fn)(void); } ops[] = {
+        { "0=", forth_zero_equal }, { "0<>", forth_zero_not_equal },
+        { "0<", forth_zero_less }, { "0>", forth_zero_greater },
+    };
+    const int n = sizeof v / sizeof v[0];
+
+    for (int op = 0; op < (int)(sizeof ops / sizeof ops[0]); op++) {
+        char name[64];
+        int bad = 0;
+        int64_t bad_a = 0, bad_got = 0;
+
+        for (int i = 0; i < n; i++) {
+            int64_t a = v[i];
+            int64_t *dsp_in, *dsp_out;
+            int truth = 0;
+
+            switch (op) {
+            case 0: truth = a == 0; break;
+            case 1: truth = a != 0; break;
+            case 2: truth = a < 0; break;
+            case 3: truth = a > 0; break;
+            }
+            dsp_in = setup_2(77, a);
+            call_primitive(ops[op].fn, dsp_in, &dsp_out);
+            if (stack_depth(dsp_out) != 2 || dsp_out[1] != 77
+                || dsp_out[0] != (truth ? -1 : 0)) {
+                bad++;
+                bad_a = a; bad_got = dsp_out[0];
+            }
+        }
+        snprintf(name, sizeof name, "%s agrees with C on %d boundary values",
+                 ops[op].name, n);
+        if (bad == 0)
+            pass(name);
+        else
+            fail(name, "%d wrong, last ( %ld -- %ld )", bad, bad_a, bad_got);
     }
 }
 
@@ -1322,6 +1411,9 @@ static void test_find(void)
     test_find_ok("FIND: +!",      "+!",      forth_plus_store, -1);
     test_find_ok("FIND: 2!",      "2!",      forth_two_store,  -1);
     test_find_ok("FIND: 2@",      "2@",      forth_two_fetch,  -1);
+    test_find_ok("FIND: <>",      "<>",      forth_not_equal,  -1);
+    test_find_ok("FIND: 0<>",     "0<>",     forth_zero_not_equal, -1);
+    test_find_ok("FIND: 0>",      "0>",      forth_zero_greater, -1);
     test_find_ok("FIND: c@",      "c@",      forth_cfetch,  -1);
     test_find_ok("FIND: c!",      "c!",      forth_cstore,  -1);
 
@@ -2010,6 +2102,7 @@ int main(void)
     test_min_negative();
     test_max();
     test_max_negative();
+    test_min_max_table();
 
     section("Comparisons");
     test_equal_true();
@@ -2021,6 +2114,7 @@ int main(void)
     test_greater_true();
     test_greater_false();
     test_comparison_table();
+    test_zero_comparison_table();
     test_zero_equal_true();
     test_zero_equal_false();
     test_zero_less_true();

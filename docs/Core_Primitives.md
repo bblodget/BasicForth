@@ -315,7 +315,7 @@ S>D, UM\*, M\*, UM/MOD, SM/REM, FM/MOD
 
 ### Logic and Comparison (all in asm)
 
-AND, OR, XOR, INVERT, =, <, >, 0=, 0<, U<
+AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 
 ### Memory and Dictionary
 
