@@ -60,4 +60,5 @@ loop needs no `unloop`.
 ## See Also
 
 - `help comparison` — the tests that produce the flags used here.
+- `help [if]` — choosing which source text is read, outside a definition too.
 - `help loops` — `begin`/`until`, `do`/`loop`, and friends.

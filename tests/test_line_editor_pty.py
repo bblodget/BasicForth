@@ -1114,5 +1114,21 @@ out = send(fd, b"nosuch" + CTRL_C, 0.6)
 report("a catch around refill sees Ctrl-C and its line goes on", b"-28 44  ok" in out, out)
 send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
 
+# --- [IF] at the prompt: a skip reads on under "... " until its [THEN].
+fd = spawn()
+out = send(fd, b"0 [if] nosuchword\r", 0.4)
+report("a typed [if] that skips shows the continuation prompt", out.endswith(b"\r\n... "), out)
+out = send(fd, b"x [if] x [then] nosuchword\r", 0.4)
+report("and goes on past a nested one", out.endswith(b"\r\n... "), out)
+out = send(fd, b"[then] 40 2 + .\r", 0.4)
+report("its [then] ends the skip and the rest of the line runs", b"42  ok\r\n> " in out, out)
+out = send(fd, b"40 3 + .\r", 0.4)
+report("the session continues after it", b"43  ok\r\n> " in out, out)
+send(fd, b"0 [if] nosuchword\r", 0.4)
+out = send(fd, b"\x04", 0.6)
+report("Ctrl-D on an empty line ends the skip, not the session",
+       out.endswith(b"ok\r\n> ") and b"Goodbye" not in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

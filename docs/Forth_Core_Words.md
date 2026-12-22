@@ -286,6 +286,11 @@ commonly useful ones:
 | DUMP  | ( addr u -- )     | (x)    | core.fs                 |
 | SEE   | ( "name" -- )     | ( )    | future                  |
 | WORDS | ( -- )            | (x)    | asm                     |
+| [IF]  | ( flag -- )       | (x)    | core.fs (IMMEDIATE)     |
+| [ELSE] | ( -- )           | (x)    | core.fs (IMMEDIATE)     |
+| [THEN] | ( -- )           | (x)    | core.fs (IMMEDIATE)     |
+| [DEFINED] | ( "name" -- flag ) | (x) | core.fs (IMMEDIATE)   |
+| [UNDEFINED] | ( "name" -- flag ) | (x) | core.fs (IMMEDIATE) |
 
 ## String Word Set (17)
 

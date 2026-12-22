@@ -1873,6 +1873,31 @@ variable (tn-fw)                           \ field width for the column layout
         1+
     repeat r> drop drop drop drop true ;
 
+\ --- conditional compilation: [if] [else] [then] [defined] [undefined] ---
+\ As the standard's reference implementation has them. [ELSE] does all the
+\ skipping: it reads words, line after line, until the matching [THEN], or an
+\ [ELSE] at the same level. `level` counts the [IF]s still open. The three words
+\ count wherever they appear, in what would be a comment or a string too. With
+\ no next line the skip ends quietly, so one inside an evaluated string ends
+\ with the string.
+: [else]    ( -- )
+    1 begin                                       ( level )
+        begin parse-word dup while                ( level c-addr u )
+            2dup s" [if]" (ci=) if  2drop 1+
+            else 2dup s" [else]" (ci=) if  2drop  dup 1 = if  1-  then
+            else s" [then]" (ci=) if  1-  then
+            then then
+            dup 0= if  drop exit  then
+        repeat 2drop
+    refill 0= until drop ; immediate
+: [if]      ( flag -- )  0= if  postpone [else]  then ; immediate
+: [then]    ( -- ) ; immediate
+\ FIND answers true for an empty name, so having no name to look up is tested.
+: [defined] ( "name" -- flag )
+    parse-word dup 0= if  2drop false exit  then
+    find if  drop true  else  2drop false  then ; immediate
+: [undefined] ( "name" -- flag )  postpone [defined] 0= ; immediate
+
 \ --- text attributes ---
 \ COLOR sets the foreground from the 16-color QBasic/VGA palette (0 black,
 \ 1 blue, 2 green, 3 cyan, 4 red, 5 magenta, 6 brown, 7 white; 8-15 the
