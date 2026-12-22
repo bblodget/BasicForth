@@ -568,7 +568,9 @@ for l in (b": kept 7500 31 + ;",
           b": hello  begin .\" Hi \" again ;",
           b": quiet  begin again ;",
           b": play  ['] hello catch  dup -28 = if  drop 1234 4321 + .  else  throw  then ;",
-          b": deaf  begin  ['] quiet catch drop  again ;"):
+          b"variable round",
+          b": tock  begin  round @ 40 + .  20 ms  again ;",
+          b": deaf  0 round !  begin  1 round +!  ['] tock catch drop  again ;"):
     t.run(l)
 t.run(b"hello", b"Hi Hi Hi")
 report("ctrl-c stops a printing loop", t.stop(after=0) and t.alive(), t.last)
@@ -581,10 +583,14 @@ report("ctrl-c stops a program that sleeps", t.stop() and t.alive(), t.last)
 t.run(b"play", b"Hi Hi Hi")
 report("a program can catch ctrl-c as -28", t.stop(b"5555  ok\r\n> ", 0)
        and t.alive(), t.last)
-t.keys(b"deaf\r"); time.sleep(0.3)
-t.keys(CTRL_C); time.sleep(1.0)
-caught_one = b"interrupted" not in drain(t.fd, 0.3)
-t.keys(CTRL_C); time.sleep(0.1)
+# `deaf` prints the number of its round over and over, 41 and then 42 and 43, so
+# the next number says that a press was caught. The pause makes the second press
+# a slow one, and the third follows as soon as the second has been answered.
+t.run(b"deaf", b"41 ")
+t.keys(CTRL_C)
+caught_one = t.until(b"42 ") and b"interrupted" not in t.last
+time.sleep(1.0)
+t.keys(CTRL_C); caught_one = t.until(b"43 ") and caught_one
 t.keys(CTRL_C)
 report("two quick ctrl-c's beat a program that catches everything",
        caught_one and t.until(b"interrupted\r\n> ") and t.alive(), t.last)
@@ -694,7 +700,11 @@ t.close()
 
 # A load cut short leaves nothing behind that stops the file, once corrected,
 # from loading again. The retry must print a sum: "already loading -- skipped"
-# would also come back with a clean prompt.
+# would also come back with a clean prompt. The file prints 42 when it has got to
+# its loop. The second of two quick presses may stop what the first one left, or
+# find the prompt back, and there it takes the next key if none was being waited
+# for. So what is typed next is a line that can lose its first one, and its
+# answer says that both presses are over.
 part = os.path.join(ctroot, "part.fs")
 inc = b"include " + part.encode()
 t = Session(); t.until(b"> ")
@@ -703,14 +713,14 @@ t.run(b": inc  s\" " + part.encode() + b"\" included ;")
 t.run(b": inc2  ['] inc catch .  (loading?) . ;")
 for name, line, quick, want in (
         ("ctrl-c", inc, False, b"interrupted\r\n> "),
-        ("two quick ctrl-c's", inc, True, b"> "),
+        ("two quick ctrl-c's", inc, True, b"63  ok\r\n> "),
         ("a caught ctrl-c", b"inc2", False, b"-28 0  ok\r\n> ")):
-    ctrl_c_file("part.fs", ": spin  begin again ;\nspin\n")
-    t.keys(line + b"\r"); time.sleep(0.5)
+    ctrl_c_file("part.fs", ": spin  begin again ;\n21 2 * . spin\n")
+    begun = t.run(line, b"42 ")
     t.keys(CTRL_C)
     if quick:
-        time.sleep(0.05); t.keys(CTRL_C)
-    stopped = t.until(want)
+        time.sleep(0.05); t.keys(CTRL_C + b" 21 3 * .\r")
+    stopped = t.until(want) and begun
     ctrl_c_file("part.fs", "600 60 + 6 + .\n")
     report("a file stopped by %s can be loaded again" % name,
            stopped and t.run(inc, b"666") and t.alive(), t.last)

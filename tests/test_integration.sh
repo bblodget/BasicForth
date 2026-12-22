@@ -11518,6 +11518,19 @@ bi_out=$(printf '%s\n' ': leaf 1 ;' ': pick-one 40 [ 0 ] [if]' 'nosuchword' '[el
     BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~')
 hw_check "[if]: a typed definition with a skip in it can be redone" "$bi_out" '> pick-one .~45  ok~'
 
+# HELP reads a page 4096 bytes at a time, and shows up to 256 of a line. Lines
+# across a chunk's end, lines of 256 and more, CR LF, empty lines, and a last
+# line with no newline all have to come out as they are in the file.
+hr_dir="$(mktemp -d)"
+hr_x() { printf "%$1s" "" | tr ' ' "$2"; }
+{ hr_x 4094 p; printf '\n## hrw ( -- )\nacross a chunk\r\n\n%s\n%s\r\n%s\n' "$(hr_x 256 a)" "$(hr_x 255 b)" "$(hr_x 5000 c)"
+  printf 'the last line'; } > "$hr_dir/Page.md"
+hr_want=$(printf '## hrw ( -- )\nacross a chunk\n\n%s\n%s\n%s\nthe last line\n' "$(hr_x 256 a)" "$(hr_x 255 b)" "$(hr_x 256 c)")
+hw_check "help: lines across a chunk, over-long, CR LF, empty, and unended" \
+    "$(printf 'help hrw\n' | BASICFORTH_DOCS="$hr_dir" BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1)" \
+    "$hr_want"
+rm -rf "$hr_dir"
+
 hw_check "help [if] prints its entry" \
     "$(printf 'help [if]\n' | BASICFORTH_DOCS="$REPO_ROOT/docs/Language-Reference" BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1)" \
     '## [if] ( flag -- )'

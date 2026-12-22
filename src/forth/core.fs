@@ -2047,42 +2047,42 @@ variable (pg-quit)                       \ true once the user pressed q
 \ with (bl0) on entry (fd numbers are reused after close, so staleness cannot
 \ be detected — it must be declared). Not a general read-line replacement:
 \ read-line's statelessness stays the contract everywhere else (pipes, user fds).
+\
+\ A lookup reads every page, a quarter of a million bytes, so the work done for
+\ each byte is kept to a scan and a copy, and no variable is stored to for one.
+\ A variable is in the dictionary, next to compiled code. Storing there can be
+\ slow on x86-64, and costs some 20 microseconds under qemu, which drops what it
+\ had translated of the page.
 4096 constant (bl-bufsz)
 variable (bl-buf)                        \ chunk buffer (heap, lazy)
 variable (bl-pos)  variable (bl-len)     \ consumed / valid bytes in the chunk
-variable (bl-fid)                        \ fd of the current (bl-line) call
-variable (bl-ior)                        \ sticky read error (0 = none)
 : (bl-buf@) ( -- a )
     (bl-buf) @ ?dup if exit then
     (bl-bufsz) allocate abort" help: out of memory" dup (bl-buf) ! ;
-: (bl0) ( -- )  0 (bl-pos) !  0 (bl-len) !  0 (bl-ior) ! ;
-: (bl-ch) ( -- ch true | false )         \ next byte, refilling; false = EOF/error
-    (bl-pos) @ (bl-len) @ < 0= if
-        (bl-buf@) (bl-bufsz) (bl-fid) @ read-file   ( u ior )
-        ?dup if  (bl-ior) !  drop false exit  then
-        dup 0= if  drop false exit  then
-        (bl-len) !  0 (bl-pos) !
-    then
-    (bl-buf@) (bl-pos) @ + c@  1 (bl-pos) +!  true ;
+: (bl0) ( -- )  0 (bl-pos) !  0 (bl-len) ! ;
+: (bl-more) ( fileid -- more? ior )      \ is there a byte to take? refills
+    (bl-pos) @ (bl-len) @ < if  drop true 0 exit  then
+    >r (bl-buf@) (bl-bufsz) r> read-file ( u ior )
+    ?dup if  nip false swap exit  then
+    dup (bl-len) !  0 (bl-pos) !  0<> 0 ;
+: (bl-keep) ( count c-addr u -- count' ) \ add to the line what there is room for
+    >r over (pg-bufsz) swap -  r> min >r ( count c-addr )   \ R: length
+    over (pg-buf@) + r@ cmove  r> + ;
 : (bl-line) ( fileid -- u2 flag ior )    \ read-line semantics, into (pg-buf)
-    (bl-fid) !
-    0                                    ( count )
+    >r 0                                 ( count )          \ R: fileid
     begin
-        (bl-ch) 0= if
-            (bl-ior) @ ?dup if  >r dup 0> r> exit  then   ( count flag ior )
-            dup 0> 0 exit                ( count flag 0 )  \ EOF
-        then
-        ( count ch )
-        dup 10 = if                      \ LF → end of line
-            drop
+        r@ (bl-more) ?dup if             ( count false ior )
+            nip r> drop  over 0> swap exit  then
+        0= if  r> drop  dup 0> 0 exit  then                 \ EOF
+        (bl-buf@) (bl-pos) @ +  (bl-len) @ (bl-pos) @ -     ( count a n )
+        2dup 10 (index-of)  tuck > >r    ( count a k )      \ R: fileid LF?
+        dup r@ if 1+ then (bl-pos) +!
+        (bl-keep)  r> if                 \ LF: the line is whole
             dup 0> if                    \ strip a trailing CR if present
                 dup 1- (pg-buf@) + c@ 13 = if 1- then
             then
-            true 0 exit                  ( count true 0 )
+            r> drop  true 0 exit
         then
-        over (pg-bufsz) < if             \ room left? store it; else discard
-            over (pg-buf@) + c!  1+
-        else  drop  then
     again ;
 
 \ page-file: page a file fd a screenful at a time. Always closes the fd. Returns
