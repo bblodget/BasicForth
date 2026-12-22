@@ -86,11 +86,13 @@ carry no such limit and run in parallel freely.
       definitions moved every address. The table and that finding are in
       `docs/Engine_Plan.md`.
 
-- [ ] **`min`, `max` and the Forth-defined comparisons, after step 1.**
-      On x86-64 `min` and `max` still pick their result with a
-      conditional jump, and `<>`, `0<>` and `0>` are Forth words in
-      `core.fs` on both architectures. Left out of step 1 as outside its
-      list. Small; measure `fcp` and `bubble` before and after.
+- [x] **`min`, `max` and the Forth-defined comparisons. DONE
+      2026-12-22.** On x86-64 `min` and `max` pick their result with a
+      conditional move, and `<>`, `0<>` and `0>` are primitives on both
+      architectures. `cd16sim`, which uses `0<>` most, runs in 0.97 of
+      its time on the laptop; no other row moved beyond its spread on
+      either machine. `make gates-all` and the Pi passed. Still defined
+      in Forth: `u>`, `d0=`, `d0<`, `d=`, `d<` and `within`.
 
 - [x] **The standard Forth test suite. DONE 2026-12-21.** `make
       run-standard` loads the standard core tests and the `postpone`
