@@ -4245,7 +4245,7 @@ variable (dp-note-a) variable (dp-note-u)   \ detail to show when it IS met
 \ ones with something missing print at all: quiet when it is fine, verbose
 \ exactly where the problem is.
 
-64 constant (dp-nmax)                       \ longest file name we will queue
+256 constant (dp-nmax)                      \ longest file name we will queue
 64 constant (dp-qmax)                       \ files considered in one run
 create (dp-q) (dp-qmax) (dp-nmax) * allot   \ the queue: counted strings
 variable (dp-qn)
