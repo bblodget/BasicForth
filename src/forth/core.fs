@@ -1930,10 +1930,8 @@ variable (tn-fw)                           \ field width for the column layout
     refill 0= until drop ; immediate
 : [if]      ( flag -- )  0= if  postpone [else]  then ; immediate
 : [then]    ( -- ) ; immediate
-\ FIND answers true for an empty name, so having no name to look up is tested.
 : [defined] ( "name" -- flag )
-    parse-word dup 0= if  2drop false exit  then
-    find if  drop true  else  2drop false  then ; immediate
+    parse-word find if  drop true  else  2drop false  then ; immediate
 : [undefined] ( "name" -- flag )  postpone [defined] 0= ; immediate
 
 \ --- text attributes ---

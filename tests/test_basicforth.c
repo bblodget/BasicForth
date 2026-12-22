@@ -1553,6 +1553,16 @@ static void test_find(void)
     test_find_not_found("FIND: du",       "du");
     test_find_not_found("FIND: drops",    "drops");
     test_find_not_found("FIND: empty",    "");
+
+    /* :NONAME leaves a header whose name is empty: link, flags and length,
+     * a pad byte, then the code pointer on the next cell. */
+    static struct { void *link; uint8_t flags_len; void *code; } noname;
+    noname.link = &dict_include;
+    noname.code = (void *)forth_dup;
+    init_engine((int64_t)&dict_space, (int64_t)&noname);
+    test_find_not_found("FIND: empty, past a :noname header", "");
+    test_find_ok("FIND: the words behind a :noname header", "swap", forth_swap, -1);
+    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
 }
 
 /* --- PARSE-WORD tests --- */

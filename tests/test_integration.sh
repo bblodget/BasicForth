@@ -11467,6 +11467,16 @@ hw_check "[defined] and [undefined]: a present name and an absent one" "<$(bi_lo
 ." | " depth . bye
 BI
 )" '<-1 0 0 -1 | 0 -1 | 2 1 | 0 '
+assert_result "find: an empty name is not found, with a :noname about or not" \
+'s" " find . . drop depth .
+:noname 77 ; s" " find . . drop execute . depth .'              "0 0 0  ok
+0 0 77 0  ok"
+assert_result "a word that wants a name, at the end of the line, says there is none" \
+": before 1 ;
+:noname 77 ; drop
+'
+.s before ."                                                    "? 
+<0> 1  ok"
 hw_check "[defined]: with no name on the line it is false" "<$(bi_load <<'BI'
 [defined]
 . [undefined]

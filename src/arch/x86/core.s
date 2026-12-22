@@ -1499,6 +1499,7 @@ forth_number:
 # Search dictionary for word by name. Case-insensitive.
 # Returns: xt and 1 (immediate), xt and -1 (normal), or
 #          original c-addr u and 0 (not found).
+# An empty name is never found, though :NONAME leaves headers with one.
 # An assembly caller also gets the header it matched in RDX, 0 on a miss.
 .global forth_find
 forth_find:
@@ -1512,6 +1513,9 @@ forth_find:
     mov (%r15), %rcx            # RCX = search length
     mov CELL(%r15), %rsi        # RSI = search c-addr
     add $2*CELL, %r15
+
+    test %rcx, %rcx
+    jz .Lfind_not_found
 
     mov %r12, %rbx              # RBX = current entry (start at LATEST)
 
@@ -4721,6 +4725,8 @@ forth_to:
     # Word not found — set error token and abort
     add $CELL, %r15                 # drop 0 flag
     mov (%r15), %rax                # u
+    test %rax, %rax
+    jz .Lto_type_err                # no name on the line: the message says more
     mov %rax, err_token_len(%rip)
     mov CELL(%r15), %rax            # c-addr
     mov %rax, err_token_addr(%rip)

@@ -1599,6 +1599,7 @@ forth_number:
 // Search dictionary for word by name. Case-insensitive.
 // Returns: xt and 1 (immediate), xt and -1 (normal), or
 //          original c-addr u and 0 (not found).
+// An empty name is never found, though :NONAME leaves headers with one.
 // An assembly caller also gets the header it matched in X1, 0 on a miss.
 .global forth_find
 forth_find:
@@ -1612,6 +1613,8 @@ forth_find:
     // Pop args: top = u (length), second = c-addr
     LDR X24, [X19], #CELL      // X24 = search length (top)
     LDR X23, [X19], #CELL      // X23 = search c-addr (second)
+
+    CBZ X24, .Lfind_not_found
 
     MOV X25, X22                // X25 = current entry (start at LATEST)
 
@@ -5320,6 +5323,7 @@ forth_to:
 .Lto_not_found:
     ADD X19, X19, #CELL             // drop 0 flag
     LDR X9, [X19]
+    CBZ X9, .Lto_type_err           // no name on the line: the message says more
     ADR X10, err_token_len
     STR X9, [X10]
     LDR X9, [X19, #CELL]
