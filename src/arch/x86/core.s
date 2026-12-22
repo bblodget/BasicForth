@@ -1635,12 +1635,31 @@ forth_parse_word:
     mov %rdx, to_in(%rip)         # update to_in
     # len = current position - start
     lea (%rsi,%rdx), %rax
+    mov %rax, name_end(%rip)      # for (name-end?)
     sub %rdi, %rax                # RAX = length
     # Push c-addr and u (c-addr second, u on top)
     sub $CELL, %r15
     mov %rdi, (%r15)              # push c-addr
     sub $CELL, %r15
     mov %rax, (%r15)              # push u (on top)
+    ret
+
+# (name-end?) ( -- flag )
+# True if >IN is still where PARSE-WORD stopped, at the end of a name. The
+# interpreter reads every name with it and leaves >IN on the space after, which
+# the standard counts as part of parsing the name. So a word that parses text
+# by another delimiter (WORD) drops that one space, and only then: after a
+# PARSE, or a store to >IN, a space is text.
+.global forth_name_end_query
+forth_name_end_query:
+    mov source_addr(%rip), %rax
+    add to_in(%rip), %rax
+    xor %ecx, %ecx
+    cmp name_end(%rip), %rax
+    sete %cl
+    neg %rcx
+    sub $CELL, %r15
+    mov %rcx, (%r15)
     ret
 
 # ---------- EXECUTE (Forth-level) ----------
@@ -2817,9 +2836,15 @@ forth_colon:
 #
 .global forth_semicolon
 forth_semicolon:
-    # Guard: must be in compile mode
+    # Guard: a definition must be open. That is LATEST's HIDDEN bit and not
+    # STATE, which `[` makes 0 inside a definition: a word that postpones `;`
+    # ends the definition from there too. STATE alone counts as well, for a
+    # program that set it with nothing open.
+    testb $F_HIDDEN, 8(%r12)
+    jnz .Lsemi_open
     cmpq $0, state(%rip)
     je .Lsemi_err
+.Lsemi_open:
 
     # Check control-flow stack balance: DSP must match what : saved
     mov colon_dsp(%rip), %rax
@@ -2892,9 +2917,10 @@ forth_semicolon:
                                     #   label used to open-code
 
 .Lsemi_err:
-    # ; reached in interpret mode. The outer interpreter rejects it before
-    # here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is the
-    # backstop for the paths that bypass that check, notably ' ; EXECUTE.
+    # ; reached with nothing to end. The outer interpreter rejects a typed one
+    # before here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is
+    # the backstop for the paths that bypass that check, notably ' ; EXECUTE
+    # and a word that postpones it.
     # Do nothing: compiling a RET at HERE would corrupt whatever is there.
     ret
 
@@ -3366,12 +3392,17 @@ forth_evaluate:
     # SysV and forth_interpret_line does not keep it: restoring from the bare
     # register put whatever the string's last call left there into source_id
     # (`s" nosuchword" evaluate`, then `source-id .` at the prompt, said 10).
-    # walk_base beside it: a string has no next line for REFILL. Two slots, so
-    # the stack's parity is what it was.
+    # walk_base beside it: a string has no next line for REFILL. And name_end,
+    # which the string's own names overwrite. An even number of slots, so the
+    # stack's parity is what it was.
     push %r8
     pushq walk_base(%rip)
+    pushq name_end(%rip)
+    pushq name_end(%rip)            # (padding)
     movq $0, walk_base(%rip)
     call forth_interpret_line
+    popq name_end(%rip)
+    popq name_end(%rip)
     popq walk_base(%rip)
     pop %r8
     push %rax                       # save result
@@ -3436,6 +3467,8 @@ forth_evaluate:
 # data stack holds nothing of ours, and an error is reported and thrown.
 .global forth_evaluate_lines
 forth_evaluate_lines:
+    pushq name_end(%rip)
+    pushq name_end(%rip)            # (padding)
     pushq source_addr(%rip)
     pushq source_len(%rip)
     pushq to_in(%rip)
@@ -3445,7 +3478,7 @@ forth_evaluate_lines:
     pushq walk_next(%rip)
     pushq err_pfx_addr(%rip)        # the outer token's wording: see EVALUATE
     pushq err_pfx_len(%rip)
-    push %rax                       # a slot for the result; 10 pushes in all
+    push %rax                       # a slot for the result; 12 pushes in all
                                     #   leave RSP as walk_lines wants it
     mov (%r15), %rcx                # RCX = u (top)
     mov CELL(%r15), %rax            # RAX = c-addr
@@ -3469,6 +3502,8 @@ forth_evaluate_lines:
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
+    popq name_end(%rip)
+    popq name_end(%rip)
     test %rax, %rax
     jnz .Leval_failed
     ret
@@ -3589,11 +3624,12 @@ forth_included:
     # overwrites source_addr/source_len/to_in to point at this file's lines;
     # the caller must keep parsing its own line after we return, and the mmap is
     # freed on exit — so these must be restored (otherwise a later parse reads a
-    # freed page). 3 pushes + an 8-byte pad keep the 16-byte call alignment.
+    # freed page). name_end goes with them. 4 pushes keep the 16-byte call
+    # alignment.
     pushq source_addr(%rip)
     pushq source_len(%rip)
     pushq to_in(%rip)
-    sub $8, %rsp
+    pushq name_end(%rip)
 
     # Process file line by line
     mov %rbx, walk_base(%rip)
@@ -3659,7 +3695,7 @@ forth_included:
     mov %rbp, %rsi
     call platform_munmap
     # Restore the outer interpreter's source pointers (saved before the loop)
-    add $8, %rsp
+    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
@@ -3727,7 +3763,7 @@ forth_included:
     mov %rbp, %rsi
     call platform_munmap
     # Restore the outer interpreter's source pointers (saved before the loop)
-    add $8, %rsp
+    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
@@ -5839,10 +5875,10 @@ forth_source:
 #   [ 32] walk_base      [ 40] in_load       [ 48] cur_line_off
 #   [ 56] cur_source_id  [ 64] file_line_num [ 72] file_name_len
 #   [ 80] file_name_addr [ 88] il_rsp        [ 96] source_id
-#   [104] to_in          [112] source_len    [120] source_addr
-#   [128] LATEST         [136] saved LP      [144] saved DSP
-#   [152] CATCH's return address
-.equ CATCH_SOURCE, 15*CELL          # the interpreter's part: [8] up to [128]
+#   [104] name_end       [112] (padding)     [120] to_in
+#   [128] source_len     [136] source_addr   [144] LATEST
+#   [152] saved LP       [160] saved DSP     [168] CATCH's return address
+.equ CATCH_SOURCE, 17*CELL          # the interpreter's part: [8] up to [144]
 
 # The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
 # 8 that Forth 2012 requires a system to accept; LOCAL_NAME_MAX matches the
@@ -6514,6 +6550,8 @@ forth_catch:
     pushq source_addr(%rip)         # frame: input source + error context
     pushq source_len(%rip)
     pushq to_in(%rip)
+    pushq name_end(%rip)            # (padding: an even number of cells)
+    pushq name_end(%rip)
     pushq source_id(%rip)
     pushq il_rsp(%rip)
     pushq file_name_addr(%rip)
@@ -6589,6 +6627,8 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq file_name_addr(%rip)
     popq il_rsp(%rip)
     popq source_id(%rip)
+    popq name_end(%rip)
+    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
@@ -7480,7 +7520,8 @@ DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
 DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
-DEFWORD dict_abort,      "abort",      forth_abort,       dict_refill
+DEFWORD dict_name_end_q, "(name-end?)", forth_name_end_query, dict_refill
+DEFWORD dict_abort,      "abort",      forth_abort,       dict_name_end_q
 DEFWORD dict_quit,       "quit",       forth_quit,        dict_abort
 DEFWORD dict_unused,     "unused",     forth_unused,      dict_quit
 DEFWORD dict_case,       "case",       forth_case,        dict_unused,    F_IMMEDIATE+F_COMPILE_ONLY
@@ -7861,6 +7902,8 @@ source_len:                         # PARSE-WORD: total length of input
 .global to_in
 to_in:                              # PARSE-WORD: current parse offset
     .quad 0
+name_end:                           # PARSE-WORD: where the last name ended, an
+    .quad 0                         #   address, so it is of one buffer only
 .global optimize
 optimize:                           # may compile_word choose anything but a call?
     .quad -1                        #   (optimize) in Forth; main.s clears it when

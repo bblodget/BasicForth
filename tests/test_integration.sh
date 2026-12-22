@@ -805,6 +805,23 @@ assert_contains "stray ; aborts the line, stack untouched" "1 2 ; + .
 # and it is still perfectly good at the end of a definition
 assert_contains "; still ends a definition"    ": sq dup * ; 5 sq ."          "25"
 assert_result "; still ends a :noname"       ":noname 9 ; execute ."        "9"
+# A word that postpones `;` ends the definition from between [ and ] too, where
+# STATE is 0. With nothing open it still does nothing.
+assert_result "a postponed ; ends a definition between [ and ]" \
+': p; postpone ; ;
+: a 42 [ p;
+a . ." st=" state @ . : b 7 ; a b + .'                      "42 st=0 49"
+assert_result "...a :noname, and one with locals and a loop" \
+': p; postpone ; ;
+:noname 9 [ p; execute .
+: s {: n | t :} n 0 ?do i t + to t loop t [ p;
+5 s . depth .'                                              "10 0"
+assert_error "...but not with control flow still open" \
+': p; postpone ; ;
+: a if [ p;'                                                "unresolved control flow: a"
+assert_result "...and with nothing open does nothing" \
+': p; postpone ; ;
+: a 1 ;  here p; here = . a .'                              "-1 1"
 # The same rejection inside EVALUATE, which runs the same outer interpreter.
 # UPDATED 2026-08-17 with the propagation fix: EVALUATE no longer swallows the
 # report, so the error prints AND stops the caller. This assertion used to
@@ -2720,6 +2737,39 @@ assert_contains "um/mod"             "42 0 10 um/mod . ."               "4 2"
 assert_contains "fm/mod positive"    "7 s>d 2 fm/mod . ."               "3 1"
 assert_contains "fm/mod negative"    ": test 7 s>d -2 fm/mod . . ; test"  "-4 -1"
 assert_contains "sm/rem"             ": test 7 s>d -2 sm/rem . . ; test"  "-3 1"
+# */ and */mod round toward zero, as / and /mod do. Each line is the three
+# operands, the quotient and the remainder, the ends of the range among them.
+smd_cases='variable smd-bad  variable smd-n
+: smd ( n1 n2 n3 quot rem -- )  {: a b c q r :}
+    1 smd-n +!
+    a b c */ q <>  a b c */mod q <> swap r <> or  or
+    if 1 smd-bad +! smd-n @ . then ;
+7 2 -3 -4 2 smd
+-7 2 3 -4 -2 smd
+-7 -2 3 4 2 smd
+-7 2 -3 4 -2 smd
+0 -5 3 0 0 smd
+5 0 -3 0 0 smd
+-1 1 2 0 -1 smd
+1 1 -2 0 1 smd
+9223372036854775807 9223372036854775807 9223372036854775807 9223372036854775807 0 smd
+-9223372036854775808 -9223372036854775808 -9223372036854775808 -9223372036854775808 0 smd
+9223372036854775807 2 -3 -6148914691236517204 2 smd
+-9223372036854775808 2 3 -6148914691236517205 -1 smd
+-9223372036854775808 9223372036854775807 -9223372036854775808 9223372036854775807 0 smd
+9223372036854775807 -9223372036854775808 9223372036854775807 -9223372036854775808 0 smd
+9223372036854775807 -1 1 -9223372036854775807 0 smd
+-9223372036854775808 1 1 -9223372036854775808 0 smd
+-9223372036854775808 -1 3 3074457345618258602 2 smd
+9223372036854775807 9223372036854775807 -9223372036854775808 -9223372036854775806 1 smd
+.( bad=) smd-bad @ . .( of=) smd-n @ .'
+assert_result "*/ and */mod: round toward zero" "$smd_cases" "bad=0  of=18"
+assert_result "*/ and */mod: with a factor of 1 they are / and /mod" \
+"variable bad
+: same ( n d -- )  {: n d :}  n 1 d */ n d / <>  if 1 bad +! then
+    n 1 d */mod  n d /mod  rot <> -rot <> or  if 1 bad +! then ;
+: all  21 -20 do  8 -7 do  i if j i same then  loop loop ;
+all .( bad=) bad @ ."                                           "bad=0"
 # A divisor above 2^63 lets the partial remainder reach 65 bits. ARM64 divides
 # in a loop and has to keep the 65th; x86-64 has an instruction. Each line is a
 # dividend (low cell, high cell), a divisor, and the quotient and remainder.
@@ -3184,6 +3234,24 @@ assert_result "word: nothing left on the line" "$wd
 : w2 [char] , word [w] ; w2"                                    "[]"
 assert_result "word: only delimiters left" "$wd
 : w2 [char] , word [w] ; w2 ,,,"                                "[]"
+assert_result "word: a space after the first delimiter is text" "$wd
+: w3 2 0 do [char] , word [w] loop ; w3 a b, c d,5 ."          "[a b][ c d]5"
+assert_result "word: so is one that >IN was moved to" "$wd
+: w4 3 >in +! [char] , word [w] ; w4 ab cd,"                    "[ cd]"
+assert_result "word: the space that ends a name parse-word read is not" "$wd
+: w5 parse-word type [char] , word [w] ; w5 ab  cd,"            "ab[ cd]"
+assert_result "word: nor the one after its own name, after an evaluate" "$wd
+: w6 s\" 1 drop\" evaluate [char] , word [w] ; w6  ab,"         "[ ab]"
+assert_result "word: ...or a throw out of one" "$wd
+: x9 9 throw ;  : ev s\" x9\" evaluate ;
+: w7 ['] ev catch . [char] , word [w] ; w7  ab,"                "9 [ ab]"
+wd_inc="$(mktemp)"
+printf '1 drop\n\n2 drop\n' > "$wd_inc"
+assert_result "word: ...or a file it loads" "$wd
+: w8 s\" $wd_inc\" included [char] , word [w] ; w8  ab,"        "[ ab]"
+rm -f "$wd_inc"
+assert_result "word: ...or a buffer of lines it runs" "$wd
+: w9 s\" 1 drop\" (evaluate-lines) [char] , word [w] ; w9  ab,"  "[ ab]"
 # From a file, because a tab typed at the prompt asks for completion.
 wd_file="$(mktemp)"
 printf '%s\nbl word\t \tfoo\t7 . [w]\n: w2 [char] , word [w] ;\nw2\ta b, w2\n8 .\n' "$wd" > "$wd_file"
@@ -11783,6 +11851,43 @@ assert_result "postpone of a constant and a variable" \
 '6 constant k variable v 7 v ! : body postpone k postpone v postpone @ postpone * ; immediate
 : t body ; t .'  "42"
 assert_result "postpone of an immediate constant" '42 constant k immediate : t postpone k ; t .'  "42"
+# s" ." and abort" choose by STATE when they are typed. A postponed one compiles
+# whatever STATE is, so it works from between [ and ] too.
+assert_result 'a postponed s" compiles between [ and ]' \
+': ps postpone s" ;
+: t [ ps two words" ] type ; ." <" t ." >" depth .'            "<two words>0"
+assert_result 'a postponed ." compiles between [ and ]' \
+': pd postpone ." ;
+: t 1 . [ pd later" ] 2 . ; ." <" t ." >"'                    "<1 later2 >"
+assert_result 'a postponed abort" compiles between [ and ]' \
+": pa postpone abort\" ;
+: t [ pa boom\" ] 7 . ;
+0 t  1 ' t catch . depth ."                                    "7 boom
+-2 1"
+assert_result "...and all three as a word a definition runs" \
+': ps postpone s" postpone type ; immediate
+: pd postpone ." ; immediate
+: pa postpone abort" ; immediate
+: t ps a" pd b" 0 pa c" ; t'                                   "ab ok"
+assert_result "...in a definition that is all on the way out of [" \
+': p; postpone ; ;  : ps postpone s" ;
+: t [ ps xy" p; t type state @ .'                              "xy0"
+assert_error 'a postponed s" with no definition open is refused' \
+': ps postpone s" ;
+ps x"'                                                         "no definition is open: ps"
+assert_result "...and compiles nothing, abort\" included" \
+': pa postpone abort" ; : pd postpone ." ;
+here 5
+pa x"
+pd x"
+. here = .'                                                    "5 -1"
+assert_result "typed ones still interpret" \
+'s" one" type ." two" 0 abort" three" : t s" 1" type ." 2" 0 abort" 3" ; t' "onetwo12"
+assert_result "...between [ and ] too" \
+': t [ ." now " s" xy" type ] 5 ; t .'                         "now xy5"
+assert_error "postpone is compile-only" 'postpone dup'          "compile only: postpone"
+assert_error "postpone names a word it cannot find" \
+    ': t postpone nosuchword ;'                                "? nosuchword"
 
 # The off switch. Set here, whichever way the suite itself is being run.
 opt_run() { printf '%s\n' "$1" | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | sed '/^> /d'; }

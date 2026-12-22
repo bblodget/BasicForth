@@ -94,6 +94,7 @@ have. A colon word, a primitive and an unassigned code compile as a plain call.
 |---|---|
 | the outer interpreter, a normal word while compiling | the one FIND matched |
 | `postpone` of an immediate word | the one FIND matched |
+| `postpone` of `s"`, `."` or `abort"` | none: `core.fs` compiles a call to the word's compiling half, by its xt |
 | `postpone` of any other word | the one FIND matched, kept as a literal in front of a call to `(compile-name)` |
 | `compile,` | none: it has only an xt |
 

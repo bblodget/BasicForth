@@ -97,11 +97,16 @@ Like `parse`, but skips leading delimiters and returns a *counted* string (use
     shout !!hey you! 5 .     \ hey you5
 
 The one space or tab that ends the name before the text is skipped too,
-whatever the delimiter. With a space as the delimiter (`bl word`), any white
-space counts as one. The string is empty when nothing is left on the line. It
-sits at `here`, so use it or copy it before anything else is put there. The
-count is one byte: text of more than 255 characters does not fit, and `parse`
-has no such limit.
+whatever the delimiter. Any other space is part of the text, so a word that
+runs `word` twice gets the one after the first delimiter:
+
+    : two  2 0 do  [char] , word count type [char] | emit  loop ;
+    two one, two,           \ one| two|
+
+With a space as the delimiter (`bl word`), any white space counts as one. The
+string is empty when nothing is left on the line. It sits at `here`, so use it
+or copy it before anything else is put there. The count is one byte: text of
+more than 255 characters does not fit, and `parse` has no such limit.
 
 ## source ( -- c-addr u )
 The current input buffer (the line or string being interpreted).

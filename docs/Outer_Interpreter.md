@@ -201,10 +201,13 @@ Three global variables in `core.s` manage the input source:
 | `source_addr` | Pointer to the current input buffer              |
 | `source_len`  | Total length of the input line                   |
 | `to_in`       | Current parse offset (advanced by PARSE-WORD)    |
+| `name_end`    | Address where PARSE-WORD last ended a name       |
 
-These are set by the REPL after each ACCEPT and read by PARSE-WORD.
+The first three are set by the REPL after each ACCEPT and read by PARSE-WORD.
 Multiple calls to PARSE-WORD within one line advance `to_in` to extract
-successive tokens.
+successive tokens. It is left on the space after a token. `(name-end?)` is true
+while it is still there, by `name_end`: WORD drops that one space, which belongs
+to the name, and keeps any other.
 
 EVALUATE and INCLUDED save and restore these variables so nested input
 sources work correctly. EVALUATE saves them in callee-saved registers;

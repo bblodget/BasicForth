@@ -48,6 +48,8 @@ extern void forth_parse_word(void);
 extern void forth_execute(void);
 extern void forth_mul(void);
 extern void forth_divmod(void);
+extern void forth_m_star(void);
+extern void forth_sm_rem(void);
 extern void forth_one_plus(void);
 extern void forth_one_minus(void);
 extern void forth_abs(void);
@@ -436,6 +438,46 @@ static void test_divmod_by_zero(void)
              "rem=%ld quot=%ld depth=%d",
              stack_depth(dsp_out) >= 2 ? dsp_out[1] : -1,
              dsp_out[0], stack_depth(dsp_out));
+}
+
+/* M* and then SM/REM is what star-slash and star-slash-MOD run. C divides
+ * toward zero too.
+ * A quotient that does not fit a cell is left out: the standard leaves the
+ * result open. */
+static void test_m_star_sm_rem(void)
+{
+    static const int64_t v[] = { 0, 1, -1, 2, -2, 3, -3, 7, -7, 1000, -1000,
+        INT64_MAX, INT64_MAX - 1, -INT64_MAX, INT64_MIN };
+    const int n = sizeof v / sizeof v[0];
+    int64_t *dsp_in, *dsp_out;
+    int tried = 0;
+
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            for (int k = 0; k < n; k++) {
+                __int128 p = (__int128)v[i] * v[j], q, r;
+                if (v[k] == 0)
+                    continue;
+                q = p / v[k];
+                r = p % v[k];
+                if (q > INT64_MAX || q < INT64_MIN)
+                    continue;
+                dsp_in = setup_3(v[i], v[j], v[k]);
+                call_primitive(forth_m_star, dsp_in + 1, &dsp_out);
+                call_primitive(forth_sm_rem, dsp_in, &dsp_out);
+                tried++;
+                if (stack_depth(dsp_out) != 2 || dsp_out[1] != (int64_t)r
+                        || dsp_out[0] != (int64_t)q) {
+                    fail("M* SM/REM: as C divides",
+                         "%ld %ld %ld: rem=%ld quot=%ld depth=%d", v[i], v[j],
+                         v[k], dsp_out[1], dsp_out[0], stack_depth(dsp_out));
+                    return;
+                }
+            }
+    if (tried > 1000)
+        pass("M* SM/REM: as C divides");
+    else
+        fail("M* SM/REM: as C divides", "only %d cases", tried);
 }
 
 static void test_one_plus(void)
@@ -1941,6 +1983,44 @@ static void test_type_codes(void)
     }
 }
 
+/* (name-end?): true where PARSE-WORD left >IN, false once something else moved
+ * it, and true again after a nested EVALUATE. */
+static void test_name_end(void)
+{
+    static const struct { const char *name, *src; int64_t want; } t[] = {
+        { "(name-end?): after PARSE-WORD, not after PARSE",
+          ": t parse-word 2drop (name-end?) 10 * 41 parse 2drop (name-end?) + ;"
+          " t ab x)", -10 },
+        { "(name-end?): not when >IN has moved",
+          ": t 1 >in +! (name-end?) ; t  ", 0 },
+        { "(name-end?): kept across EVALUATE",
+          ": t s\" 1 drop\" evaluate (name-end?) ; t", -1 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int depth;
+        int64_t got = eval_1(t[i].src, &depth);
+        if (depth == 1 && got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got %ld depth=%d", got, depth);
+    }
+}
+
+/* `;` goes by the open header, not by STATE, which `[` has made 0. */
+static void test_semicolon_state_0(void)
+{
+    static const struct { const char *name, *src; int64_t want; } t[] = {
+        { "; ends a definition while STATE is 0",
+          ": p postpone ; ; : w 42 [ p (latest@) 8 + c@ 64 and", 0 },
+        { "; with nothing open compiles nothing",
+          ": p postpone ; ; create x p here x -", 0 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int depth;
+        int64_t got = eval_1(t[i].src, &depth);
+        if (depth == 1 && got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got %ld depth=%d", got, depth);
+    }
+}
+
 extern char compiler_state, compiler_state_end;
 extern int64_t colon_code_len_addr, colon_dsp, saved_latest, saved_here;
 extern int64_t do_depth, leave_count, locals_count;
@@ -2094,6 +2174,7 @@ int main(void)
     test_divmod_negative();
     test_divmod_overflow();
     test_divmod_by_zero();
+    test_m_star_sm_rem();
     test_one_plus();
     test_one_minus();
     test_abs();
@@ -2195,6 +2276,8 @@ int main(void)
     test_lit();
     test_lit_negative();
     test_type_codes();
+    test_semicolon_state_0();
+    test_name_end();
     test_compiler_state();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)

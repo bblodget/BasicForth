@@ -50,6 +50,17 @@ build words that build words.
     : test   5 0> if 111 else 222 endif . ;
     test              \ 111
 
+`s"`, `."` and `abort"` act at once at the prompt and compile in a definition,
+but a postponed one always compiles, even between `[` and `]`:
+
+    : hush"  postpone s"  postpone 2drop ; immediate
+    : quiet  hush" not shown" ." shown" ;
+    quiet             \ shown
+
+Run with no definition open, it has nothing to compile into and is refused:
+`no definition is open`. `'`, `to`, `is`, `+to` and `{:` still choose by
+`state` when they run, postponed or not.
+
 ## compile, ( xt -- )
 Append a call to the word with execution token `xt` into the definition currently
 being compiled — the low-level "compile a call" used by defining words.
