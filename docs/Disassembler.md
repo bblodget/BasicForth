@@ -9,10 +9,9 @@ on-demand Linux dev module:
 > : sq dup * ;
  ok
 > dis sq
-sq: 11 bytes at 0043AEE4 (dictionary)
+sq: 10 bytes at 0043AEE4 (dictionary)
   43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
-  43aee9:  e8 df 68 fc ff    call   0x4017cd  \ *
-  43aeee:  c3                ret
+  43aee9:  e9 df 68 fc ff    jmp    0x4017cd  \ *
 > dis dup
 dup: primitive at 004016E4 (in the binary)
 00000000004016e4 <forth_dup>:
@@ -63,6 +62,13 @@ the header `CodePtr` fields) and appends the word's name:
 ```
 
 That turns the listing into a readable decompile of the definition.
+
+**A definition may end in a jump, with no return.** A call in the last place is
+compiled as a jump to the word (see docs/Compiler.md, "Tail Calls"), and the
+listing names it as it does a call. There is a `ret` when the last thing is not
+such a call. With `BASICFORTH_OPTIMIZE=0` every definition ends in one. The
+listing stops where the header's `CodeLen` says, not at a `ret`. After a
+`recurse exit` that became a jump there is one `ret` that nothing reaches.
 
 **A word that holds data leaves an address, not a call.** A reference to a
 variable, a value, a deferred word or a `does>` word is compiled in place (see
@@ -126,7 +132,8 @@ are — hex column intact, meaning in the margin:
 
 A literal that matches a word's `CodePtr` is named (`['] dup` reads as
 `\ xt: dup`), and so is the header that `postpone` leaves in front of a call to
-`(compile-name)` (`\ nt: dup`); the string runtime's own call is annotated `\ (s")` even
+`(compile-name)` (`\ nt: dup`), or of the jump to it that ends a definition; the
+string runtime's own call is annotated `\ (s")` even
 though it has no dictionary entry.
 
 The idiom addresses are **self-calibrated**: at load time the module

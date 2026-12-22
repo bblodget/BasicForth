@@ -346,6 +346,35 @@ about half of `fib`'s gain.
 The step starts with tests for the return-stack cases above, since the
 suites passed both unsound rules.
 
+**Built 2026-12-22,** on both architectures and as decided.
+[Compiler.md](Compiler.md) has the rules under "Tail Calls". Not timed yet.
+
+| `core.fs`, optimizations on | x86-64 | ARM64 |
+|---|---|---|
+| colon definitions | 466 | 466 |
+| ways out of them | 886 | 886 |
+| ways out that are jumps | 620 | 620 |
+| definitions with a jump | 365 | 365 |
+| clean definitions | 246 | 246 |
+| dictionary, bytes | 162,941, was 163,511 | 151,968, was 154,424 |
+
+- **The two architectures convert the same returns,** compared word by word
+  over `core.fs` and seven libraries: 1110 jumps in 883 definitions on each.
+- **Fewer than the 675 counted in the study,** mostly for decision 3: the
+  prototype converted returns that a branch also lands on.
+- **With the switch off** the code is byte for byte what it was. Only the
+  flags byte of the headers differs.
+- **Five primitives carry the flag:** `>r` `r>` `r@` `lit` and `execute`. A
+  script reads both `core.s` files and checks the list against the code.
+- **`recurse exit` is rewritten at `;`,** since only then is it known whether
+  the definition is clean.
+- **More makes a word unclean than the study listed:** a branch between an
+  `unloop` and its `exit`, `exit` with a loop open, `i` after an `unloop`, and
+  `does>` run on a finished colon word.
+- **Hand-laid code after an early `exit`** does not undo a jump that `exit`
+  has already compiled. It does not need to: that jump depends on its callee
+  only.
+
 ### 5. Waiting constants, then folding
 
 A literal waits in place of being compiled at once.

@@ -142,10 +142,9 @@ docs/Disassembler.md.
     require disasm.fs
     : sq dup * ;
     dis sq
-    \ sq: 11 bytes at 0043AEE4 (dictionary)
+    \ sq: 10 bytes at 0043AEE4 (dictionary)
     \   43aee4:  e8 fb 67 fc ff   call 0x4016e4  \ dup
-    \   43aee9:  e8 df 68 fc ff   call 0x4017cd  \ *
-    \   43aeee:  c3               ret
+    \   43aee9:  e9 df 68 fc ff   jmp  0x4017cd  \ *
 
 ## time ( "name" -- )
 The benchmarking front door: run `<name>` and print how long it took, as

@@ -14,13 +14,33 @@ At a glance:
     r@   ( -- x ) ( R: x -- x )     copy it back, leaving it there
 
 **These words are compile-only** — use them inside a `:` definition, not at the
-interactive prompt. Three rules keep the return stack safe:
+interactive prompt. Four rules keep the return stack safe:
 
 - **Balance them.** Every `>r` needs a matching `r>` in the same definition,
   before it returns — otherwise the word returns to the wrong place and crashes.
 - **Don't straddle a `;` or a word call** with an unbalanced item.
+- **Leave the return addresses to words that mean it.** A word may take its own
+  return address off with `r> drop`, and then returns to its caller's caller. It
+  has to have been called for that, and it always is: a word that uses `>r`,
+  `r>` or `r@`, or calls a word that does, is never jumped to (below).
 - The loop index `i` lives on the return stack, so pair any `>r`/`r>` *within* a
   single pass of a `do … loop`.
+
+**Calling a word last costs no return stack.** A definition that ends in a call
+ends in a jump to that word instead, so the word returns straight to the
+definition's caller. A word that ends by calling itself then runs in constant
+return stack, however deep it goes:
+
+    : down  dup if 1- recurse exit then drop ;
+    10000000 down                 \ no overflow
+
+`recurse` has to be the last thing before `;` or `exit`, and nothing in the word,
+or in the words it calls, may use `>r` `r>` `r@`, `execute`, `compile,` or a
+deferred word. `recurse *` is not such a call: the `*` comes after it. Nor is a
+`recurse` right before the last `then`; write `recurse exit then` instead.
+
+This is one of the compiler's optimizations. With `BASICFORTH_OPTIMIZE=0` in the
+environment every call uses return stack, and a deep recursion may overflow it.
 
 ## >r ( x -- ) ( R: -- x )
 Move the top data-stack item to the return stack ("to-R").

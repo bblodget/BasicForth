@@ -35,16 +35,24 @@ Define a word, then ask to see its machine code:
 
 The banner tells you where the code lives (an address in the
 *dictionary*) and how big it is — a couple dozen bytes at most. Then the
-listing: a `call` per word and a `ret` (on ARM64 the calls are `bl`, with
-an `stp`/`ldp` pair bracketing them — the frame link its ABI wants).
-That's the whole word. `next`.
+listing: a `call` to `dup`, and normally a `jmp` to `*` (on ARM64 they are
+`bl` and `b`, with an `stp`/`ldp` pair that saves the return address and
+restores it). That's the whole word. `next`.
 
 ## Subroutine Threaded Code
 
-Look at what the compiler did with `: sq dup * ;` — it compiled one `call`
-per word in the definition, and `;` became `ret`. This scheme is called
-**Subroutine Threaded Code**, and it's the heart of BasicForth: your
-definition *is* a machine-code subroutine, run by the CPU directly.
+Look at what the compiler did with `: sq dup * ;` — it compiled one
+instruction per word in the definition, and each one runs that word. This
+scheme is called **Subroutine Threaded Code**, and it's the heart of
+BasicForth: your definition *is* a machine-code subroutine, run by the CPU
+directly.
+
+Why is the last one a jump? A `call` comes back, and after `*` there is
+nothing left for `sq` to do but return. So `sq` jumps, and `*` returns
+straight to whoever called `sq`. When the last thing is not a call, the
+definition ends in a `ret` of its own, as you'll see. (Started with
+`BASICFORTH_OPTIMIZE=0`, BasicForth compiles the last one as a `call` too,
+and a `ret` after it, in every definition.)
 
 The `\ dup` and `\ *` at the ends of the lines are `dis` helping you: a
 raw listing only shows target addresses, so `dis` looks each one up in the
@@ -70,8 +78,8 @@ Your words and the built-ins are the same kind of thing. Prove it:
     : cube  dup sq * ;
     dis cube
 
-Three calls and a `ret` — and the middle call's target is your own `sq`,
-annotated just like the primitives around it. When you define a word, you
+One line for each of the three words — and the middle call's target is your
+own `sq`, annotated just like the primitives around it. When you define a word, you
 extend the machine's vocabulary on equal footing with `dup` and `*`.
 `next`.
 
@@ -85,7 +93,8 @@ Numbers need different treatment — there's no `call 5`. Look:
 No call at all. The compiler builds the 5 *into* an instruction that
 writes it straight to the stack, so the number is right there in the
 disassembly where you can read it. That is the cheapest thing it could
-possibly do: nothing is fetched, nothing is called. `next`.
+possibly do: nothing is fetched, nothing is called. And here is the `ret`:
+there is no last call to jump to. `next`.
 
 ## Data hiding in the instruction stream
 
