@@ -54,6 +54,15 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **`[ENGINE]` Engine plan, step 3: constants, variables and their
+      kin compiled in place. DONE 2026-12-22.** A compiled reference to
+      a constant, a `create`d word, a value, a `does>` child or a
+      deferred word no longer calls the word's stub. Laptop: `bubble`
+      0.12x of v0.24.0, `fcp` 0.31x, `cd16sim` 0.35x, `matrix` 0.47x. Pi
+      400: 0.48x, 0.58x, 0.56x, 0.72x. `make gates-all` and the Pi
+      passed with the switch on and off. The table, the costs and what
+      was left are in `docs/Engine_Plan.md`.
+
 - [x] **`[ENGINE]` Engine plan, step 2: the compiler groundwork. DONE
       2026-12-21.** One place compiles a word reference
       (`compile_word`), type codes for constants, `create`d words and
