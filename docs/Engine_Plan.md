@@ -1,0 +1,295 @@
+# Engine Plan
+
+The order of work on the compiler and the engine: what each step is, what
+it needs, how to tell it worked, and what was measured to justify it. The
+optimizer path was reopened on 2026-12-21. No step here has been built.
+
+The reading behind it is in `docs/Papers/`. The items themselves, with
+their detail, are in `docs/TODO.md` under "Performance / Optimizer"; this
+page gives their order and the reasons for it.
+
+## Rules for Every Step
+
+- Each step is an `[ENGINE]` item: one at a time, on a branch named
+  `engine/<item>`, both architectures, `make gates-all` and a run on the
+  Pi 400 before it merges.
+- From step 2 on there is an off switch, and the suites run with the
+  optimizations on and with them off. The results have to match.
+- `tests/bench/run.py --compare` on the laptop and on the Pi, against the
+  baselines below. The numbers go in the item when it closes.
+- A step that changes what `dis` shows sweeps `docs/Disassembler.md`,
+  `docs/Defining_Words.md` and the Machine-Code lesson in the same branch.
+- Each step ships alone. A step that does not show in the benchmarks it
+  names is stopped and looked at before the next one starts.
+
+## Baselines
+
+v0.24.0, 2026-12-21, `tests/bench/run.py --more`. Laptop: Ryzen 9 8945HS.
+Pi 400: Cortex-A72, with `--loops 20000000`. Programs in ms, loops in ns
+per pass. gforth-fast 0.7.3 on the laptop, for scale; its runs were noisy.
+
+| Row | Laptop | Pi 400 | gforth-fast, laptop |
+|---|---|---|---|
+| `fib` | 104 | 294 | 92 |
+| `siev` | 158 | 585 | 76 |
+| `matrix` | 28 | 51 | 15 |
+| `bubble` | 531 | 1030 | 109 |
+| `mandel` | 82 | 178 | 104 |
+| `cd16sim` | 618 | 1299 | 301 |
+| `fcp` | 1767 | 3824 | 1213 |
+| `con drop` (a constant) | 5.5 | 12.7 | |
+| `var @ drop` | 8.6 | 14.9 | |
+| `i var !` | 31.1 | 13.4 | |
+| `1 var +!` | 34.5 | 26.6 | |
+| `dfr` (a deferred word) | 12.4 | 16.0 | |
+| `pair 2@ 2drop` | 11.5 | 27.8 | |
+| `i 1+ 1+ 1+ 1+ drop` | 4.1 | 13.3 | |
+| `i 4 + drop` | 1.6 | 1.6 | |
+
+The saved files are `tests/bench/v0.24.0-laptop.json`,
+`v0.24.0-pi400.json` and `gforth-fast-laptop.json`.
+
+## What Was Measured First
+
+**Compiling a constant or a variable in place is the largest single
+gain.** By hand, with `[ k ] literal` where the source names a variable or
+a constant, x86-64, 2026-12-21:
+
+- A sieve written with variables: 15,147 million cycles as written, 2,810
+  with its variables and constants as literals. 5.4 times.
+- The inner loop of `bubble`: 148 cycles a pass as written, 74 with its one
+  constant as a literal, 26 with `2@` and `2!` in machine code as well.
+
+**It also removes most of the false sharing, with no change of layout.** A
+store next to running code costs about 125 cycles on x86-64. The code it
+sits next to is its own word's stub, and a stub that compiled code no
+longer calls never runs.
+
+**Padding was tried and is not in the plan.** A `create`d body on its own
+64-byte line, with every header starting a line too, took `i v !` from 160
+cycles to 65, a sort of 1000 lines from 682 million cycles to 543, and the
+sieve from 15,147 to 12,415. It cost 26 KB of the 382 KB free and 5% at
+startup, made the stub call itself dearer (`v drop` from 30 cycles to 51,
+since a 64-aligned address puts costly bytes in the stub's cell), did
+nothing for a value, and added nothing at all once the sieve's variables
+were literals. The gates passed on that build, so no test depends on where
+a body or a header lands.
+
+**Where the time goes.** A profile of three programs on x86-64, from the
+reading session and not repeated here: about 60% of the cycles are in
+primitives, mostly tiny ones (`+`, `@`, `!`, `dup`, `and`, `swap`), 26 to
+30% in colon words, and 8 to 11% in `forth_lit`. These programs only
+compute. A game that waits for its next frame gains less.
+
+**The Pi differs.** It has no store penalty next to code, so the split
+buys it no speed. A constant costs it 12.7 ns and each `1+` in a chain
+about 3.3 ns, against 1 ns on the laptop: the stub and the trip through
+memory for every stack item are what cost there.
+
+## The Steps
+
+### 1. Small wins that depend on nothing
+
+- `2@`, `2!` and `+!` as primitives, on both architectures. Expect little
+  from `+!` alone: `1 var +!` takes 34.5 ns on the laptop and `i var !`
+  alone takes 31, so most of it is the variable, which step 3 removes.
+- x86-64 comparisons that make their flag with no jump, as the ARM64 ones
+  do. Six primitives.
+- **Shows in:** `bubble`, `pair 2@ 2drop`.
+
+### 2. Groundwork in the compiler
+
+No speed gain. Every later step stands on it.
+
+- **One place that decides how a word compiles.** One site on each
+  architecture compiles an ordinary word reference today, and `compile,`
+  is a second way in. Both go through the new place.
+- **The kind of word, from the header.** The type code in Flags2 knows
+  `defer`, `value` and `:noname`; it gains a constant, a variable or other
+  `create`d word, and a `does>` word. A table of compile routines indexed
+  by type, with no new header field.
+- **The header in hand at that place.** `find` gives the compiler an xt
+  and a flag, and `compile,` gets only an xt; the type is in the header,
+  and the way back today is a walk of the whole dictionary. The compile
+  path keeps the header it just found. `compile,` on a bare xt falls back
+  to a call, which is always correct.
+- **An off switch** that every later step respects: the plain mode a
+  debugger's single-stepping needs, and half of every test run.
+- **A record of what was compiled in place,** so `dis` can still name it.
+- **Compiler state that can be saved and restored,** so a definition can
+  later be compiled inside another (quotations).
+- **Done when:** with the switch on and nothing yet using it, compiled code
+  is byte for byte what it is today.
+
+### 3. Constants, variables and their kin compiled in place
+
+A compiled reference stops calling the word's stub.
+
+- A constant compiles its number as an immediate.
+- A variable or other `create`d word compiles its body address.
+- A value compiles a load from its cell. Not its number, which `to` can
+  change.
+- A `does>` word compiles its body address and a call to the shared code.
+- A deferred word compiles a call through its cell.
+- The word itself stays as it is, for `'`, `execute`, `>body`, `to` and
+  `is`. Nothing moves, so no layout changes in this step.
+- **Needs:** 2. Care with a word `does>` changes after it is `create`d,
+  and with `dis`, whose literal calibration reads a constant's stub.
+- **Shows in:** `bubble`, `siev`, `cd16sim`, `fcp`, and the `con`, `var`,
+  `val`, `cr8` and `dfr` rows on both machines.
+
+### 4. Tail calls
+
+A definition that ends in a call ends in a jump. On ARM64 the return
+address is restored first.
+
+- **Needs:** 2. The compiler tracks that the last thing compiled was a
+  call. Plain mode turns it off, since it hides a caller from a backtrace.
+- **First:** count how many definitions in `core.fs` and the libraries
+  qualify.
+- **Shows in:** `tail3`, `fib`, `cd16sim`.
+
+### 5. Waiting constants, then folding
+
+A literal waits in place of being compiled at once.
+
+1. Fold `1024 4 *` into one number.
+2. Use one known input: `4 +` as a single add, `v @` as a single load,
+   `9 to b` as a single store. Probably the larger gain.
+
+- **Needs:** 2 and 3. Each waiting item is an entry with a type (constant,
+  address, later a comparison), not a plain number.
+- **The rule:** everything waiting is written out before any call, branch
+  target or immediate word. `if`, `while` and `until` are the exception,
+  for step 6.
+- **Shows in:** `matrix`, `mandel`, `cd16sim`, `i 4 + drop`.
+
+### 6. Compare and branch as one
+
+`5 < if` becomes a compare and a conditional jump.
+
+- **Needs:** 5.
+- **Shows in:** `fcp`, `bubble`, `fib`. Less on ARM64.
+
+### 7. Short primitives copied in place
+
+Copied from the real primitive, with a mark set by hand that says it may
+be copied, a padding test that catches a wrong mark, and a size limit.
+
+- **Needs:** 2, and an audit of the ARM64 primitives.
+- **Watch:** code size. `cd16sim` already uses about 300 KB of the
+  dictionary. The limit, and whether the dictionary grows, are settled by
+  measuring.
+- **Shows in:** `cd16sim`, `mandel`, `i 1+ 1+ 1+ 1+ drop`.
+
+### 8. Measure again, then decide
+
+- **Top of stack in a register.** Worth more once the calls are gone, most
+  of all on the Pi. It changes nearly every primitive and has to answer
+  the empty-stack question that ended it in April 2026. Five words in a
+  scratch copy first, on both machines.
+- **Inlining colon words.** Needs nested locals.
+- **The registerized `loop`** that was once to come first: an empty loop
+  from 0.41 s to 0.36 s by estimate, so it waits for this measurement.
+
+## The Split Track
+
+Splitting code from data, and the stub change with it. One track, because
+both move the cell that today sits inside a word's stub, and designing
+that twice would be designing it wrong once.
+
+After step 3 its reasons are structural and not speed: a system that
+forbids writable and executable memory (macOS on ARM64), code that is
+read-only outside of compiling, a standalone ELF with an ordinary code
+segment, a module as a unit in memory, and somewhere for a quotation's
+code to go. What speed is left in it is `execute`, ticked words and
+deferred words reached through a stub.
+
+1. **The cell's new home,** designed once for both: where a value's and a
+   deferred word's cell live, how `>body`, `to`, `is` and `does>` find it.
+2. **Stubs that do not use `forth_lit`.** By hand on x86-64 they took 7.5
+   to 10.5 cycles against 29 to 64 today. On ARM64 a constant is three
+   instructions with no call.
+3. **`s"` text out of line,** compiled as two literals. Strings are never
+   written, so a string area is the smallest first region.
+4. **The split, with data staying put.** Code moves to its own region
+   inside the binary's image; `here`, `,`, `allot` and `create` keep their
+   meaning; only the compiler uses the second pointer.
+
+**Its slot is chosen after step 4,** with the numbers from steps 1 to 4 in
+hand: before step 5 if a Mac port, the ELF or quotations has become the
+next thing wanted, otherwise after step 7. Steps 5 to 7 add emitters, and
+the split changes the pointer every emitter writes through, so whichever
+comes second converts the other's work; that conversion is mechanical
+either way.
+
+### What the code assumes today
+
+From a survey of both architectures, 2026-12-21.
+
+**Already in the split's favor:**
+
+- Every header holds a code pointer, and `find`, `'`, `(xt-of)`,
+  `(nt>code)` and `(xt>nt)` all go through it. The built-in words already
+  have headers in `.data` and code in `.text`. "Code starts 20 bytes past
+  the header" is true only where a header is built.
+- `>body` reads the body's address from the stub's cell. No word computes
+  a body from an xt and a constant.
+- `see`, `save` and `uses` read source text. `dis` is the only reader of
+  compiled code.
+
+**What has to change:**
+
+- A value's cell and a deferred word's cell are inside the code stub and
+  are written at run time. A compiled `to` stores to that address from
+  inside a loop.
+- `does>` patches the code of a word that is already finished, at run
+  time, at a fixed offset in the stub: 13 on x86-64, 20 on ARM64.
+- Every rollback moves one HERE that covers header, code and body at once:
+  an aborted line, an unclosed definition in a file, a full dictionary,
+  the fault handler, Ctrl-C, `marker`, and the session mark. Each needs a
+  second saved pointer.
+- The code region has to stay inside the binary's image, in `.bss` as the
+  dictionary is. ARM64's `BL` reaches 128 MB and its conditional branches
+  1 MB, and both Ctrl-C handlers interrupt only code whose address lies
+  inside the image.
+- `mprotect` makes the whole dictionary readable, writable and executable,
+  and the fault handler knows only the stack guard pages.
+- A worker thread has no HERE of its own and may not compile. It does
+  write variables, and may run `to`, which writes into a stub today.
+- `core.fs` assumes new headers sit at higher addresses than old ones
+  (the directory grouping, the capture of a typed line).
+- `dis` calibrates its literal idiom from a constant's stub, and the
+  Machine-Code lesson promises `call lit` with the number inline. The unit
+  tests hand-assemble a `forth_lit` call into the dictionary.
+
+**Questions the design has to answer:**
+
+- Do headers stay with data or go with code? Lookups work either way;
+  rollback, `marker` and the session mark gain a third pointer if headers
+  get a region of their own, which the standalone ELF would want.
+- Is code read-only from the first step of the split, or does that come
+  later? `does>`, `create` and `defer` all write finished code today.
+- A register or a global for the code pointer? Only the compiler uses it,
+  but the fault, dictionary-full and break paths have to restore it.
+- How is the 512 KB divided?
+
+## After These
+
+- **A debugger.** Trace points and `stop` can be built at any time.
+  Single-stepping needs the off switch from step 2.
+- **Quotations, then closures.** They need the saved and restored compiler
+  state from step 2, and are easier with the split.
+- **A standalone ELF, then a compact one.** A follow-on project
+  (`docs/WildIdeas.md`). The record from step 2 is where its per-word
+  lists would be made.
+
+## Decided
+
+2026-12-21:
+
+- The optimizer path is open. The benchmarks in `tests/bench/` stand in
+  for the profile of a real program that the old re-entry rule asked for.
+- Compiling in place (step 3) comes before any change to the stubs, and
+  the stub change is built with the split.
+- Padding is not built.

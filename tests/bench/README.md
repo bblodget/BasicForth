@@ -19,7 +19,9 @@ nonzero, and `--save` writes nothing. `python3 tests/bench/test_run.py`
 checks the script itself against stand-in Forths. Times are
 user CPU time, the median of five runs, with startup and loading
 subtracted. Look at the spread before trusting a small difference. On a
-slow machine, `--loops 2000000` shortens the one-line loops.
+slow machine give the one-line loops more passes, not fewer: on the Pi 400,
+2 million passes left a spread as large as the numbers, and
+`--loops 20000000` brought it under 1 ns for most rows.
 
 ## The Programs
 
@@ -29,8 +31,12 @@ slow machine, `--loops 2000000` shortens the one-line loops.
 | `siev` | loops and byte access |
 | `matrix` | loops, multiplication, stack words |
 | `bubble` | memory access, comparisons, `2@` and `2!` |
+| `mandel` | multiplication, shifts, stack words, short calls |
 
-These four are Gforth's benchmark files, the ones used in the paper noted in
+`mandel` is `mandel.fs` beside the script: a Mandelbrot set in scaled
+integers, written for this suite.
+
+The first four are Gforth's benchmark files, the ones used in the paper noted in
 `docs/Papers/Stack-Caching-in-Forth.md`. They are not kept in this
 repository. The script reads them from an installed Gforth, under
 `/usr/share/gforth/` or `/usr/local/share/gforth/`, or from the directory
@@ -58,11 +64,16 @@ current directory. With them the suite takes about 35 seconds.
 The rows after the programs time one short loop body each, in ns per pass:
 constants, variables, values, `does>` words, deferred words, tail calls,
 literals and strings. They show which change had an effect; the programs
-show whether it matters. `tests/bench-locals.fs` covers locals.
+show whether it matters. The `empty loop` row is the loop alone; every
+other row has it taken off. `tests/bench-locals.fs` covers locals.
 
 ## Baselines
 
 `v0.24.0-laptop.json` and `gforth-fast-laptop.json` (Gforth 0.7.3) were
-saved on 2026-12-21 on a Ryzen 9 8945HS, with `--more`. The gforth-fast runs varied a
+saved on 2026-12-21 on a Ryzen 9 8945HS, with `--more`.
+`v0.24.0-pi400.json` was saved the same day on the Pi 400 (Cortex-A72),
+with `--more` and `--loops 20000000`; the Pi has no Gforth, so the four
+programs were given with `--programs`. `docs/Engine_Plan.md` has the
+figures side by side. The gforth-fast runs varied a
 lot, so treat its numbers as approximate. A baseline from one machine says
 nothing about another: save a new one on the machine being measured.
