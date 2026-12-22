@@ -27,7 +27,8 @@ _start
         ├── ACCEPT a line into input buffer (Enter leaves a newline OWED;
         │     the next write to stdout pays it — see below)
         ├── Empty line? → re-prompt
-        ├── Set source_addr, source_len, to_in
+        ├── Set source_addr, source_len, to_in (and cap_line_addr/len, the
+        │     line the capture log gets when this one succeeds)
         ├── DROP the count
         │
         ├── call forth_interpret_line
@@ -208,6 +209,80 @@ successive tokens.
 EVALUATE and INCLUDED save and restore these variables so nested input
 sources work correctly. EVALUATE saves them in callee-saved registers;
 INCLUDED sets them per-line as it processes the file.
+
+## Loading a file: the line walk
+
+INCLUDED maps the file and interprets it one line at a time. Where it is lives
+in globals, because a word on the line being interpreted may move it on:
+
+| Variable        | Purpose                                                   |
+|-----------------|-----------------------------------------------------------|
+| `walk_base`     | The buffer being walked, 0 when there is none             |
+| `walk_size`     | Its length                                                |
+| `walk_next`     | Offset of the first line not yet handed out               |
+| `file_line_num` | Number of the current line, for error messages            |
+| `cur_line_off`  | Offset of the current line, for `see` and `where`         |
+
+`take_line` hands out the line at `walk_next`: it sets the three input buffer
+variables and `cur_line_off`, and moves `walk_next` past the line. `walk_lines`
+is the loop: take a line, interpret it unless it is empty, let `src_finalize`
+record where the definitions completed on it end, count it, until the buffer
+runs out or a line fails.
+
+In a file, REFILL takes a line and counts it in the same way, from inside
+`forth_interpret_line`. The interpreter rereads the input buffer variables for
+every word, so it goes on with the new line, and the loop goes on after it. The
+loop gives `src_finalize` the value `walk_next` has *after* the line, which is
+past every line REFILL added, so a definition that closes on one of them is
+recorded whole.
+
+Captured source is replayed (`redo`, `define`) by the same loop, through
+`(evaluate-lines) ( c-addr u -- )`, so REFILL finds the lines of a typed group
+again. There `source_id` is -1 as under EVALUATE. In a file it is the buffer's
+address, and only then are `file_line_num`, `cur_line_off` and the definitions'
+spans kept.
+
+Who keeps the walk:
+
+- **`(evaluate-lines)`** saves and restores the walk around its buffer.
+- **INCLUDED** saves the walk, the line number and the file name on entry and
+  restores them on every exit, so a nested load leaves its parent's place alone.
+- **EVALUATE** sets `walk_base` to 0 for the length of its string, so REFILL is
+  false there. The address of the string would not do as a test: `s"` at the
+  prompt or in a file returns text inside the line itself, and so inside the
+  buffer being walked.
+- **CATCH** has the walk in its frame. A throw goes back to the line the
+  `catch` was on, and loading resumes with the one after it, even if REFILL had
+  gone further.
+- **`repl_loop`** sets `walk_base` to 0. Every path that abandons a load
+  without unwinding it (an uncaught throw, `quit`, a stack fault, a full
+  dictionary) ends there.
+
+## REFILL at the prompt and on a pipe
+
+When no buffer is being walked and `source_id` is 0, REFILL calls `repl_refill`
+in main.s. It prints the `... ` prompt and reads a line the way the REPL does:
+through the line editor hook when that is engaged (`(refill-line)` in core.fs,
+which is `(edit-line)` with the wider prompt margin, and with Ctrl-D meaning
+the end of the input), otherwise through `accept_line`.
+
+- **The end of the input.** `accept_line` is ACCEPT without the exit: it reads
+  with `platform_key_or_eof` and reports the end. `accept` and `key` still end
+  the process there, so the REPL does too. Text after the last newline counts
+  as a line.
+- **Where the line goes.** Into one of two buffers, whichever the current line
+  is not in; the line typed at the prompt keeps `input_buf`. So a read that
+  comes to nothing leaves the current line alone, and a throw can return to the
+  typed line however many lines were read since. A `catch` on a refilled line
+  loses that line at the second REFILL after it. The frame holds `term_reads`,
+  the number of reads so far, by which `throw` can tell; it then skips the rest
+  of the line.
+- **The capture log.** The REPL hands `(capture-line)` one line, after it has
+  succeeded. Before REFILL replaces a line it hands it to `(capture-refill)`,
+  which adds it to the pending group, and it points `cap_line_addr` and
+  `cap_line_len` at the new one. The group ends up with every line in order. An
+  error, or Ctrl-C, drops the group through `(capture-reset)`.
+- **Ctrl-C.** A program is running, so it is a `-28 throw` like any other.
 
 ## Words Used by the Interpreter
 

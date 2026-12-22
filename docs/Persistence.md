@@ -318,7 +318,7 @@ Other notes:
 ## How it works
 
 The capture log lives in a heap-backed buffer (see the MEMORY wordset). The
-interactive REPL (`main.s`) drives three hook words defined in `core.fs` and
+interactive REPL (`main.s`) drives four hook words defined in `core.fs` and
 registered with the internal `(hook!)` primitive:
 
 - `(session-init)` — at startup, records the `-session` restore point, marks the
@@ -331,6 +331,8 @@ registered with the internal `(hook!)` primitive:
 - `(capture-line)` — after each interpreted line; flushes a completed definition
   to the log (detected by `LATEST` advancing while `STATE` is back to interpret,
   so bare `ALLOT`/`,`/`C,` that move only `HERE` are not captured).
+- `(capture-refill)` — before `refill` replaces a typed line; adds that line to
+  the pending group, so the group holds all its lines.
 - `(capture-reset)` — at the top of the REPL loop; discards a pending partial
   definition left by a line error.
 

@@ -1147,10 +1147,30 @@ forth_key:
 # ( c-addr +n1 -- +n2 )
 # Read a line from stdin into buffer at c-addr, max n1 chars.
 # Handles backspace editing and echo. Returns actual count.
-# Calls platform_key and platform_emit directly (register level).
+# At the end of the input it exits, as KEY does.
 .global forth_accept
 forth_accept:
 
+    call accept_line            # RAX = count, RDX = the input ended
+    test %rdx, %rdx
+    jnz platform_bye
+
+    # Do NOT echo the newline — record that one is owed, so the next thing
+    # written pays it. A line that prints nothing then keeps its ` ok` on the
+    # command line. (platform_linux.s has the full rule.)
+    movq $1, pending_nl(%rip)
+
+    # Push result: count
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
+
+# accept_line: ACCEPT's work, for a caller that wants to know about the end of
+# the input. Takes ( c-addr +n1 -- ) from the data stack; returns RAX = count
+# and RDX = 1 if the input ended before a newline, else 0.
+# Calls platform_key_or_eof and platform_emit directly (register level).
+.global accept_line
+accept_line:
     call platform_raw_mode      # lazily enter raw mode on first interactive input
     push %rbx
     push %rbp
@@ -1163,7 +1183,9 @@ forth_accept:
     xor %r14d, %r14d            # R14 = count = 0
 
 .Laccept_loop:
-    call platform_key           # RDI = char
+    call platform_key_or_eof    # RDI = char
+    cmp $-1, %rdi
+    je .Laccept_eof
 
     # Check for LF (Enter)
     cmp $10, %rdi
@@ -1215,15 +1237,12 @@ forth_accept:
     xor %r14d, %r14d
 
 .Laccept_done:
-    # Do NOT echo the newline — record that one is owed, so the next thing
-    # written pays it. A line that prints nothing then keeps its ` ok` on the
-    # command line. (platform_linux.s has the full rule.)
-    movq $1, pending_nl(%rip)
-
-    # Push result: count
-    sub $CELL, %r15
-    mov %r14, (%r15)
-
+    xor %edx, %edx
+    jmp .Laccept_ret
+.Laccept_eof:
+    mov $1, %edx
+.Laccept_ret:
+    mov %r14, %rax
     pop %r14
     pop %rbp
     pop %rbx
@@ -3047,6 +3066,117 @@ forth_backslash:
     mov %rax, to_in(%rip)
     ret
 
+# ---------- The line walk: loading a buffer line by line, and REFILL ----------
+# A file being loaded is a buffer interpreted one line at a time, and so is
+# captured source being replayed (forth_evaluate_lines). Where the
+# walk is lives in three globals, not in registers, because a word on the line
+# being interpreted may move it on: that is what REFILL does.
+#
+#   walk_base   the buffer, or 0 when no buffer is being walked
+#   walk_size   its length
+#   walk_next   offset of the first line not yet handed out
+#
+# Both save all three around the walk, so walks nest. forth_evaluate
+# clears walk_base around its string, which has no next line even when its text
+# lies inside the file being loaded (S" returns such a string). CATCH keeps
+# all three in its frame, and repl_loop clears walk_base, which covers every
+# path that abandons a load.
+
+# take_line: make the next line of the walk the current source line.
+# Returns RAX = 1, or 0 (nothing changed) at the end of the buffer.
+# Clobbers RCX, RDX, RSI, RDI.
+take_line:
+    mov walk_next(%rip), %rdx       # RDX = where this line starts
+    mov walk_size(%rip), %rcx
+    cmp %rcx, %rdx
+    jge .Ltl_none
+    mov walk_base(%rip), %rsi
+    mov %rdx, %rax                  # RAX = scan position
+.Ltl_scan:
+    cmp %rcx, %rax
+    jge .Ltl_eol                    # end of buffer = end of line
+    cmpb $'\n', (%rsi,%rax)
+    je .Ltl_eol
+    inc %rax
+    jmp .Ltl_scan
+.Ltl_eol:
+    lea 1(%rax), %rdi
+    mov %rdi, walk_next(%rip)
+    sub %rdx, %rax
+    mov %rax, source_len(%rip)
+    lea (%rsi,%rdx), %rdi
+    mov %rdi, source_addr(%rip)
+    movq $0, to_in(%rip)
+    cmp %rsi, source_id(%rip)       # a file's SOURCE-ID is its buffer
+    jne .Ltl_taken
+    mov %rdx, cur_line_off(%rip)    # this line's byte offset (source metadata)
+.Ltl_taken:
+    mov $1, %eax
+    ret
+.Ltl_none:
+    xor %eax, %eax
+    ret
+
+# count_line: the walk moved on a line; a file's line number follows.
+# Clobbers RAX.
+count_line:
+    mov walk_base(%rip), %rax
+    cmp %rax, source_id(%rip)
+    jne 1f
+    incq file_line_num(%rip)
+1:  ret
+
+# walk_lines: interpret the buffer from walk_next to its end.
+# Returns RAX = 0, or 1 when a line failed (its error not yet printed, and
+# file_line_num still naming it).
+# No pushes: everything it needs is in the globals, and the callers enter with
+# RSP%16 == 8 before the call, so RSP is 16-aligned here.
+walk_lines:
+    call take_line
+    test %rax, %rax
+    jz .Lwl_ret                     # past the end: RAX = 0 = success
+    cmpq $0, source_len(%rip)
+    je .Lwl_next                    # skip empty lines
+    call forth_interpret_line
+    test %rax, %rax
+    jnz .Lwl_ret
+    mov walk_base(%rip), %rax
+    cmp %rax, source_id(%rip)
+    jne walk_lines                  # not a file: no metadata, no line number
+    # Finalize source spans for any definitions completed on this line, or on
+    # the ones REFILL added to it: walk_next is past the last of them.
+    mov walk_next(%rip), %rdi
+    call src_finalize
+.Lwl_next:
+    call count_line
+    jmp walk_lines
+.Lwl_ret:
+    ret
+
+# REFILL ( -- flag )  Make the next line of the input source the current one,
+# or return false and change nothing when there is none.
+.global forth_refill
+forth_refill:
+    xor %eax, %eax
+    cmpq $0, %fs:is_repl@tpoff      # a worker has no input source: the globals
+    je .Lrf_done                    #   belong to the REPL thread
+    cmpq $0, walk_base(%rip)
+    je .Lrf_no_walk
+    call take_line
+    test %rax, %rax
+    jz .Lrf_done
+    call count_line
+    mov $-1, %rax
+    jmp .Lrf_done
+.Lrf_no_walk:
+    cmpq $0, source_id(%rip)        # a string under EVALUATE has no next line
+    jne .Lrf_done
+    call repl_refill                # the prompt or a pipe: RAX = flag
+.Lrf_done:
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
+
 # ---------- EVALUATE ----------
 # ( c-addr u -- )
 # Interpret a string as Forth source. Saves and restores source context
@@ -3086,11 +3216,13 @@ forth_evaluate:
     # SysV and forth_interpret_line does not keep it: restoring from the bare
     # register put whatever the string's last call left there into source_id
     # (`s" nosuchword" evaluate`, then `source-id .` at the prompt, said 10).
-    # Two slots, so the stack's parity is what it was.
+    # walk_base beside it: a string has no next line for REFILL. Two slots, so
+    # the stack's parity is what it was.
     push %r8
-    sub $8, %rsp
+    pushq walk_base(%rip)
+    movq $0, walk_base(%rip)
     call forth_interpret_line
-    add $8, %rsp
+    popq walk_base(%rip)
     pop %r8
     push %rax                       # save result
 
@@ -3145,6 +3277,52 @@ forth_evaluate:
     movq $THROW_INTERP, (%r15)      # silent code: .Leval_no_report printed
     jmp forth_throw
 
+# ---------- (EVALUATE-LINES) ----------
+# ( c-addr u -- )
+# Interpret a multi-line buffer the way a file is loaded, one line at a time:
+# a `\` comment ends at its line, STATE carries over, and REFILL hands out the
+# buffer's next line. core.fs replays captured source with it. Otherwise it is
+# EVALUATE: SOURCE-ID is -1, no source metadata is recorded for the lines, the
+# data stack holds nothing of ours, and an error is reported and thrown.
+.global forth_evaluate_lines
+forth_evaluate_lines:
+    pushq source_addr(%rip)
+    pushq source_len(%rip)
+    pushq to_in(%rip)
+    pushq source_id(%rip)
+    pushq walk_base(%rip)
+    pushq walk_size(%rip)
+    pushq walk_next(%rip)
+    pushq err_pfx_addr(%rip)        # the outer token's wording: see EVALUATE
+    pushq err_pfx_len(%rip)
+    push %rax                       # a slot for the result; 10 pushes in all
+                                    #   leave RSP as walk_lines wants it
+    mov (%r15), %rcx                # RCX = u (top)
+    mov CELL(%r15), %rax            # RAX = c-addr
+    add $2*CELL, %r15
+    mov %rax, walk_base(%rip)
+    mov %rcx, walk_size(%rip)
+    movq $0, walk_next(%rip)
+    movq $-1, source_id(%rip)
+    call walk_lines
+    mov %rax, (%rsp)
+    test %rax, %rax
+    jz 1f
+    call print_line_error           # while the inner wording is still live
+1:  pop %rax
+    popq err_pfx_len(%rip)
+    popq err_pfx_addr(%rip)
+    popq walk_next(%rip)
+    popq walk_size(%rip)
+    popq walk_base(%rip)
+    popq source_id(%rip)
+    popq to_in(%rip)
+    popq source_len(%rip)
+    popq source_addr(%rip)
+    test %rax, %rax
+    jnz .Leval_failed
+    ret
+
 # ---------- INCLUDED ----------
 # ( c-addr u -- )
 # Load and interpret a Forth source file. Opens the file, mmaps it,
@@ -3157,7 +3335,7 @@ forth_included:
     push %rbx
     push %rbp
     push %r14
-    push %r8                        # for line_start scratch
+    push %r8
     pushq in_load(%rip)             # "a file is loading" -- saved/restored like
     pushq source_id(%rip)           #   the source context, so nesting works.
                                     #   SOURCE-ID is the other half of the
@@ -3165,16 +3343,22 @@ forth_included:
                                     #   (0, -1 inside EVALUATE, or the file that
                                     #   included this one) comes back at the
                                     #   shared epilogue, on every exit.
-                                    #   A PAIR on purpose: the line loop below
-                                    #   counts its own alignment from here ("3
-                                    #   pushes + an 8-byte pad"), so an odd
-                                    #   number of entry pushes silently flips
-                                    #   what that padding achieves.
+                                    #   Keep the number of entry pushes even:
+                                    #   the code below counts its own alignment
+                                    #   from here ("3 pushes + an 8-byte pad"),
+                                    #   and an odd number silently flips what
+                                    #   that padding achieves.
     movq $1, in_load(%rip)
     pushq cur_source_id(%rip)       # save source context (restored in .Lincl_pop_regs)
     pushq cur_line_off(%rip)        #   so nested includes don't clobber the parent's
     pushq incl_entry_latest(%rip)   # and what was open before this load began,
     pushq incl_entry_state(%rip)    #   for the unclosed-definition check at EOF
+    pushq file_name_addr(%rip)      # and what the parent's errors name: its
+    pushq file_name_len(%rip)       #   file and line
+    pushq file_line_num(%rip)
+    pushq walk_base(%rip)           # and how far the parent has been read
+    pushq walk_size(%rip)
+    pushq walk_next(%rip)
     mov %r12, incl_entry_latest(%rip)
     mov state(%rip), %rax
     mov %rax, incl_entry_state(%rip)
@@ -3251,7 +3435,7 @@ forth_included:
     # fails with EBADF and harms nothing.
     mov %rbx, source_id(%rip)
 
-    # Save the outer interpreter's source pointers. The line loop below
+    # Save the outer interpreter's source pointers. The line walk below
     # overwrites source_addr/source_len/to_in to point at this file's lines;
     # the caller must keep parsing its own line after we return, and the mmap is
     # freed on exit — so these must be restored (otherwise a later parse reads a
@@ -3262,22 +3446,24 @@ forth_included:
     sub $8, %rsp
 
     # Process file line by line
-    # RBX = mmap base, RBP = file size, R14 = line_start offset
-    xor %r14d, %r14d                # line_start = 0
+    mov %rbx, walk_base(%rip)
+    mov %rbp, walk_size(%rip)
+    movq $0, walk_next(%rip)
     movq $1, file_line_num(%rip)    # line counter = 1
 
     # Skip a leading "#!" shebang line so a Forth file can be a Unix
     # executable script (#!/usr/bin/env basicforth). Only the first line, and
     # only on an exact "#!" so a leading '#' decimal literal is unaffected.
     cmp $2, %rbp
-    jl .Lincl_line_loop             # too short to be a shebang
+    jl .Lincl_walk                  # too short to be a shebang
     cmpb $'#', (%rbx)
-    jne .Lincl_line_loop
+    jne .Lincl_walk
     cmpb $'!', 1(%rbx)
-    jne .Lincl_line_loop
+    jne .Lincl_walk
+    xor %r14d, %r14d
 .Lincl_sb_scan:
     cmp %rbp, %r14
-    jge .Lincl_line_loop            # no newline → whole file was shebang
+    jge .Lincl_sb_skip              # no newline → whole file was shebang
     cmpb $'\n', (%rbx,%r14)
     je .Lincl_sb_eol
     inc %r14
@@ -3285,69 +3471,13 @@ forth_included:
 .Lincl_sb_eol:
     inc %r14                        # step past the newline
     movq $2, file_line_num(%rip)    # first real line is line 2
+.Lincl_sb_skip:
+    mov %r14, walk_next(%rip)
 
-.Lincl_line_loop:
-    cmp %rbp, %r14
-    jge .Lincl_done                 # past end of file
-
-    # Scan for newline starting at RBX + R14
-    mov %r14, %rax                  # scan position
-.Lincl_scan_nl:
-    cmp %rbp, %rax
-    jge .Lincl_eol                  # end of file = end of line
-    cmpb $'\n', (%rbx,%rax)
-    je .Lincl_eol
-    inc %rax
-    jmp .Lincl_scan_nl
-
-.Lincl_eol:
-    # Line goes from RBX+R14 to RBX+RAX (exclusive)
-    # Save next line start (RAX+1 or end of file)
-    lea 1(%rax), %r8                # next line start
-    mov %rax, %rcx
-    sub %r14, %rcx                  # RCX = line length
-
-    # Skip empty lines
-    test %rcx, %rcx
-    jz .Lincl_next_line
-
-    # Set source vars for this line
-    lea (%rbx,%r14), %rax
-    mov %rax, source_addr(%rip)
-    mov %rcx, source_len(%rip)
-    movq $0, to_in(%rip)
-
-    mov %r14, cur_line_off(%rip)    # this line's byte offset (for source metadata)
-
-    # Save registers across call (RBX, RBP already callee-saved). Also save the
-    # error-reporting globals: a nested INCLUDE/INCLUDED inside this line would
-    # otherwise overwrite them and leave our own errors pointing at the wrong
-    # file and line. The four 8-byte saves keep RSP at its body alignment
-    # (RSP%16==8), so an extra 8-byte pad is needed to 16-align the call per
-    # the SysV ABI. (push/pop count must stay balanced.)
-    push %r8                        # save next_line_start
-    pushq file_name_addr(%rip)
-    pushq file_name_len(%rip)
-    pushq file_line_num(%rip)
-    sub $8, %rsp                    # pad: 16-align RSP before the call
-    call forth_interpret_line
-    add $8, %rsp                    # drop pad
-    popq file_line_num(%rip)
-    popq file_name_len(%rip)
-    popq file_name_addr(%rip)
-    pop %r8                         # restore next_line_start
-
+.Lincl_walk:
+    call walk_lines
     test %rax, %rax
     jnz .Lincl_error
-
-    # Finalize source spans for any definitions completed on this line.
-    mov %r8, %rdi                   # end = next-line start offset
-    call src_finalize
-
-.Lincl_next_line:
-    mov %r8, %r14                   # advance to next line
-    incq file_line_num(%rip)
-    jmp .Lincl_line_loop
 
 .Lincl_done:
     # Reached EOF. If a definition is still open — a missing ';' at the end of
@@ -3389,7 +3519,13 @@ forth_included:
 # Shared register epilogue (no source restore — for paths that never ran the
 # line loop, so never saved the source pointers).
 .Lincl_pop_regs:
-    popq incl_entry_state(%rip)     # (reverse order of the entry pushes)
+    popq walk_next(%rip)            # (reverse order of the entry pushes)
+    popq walk_size(%rip)
+    popq walk_base(%rip)
+    popq file_line_num(%rip)
+    popq file_name_len(%rip)
+    popq file_name_addr(%rip)
+    popq incl_entry_state(%rip)
     popq incl_entry_latest(%rip)
     popq cur_line_off(%rip)         # restore source context saved at entry
     popq cur_source_id(%rip)
@@ -5503,11 +5639,15 @@ forth_source:
 # unwinds past. Open files/mmaps of an unwound INCLUDED are not cleaned up.
 #
 # Frame layout (relative to handler; return stack grows down):
-#   [ 0] previous handler (chain link)
-#   [ 8] cur_line_off   [16] cur_source_id  [24] file_line_num
-#   [32] file_name_len  [40] file_name_addr [48] il_rsp
-#   [56] source_id      [64] to_in          [72] source_len
-#   [80] source_addr    [88] saved DSP      [96] CATCH's return address
+#   [  0] previous handler (chain link)
+#   [  8] term_reads     [ 16] walk_next     [ 24] walk_size
+#   [ 32] walk_base      [ 40] in_load       [ 48] cur_line_off
+#   [ 56] cur_source_id  [ 64] file_line_num [ 72] file_name_len
+#   [ 80] file_name_addr [ 88] il_rsp        [ 96] source_id
+#   [104] to_in          [112] source_len    [120] source_addr
+#   [128] LATEST         [136] saved LP      [144] saved DSP
+#   [152] CATCH's return address
+.equ CATCH_SOURCE, 15*CELL          # the interpreter's part: [8] up to [128]
 
 # The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
 # 8 that Forth 2012 requires a system to accept; LOCAL_NAME_MAX matches the
@@ -6172,7 +6312,7 @@ forth_catch:
     # process-wide globals. A worker never interprets (it runs compiled words
     # only), so it has nothing to save, and restoring its snapshot on THROW
     # would scribble over the line the REPL is parsing. Workers therefore
-    # reserve the same eleven cells without touching shared state; THROW discards
+    # reserve the same CATCH_SOURCE bytes without touching shared state; THROW discards
     # them instead of writing them back. Frame shape stays identical either way.
     cmpq $0, %fs:is_repl@tpoff
     je .Lcatch_no_source
@@ -6187,15 +6327,19 @@ forth_catch:
     pushq cur_source_id(%rip)
     pushq cur_line_off(%rip)
     pushq in_load(%rip)
+    pushq walk_base(%rip)           # how far the file has been read: REFILL
+    pushq walk_size(%rip)           #   may move it before the THROW
+    pushq walk_next(%rip)
+    pushq term_reads(%rip)          # is the typed line still in its buffer?
     jmp .Lcatch_link
 .Lcatch_no_source:
-    sub $11*CELL, %rsp              # reserve, never read (THROW discards it)
+    sub $CATCH_SOURCE, %rsp         # reserve, never read (THROW discards it)
 .Lcatch_link:
     pushq %fs:handler@tpoff             # frame: chain link
     mov %rsp, %fs:handler@tpoff
     call *%rax
     popq %fs:handler@tpoff              # normal return: unlink the frame,
-    add $14*CELL, %rsp              #   discard the snapshot (globals are live)
+    add $CATCH_SOURCE+3*CELL, %rsp  #   discard the snapshot (globals are live)
                                     #   with LATEST, LP and DSP above it
     sub $CELL, %r15
     movq $0, (%r15)                 # report success
@@ -6238,6 +6382,10 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq %fs:handler@tpoff              # relink the previous handler
     cmpq $0, %fs:is_repl@tpoff      # a worker's snapshot is reserved, not real
     je .Lthrow_no_source            #   -- discard it rather than write it back
+    popq %rcx                       # term_reads as it was at CATCH
+    popq walk_next(%rip)            # loading resumes after the line CATCH was on
+    popq walk_size(%rip)
+    popq walk_base(%rip)
     popq in_load(%rip)              # is a file loading? As it was at CATCH
     popq cur_line_off(%rip)         # restore input source + error context
     popq cur_source_id(%rip)
@@ -6249,9 +6397,26 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
+    # A line REFILL read from the terminal cannot be handed out again, but the
+    # line CATCH was on usually still can: REFILL reads into two buffers in
+    # turn, and not into the one the typed line is in. Only when CATCH was on a
+    # refilled line and REFILL has read twice since has that line been written
+    # over. Then the rest of it is gone, so skip it.
+    mov term_reads(%rip), %rdx
+    sub %rcx, %rdx
+    cmp $2, %rdx
+    jb .Lthrow_dsp
+    lea refill_bufs(%rip), %rdx
+    cmp %rdx, source_addr(%rip)
+    jb .Lthrow_dsp
+    lea refill_bufs_end(%rip), %rdx
+    cmp %rdx, source_addr(%rip)
+    jae .Lthrow_dsp
+    mov source_len(%rip), %rdx
+    mov %rdx, to_in(%rip)
     jmp .Lthrow_dsp
 .Lthrow_no_source:
-    add $11*CELL, %rsp
+    add $CATCH_SOURCE, %rsp
 .Lthrow_dsp:
     pop %rdx                        # LATEST when CATCH ran
     cmp $THROW_BREAK, %rax
@@ -7008,7 +7173,8 @@ DEFWORD dict_tick,       "'",          forth_tick,        dict_r_fetch, F_IMMEDI
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
-DEFWORD dict_included,   "included",   forth_included,    dict_evaluate
+DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
+DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
 DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_then,       "then",       forth_then,        dict_if,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_else,       "else",       forth_else,        dict_then,      F_IMMEDIATE+F_COMPILE_ONLY
@@ -7065,7 +7231,8 @@ DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_
 DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
-DEFWORD dict_abort,      "abort",      forth_abort,       dict_source
+DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
+DEFWORD dict_abort,      "abort",      forth_abort,       dict_refill
 DEFWORD dict_quit,       "quit",       forth_quit,        dict_abort
 DEFWORD dict_unused,     "unused",     forth_unused,      dict_quit
 DEFWORD dict_case,       "case",       forth_case,        dict_unused,    F_IMMEDIATE+F_COMPILE_ONLY
@@ -7425,8 +7592,10 @@ assign_flag:                        # one-shot: a direct (interpret-mode) TO/IS 
     .quad 0                         #   this line. Read+cleared by (assign?).
 .global session_hooks
 session_hooks:                      # [0]=session-boot [1]=capture-line [2]=capture-reset
-    .quad 0                         #   [3]=line-editor (edit-line). xts; 0 = not
-    .quad 0                         #   registered. Set by (hook!).
+    .quad 0                         #   [3]=line-editor (edit-line)
+    .quad 0                         #   [4]=refill-line [5]=capture-refill
+    .quad 0                         #   xts; 0 = not registered. Set by (hook!).
+    .quad 0
     .quad 0
     .quad 0
 .global session_mark_here
@@ -7503,6 +7672,19 @@ src_table_count:                    # number of registered source files (id = in
 .global file_line_num
 file_line_num:                      # Line number for INCLUDED error reporting
     .quad 0
+# The line walk (see take_line): the buffer being interpreted line by line.
+.global walk_base
+walk_base:                          # its address; 0 = no buffer is being walked
+    .quad 0
+.global walk_size
+walk_size:                          # its length
+    .quad 0
+.global walk_next
+walk_next:                          # offset of the first line not yet handed out
+    .quad 0
+.global term_reads
+term_reads:                         # how many times REFILL has read the terminal
+    .quad 0                         #   or a pipe; THROW compares it
 .global do_depth
 do_depth:                           # DO nesting depth (for LEAVE validation)
     .quad 0

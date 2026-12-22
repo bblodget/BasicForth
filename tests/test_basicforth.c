@@ -1542,6 +1542,64 @@ static void test_evaluate_preserves_source(void)
              to_in == saved_in, stack_depth(dsp_out));
 }
 
+/* --- REFILL tests --- */
+
+extern void forth_refill(void);
+extern int64_t walk_base, walk_size, walk_next;
+extern int64_t source_id, file_line_num;
+extern __thread int64_t is_repl;
+
+/* Walk a buffer by hand, as a file being loaded would be: its SOURCE-ID is its
+ * address. Every line comes back, the empty one too, then false. */
+static void test_refill_buffer(void)
+{
+    int64_t *dsp_in, *dsp_out;
+    static const char buf[] = "ab\n\ncde";
+    static const struct { int off, len; } want[] = { {0, 2}, {3, 0}, {4, 3} };
+    int64_t was_repl = is_repl, was_id = source_id;
+    int ok = 1;
+
+    is_repl = 1;
+    walk_base = source_id = (int64_t)buf;
+    walk_size = (int64_t)strlen(buf);
+    walk_next = 0;
+    file_line_num = 0;
+    for (int i = 0; i < 3; i++) {
+        to_in = 99;
+        dsp_in = setup_1(42);
+        call_primitive(forth_refill, dsp_in, &dsp_out);
+        ok = ok && stack_depth(dsp_out) == 2 && dsp_out[0] == -1
+             && source_addr == (int64_t)buf + want[i].off
+             && source_len == want[i].len && to_in == 0
+             && file_line_num == i + 1;
+    }
+    if (ok) pass("REFILL: takes each line of a buffer, an empty one too");
+    else    fail("REFILL: takes each line of a buffer, an empty one too",
+                 "line=%ld len=%ld", file_line_num, source_len);
+
+    to_in = 2;
+    dsp_in = setup_1(42);
+    call_primitive(forth_refill, dsp_in, &dsp_out);
+    if (dsp_out[0] == 0 && to_in == 2 && source_len == 3 && file_line_num == 3)
+        pass("REFILL: false at the end, and nothing moves");
+    else
+        fail("REFILL: false at the end, and nothing moves",
+             "flag=%ld to_in=%ld line=%ld", dsp_out[0], to_in, file_line_num);
+
+    walk_next = 0;
+    is_repl = 0;
+    dsp_in = setup_1(42);
+    call_primitive(forth_refill, dsp_in, &dsp_out);
+    if (dsp_out[0] == 0 && walk_next == 0)
+        pass("REFILL: false in a worker thread");
+    else
+        fail("REFILL: false in a worker thread", "flag=%ld", dsp_out[0]);
+
+    walk_base = 0;
+    source_id = was_id;
+    is_repl = was_repl;
+}
+
 /* --- EXECUTE tests --- */
 
 static void test_execute(void)
@@ -1944,6 +2002,7 @@ int main(void)
     test_evaluate_number();
     test_evaluate_expression();
     test_evaluate_preserves_source();
+    test_refill_buffer();
 
     section("Execute");
     test_execute();

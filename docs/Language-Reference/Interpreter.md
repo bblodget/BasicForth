@@ -18,6 +18,7 @@ At a glance:
     word         ( char -- c-addr )     parse to a counted string
     source       ( -- c-addr u )        the current input line
     source-id    ( -- 0|-1|fileid )     where input is coming from
+    refill       ( -- flag )            make the next line the current one
     >in          ( -- a-addr )          variable: parse position in source
     >body        ( xt -- a-addr )       a CREATEd word's data field (only those)
     unused       ( -- u )               dictionary space remaining
@@ -107,6 +108,41 @@ A file is read whole before any of it runs, so there is no open file behind
 the id, and `read-line` or `close-file` given one fails.
 
     : typed? ( -- flag )  source-id 0= ;     \ true only at the terminal
+
+## refill ( -- flag )
+Fetch the next line of the input source and make it the line being
+interpreted: `source` returns it and `>in` is 0. `false` means there was no
+next line, and then nothing has changed. This is how a parsing word goes on
+past the end of its line:
+
+    : skip-to-end ( "... end-skip" -- )
+        begin
+            parse-word dup 0= if
+                2drop  refill 0= if  exit  then     \ out of lines
+            else
+                s" end-skip" compare 0= if  exit  then
+            then
+        again ; immediate
+
+    skip-to-end   nothing here is interpreted,
+    however many lines it takes  end-skip  ." and on we go"
+
+What the next line is depends on where input is coming from:
+
+- **A file being loaded**: the file's next line, an empty one included. Loading
+  goes on after the last line taken. A definition may start on one line and
+  close on a refilled one; `see` shows all of it.
+- **The prompt**: another line from the keyboard, read under the `... ` prompt
+  with the same editing and history. Ctrl-D on an empty line answers `false`.
+  Ctrl-C drops the whole group of lines and returns to the prompt. `see`,
+  `redo` and `save` keep a group's lines together.
+- **A pipe**: the next line of standard input, `false` at its end.
+- **A string under `evaluate`**: there is none, so `false`.
+
+In a worker thread `refill` is always `false`: the input source belongs to the
+prompt's thread. A `throw` puts the input source back to where the `catch` was,
+so a file's lines that `refill` took since then are read again. Lines typed or
+piped in are not.
 
 ## >in ( -- a-addr )
 A variable holding the parse position — the offset into `source` where the

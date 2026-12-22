@@ -10771,6 +10771,285 @@ bes_assert "2variable zero-inits, and round-trips" "$bes_cwd" \
 rm -rf "$bes_pkg" "$bes_cwd"
 
 # =========================================================================
+section "REFILL (the next line of the input source)"
+# =========================================================================
+
+# skip-to-end is the shape every line-spanning word has: read words, and call
+# refill each time a line runs out.
+rf_dir=$(mktemp -d)
+cat > "$rf_dir/skip.fs" <<'RF'
+: skip-to-end ( "... end-skip" -- )
+    begin
+        parse-word dup 0= if
+            2drop refill 0= if  ." [unended]" cr exit  then
+        else
+            s" end-skip" compare 0= if  exit  then
+        then
+    again ; immediate
+: next-line ( -- )
+    refill if  ." [" source type ." ]" source nip dup . >in !  else  ." [none]"  then ;
+RF
+# rf_file NAME: write stdin to a file that starts by loading the words above.
+# Their include is line 1, so the text begins on line 2.
+rf_file() { { printf 'include %s/skip.fs\n' "$rf_dir"; cat; } > "$rf_dir/$1"; }
+# rf_load NAME [LINES]: load it, then type LINES at the prompt. Only what was
+# printed comes back, on one line, with the prompts' echoes dropped.
+rf_load() {
+    printf '%s\n' "${2:-bye}" |
+        BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$rf_dir/$1" 2>&1 |
+        sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~'
+}
+
+rf_file lines.fs <<'RF'
+next-line
+nosuchword one
+." after " next-line
+
+." after " next-line
+last nosuchword
+." end " next-line
+RF
+hw_check "a file: refill takes the next line, an empty one too, and none at the end" \
+    "$(rf_load lines.fs)" \
+    '[nosuchword one]14 after []0 after [last nosuchword]15 end [none]'
+printf 'include %s/skip.fs\nnext-line\nnosuchword' "$rf_dir" > "$rf_dir/nonl.fs"
+hw_check "a file: refill takes a last line that has no newline" \
+    "$(rf_load nonl.fs)" '[nosuchword]10 '
+rf_file keeps.fs <<'RF'
+: t  source refill 0= >r source d= if ." same " then r> . >in @ . ;   t
+RF
+hw_check "a file: a refill that fails leaves the source alone" \
+    "$(rf_load keeps.fs)" 'same -1 71 '
+
+rf_file span.fs <<'RF'
+: before 1 ;
+: spans ( -- n )  40 skip-to-end
+    nosuchword here
+    or here end-skip 2 +
+    ;
+: closes ( -- n )  70 skip-to-end
+    nosuchword end-skip 7 + ;
+: after 3 ;
+." sum " before spans + closes + after + . cr
+RF
+rf_out=$(rf_load span.fs "see closes
+where closes
+see after
+where after
+bye")
+hw_check "a file: a definition may cross lines a word skips" "$rf_out" 'sum 123 '
+hw_check "a file: SEE shows all of a definition that closes on a refilled line" "$rf_out" \
+    ': closes ( -- n )  70 skip-to-end~    nosuchword end-skip 7 + ;~'
+hw_check "a file: WHERE is right for it" "$rf_out" 'span.fs:7'
+hw_check "a file: SEE shows the next definition alone" "$rf_out" '~: after 3 ;~'
+hw_check "a file: and WHERE is right for that" "$rf_out" 'span.fs:9'
+
+rf_file err.fs <<'RF'
+skip-to-end
+two
+three end-skip rf-bad-word
+RF
+hw_check "a file: an error on a refilled line names that line" \
+    "$(rf_load err.fs)" 'err.fs:4: ? rf-bad-word'
+rf_file err2.fs <<'RF'
+skip-to-end
+two
+three end-skip
+
+rf-bad-word
+RF
+hw_check "a file: and one after it names its own" \
+    "$(rf_load err2.fs)" 'err2.fs:6: ? rf-bad-word'
+
+printf 'skip-to-end\nx x\nx end-skip ." child " next-line\nchild text\n." child-end "\n' > "$rf_dir/child.fs"
+printf 'skip-to-end\nx\nx end-skip rf-bad-child\n' > "$rf_dir/badchild.fs"
+rf_file parent.fs <<RF
+skip-to-end
+x end-skip include $rf_dir/child.fs next-line
+parent text
+." parent " skip-to-end
+x end-skip ." done " rf-bad-word
+RF
+hw_check "a file: a nested include refills from its own text, and the parent goes on from its place" \
+    "$(rf_load parent.fs)" \
+    "child [child text]10 child-end [parent text]11 parent done $rf_dir/parent.fs:6: ? rf-bad-word"
+rf_file parent2.fs <<RF
+skip-to-end
+x end-skip : try s" $rf_dir/badchild.fs" included ;
+' try catch . next-line
+parent text
+rf-bad-word
+RF
+hw_check "a file: an error in the nested file, caught, leaves the parent's place" \
+    "$(rf_load parent2.fs)" \
+    "badchild.fs:3: ? rf-bad-child~-260 [parent text]11 $rf_dir/parent2.fs:6: ? rf-bad-word"
+
+# The input source is part of what THROW restores, so loading goes on after
+# the line CATCH was on, and the lines refill took are read again.
+rf_file catch.fs <<'RF'
+: t  refill drop refill drop 77 throw ;
+' t catch . ." rest "
+." two "
+." three "
+rf-bad-word
+RF
+hw_check "a file: a throw after refill puts the source back to where catch was" \
+    "$(rf_load catch.fs)" "77 rest two three $rf_dir/catch.fs:6: ? rf-bad-word"
+rf_file catch2.fs <<'RF'
+: t  refill drop ;
+' t catch . ." skipped "
+." two " .
+rf-bad-word
+RF
+hw_check "a file: a refill inside a catch that does not throw stands" \
+    "$(rf_load catch2.fs)" "two 0 $rf_dir/catch2.fs:5: ? rf-bad-word"
+
+# An evaluated string has no next line, whether or not a file is loading, and
+# whether or not its text lies in that file.
+rf_file eval.fs <<'RF'
+: compiled  s" refill . source type" evaluate ;
+compiled ." / "
+s" refill . source type" evaluate ." / " next-line
+the next line
+RF
+hw_check "evaluate: refill is false and changes nothing, in a file too" \
+    "$(rf_load eval.fs)" \
+    '0 refill . source type/ 0 refill . source type/ [the next line]13 '
+assert_result "evaluate: refill is false at the prompt" \
+    's" refill ." evaluate ." eval-done"' '0 eval-done'
+rf_file evalinc.fs <<RF
+: t  s" include $rf_dir/child.fs refill ." evaluate ;
+t next-line
+parent text
+RF
+hw_check "evaluate: a file included from a string refills, the string still does not" \
+    "$(rf_load evalinc.fs)" 'child [child text]10 child-end 0 [parent text]11 '
+
+# --- a pipe -------------------------------------------------------------
+# What a pipe is fed is echoed, so expect text the input cannot contain: a
+# count beside it, or a sum. rf_pipe strips the prompts' echoes like rf_load.
+rf_pipe() {
+    printf "$1" | env $2 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1
+    printf 'status %s' "$?"
+}
+rf_strip() { sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~'; }
+rf_words=$(cat "$rf_dir/skip.fs")
+hw_check "a pipe: refill takes the next line, an empty one too, and does not interpret it" \
+    "$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\nnosuchword\nnext-line\n\n." alive" 1 2 + .\n' | rf_strip)" \
+    '[nosuchword]10  ok~[]0  ok~alive3  ok~'
+hw_check "a pipe: a skipped group, and the rest of its last line runs" \
+    "$(rf_pipe "$rf_words"'\nskip-to-end one\nnosuchword two\nx end-skip 40 2 + .\n' | rf_strip)" '42  ok~'
+rf_out=$(rf_pipe "$rf_words"'\nnext-line 40 2 + .' )
+hw_check "a pipe: input that ends without a newline still ends the process as before" "$rf_out" 'status 0'
+rf_out=$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\n')
+hw_check "a pipe: refill is false at the end of the input, and the line goes on" "$(rf_strip <<< "$rf_out")" '[none]42  ok~'
+hw_check "a pipe: and then the process ends with status 0" "$rf_out" 'status 0'
+hw_check "a pipe: refill takes a last line that has no newline" \
+    "$(rf_pipe "$rf_words"'\nnext-line\nlast one' | rf_strip)" '[last one]8  ok~'
+
+# THROW goes back to the line CATCH was on: the typed one is always intact.
+hw_check "a pipe: a throw after refills returns to the typed line" \
+    "$(rf_pipe ': t refill drop refill drop refill drop 77 throw ;\n'"' t catch . 40 2 + .\na\nb\nc\n50 3 + .\n" | rf_strip)" \
+    '77 42  ok~53  ok~'
+# A refilled line is intact after one more refill; after two its buffer has
+# been used again, and the rest of it is skipped rather than misread.
+hw_check "a pipe: and to a refilled line, one refill on" \
+    "$(rf_pipe ': n refill drop ;\n: t n 77 throw ;\nn\n'"' t catch . 40 2 + .\nnosuchword nosuchword nosuchword\n50 3 + .\n" | rf_strip)" \
+    '77 42  ok~53  ok~'
+hw_check "a pipe: but skips what is left of it when it has been read over" \
+    "<$(rf_pipe ': n refill drop ;\n: t n n 77 throw ;\nn\n'"' t catch . 40 2 + .\na\nnosuchword nosuchword nosuchword\n.\" n=\" . 50 3 + .\n" | rf_strip)" \
+    '<n=77 53  ok~'
+
+# --- the capture log -----------------------------------------------------
+# Forced on over a pipe, with the plain reader and with the line editor. The
+# group holds every line, SEE shows it, and SAVE writes a file that loads to
+# the same word.
+{ cat "$rf_dir/skip.fs"
+  printf '%s\n' ': spans ( -- n )  40 skip-to-end' '    nosuchword here' '    or here end-skip 2 +' '    ;' \
+      ': one 1 ; skip-to-end' 'x' '' 'end-skip : two 2 ;' ; } > "$rf_dir/want.fs"
+for rf_ed in 0 1; do
+    rm -f "$rf_dir/saved.fs"
+    rf_out=$( { cat "$rf_dir/want.fs"
+                printf 'next-line 7 .\nnosuchword transient\n'
+                printf 'skip-to-end\nx end-skip rf-bad-word\n'
+                printf ': three 3 ;\nsee spans\nsee two\nsave %s/saved.fs\n' "$rf_dir"; printf 'bye\n'; } |
+        BASICFORTH_SESSION=1 BASICFORTH_EDITOR=$rf_ed BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+        sed 's/\r//g' | tr '\n' '~' )
+    hw_check "capture (editor=$rf_ed): SEE shows every line of a typed group" "$rf_out" \
+        'see spans~: spans ( -- n )  40 skip-to-end~    nosuchword here~    or here end-skip 2 +~    ;~'
+    hw_check "capture (editor=$rf_ed): and of one that defines two words" "$rf_out" \
+        'see two~: one 1 ; skip-to-end~x~~end-skip : two 2 ;~'
+    if diff <(cat "$rf_dir/want.fs"; echo ': three 3 ;') "$rf_dir/saved.fs" > "$rf_dir/diff" 2>&1; then
+        printf "  ${GREEN}PASS${NC}  capture (editor=$rf_ed): SAVE writes the lines in order, without a transient or a failed group\n"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  capture (editor=$rf_ed): the saved file\n%s\n" "$(head -20 "$rf_dir/diff")"; ((failed++))
+    fi
+    hw_check "capture (editor=$rf_ed): the saved file loads to the same words" \
+        "$(rf_load saved.fs 'spans one + two + three + .')" '48  ok'
+done
+# Ctrl-D on an empty line is the end of the input for the line editor.
+hw_check "the line editor: Ctrl-D ends refill, not the session" \
+    "$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\n\004next-line\n50 3 + .\n1 2 + .\nbye\n' BASICFORTH_EDITOR=1 | sed 's/\r//g' | rf_strip)" \
+    '[none]42  ok~[50 3 + .]8  ok~3  ok~'
+
+# --- replay --------------------------------------------------------------
+# REDO and DEFINE run captured source through the loop a file is loaded with,
+# so refill hands out the group's own next line.
+rf_out=$( { cat "$rf_dir/skip.fs"
+            printf '%s\n' ': leaf 1 ;' ': caller ( -- n )  40 skip-to-end   \ comment' '    nosuchword here' \
+                'end-skip leaf +   \ and another' '    ;' ': leaf 5 ;' 'redo caller' 'caller .' 'see caller' 'where caller' \
+                's" caller" (find-meta) . . . . drop' \
+                'variable more  0 more !' ': maybe  more @ if next-line then ;' ': last 6 ; maybe' \
+                '1 more !' 'redo last' 'last 60 + .' bye; } |
+    BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~' )
+hw_check "redo: a group with refilled lines is compiled again from all of them" "$rf_out" '> caller .~45  ok~'
+hw_check "redo: SEE still shows the whole group" "$rf_out" \
+    'see caller~: caller ( -- n )  40 skip-to-end   \ comment~    nosuchword here~end-skip leaf +   \ and another~    ;~'
+hw_check "redo: WHERE still says it was typed" "$rf_out" "$(
+    printf ': caller 1 ;\nwhere caller\n' | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+    sed -n '/^> where/{n;p;}')"
+hw_check "redo: and the word has no file metadata" "$rf_out" 'drop~-1 0 0 0  ok~'
+hw_check "redo: refill is false past the end of the group, and takes nothing from the prompt" \
+    "$rf_out" 'redefined last [none] ok~> last 60 + .~66  ok~'
+printf ': dfn 40 skip-to-end\nnosuchword \\ x\nend-skip 3 + ;\n' > "$rf_dir/def.fs"
+rf_out=$( { cat "$rf_dir/skip.fs"; printf 'define dfn\ndfn .\nsee dfn\nbye\n'; } |
+    EDITOR="cp $rf_dir/def.fs" BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~' )
+hw_check "define: text with refilled lines compiles" "$rf_out" '> dfn .~43  ok~'
+hw_check "define: and SEE shows it" "$rf_out" 'see dfn~: dfn 40 skip-to-end~nosuchword \ x~end-skip 3 + ;~'
+# An error in replayed text is reported once and thrown, as EVALUATE does, and
+# leaves nothing being walked.
+rf_out=$( { cat "$rf_dir/skip.fs"
+            printf '%s\n' 'create rf-t 10 allot  10 constant nl' ': t,  over + swap ?do i c@ c, loop ;' \
+                'create rf-s  s" 40 2 + . " t, nl c, s" skip-to-end" t, nl c, s" x end-skip rf-bad" t, nl c, s" 1 . " t,' \
+                'here rf-s - constant rf-n' ': go rf-s rf-n (evaluate-lines) ;' "' go catch . source-id ." 'next-line' 'typed text' bye; } |
+    BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | rf_strip )
+hw_check "replay: an error on a refilled line is reported and thrown" "$rf_out" \
+    '42 ? rf-bad~-260 0  ok~[typed text]10  ok~'
+
+# After a load that ended in a throw or a fault, nothing is being walked.
+printf ': t refill drop 5 throw ;\nt\nx\nx\n' > "$rf_dir/throws.fs"
+printf ': t refill drop drop drop drop ;\nt\nx\nx\n' > "$rf_dir/faults.fs"
+for rf_how in throws faults; do
+    assert_absent "a load that $rf_how leaves no lines for a later refill" \
+        "include $rf_dir/$rf_how.fs
+: t2 refill if .\" got[\" source type .\" ]\" then ;  t2
+\\ the next line" 'got[x]'
+done
+
+# A worker has no input source of its own, and must not take the loader's.
+rf_file thread.fs <<'RF'
+require threads.fs
+variable rf-w  7 rf-w !
+: rf-work  refill rf-w ! ;
+: go  ['] rf-work thread drop join 2drop ;
+go rf-w @ . next-line
+the line after
+RF
+hw_check "a worker thread: refill is false, and the file being loaded keeps its place" \
+    "$(rf_load thread.fs)" '0 [the line after]14 '
+rm -rf "$rf_dir"
+
+# =========================================================================
 section "BYE"
 # =========================================================================
 

@@ -253,6 +253,10 @@ VTIME=0).
 
 Called by `forth_key` in core.s, which pushes the result onto the data stack.
 
+At the end of the input it exits through `platform_bye`. `platform_key_or_eof`
+is the same routine without that: it returns -1. `accept_line` in core.s reads
+with it, so that `refill` can answer false at the end of a pipe.
+
 ### platform_raw_mode
 
 Switch the terminal to raw mode for character-at-a-time input.

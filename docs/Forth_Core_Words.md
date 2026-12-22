@@ -268,7 +268,8 @@ commonly useful ones:
 | PAD        | ( -- c-addr )                                 | (x)    | asm                     |
 | ERASE      | ( addr u -- )                                 | (x)    | core.fs                 |
 | UNUSED     | ( -- u )                                      | (x)    | asm                     |
-| SOURCE-ID  | ( -- 0 \| -1 )                                | (x)    | asm                     |
+| SOURCE-ID  | ( -- 0 \| -1 \| fileid )                      | (x)    | asm                     |
+| REFILL     | ( -- flag )                                   | (x)    | asm                     |
 | .(         | ( "ccc)" -- )                                 | (x)    | core.fs (IMMEDIATE)     |
 | .R         | ( n1 n2 -- )                                  | (x)    | core.fs                 |
 | U.R        | ( u n -- )                                    | (x)    | core.fs                 |
