@@ -97,6 +97,15 @@ memory for every stack item are what cost there.
   do. Six primitives.
 - **Shows in:** `bubble`, `pair 2@ 2drop`.
 
+### Before step 2: the standard test suite
+
+The core tests most Forth systems run, in the gates on both
+architectures, with a list of expected failures (`docs/TODO.md`, under
+Queued). From step 2 on they run with the optimizations on and off like
+the other suites, and they exercise the standard's corners where the
+suites here follow what BasicForth happens to do. Not an `[ENGINE]` item
+unless a fix it turns up is one, so it can run beside step 1.
+
 ### 2. Groundwork in the compiler
 
 No speed gain. Every later step stands on it.
