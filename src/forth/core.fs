@@ -273,6 +273,14 @@ variable (cmp-a2)  variable (cmp-u2)
     2dup = if 2drop 0
     else < if -1 else 1 then then ;
 
+\ Is a definition still being compiled? F_HIDDEN ($40) at nt+8, set by `:` and
+\ cleared by `;`. Not STATE: `[` interprets inside an open definition, which is
+\ exactly how an include gets attempted mid-definition in the first place.
+: (def-open?) ( -- flag )  (latest@) 8 + c@ 64 and 0<> ;
+\ Refuse to compile with nothing to compile into, as `]` does: it reports "no
+\ definition is open" and drops the line.
+: (need-def)  ( -- )  state @ (def-open?) or 0= if  ]  then ;
+
 \ Interpreted S" and ." — STATE-smart redefinitions of the ASM primitives.
 \ The ASM versions (xts captured below) are compile-only: they parse the
 \ string and compile it inline. These wrappers delegate to them when
@@ -321,12 +329,36 @@ variable (s"flip)
 \
 \ Both branches parse the string, so the rest of the line is consumed whether
 \ the flag was true or not.
-: ABORT"  state @ if
-        postpone if  postpone s"  postpone type  postpone cr
-        -2 postpone literal  postpone throw  postpone then
+: (abort",) ( Compiling: "ccc" -- )
+    (need-def)  postpone if  (s"prim) execute  postpone type  postpone cr
+    -2 postpone literal  postpone throw  postpone then ;
+: ABORT"  state @ if  (abort",)
     else
         (s"parse) rot if type cr -2 throw else 2drop then
     then ; immediate
+
+\ POSTPONE of the three words above. They choose by STATE when they run, but a
+\ postponed one has to compile whatever STATE is then: between [ and ] it is 0
+\ with a definition open. So POSTPONE lays down a call to the compiling half
+\ alone. The table pairs each word with that half, and a 0 ends it.
+\ Every other word is left to the primitive, and so is a name that is not
+\ found, which it reports.
+: (s",)  ( "ccc<quote>" -- )  (need-def) (s"prim) execute ;
+: (.",)  ( "ccc<quote>" -- )  (need-def) (."prim) execute ;
+create (comp-halves)  ' s" , ' (s",) ,  ' ." , ' (.",) ,
+    ' abort" , ' (abort",) ,  0 ,
+: (comp-half)  ( xt -- xt' | 0 )
+    (comp-halves) begin  dup @  while
+        2dup @ = if  nip cell+ @ exit  then
+        2 cells +
+    repeat  2drop 0 ;
+' postpone constant (postpone-prim)
+: postpone  ( "name" -- )
+    >in @  parse-word find if           ( in xt )
+        (comp-half) ?dup if  nip compile, exit  then
+    else  2drop  then                   ( in )
+    >in !  (postpone-prim) execute ; immediate
+(latest@) 8 +  dup c@ 32 or  swap c!    \ compile-only, like the primitive
 
 \ Programming-Tools words (15)
 : ?     ( a-addr -- ) @ . ;
@@ -3831,11 +3863,6 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
 : (ldg-seed) ( -- )                         \ record an already-running outer load
     (cur-src) dup 0= if  drop exit  then    \ the REPL: nothing above us
     (source-path) dup if  (ldg-push)  else  2drop  then ;
-
-\ Is a definition still being compiled? F_HIDDEN ($40) at nt+8, set by `:` and
-\ cleared by `;`. Not STATE: `[` interprets inside an open definition, which is
-\ exactly how an include gets attempted mid-definition in the first place.
-: (def-open?) ( -- flag )  (latest@) 8 + c@ 64 and 0<> ;
 
 \ An interpreter error that the word raising it has ALREADY reported. Matches
 \ THROW_INTERP in core.s, where THROW's silent set is defined -- a catcher sees

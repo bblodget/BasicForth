@@ -132,6 +132,12 @@ for the same reason — ANS leaves its interpretation semantics undefined, but
 `allocate abort" out of memory" value buf` at the top of a file is worth more
 than the license to refuse it. Interpreted, it tests the flag there and then.
 
+A postponed S", ." or ABORT" compiles whatever STATE is when it runs, which is
+0 between `[` and `]`. Each has a compiling half, `(s",)`, `(.",)` and
+`(abort",)`, that does not look at STATE, and `postpone` in core.fs compiles a
+call to that half in place of the word. A half that runs with no definition
+open is refused with `no definition is open`.
+
 ## COUNT
 
 `COUNT ( c-addr -- c-addr+1 u )`

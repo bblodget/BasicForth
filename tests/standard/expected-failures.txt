@@ -15,14 +15,3 @@ coretest.fs:638 stops  { GT1STRING FIND -> ' GT1 -1 }
     deliberate: `find` takes an address and a length
 coretest.fs:639 stops  { GT2STRING FIND -> ' GT2 1 }
     deliberate: `find` takes an address and a length
-
-# Words that look at STATE when they run, where the standard has `postpone`
-# append what they do while compiling. Between [ and ] STATE is 0.
-postpone.fs:100 stops  { : paq1 [ postpone-abort" this should not abort" ] ; -> }
-    bug: `abort"` acts on STATE when it runs, and takes a flag that is not there
-postpone.fs:301 stops  { : PSQ4 [ postpone-S" XY" ] ; -> }
-    bug: `s"` acts on STATE when it runs, so a postponed one between [ and ] does not compile
-postpone.fs:302 stops  { PSQ4 SWAP DROP -> 2 }
-    bug: `s"` acts on STATE when it runs, so a postponed one between [ and ] does not compile, and PSQ4 is not defined
-postpone.fs:303 stops  { PSQ4 DROP DUP C@ SWAP CHAR+ C@ -> 58 59 }
-    bug: `s"` acts on STATE when it runs, so a postponed one between [ and ] does not compile, and PSQ4 is not defined

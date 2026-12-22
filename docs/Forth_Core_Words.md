@@ -183,7 +183,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | '         | ( "name" -- xt )                              | asm   | (x)    | Find xt (IMMEDIATE)      |
 | EXECUTE   | ( xt -- )                                     | asm   | (x)    | Call execution token     |
 | LITERAL   | ( x -- )                                      | asm   | (x)    | IMMEDIATE+COMPILE_ONLY   |
-| POSTPONE  | ( "name" -- )                                 | asm   | (x)    | IMMEDIATE+COMPILE_ONLY   |
+| POSTPONE  | ( "name" -- )                                 | both  | (x)    | IMMEDIATE+COMPILE_ONLY; core.fs handles S" ." ABORT" |
 | RECURSE   | ( -- )                                        | asm   | (x)    | Compile call to self (IMMEDIATE) |
 | STATE     | ( -- a-addr )                                 | asm   | (x)    | Push state variable addr |
 | [         | ( -- )                                        | asm   | (x)    | Switch to interpret (IMM)|

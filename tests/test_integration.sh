@@ -11833,6 +11833,43 @@ assert_result "postpone of a constant and a variable" \
 '6 constant k variable v 7 v ! : body postpone k postpone v postpone @ postpone * ; immediate
 : t body ; t .'  "42"
 assert_result "postpone of an immediate constant" '42 constant k immediate : t postpone k ; t .'  "42"
+# s" ." and abort" choose by STATE when they are typed. A postponed one compiles
+# whatever STATE is, so it works from between [ and ] too.
+assert_result 'a postponed s" compiles between [ and ]' \
+': ps postpone s" ;
+: t [ ps two words" ] type ; ." <" t ." >" depth .'            "<two words>0"
+assert_result 'a postponed ." compiles between [ and ]' \
+': pd postpone ." ;
+: t 1 . [ pd later" ] 2 . ; ." <" t ." >"'                    "<1 later2 >"
+assert_result 'a postponed abort" compiles between [ and ]' \
+": pa postpone abort\" ;
+: t [ pa boom\" ] 7 . ;
+0 t  1 ' t catch . depth ."                                    "7 boom
+-2 1"
+assert_result "...and all three as a word a definition runs" \
+': ps postpone s" postpone type ; immediate
+: pd postpone ." ; immediate
+: pa postpone abort" ; immediate
+: t ps a" pd b" 0 pa c" ; t'                                   "ab ok"
+assert_result "...in a definition that is all on the way out of [" \
+': p; postpone ; ;  : ps postpone s" ;
+: t [ ps xy" p; t type state @ .'                              "xy0"
+assert_error 'a postponed s" with no definition open is refused' \
+': ps postpone s" ;
+ps x"'                                                         "no definition is open: ps"
+assert_result "...and compiles nothing, abort\" included" \
+': pa postpone abort" ; : pd postpone ." ;
+here 5
+pa x"
+pd x"
+. here = .'                                                    "5 -1"
+assert_result "typed ones still interpret" \
+'s" one" type ." two" 0 abort" three" : t s" 1" type ." 2" 0 abort" 3" ; t' "onetwo12"
+assert_result "...between [ and ] too" \
+': t [ ." now " s" xy" type ] 5 ; t .'                         "now xy5"
+assert_error "postpone is compile-only" 'postpone dup'          "compile only: postpone"
+assert_error "postpone names a word it cannot find" \
+    ': t postpone nosuchword ;'                                "? nosuchword"
 
 # The off switch. Set here, whichever way the suite itself is being run.
 opt_run() { printf '%s\n' "$1" | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | sed '/^> /d'; }
