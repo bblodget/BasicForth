@@ -29,7 +29,7 @@ sharedir = $(DESTDIR)$(PREFIX)/share/basicforth
         run-integration run-integration-x86 run-integration-arm64 \
         run-pty run-pty-x86 run-pty-arm64 \
         run-lessons run-lessons-x86 run-lessons-arm64 \
-        gates gates-all \
+        gates gates-all coverage \
         install uninstall \
         clean help
 
@@ -97,6 +97,12 @@ run-lessons-arm64:
 
 run-lessons:
 	$(MAKE) -C src/arch/$(NATIVE) run-lessons
+
+# Which Forth 2012 words the native build defines. A report, not a gate, so it
+# is not part of `gates`. core.fs is read straight from src/forth.
+coverage: $(NATIVE)
+	BASICFORTH_PATH="$(CURDIR)/src/forth" \
+	    python3 tests/standard_coverage.py --forth src/arch/$(NATIVE)/basicforth
 
 # The checks a branch passes before it merges. The suites read BASICFORTH_PATH
 # and BASICFORTH_DOCS when they are set, and a gate that passes only in the
@@ -200,6 +206,7 @@ help:
 	@echo "  make run-lessons     Replay the docs/Tutorials lessons and examples"
 	@echo "  make gates           The four suites, environment cleared: run before a merge"
 	@echo "  make gates-all       gates, plus the ARM64 suites under qemu"
+	@echo "  make coverage        Report which standard Forth words are defined"
 	@echo ""
 	@echo "Install:"
 	@echo "  make install         Install to $(PREFIX) (override: PREFIX=~/.local)"

@@ -112,6 +112,23 @@ on state an earlier section builds and will fail when run alone; the run labels
 itself `FILTERED RUN` at both ends for that reason. Release verification runs
 the whole file, which is what the `make` targets do.
 
+## Standard word coverage
+
+`make coverage` asks the native build which words of the Forth 2012 standard it
+defines. For each word set it prints how many are defined out of how many the
+standard lists, then the names that are missing, and last a total that counts
+each name once.
+
+It is a report and not a gate: missing words do not make it fail, and it is not
+part of `make gates`. It fails only when the Forth cannot be run or the run does
+not complete. It looks names up without executing them, so a word counted here
+is defined, which says nothing about whether it behaves as the standard says.
+
+The names are in `tests/standard-words.txt`. The script behind the target takes
+any Forth:
+
+    tests/standard_coverage.py --forth gforth
+
 ## Summary
 
 | Layer              | Approach           | Status                          |
