@@ -2,7 +2,7 @@
 
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
-optimizer path was reopened on 2026-12-21. Step 1 is built; the steps
+optimizer path was reopened on 2026-12-21. Steps 1 and 2 are built; the steps
 after it are not.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
@@ -148,14 +148,40 @@ No speed gain. Every later step stands on it.
   and a flag, and `compile,` gets only an xt; the type is in the header,
   and the way back today is a walk of the whole dictionary. The compile
   path keeps the header it just found. `compile,` on a bare xt falls back
-  to a call, which is always correct.
+  to a call, which is always correct. So does a word deferred with
+  `postpone`: the code it compiles today holds the xt, and holding the
+  header there would change compiled code, so that is left to step 3.
 - **An off switch** that every later step respects: the plain mode a
   debugger's single-stepping needs, and half of every test run.
-- **A record of what was compiled in place,** so `dis` can still name it.
+- **No record of what was compiled in place.** Step 3 first tries to have
+  `dis` name an address by looking it up in the dictionary, and adds a
+  record only if that falls short.
 - **Compiler state that can be saved and restored,** so a definition can
   later be compiled inside another (quotations).
 - **Done when:** with the switch on and nothing yet using it, compiled code
   is byte for byte what it is today.
+
+**Built 2026-12-21.** `compile_word` on each architecture takes the xt and
+the header and jumps through `compile_table`, 16 entries indexed by the
+type code, every one a plain call. Type codes 4 (constant), 5 (`create`)
+and 6 (`does>`) join 1 to 3. The switch is the flag at `(optimize)`,
+cleared at startup by `BASICFORTH_OPTIMIZE=0`; it has no public word yet.
+`make gates` runs the integration, lessons and standard suites both ways.
+
+- **Byte for byte:** the dictionary after `core.fs`, and after four more
+  files, differs from the build before it only in the 301 and 406 type
+  codes, on both architectures, and not at all between switch on and off.
+- **Compiler state** is one block with a save and a restore routine that
+  nothing calls yet. Outside it, and so a quotation's to handle: LATEST
+  and HERE, control-flow items on the data stack, the recovery anchor's
+  meaning, source spans, the locals frame, and the capture log's own
+  state in `core.fs`. `docs/Compiler.md` has the list.
+- **Where the x86-64 primitives sit decides their speed too.** 38 bytes
+  added ahead of them in `main.s` slowed `fib` 5% and `mandel` 8% with
+  compiled code unchanged. They now start on a 64-byte line, so code
+  added before them does not move them. The Pi showed no such effect and
+  has no alignment.
+- **Benchmarks:** no row moved beyond its spread on the laptop or the Pi.
 
 ### 3. Constants, variables and their kin compiled in place
 
@@ -317,8 +343,8 @@ From a survey of both architectures, 2026-12-21.
 - **Quotations, then closures.** They need the saved and restored compiler
   state from step 2, and are easier with the split.
 - **A standalone ELF, then a compact one.** A follow-on project
-  (`docs/WildIdeas.md`). The record from step 2 is where its per-word
-  lists would be made.
+  (`docs/WildIdeas.md`). Its per-word lists need a record of what was
+  compiled in place, which step 2 does not make.
 
 ## Decided
 

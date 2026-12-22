@@ -41,11 +41,17 @@
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 # Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
-# nibble reserved for future flags. Types: 0 = ordinary code, 1 = deferred.
+# nibble reserved for future flags. The code says how a compiled reference to
+# the word may be made (compile_word), and what `to`, `is` and `see` may assume.
+# Whatever builds a header sets it before clearing HIDDEN; (does>) changes the
+# code of the word it patches. 0, plain code, is always a safe answer.
 .equ F2_TYPE_MASK,  0x0F
 .equ T_DEFER,       1
 .equ T_VALUE,       2
 .equ T_NONAME,      3
+.equ T_CONSTANT,    4
+.equ T_CREATE,      5               # create, and all built on it (variable)
+.equ T_DOES,        6               # a word whose behavior does> has set
 # THROW code for an interpreter error that has ALREADY been reported by the
 # word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 # token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -116,6 +122,9 @@
 .endm
 
 # ---------- Primitives ----------
+# On a cache line of their own, so that code added ahead of them (main.s) does
+# not move them. 38 bytes there once cost fib 5% and mandel 8%.
+.balign 64
 
 # DUP ( a -- a a )
 .global forth_dup
@@ -1412,6 +1421,7 @@ forth_number:
 # Search dictionary for word by name. Case-insensitive.
 # Returns: xt and 1 (immediate), xt and -1 (normal), or
 #          original c-addr u and 0 (not found).
+# An assembly caller also gets the header it matched in RDX, 0 on a miss.
 .global forth_find
 forth_find:
 
@@ -1479,6 +1489,7 @@ forth_find:
 
 .Lfind_match:
     mov %rbx, found_entry(%rip)  # record the entry for TO/IS's type check
+    mov %rbx, %rdx              # and hand it to an assembly caller
     # CodePtr is at offset align8(10 + name_len) from entry start
     lea 10+7(%rcx), %rax        # 10 + len + 7
     and $~7, %rax               # round down to 8-byte boundary
@@ -1491,9 +1502,9 @@ forth_find:
     #                -1 = normal
     #                -2 = COMPILE_ONLY (non-immediate)
     #                 2 = IMMEDIATE + COMPILE_ONLY
-    mov %ebp, %edx
-    and $(F_IMMEDIATE | F_COMPILE_ONLY), %edx
-    cmp $(F_IMMEDIATE | F_COMPILE_ONLY), %edx
+    mov %ebp, %ecx
+    and $(F_IMMEDIATE | F_COMPILE_ONLY), %ecx
+    cmp $(F_IMMEDIATE | F_COMPILE_ONLY), %ecx
     je .Lfind_imm_co
     test $F_IMMEDIATE, %ebp
     jnz .Lfind_imm
@@ -1528,6 +1539,7 @@ forth_find:
     mov %rcx, (%r15)            # push u
     sub $CELL, %r15
     movq $0, (%r15)             # push 0
+    xor %edx, %edx              # no header
 
 .Lfind_done:
     pop %r12
@@ -1819,6 +1831,45 @@ compile_call:
     mov %eax, 1(%r13)              # write 32-bit relative offset
     add $5, %r13                   # advance HERE
     ret
+
+# ---------- compile_word (internal) ----------
+# The one place that decides how a reference to a word compiles. The outer
+# interpreter, POSTPONE of an immediate word and COMPILE, all come here; the
+# calls the compiler makes to its own helpers (forth_lit, the runtime behind
+# does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
+# references and use compile_call directly.
+#
+# In: RAX = xt, RDX = the word's header, or 0 when the caller has only an xt.
+#     With no header, or with (optimize) off, it is a plain call, which is
+#     always right.
+# Clobbers RAX, RCX, RDX.
+.global compile_word
+compile_word:
+    test %rdx, %rdx
+    jz compile_call
+    cmpq $0, optimize(%rip)
+    je compile_call
+    movzbl 9(%rdx), %edx            # Flags2
+    and $F2_TYPE_MASK, %edx
+    lea compile_table(%rip), %rcx
+    jmp *(%rcx,%rdx,8)              # RAX = xt
+
+# How each type code compiles, one entry for every value the code can hold, so
+# no header can index past the end. Every entry is a plain call.
+.section .data.rel.ro,"aw"
+.balign 8
+compile_table:
+    .quad compile_call              # 0: plain code
+    .quad compile_call              # T_DEFER
+    .quad compile_call              # T_VALUE
+    .quad compile_call              # T_NONAME
+    .quad compile_call              # T_CONSTANT
+    .quad compile_call              # T_CREATE
+    .quad compile_call              # T_DOES
+    .rept F2_TYPE_MASK - T_DOES
+    .quad compile_call              # unassigned
+    .endr
+.text
 
 # ---------- compile_ret (internal) ----------
 # Compile a RET instruction at HERE.  Advances HERE by 1 byte.
@@ -2526,7 +2577,7 @@ build_header_anon:
     movb %al, (%r13)
     inc %r13
 
-    # Write Flags2 byte (type = 0, ordinary; DEFER retags after)
+    # Write Flags2 byte (type = 0, plain code; the defining word retags after)
     movb $0, (%r13)
     inc %r13
 
@@ -2900,11 +2951,12 @@ forth_interpret_line:
     cmpq $2, (%r15)
     je .Lil_found_execute           # IMMEDIATE+COMPILE_ONLY → execute
 
-    # Normal word in compile mode — compile a CALL to it
+    # Normal word in compile mode — compile a reference to it. RDX is still the
+    # header forth_find left there.
     add $CELL, %r15                 # drop flag
     mov (%r15), %rax                # RAX = xt
     add $CELL, %r15                 # drop xt
-    call compile_call               # emit CALL xt at HERE
+    call compile_word
     jmp .Lil_loop
 
 .Lil_found_interpret:
@@ -5379,8 +5431,8 @@ forth_create:
     sub %rcx, %rdx
     mov %edx, (%rax)               # write code_len
 
-    # Clear HIDDEN flag — word is now visible
-    andb $~F_HIDDEN, 8(%r12)
+    movb $T_CREATE, 9(%r12)        # Flags2: the type, then
+    andb $~F_HIDDEN, 8(%r12)       # clear HIDDEN, last (see VALUE)
 
 .Lcreate_done:
     pop %rbp
@@ -5416,8 +5468,8 @@ forth_constant:
     sub %rcx, %rdx
     mov %edx, (%rax)
 
-    # Clear HIDDEN flag
-    andb $~F_HIDDEN, 8(%r12)
+    movb $T_CONSTANT, 9(%r12)       # Flags2: the type, then
+    andb $~F_HIDDEN, 8(%r12)        # clear HIDDEN, last (see VALUE)
 
     pop %rbp
     pop %rbx
@@ -5437,9 +5489,30 @@ forth_constant:
 # Patches the most recently CREATE'd word (via colon_code_len_addr)
 # to JMP to the does-body instead of RETurning.
 # does_body = our return address + 1 (skip the RET byte after CALL us).
+#
+# The word's type code changes with its code. It is 0 while the patch is being
+# written, since a Ctrl-C can stop here and a plain call is right either way.
+# Only a word that pushes a cell of its own can take the new code: does> on a
+# colon definition overwrites the middle of it, and that stays plain code. And
+# only if LATEST is still the word being patched: a marker run in between
+# leaves colon_code_len_addr behind.
 .global forth_does_runtime
 forth_does_runtime:
     push %rbx
+    xor %edx, %edx                 # RDX = the header to retag, or 0
+    mov %r12, %rax
+    call meta_from_entry           # RAX = its metadata block; clobbers RCX
+    sub $4, %rax                   # its CodeLen field
+    cmp colon_code_len_addr(%rip), %rax
+    jne 1f
+    movzbl 9(%r12), %eax
+    and $F2_TYPE_MASK, %eax
+    jz 1f
+    cmp $T_NONAME, %eax
+    je 1f
+    mov %r12, %rdx
+    movb $0, 9(%rdx)
+1:
     # Get does_body address from our return address
     mov 8(%rsp), %rax              # return addr (8 = 1 pushed reg)
     lea 1(%rax), %rbx              # RBX = does_body (skip the 1-byte RET)
@@ -5452,7 +5525,10 @@ forth_does_runtime:
     mov %rbx, %rax
     sub %rcx, %rax                # offset = does_body - after_jmp
     mov %eax, 14(%rdi)            # write rel32
-    pop %rbx
+    test %rdx, %rdx
+    jz 2f
+    movb $T_DOES, 9(%rdx)
+2:  pop %rbx
     ret
 
 # DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
@@ -6567,6 +6643,34 @@ forth_redef_quiet:
     mov %rax, (%r15)
     ret
 
+# (optimize) ( -- a-addr )
+# Address of the flag compile_word reads: true lets a word compile the way its
+# type allows, false makes every reference a plain call.
+.global forth_optimize
+forth_optimize:
+    sub $CELL, %r15
+    lea optimize(%rip), %rax
+    mov %rax, (%r15)
+    ret
+
+# ---------- compiler_state_save / compiler_state_restore (internal) ----------
+# Copy the compiler-state block (see "Compiler state" below) to or from the
+# COMPILER_STATE_SIZE bytes at RDI. The registers and the data stack are the
+# caller's to keep; the comment at the block lists them.
+# Clobbers RCX, RSI, RDI.
+.global compiler_state_save
+compiler_state_save:
+    lea compiler_state(%rip), %rsi
+    jmp 1f
+.global compiler_state_restore
+compiler_state_restore:
+    mov %rdi, %rsi
+    lea compiler_state(%rip), %rdi
+1:  mov $(COMPILER_STATE_SIZE / 8), %ecx
+    cld
+    rep movsq
+    ret
+
 # [ ( -- )  Switch to interpret mode.  IMMEDIATE.
 .global forth_left_bracket
 forth_left_bracket:
@@ -6651,12 +6755,15 @@ forth_exit:
 forth_compile_comma:
     mov (%r15), %rax
     add $CELL, %r15
-    jmp compile_call                # tail call
+    xor %edx, %edx                  # an xt alone: no header, so a plain call
+    jmp compile_word                # tail call
 
 # POSTPONE ( "<spaces>name" -- )  IMMEDIATE+COMPILE_ONLY.
 # If the word is IMMEDIATE: compile a CALL to it (so it runs at runtime).
 # If non-immediate: compile code that will compile a CALL at runtime.
-# This is: compile LITERAL(xt) + compile CALL(compile_call)
+# This is: compile LITERAL(xt) + compile CALL(forth_compile_comma)
+# The deferred reference carries the xt and not the header, so it compiles as a
+# plain call whatever the word's type.
 .global forth_postpone
 forth_postpone:
     push %rbx
@@ -6684,8 +6791,8 @@ forth_postpone:
     ret
 
 .Lpostpone_immediate:
-    # IMMEDIATE: just compile a CALL to it
-    call compile_call
+    # IMMEDIATE: just compile a reference to it (RDX = its header, from FIND)
+    call compile_word
     pop %rbx
     ret
 
@@ -7345,7 +7452,8 @@ DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
 DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
 DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_sharp_s
+DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_optimize
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -7432,14 +7540,77 @@ data_stack_top:
 guard_page_underflow:
     .space 4096
 
-# Compile-time locals list. Per DEFINITION, not per thread: only the REPL
-# thread compiles (see the rule in threads.fs), so this is not TLS.
+# ---------- Compiler state ----------
+# Everything the compiler holds in memory while a definition is open, in one
+# block, so that compiler_state_save and compiler_state_restore can set it
+# aside while another definition is compiled inside this one. Nothing calls them
+# yet. All of it belongs to the REPL thread, the only one that compiles, so none
+# of it is TLS.
+#
+# What is NOT here, and what nesting a definition has to handle itself:
+#
+#   R12 LATEST    the open header is LATEST with F_HIDDEN set. build_header
+#                 refuses while one is open, `;` clears HIDDEN on LATEST, and
+#                 drop_partial_header unlinks one hidden header, not two.
+#   R13 HERE      code is laid down here; the inner code lands in the middle
+#                 of the outer, which has to jump over it.
+#   R15 DSP       open control flow (address and tag pairs) is on the data
+#                 stack, between DSP and colon_dsp. It can stay there: a new
+#                 colon_dsp below it hides it from the inner definition.
+#   the anchor    saved_latest/saved_here are the global fault anchor, not a
+#                 snapshot of this definition. `;`, every prompt and
+#                 (restore-dict) move them forward, so an inner `;` leaves them
+#                 inside the outer definition until they are restored.
+#   source spans  cur_source_id and cur_line_off say where the input is, not
+#                 what is open, and are stamped into the header as it is built.
+#                 src_finalize fills in Len at the end of the line, and stops
+#                 at the first header that already has one.
+#   a load        incl_entry_latest and incl_entry_state say what was open when
+#                 the file began; forth_included keeps them in its frame.
+#   an error      il_rsp, the CATCH frames and err_pfx/err_token belong to the
+#                 line being interpreted. Every abort path resets this block
+#                 for one definition, the outermost.
+#   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+#                 typed group of lines, however many definitions are in it.
+#   the frame     a definition's locals are released by code `;` and EXIT lay
+#                 down from locals_count; the inner one starts from 0.
+.balign 8
+.global compiler_state
+compiler_state:
+.global state
+state:                              # 0 = interpret, non-zero = compile
+    .space 8
+.global colon_code_len_addr
+colon_code_len_addr:                # the newest header's CodeLen field: `;` fills
+    .space 8                        #   it in, RECURSE and (does>) start from it
+.global colon_dsp
+colon_dsp:                          # DSP at `:`, for the control-flow balance check
+    .space 8
+.global saved_latest
+saved_latest:                       # the fault anchor: LATEST and HERE to go back
+    .space 8                        #   to when a definition is abandoned
+.global saved_here
+saved_here:
+    .space 8
+.global do_depth
+do_depth:                           # DO nesting depth (for LEAVE validation)
+    .space 8
+.global leave_count
+leave_count:                        # number of pending LEAVE patch addresses
+    .space 8
 .global locals_count
-locals_count:
+locals_count:                       # locals this definition has declared
     .space 8
 .global locals_names
-locals_names:
+locals_names:                       # their names
     .space LOCALS_MAX * LOCAL_ENTRY
+.global leave_stack
+leave_stack:                        # patch addresses of the pending LEAVEs. Last,
+    .space MAX_LEAVES * 8           #   because LEAVE does not check the limit: past
+                                    #   it is only the padding to the next page
+.global compiler_state_end
+compiler_state_end:
+.equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state
 
 # ---------- Locals Stack Memory ----------
 # Same shape as the data stack above, and fenced the same way, so overflowing a
@@ -7549,15 +7720,10 @@ source_len:                         # PARSE-WORD: total length of input
 .global to_in
 to_in:                              # PARSE-WORD: current parse offset
     .quad 0
-.global state
-state:                              # Compiler state (0=interpret, non-zero=compile)
-    .quad 0
-.global colon_code_len_addr
-colon_code_len_addr:                # Saved code_len field address for ; to fill
-    .quad 0
-.global colon_dsp
-colon_dsp:                          # DSP at start of : for control-flow balance check
-    .quad 0
+.global optimize
+optimize:                           # may compile_word choose anything but a call?
+    .quad -1                        #   (optimize) in Forth; main.s clears it when
+                                    #   BASICFORTH_OPTIMIZE is 0
 redef_quiet:                        # one-shot: skip the next "redefined" warning
     .quad 0                         # (set by :e, whose whole job is redefinition)
 # Ctrl-C. Set by the signal handler (platform_linux.s), answered here.
@@ -7578,12 +7744,6 @@ at_prompt:                          # the REPL itself is running, not a program
     .quad 0
 .global prompt_broken
 prompt_broken:                      # the line being typed was given up
-    .quad 0
-.global saved_latest
-saved_latest:                       # LATEST before current : for error recovery
-    .quad 0
-.global saved_here
-saved_here:                         # HERE before current : for error recovery
     .quad 0
 .global incl_opened
 incl_opened:                        # set to 1 by forth_included when it opens a file
@@ -7685,15 +7845,6 @@ walk_next:                          # offset of the first line not yet handed ou
 .global term_reads
 term_reads:                         # how many times REFILL has read the terminal
     .quad 0                         #   or a pipe; THROW compares it
-.global do_depth
-do_depth:                           # DO nesting depth (for LEAVE validation)
-    .quad 0
-.global leave_count
-leave_count:                        # Number of pending LEAVE patch addresses
-    .quad 0
-.global leave_stack
-leave_stack:                        # Patch addresses for pending LEAVEs
-    .space MAX_LEAVES * 8
 .global hld
 hld:                                # Current HOLD pointer for pictured numeric output
     .quad 0

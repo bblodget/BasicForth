@@ -17,7 +17,7 @@ Every word in the dictionary has this layout:
 |----------|---------|---------------------------------------------------|
 | Link     | 8 bytes | Pointer to previous dictionary entry (or 0)       |
 | Flags+Len| 1 byte  | Upper bits = flags, lower 5 bits = name length    |
-| Flags2   | 1 byte  | Word-type code (low nibble: 0 = code, 1 = defer) + reserved |
+| Flags2   | 1 byte  | Word-type code (low nibble, see below) + reserved |
 | Name     | N bytes | Word name (case-preserved, lookup case-insensitive)|
 | align    | 0-7     | Padding to 8-byte boundary                        |
 | CodePtr  | 8 bytes | Pointer to the start of compiled code              |
@@ -27,6 +27,26 @@ Every word in the dictionary has this layout:
 The `build_header` helper creates this structure. It is shared by `:`,
 CREATE, and CONSTANT — each calls `build_header` then compiles different
 code into the entry.
+
+### The Type Code
+
+The low nibble of Flags2 says what kind of word this is. The compiler picks
+how to compile a reference to the word by it (`compile_word`, see
+[Compiler.md](Compiler.md)), `to` and `is` check their target against it, and
+`see` and `action-of` read it.
+
+| Code | Name         | Set by |
+|------|--------------|--------|
+| 0    |              | `build_header`, so `:` and every assembly primitive |
+| 1    | `T_DEFER`    | `defer` |
+| 2    | `T_VALUE`    | `value` |
+| 3    | `T_NONAME`   | `:noname` |
+| 4    | `T_CONSTANT` | `constant` |
+| 5    | `T_CREATE`   | `create`, and so `variable`, `2variable` and anything else built on it |
+| 6    | `T_DOES`     | the runtime half of `does>`, on the word it patches (`2constant` is one) |
+
+Each defining word sets its code when the word is complete, just before it
+clears HIDDEN. 0 is always a safe answer: it means plain code, to be called.
 
 ### The `redefined` note
 
@@ -156,7 +176,14 @@ The `(does>)` runtime helper:
 1. Calculates the does-body address from its return address
 2. Finds the most recently CREATE'd word's code via `colon_code_len_addr`
 3. Patches the CREATE'd word's code: replaces RET with JMP/B to does-body
-4. Returns normally to the defining word's caller
+4. Sets the word's type code to `T_DOES`
+5. Returns normally to the defining word's caller
+
+The type code is 0 while the patch is written, since a Ctrl-C can stop in the
+middle. A word of type 0 or `T_NONAME` keeps its code: `does>` after a colon
+definition overwrites the middle of that definition, and what is left is still
+plain code. So does LATEST when it is not the word being patched, which a
+`marker` run between `create` and `does>` can bring about.
 
 ### Compiled Code for a Defining Word
 

@@ -114,9 +114,10 @@ coverage: $(NATIVE)
 	BASICFORTH_PATH="$(CURDIR)/src/forth" \
 	    python3 tests/standard_coverage.py --forth src/arch/$(NATIVE)/basicforth
 
-# The checks a branch passes before it merges. The suites read BASICFORTH_PATH
-# and BASICFORTH_DOCS when they are set, and a gate that passes only in the
-# shell of whoever ran it is not a gate, so both are cleared here.
+# The checks a branch passes before it merges. The suites read BASICFORTH_PATH,
+# BASICFORTH_DOCS and BASICFORTH_OPTIMIZE when they are set, and a gate that
+# passes only in the shell of whoever ran it is not a gate, so all three are
+# cleared here.
 # gates-all adds the ARM64 suites under qemu, for a change to a .s file or to
 # core.fs; on an ARM64 host the native run already is that, so it adds nothing.
 #
@@ -125,7 +126,12 @@ coverage: $(NATIVE)
 # make in the same arch directory, and they race to build the binary they
 # share (seen: two of four fail on version.inc from a clean tree). Recipe
 # lines run in order whatever -j says.
-GATE_ENV = env -u BASICFORTH_PATH -u BASICFORTH_DOCS
+#
+# The integration, lessons and standard suites run twice, the second time
+# with the compiler's optimizations off. Each prints which mode it is in, and says it
+# again beside its counts.
+GATE_ENV = env -u BASICFORTH_PATH -u BASICFORTH_DOCS -u BASICFORTH_OPTIMIZE
+GATE_ENV_OFF = $(GATE_ENV) BASICFORTH_OPTIMIZE=0
 
 gates:
 	$(GATE_ENV) $(MAKE) run-test
@@ -133,6 +139,9 @@ gates:
 	$(GATE_ENV) $(MAKE) run-pty
 	$(GATE_ENV) $(MAKE) run-lessons
 	$(GATE_ENV) $(MAKE) run-standard
+	$(GATE_ENV_OFF) $(MAKE) run-integration
+	$(GATE_ENV_OFF) $(MAKE) run-lessons
+	$(GATE_ENV_OFF) $(MAKE) run-standard
 
 ifeq ($(NATIVE),x86)
 gates-all: gates
@@ -141,6 +150,9 @@ gates-all: gates
 	$(GATE_ENV) $(MAKE) run-pty-arm64
 	$(GATE_ENV) $(MAKE) run-lessons-arm64
 	$(GATE_ENV) $(MAKE) run-standard-arm64
+	$(GATE_ENV_OFF) $(MAKE) run-integration-arm64
+	$(GATE_ENV_OFF) $(MAKE) run-lessons-arm64
+	$(GATE_ENV_OFF) $(MAKE) run-standard-arm64
 else
 gates-all: gates
 endif
@@ -217,7 +229,8 @@ help:
 	@echo "  make run-pty         Run line-editor PTY tests (scrolling) for native arch"
 	@echo "  make run-lessons     Replay the docs/Tutorials lessons and examples"
 	@echo "  make run-standard    Run the standard core tests against the list of expected failures"
-	@echo "  make gates           The five suites, environment cleared: run before a merge"
+	@echo "  make gates           The five suites, environment cleared: run before a merge."
+	@echo "                       Integration, lessons and standard run again with optimizations off"
 	@echo "  make gates-all       gates, plus the ARM64 suites under qemu"
 	@echo "  make coverage        Report which standard Forth words are defined"
 	@echo ""

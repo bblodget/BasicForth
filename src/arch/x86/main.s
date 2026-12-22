@@ -118,6 +118,18 @@ _start:
     movq $2, editor_env(%rip)
 .Leenv_done:
 
+    # BASICFORTH_OPTIMIZE — '0' compiles every word as a plain call. Read before
+    # core.fs loads, so core.fs is compiled the same way.
+    lea opt_name(%rip), %rdi
+    mov $opt_name_len, %esi
+    call platform_getenv
+    test %rax, %rax
+    jz .Loenv_done
+    cmpb $'0', (%rax)
+    jne .Loenv_done
+    movq $0, optimize(%rip)         # core.s starts it on
+.Loenv_done:
+
     # BASICFORTH_DOCS — colon-separated docs directories for help / tutorials
     # / apropos.
     lea docs_name(%rip), %rdi
@@ -134,7 +146,7 @@ _start:
     mov %rdx, home_len(%rip)
 
     # Fall back to the install tree for anything the environment did not set.
-    # Must run after all four getenv calls above and before core.fs is loaded.
+    # Must run after all the getenv calls above and before core.fs is loaded.
     call derive_install_paths
 
     # Capture the absolute startup directory, so `cd` with no argument can return
@@ -870,6 +882,8 @@ sess_name:      .ascii "BASICFORTH_SESSION"
 .equ sess_name_len, . - sess_name
 edit_name:      .ascii "BASICFORTH_EDITOR"
 .equ edit_name_len, . - edit_name
+opt_name:       .ascii "BASICFORTH_OPTIMIZE"
+.equ opt_name_len, . - opt_name
 docs_name:      .ascii "BASICFORTH_DOCS"
 .equ docs_name_len, . - docs_name
 home_name:      .ascii "HOME"

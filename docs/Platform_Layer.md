@@ -524,10 +524,9 @@ The name must match up to a following `=`: a prefix comparison alone would make
 `PATH` match `PATHOLOGICAL=1`. An empty name matches nothing, rather than
 matching an entry that begins with `=` — which some systems do produce.
 
-Backs the Forth `getenv` primitive, and startup's own five lookups —
+Backs the Forth `getenv` primitive, and startup's own six lookups —
 `BASICFORTH_PATH`, `BASICFORTH_SESSION`, `BASICFORTH_EDITOR`,
-`BASICFORTH_DOCS` and `HOME` — which used to be five hand-written copies of
-this walk in `main.s`, per architecture.
+`BASICFORTH_OPTIMIZE`, `BASICFORTH_DOCS` and `HOME`.
 
 A side effect worth knowing: `main.s` no longer reads `argv`/`envp` off the
 stack except in the few instructions that save them at `_start`, so the rest

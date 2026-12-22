@@ -54,6 +54,17 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **`[ENGINE]` Engine plan, step 2: the compiler groundwork. DONE
+      2026-12-21.** One place compiles a word reference
+      (`compile_word`), type codes for constants, `create`d words and
+      `does>` words, the off switch, and the compiler's state in one
+      block. Compiled code is byte for byte what it was; `make gates-all`
+      and the Pi 400 passed with the switch on and off. Detail in
+      `docs/Engine_Plan.md`.
+      **Open, Brandon's:** the public name of the off switch. Today it
+      is the internal flag `(optimize)` and the environment variable
+      `BASICFORTH_OPTIMIZE=0`.
+
 - [x] **`[ENGINE]` Engine plan, step 1: the small wins. DONE
       2026-12-21.** `2@`, `2!` and `+!` are primitives on both
       architectures, and nine x86-64 comparison primitives (`=` `<` `>`
@@ -1522,6 +1533,16 @@ parked here so they stay visible without pretending to be queue items.
 ---
 
 ## Known Bugs
+
+- [ ] **More than 8 pending `leave`s in one definition overwrite other
+      state.** Found 2026-12-21 during step 2 of the engine plan. `leave`
+      never checks `MAX_LEAVES` (8): with 30 or 70 pending in one
+      definition, v0.24.0 crashed or printed nothing. Since step 2 the
+      table is last in the compiler's state block with padding after it,
+      so the same probes happen to work; the check is still missing.
+      Assembly, both architectures.
+      Done when: the ninth is either refused with a message or the limit
+      is gone, and a test compiles a definition with more.
 
 - [x] **`deps` refused a file whose path was longer than 63 characters.
       FIXED 2026-12-21.** Found running the suites in a worktree:

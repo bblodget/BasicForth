@@ -146,6 +146,19 @@ _start:
     STR X2, [X9]
 .Leenv_done:
 
+    // BASICFORTH_OPTIMIZE — '0' compiles every word as a plain call. Read before
+    // core.fs loads, so core.fs is compiled the same way.
+    ADR X0, opt_name
+    MOV X1, #opt_name_len
+    BL platform_getenv
+    CBZ X0, .Loenv_done
+    LDRB W3, [X0]
+    CMP W3, #'0'
+    B.NE .Loenv_done
+    ADR X9, optimize                // core.s starts it on
+    STR XZR, [X9]
+.Loenv_done:
+
     // BASICFORTH_DOCS — colon-separated docs directories for help / tutorials
     // / apropos.
     ADR X0, docs_name
@@ -166,7 +179,7 @@ _start:
     STR X1, [X9]
 
     // Fall back to the install tree for anything the environment did not set.
-    // Must run after all four getenv calls above and before core.fs is loaded.
+    // Must run after all the getenv calls above and before core.fs is loaded.
     BL derive_install_paths
 
     // Capture the absolute startup directory, so `cd` with no argument can return
@@ -984,6 +997,8 @@ sess_name:      .ascii "BASICFORTH_SESSION"
 .equ sess_name_len, . - sess_name
 edit_name:      .ascii "BASICFORTH_EDITOR"
 .equ edit_name_len, . - edit_name
+opt_name:       .ascii "BASICFORTH_OPTIMIZE"
+.equ opt_name_len, . - opt_name
 docs_name:      .ascii "BASICFORTH_DOCS"
 .equ docs_name_len, . - docs_name
 home_name:      .ascii "HOME"

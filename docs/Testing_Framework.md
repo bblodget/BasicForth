@@ -154,6 +154,16 @@ and session capture, which the runner sets.
 stand-in Forth that fails, stops, crashes and hangs. Run it after a change to
 the runner; it is not part of the gates.
 
+## With the optimizations on and off
+
+`make gates` runs the integration, lessons and standard suites twice, the second time
+with `BASICFORTH_OPTIMIZE=0`, which compiles every word as a plain call. The
+results have to match. Each suite asks the binary which way it is compiling and
+prints the answer at the start and beside its counts. To run one suite that
+way by hand:
+
+    BASICFORTH_OPTIMIZE=0 make run-integration
+
 ## Standard word coverage
 
 `make coverage` asks the native build which words of the Forth 2012 standard it
