@@ -232,6 +232,11 @@
   does> ( body -- x1 x2 )  dup @ swap cell+ @ ;
 : 2VARIABLE ( "name" -- )  create 0 , 0 , ;
 
+\ BUFFER: names U bytes of dictionary space, cell-aligned as CREATE leaves them.
+\ They are not cleared: a buffer can be large, and ERASE is there for one that
+\ has to start out as zeros.
+: BUFFER:   ( u "name" -- )  create allot ;
+
 \ Standard alias for PARSE-WORD
 : PARSE-NAME  parse-word ;
 
@@ -297,10 +302,11 @@ variable (s"flip)
 : (s"buf)   ( -- a )  \ alternate halves of (s"bufs) on each use
     (s"flip) @ dup 0= (s"flip) !
     if (s"bufs) (s"max) + else (s"bufs) then ;
-\ The guard is written longhand because ABORT" is not defined yet: it is
+\ This is written longhand because ABORT" is not defined yet: it is
 \ defined below these words, since its interpreting half needs (s"parse).
+: (s"long)  ( -- )  ." interpreted string too long" cr -2 throw ;
 : (s"copy)  ( c-addr u -- buf u )  \ copy string into a transient buffer
-    dup (s"max) > if ." interpreted string too long" cr -2 throw then
+    dup (s"max) > if (s"long) then
     (s"buf) swap                ( c-addr buf u )
     dup >r over >r cmove r> r> ;
 \ The tokenizer leaves >IN pointing at the space after the S" token itself;
@@ -313,6 +319,69 @@ variable (s"flip)
     state @ if (s"prim) execute else (s"parse) (s"copy) then ; immediate
 : ."    ( Compiling: append inline string + TYPE. Interpreting: type now )
     state @ if (."prim) execute else (s"parse) type then ; immediate
+
+\ S\" is S" with escapes. The text is translated as it is parsed, since a \" in
+\ it does not end it, into a buffer of (esc-max) bytes at (esc-a). Interpreting,
+\ that is one of the two S" uses. Compiling, it is the free space a little way
+\ above HERE, and (string,) copies the text down into the definition.
+\ An unknown escape is an error, so a slip like \d is not taken for text.
+variable (esc-a)  variable (esc-u)  variable (esc-max)
+: (esc,)    ( char -- )  \ append a character to the translated text
+    (esc-u) @ (esc-max) @ < 0= if (s"long) then
+    (esc-a) @ (esc-u) @ + c!  1 (esc-u) +! ;
+: (take-ch) ( -- char )  \ parse one character, or 256 at the end of the input
+    (next-ch)  dup 256 < if  1 >in +!  then ;
+: (bad-esc) ( char -- )  ." bad escape: \" emit cr -2 throw ;
+: (hex-ch)  ( -- n )  \ parse one hex digit
+    base @ >r hex  (take-ch) >digit?  r> base !
+    0= if  [char] x (bad-esc)  then ;
+: (esc)     ( -- )  \ translate what follows a backslash
+    (take-ch) case
+        [char] a of   7 (esc,)  endof       [char] b of   8 (esc,)  endof
+        [char] e of  27 (esc,)  endof       [char] f of  12 (esc,)  endof
+        [char] l of  10 (esc,)  endof       [char] n of  10 (esc,)  endof
+        [char] m of  13 (esc,)  10 (esc,)  endof
+        [char] q of  34 (esc,)  endof       [char] r of  13 (esc,)  endof
+        [char] t of   9 (esc,)  endof       [char] v of  11 (esc,)  endof
+        [char] z of   0 (esc,)  endof       [char] " of  34 (esc,)  endof
+        [char] \ of  92 (esc,)  endof
+        [char] x of  (hex-ch) 16 *  (hex-ch) +  (esc,)  endof
+        256 of  endof                       \ (s\"parse) sees the end too
+        dup (bad-esc)
+    endcase ;
+: (s\"parse) ( c-addr max "ccc<quote>" -- c-addr u closed? )
+    (esc-max) !  (esc-a) !  0 (esc-u) !
+    (next-ch) 32 = if  1 >in +!  then
+    begin  (take-ch)  dup 256 <> over 34 <> and  while
+        dup 92 = if  drop (esc)  else  (esc,)  then
+    repeat  34 =
+    (esc-a) @ (esc-u) @  rot ;
+\ (str-room) answers with the free space the text of a compiled string is put
+\ together in: clear of HERE by more than the call and the length that go in
+\ front of it. The line it comes from has to fit, or ALLOT reports the
+\ dictionary full.
+: (str-room) ( -- c-addr )
+    source nip 64 +  dup unused > if  dup allot  then  drop
+    here 32 + ;
+\ (closed) hands a string with no closing quote to the primitive, which finds
+\ itself at the end of the input and reports it.
+: (closed)  ( closed? -- )  0= if  (s"prim) execute  then ;
+: (s\",)    ( "ccc<quote>" -- )  (need-def)
+    (str-room) unused (s\"parse) (closed) (string,) ;
+: s\"       ( Compiling: append inline string. Interpreting: -- c-addr u )
+    state @ if  (s\",)  else  (s"buf) (s"max) (s\"parse) drop  then ; immediate
+
+\ C" ( "ccc<quote>" -- )  Run time: ( -- c-addr )  A counted string. It is an
+\ inline string whose first byte is the count, less the length S" would give.
+\ Nothing here depends on STATE, so a postponed one compiles too.
+: c"        ( Compiling: "ccc<quote>" -- )  (need-def)
+    (s"parse)                               ( c-addr u )
+    2dup + source + <> (closed)             \ it stopped at a quote, not the end
+    dup 255 > if  ." counted string too long" cr -2 throw  then
+    (str-room) >r
+    dup r@ c!  tuck r@ 1+ swap move         ( u )
+    r> swap 1+ (string,)  postpone drop ; immediate
+(latest@) 8 +  dup c@ 32 or  swap c!        \ compile-only
 
 \ ABORT" ( flag "ccc" -- )  IMMEDIATE
 \ If flag is true, print the message and -2 THROW (the standard ABORT" code,
@@ -338,7 +407,7 @@ variable (s"flip)
         (s"parse) rot if type cr -2 throw else 2drop then
     then ; immediate
 
-\ POSTPONE of the three words above. They choose by STATE when they run, but a
+\ POSTPONE of S" S\" ." and ABORT". They choose by STATE when they run, but a
 \ postponed one has to compile whatever STATE is then: between [ and ] it is 0
 \ with a definition open. So POSTPONE lays down a call to the compiling half
 \ alone. The table pairs each word with that half, and a 0 ends it.
@@ -347,7 +416,7 @@ variable (s"flip)
 : (s",)  ( "ccc<quote>" -- )  (need-def) (s"prim) execute ;
 : (.",)  ( "ccc<quote>" -- )  (need-def) (."prim) execute ;
 create (comp-halves)  ' s" , ' (s",) ,  ' ." , ' (.",) ,
-    ' abort" , ' (abort",) ,  0 ,
+    ' s\" , ' (s\",) ,  ' abort" , ' (abort",) ,  0 ,
 : (comp-half)  ( xt -- xt' | 0 )
     (comp-halves) begin  dup @  while
         2dup @ = if  nip cell+ @ exit  then
@@ -360,6 +429,15 @@ create (comp-halves)  ' s" , ' (s",) ,  ' ." , ' (.",) ,
     else  2drop  then                   ( in )
     >in !  (postpone-prim) execute ; immediate
 (latest@) 8 +  dup c@ 32 or  swap c!    \ compile-only, like the primitive
+
+\ [COMPILE] of an ordinary word compiles it, and of any other is POSTPONE.
+\ POSTPONE reports a name that is not found.
+: [compile]  ( "name" -- )
+    >in @  parse-word find              ( in xt n | in c-addr u 0 )
+    dup 0< if  drop nip compile, exit  then
+    if  drop  else  2drop  then
+    >in !  ['] postpone execute ; immediate
+(latest@) 8 +  dup c@ 32 or  swap c!    \ compile-only, like POSTPONE
 
 \ Programming-Tools words (15)
 : ?     ( a-addr -- ) @ . ;

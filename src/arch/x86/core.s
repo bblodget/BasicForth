@@ -302,6 +302,44 @@ forth_r_fetch:
     mov %rax, (%r15)
     ret
 
+# 2>R ( x1 x2 -- ) ( R: -- x1 x2 )
+# Move the top pair to the return stack in order, x2 on top: SWAP >R >R.
+.global forth_two_to_r
+forth_two_to_r:
+
+    pop %rax                    # rax = return address
+    pushq CELL(%r15)            # x1
+    pushq (%r15)                # x2, on top
+    add $2*CELL, %r15           # pop both
+    push %rax                   # restore return address
+    ret
+
+# 2R> ( -- x1 x2 ) ( R: x1 x2 -- )
+# Move the top pair of the return stack back: R> R> SWAP.
+.global forth_two_r_from
+forth_two_r_from:
+
+    pop %rax                    # rax = return address
+    pop %rcx                    # rcx = x2
+    pop %rdx                    # rdx = x1
+    push %rax                   # restore return address
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+    ret
+
+# 2R@ ( -- x1 x2 ) ( R: x1 x2 -- x1 x2 )
+# Copy the top pair of the return stack: R> R> 2DUP >R >R SWAP.
+.global forth_two_r_fetch
+forth_two_r_fetch:
+
+    mov 8(%rsp), %rcx           # x2 is just below the return address
+    mov 16(%rsp), %rdx          # x1 is below that
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+    ret
+
 # + ( a b -- a+b )
 .global forth_add
 forth_add:
@@ -1878,8 +1916,10 @@ sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
 msg_undef_defer: .ascii ": uninitialized deferred word\n"
 .equ msg_undef_defer_len, . - msg_undef_defer
+msg_defer_store: .ascii "defer!"      # runs on into the next
 msg_not_defer: .ascii ": not a deferred word\n"
 .equ msg_not_defer_len, . - msg_not_defer
+.equ msg_defer_store_len, . - msg_defer_store
 msg_not_value: .ascii ": not a value or deferred word\n"
 .equ msg_not_value_len, . - msg_not_value
 msg_uncaught: .ascii "uncaught exception: "
@@ -3572,6 +3612,106 @@ forth_refill:
     mov %rax, (%r15)
     ret
 
+# SAVE-INPUT ( -- xn ... x1 n )  Describe the current place in the input source,
+# for RESTORE-INPUT. Everything REFILL moves is here, and what says which source
+# it is a place in.
+#
+# The cells, from the top of the stack:
+#   [  0] n              [  8] input_lines    [ 16] cur_line_off
+#   [ 24] file_line_num  [ 32] walk_next      [ 40] walk_size
+#   [ 48] walk_base      [ 56] source_id      [ 64] source_len
+#   [ 72] source_addr    [ 80] to_in          [ 88] name_end
+.equ SAVE_INPUT_CELLS, 11
+.global forth_save_input
+forth_save_input:
+    sub $(SAVE_INPUT_CELLS+1)*CELL, %r15
+    mov name_end(%rip), %rax
+    mov %rax, 88(%r15)
+    mov to_in(%rip), %rax
+    mov %rax, 80(%r15)
+    mov source_addr(%rip), %rax
+    mov %rax, 72(%r15)
+    mov source_len(%rip), %rax
+    mov %rax, 64(%r15)
+    mov source_id(%rip), %rax
+    mov %rax, 56(%r15)
+    mov walk_base(%rip), %rax
+    mov %rax, 48(%r15)
+    mov walk_size(%rip), %rax
+    mov %rax, 40(%r15)
+    mov walk_next(%rip), %rax
+    mov %rax, 32(%r15)
+    mov file_line_num(%rip), %rax
+    mov %rax, 24(%r15)
+    mov cur_line_off(%rip), %rax
+    mov %rax, 16(%r15)
+    mov input_lines(%rip), %rax
+    mov %rax, 8(%r15)
+    movq $SAVE_INPUT_CELLS, (%r15)
+    ret
+
+# RESTORE-INPUT ( xn ... x1 n -- flag )  Go back to a place SAVE-INPUT described.
+# FLAG is false when that was done, and true, with nothing changed, when it
+# cannot be: the input source is another one than it was then, or the terminal or
+# a pipe has handed out another line since, which leaves no way to read the ones
+# between again.
+.global forth_restore_input
+forth_restore_input:
+    cmpq $SAVE_INPUT_CELLS, (%r15)
+    jne .Lri_no
+    cmpq $0, %fs:is_repl@tpoff      # a worker has no input source, as in REFILL
+    je .Lri_no
+    mov 56(%r15), %rax
+    cmp source_id(%rip), %rax
+    jne .Lri_no
+    mov 48(%r15), %rax
+    cmp walk_base(%rip), %rax
+    jne .Lri_no
+    test %rax, %rax
+    jz .Lri_no_walk
+    mov 40(%r15), %rcx              # a buffer read line by line: any line of it
+    cmp walk_size(%rip), %rcx
+    jne .Lri_no
+    cmp source_id(%rip), %rax
+    jne .Lri_yes
+    mov walk_next(%rip), %rdi       # a file: the definitions completed so far
+    call src_finalize               #   end here, not on the line we go back to
+    jmp .Lri_yes
+.Lri_no_walk:                       # a string, or a typed line: this one only
+    mov 72(%r15), %rax
+    cmp source_addr(%rip), %rax
+    jne .Lri_no
+    mov 64(%r15), %rax
+    cmp source_len(%rip), %rax
+    jne .Lri_no
+    mov 8(%r15), %rax
+    cmp input_lines(%rip), %rax
+    jne .Lri_no
+.Lri_yes:
+    mov 88(%r15), %rax
+    mov %rax, name_end(%rip)
+    mov 80(%r15), %rax
+    mov %rax, to_in(%rip)
+    mov 72(%r15), %rax
+    mov %rax, source_addr(%rip)
+    mov 64(%r15), %rax
+    mov %rax, source_len(%rip)
+    mov 32(%r15), %rax
+    mov %rax, walk_next(%rip)
+    mov 24(%r15), %rax
+    mov %rax, file_line_num(%rip)
+    mov 16(%r15), %rax
+    mov %rax, cur_line_off(%rip)
+    xor %eax, %eax
+    jmp .Lri_done
+.Lri_no:
+    mov $-1, %rax
+.Lri_done:
+    mov (%r15), %rcx                # drop n and the n under it, push the flag
+    lea (%r15,%rcx,CELL), %r15
+    mov %rax, (%r15)
+    ret
+
 # ---------- EVALUATE ----------
 # ( c-addr u -- )
 # Interpret a string as Forth source. Saves and restores source context
@@ -4802,6 +4942,30 @@ forth_undef_defer:
     call platform_write
     lea msg_undef_defer(%rip), %rsi
     mov $msg_undef_defer_len, %rdx
+    call platform_write
+    jmp forth_abort
+
+# defer! ( xt2 xt1 -- )  set the action of the deferred word xt1 to xt2. Standard
+# Forth 2012. Like IS it refuses anything else, whose code the store would
+# overwrite. An xt has no way back to its header, so this looks for what only a
+# deferred word has after its cell: the jump to forth_execute.
+.global forth_defer_store
+forth_defer_store:
+    mov (%r15), %rax                    # xt1
+    cmpb $0xE9, 13(%rax)                # JMP rel32...
+    jne .Lds_type_err
+    movslq 14(%rax), %rcx
+    lea 18(%rax,%rcx), %rcx             # ...to here
+    lea forth_execute(%rip), %rdx
+    cmp %rdx, %rcx
+    jne .Lds_type_err
+    mov CELL(%r15), %rcx                # xt2
+    mov %rcx, 5(%rax)
+    add $2*CELL, %r15
+    ret
+.Lds_type_err:
+    lea msg_defer_store(%rip), %rsi
+    mov $msg_defer_store_len, %rdx
     call platform_write
     jmp forth_abort
 
@@ -7236,6 +7400,25 @@ forth_pick:
     mov %rax, (%r15)            # overwrite u with result
     ret
 
+# ROLL ( xu xu-1 ... x0 u -- xu-1 ... x0 xu )
+# Move the u-th item to the top (0-indexed: 1 roll = swap, 2 roll = rot).
+# The items above it move down by one, from the top: each cell is read before it
+# is written, so a u that is deeper than the stack runs into the guard page
+# without having written outside the stack.
+.global forth_roll
+forth_roll:
+    mov (%r15), %rcx                # u
+    add $CELL, %r15
+    mov (%r15,%rcx,CELL), %rax      # xu, the item in hand
+    xor %edx, %edx                  # k = 0, the top
+1:  mov (%r15,%rdx,CELL), %rsi      # put down the item in hand, take up xk
+    mov %rax, (%r15,%rdx,CELL)
+    mov %rsi, %rax
+    inc %rdx
+    cmp %rcx, %rdx
+    jbe 1b                          # up to and including where xu was
+    ret
+
 # ---------- S" and ." ----------
 
 # forth_s_quote_runtime — runtime helper for inline strings.
@@ -7285,6 +7468,16 @@ compile_s_quote:
     sub %rbp, %rax              # RAX = string length
     lea 1(%rbx), %rbx
     mov %rbx, to_in(%rip)      # advance to_in past closing "
+    add %rbp, %rsi              # RSI = source string addr
+    pop %rbp
+    pop %rbx
+    # fall through
+
+# compile_string — compile a string: CALL s_quote_runtime + length + string.
+# RSI = its address, RAX = its length. The text may lie in the free space above
+# HERE, as long as it starts past the call and the length: the copy goes up.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
+compile_string:
     # Bounds check: need CALL(5) + CELL(8) + string bytes in dict_space
     lea dict_space+DICT_SPACE_SIZE(%rip), %rcx
     lea (5+CELL)(%r13,%rax), %rdx  # HERE + 5 + CELL + string_length
@@ -7292,25 +7485,19 @@ compile_s_quote:
     ja dict_full
     # Compile CALL forth_s_quote_runtime
     push %rax                   # save length
-    push %rbp                   # save string start offset
+    push %rsi                   # save string addr
     lea forth_s_quote_runtime(%rip), %rax
     call compile_call
-    pop %rbp                    # restore string start offset
-    pop %rax                    # restore length
+    pop %rsi
+    pop %rcx                    # RCX = length
     # Compile .quad length
-    mov %rax, (%r13)
+    mov %rcx, (%r13)
     add $CELL, %r13
     # Copy string bytes to HERE
-    push %rax                   # save length
-    mov source_addr(%rip), %rsi
-    add %rbp, %rsi              # RSI = source string addr
     mov %r13, %rdi              # RDI = HERE (destination)
-    mov %rax, %rcx              # RCX = length
+    cld
     rep movsb                   # copy
-    pop %rax
-    add %rax, %r13              # advance HERE past string
-    pop %rbp
-    pop %rbx
+    mov %rdi, %r13              # advance HERE past string
     ret
 .Lsq_empty:
 .Lsq_no_close:
@@ -7321,6 +7508,15 @@ compile_s_quote:
     mov %rax, err_token_addr(%rip)
     movq $sq_unterminated_name_len, err_token_len(%rip)
     jmp .Lcf_abort
+
+# (string,) ( c-addr u -- )  Compile a string that is already in memory, as S"
+# compiles the text it parses. For S\" and C" in core.fs.
+.global forth_string_comma
+forth_string_comma:
+    mov (%r15), %rax                # u
+    mov CELL(%r15), %rsi            # c-addr
+    add $2*CELL, %r15
+    jmp compile_string
 
 # S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
 .global forth_s_quote
@@ -7710,7 +7906,10 @@ DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_tick,       "'",          forth_tick,        dict_r_fetch, F_IMMEDIATE
+DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_tick,       "'",          forth_tick,        dict_two_r_fetch, F_IMMEDIATE
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
@@ -7741,9 +7940,11 @@ DEFWORD dict_leave,      "leave",      forth_leave,       dict_unloop,    F_IMME
 DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_type,       "type",       forth_type,        dict_does
 DEFWORD dict_pick,       "pick",       forth_pick,        dict_type
-DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_pick,      F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
+DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_dot_quote
+DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma
 DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d
 DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
@@ -7773,7 +7974,9 @@ DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
 DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
-DEFWORD dict_name_end_q, "(name-end?)", forth_name_end_query, dict_refill
+DEFWORD dict_save_input, "save-input", forth_save_input,  dict_refill
+DEFWORD dict_restore_input, "restore-input", forth_restore_input, dict_save_input
+DEFWORD dict_name_end_q, "(name-end?)", forth_name_end_query, dict_restore_input
 DEFWORD dict_abort,      "abort",      forth_abort,       dict_name_end_q
 DEFWORD dict_quit,       "quit",       forth_quit,        dict_abort
 DEFWORD dict_unused,     "unused",     forth_unused,      dict_quit
@@ -7851,7 +8054,8 @@ DEFWORD dict_system,      "(system)",     forth_system,      dict_tty
 DEFWORD dict_popen,       "(popen)",      forth_popen,       dict_system
 DEFWORD dict_pclose,      "(pclose)",     forth_pclose,      dict_popen
 DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose
-DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_fetch
+DEFWORD dict_defer_store, "defer!",       forth_defer_store, dict_defer_fetch
+DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_store
 DEFWORD dict_dlopen,      "(dlopen)",     forth_dlopen,      dict_fill32
 DEFWORD dict_dlsym,       "(dlsym)",      forth_dlsym,       dict_dlopen
 DEFWORD dict_ccall,       "(ccall)",      forth_ccall,       dict_dlsym
@@ -8306,6 +8510,9 @@ walk_next:                          # offset of the first line not yet handed ou
 .global term_reads
 term_reads:                         # how many times REFILL has read the terminal
     .quad 0                         #   or a pipe; THROW compares it
+.global input_lines
+input_lines:                        # how many lines the terminal or a pipe has
+    .quad 0                         #   handed out; RESTORE-INPUT compares it
 .global hld
 hld:                                # Current HOLD pointer for pictured numeric output
     .quad 0
