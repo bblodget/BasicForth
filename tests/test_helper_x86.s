@@ -346,6 +346,26 @@ test_to_r_r_fetch_r_from:
     call forth_r_from           # return->data
     ret
 
+# test_two_r_forms: ( x1 x2 -- r1 r2 r3 r4 y1 y2 z1 z2 )
+# 2>R, then 2R@, then R@ R> R> and again with 2R>: what the pair words leave
+# where the single ones can see it, and the other way round.
+.global test_two_r_forms
+test_two_r_forms:
+    call forth_two_to_r         # ( ) ( R: x1 x2 )
+    call forth_two_r_fetch      # x1 x2
+    call forth_r_from           # x2
+    call forth_r_from           # x1
+    sub $16, %r15               # and x1 x2 again, by >R >R this time
+    mov 40(%r15), %rax
+    mov %rax, (%r15)            # ( ... x1 on top )
+    mov 32(%r15), %rax
+    mov %rax, 8(%r15)           # ( ... x2 x1 ), so >R >R puts x2 on top
+    call forth_to_r
+    call forth_to_r
+    call forth_two_r_fetch      # x1 x2
+    call forth_two_r_from       # x1 x2
+    ret
+
 # --- CATCH/THROW test xts ---
 # Only caught throws are unit-testable: an uncaught throw jumps to the
 # repl_loop stub with an unwound stack. Uncaught behavior is covered by
