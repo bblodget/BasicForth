@@ -101,14 +101,17 @@ variable (d0x-a)  variable (d0x-u)
 0 value (d-x86?)    0 value (d-lit)    0 value (d-sq)
 : (sext32) ( u -- n ) dup $80000000 and if $100000000 - then ;
 : (sext26) ( u -- n ) dup $2000000 and if $4000000 - then ;
-: (d-call@) ( addr -- target true | false ) \ decode a CALL/BL at addr
+: (d-rel@) ( addr x86-op arm-op -- target true | false )
     (d-x86?) if
-        dup c@ $E8 <> if drop false exit then
+        drop  over c@ <> if drop false exit then
         dup 1+ l@ (sext32)  swap 5 + +  true
     else
-        dup l@ dup $FC000000 and $94000000 <> if 2drop false exit then
+        nip  over l@ tuck $FC000000 and <> if 2drop false exit then
         $3FFFFFF and (sext26) 4 *  +  true
     then ;
+: (d-call@) ( addr -- target true | false ) $E8 $94000000 (d-rel@) ;  \ CALL/BL
+: (d-jump@) ( addr -- target true | false ) $E9 $14000000 (d-rel@) ;  \ JMP/B
+: (d-step) ( -- u ) (d-x86?) if 1 else 4 then ;  \ to the next place to look
 : (d-cs) ( -- u ) (d-x86?) if 5 else 4 then ;   \ CALL/BL size
 : (d-lit?) ( p -- f )       \ (calibration failure -> 0 -> never matches)
     (d-lit) 0= if drop false exit then
@@ -250,8 +253,15 @@ variable (d-xt)                             \ the listed word's code start
         over i + c@ dup 32 < over 126 > or if drop [char] . then emit
     loop
     40 > if ." ..." then  drop ;
-: (d-nt-lit?) ( a -- f )    \ postpone: a header, then a call to compile it
-    8 + (d-call@) if ['] (compile-name) = else false then ;
+\ Postpone lays down a header, then a call to compile it. As the last thing in a
+\ definition that call is a jump, with the code that releases the locals before
+\ it, and on ARM64 the LDP: no more than 32 bytes, and no other literal.
+: (d-nt-lit?) ( a -- f )
+    8 +  dup (d-call@) if nip ['] (compile-name) = exit then
+    dup 32 + swap do
+        i (d-lit?) if unloop false exit then
+        i (d-jump@) if ['] (compile-name) = if unloop true exit then then
+    (d-step) +loop false ;
 : (d-lit-line) ( a -- )     \ a = the 8 inline bytes of a literal
     dup 8 (d-data.)
     dup (d-nt-lit?) if @ ." \ nt: " (nt>name) type cr exit then
@@ -277,7 +287,7 @@ variable (d-p)  variable (d-span)  variable (d-end)
             (d-p) @ (d-sq-size)  2dup (d-sq-line)
             +  dup (d-span) !  (d-p) !
         else
-            (d-p) @  (d-x86?) if 1+ else 4 + then  (d-p) !
+            (d-step) (d-p) +!
         then then
     repeat
     (d-end) @ (d-flush) ;
