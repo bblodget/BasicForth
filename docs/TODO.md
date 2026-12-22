@@ -54,6 +54,32 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **`[ENGINE]` Engine plan, step 4: tail calls. DONE 2026-12-22.**
+      A definition whose last thing is a call ends in a jump, by the
+      five decisions in `docs/Engine_Plan.md`. Tail recursion runs in
+      constant return stack with the optimizations on. Laptop against
+      step 3: `mandel` 0.75x, `fcp` 0.89x, `cd16sim` 0.91x, `tail3` 0.31x. Pi 400: `fcp` 0.93x, `cd16sim` 0.96x, the rest
+      within spread, and `tail3` 1.44x (slower). `make gates-all` and
+      the Pi passed with the switch on and off. Built in a cloud
+      session.
+
+- [ ] **`[ENGINE]` ARM64: no saved return address in a word that makes
+      no call.** Found with step 4 on the Pi 400: a word that only jumps
+      to another saves X29 and X30 and loads them straight back, and
+      `tail3` went from 6.7 to 9.8 ns. A definition with no `BL` in it
+      can do without the pair. After step 7, when it applies to far more
+      words.
+
+- [x] **The standard core tests: all pass but `find`. DONE 2026-12-22.**
+      822 of 824 on both architectures, both modes. `*/` and `*/mod`
+      round toward zero; a postponed `;`, `s"`, `."` or `abort"` does
+      its compiling whatever STATE is; `word` keeps a space that is
+      text. Left, and queued as `fix/worker-findings`: x86-64 dies on a
+      quotient that does not fit a cell; `s"` `."` `abort"` drop one
+      leading space when run twice by one word. Not planned: `to`, `is`,
+      `+to` and `'` postponed and run between `[` and `]` act at once
+      (the standard leaves that open).
+
 - [x] **`[ENGINE]` Engine plan, step 3: constants, variables and their
       kin compiled in place. DONE 2026-12-22.** A compiled reference to
       a constant, a `create`d word, a value, a `does>` child or a

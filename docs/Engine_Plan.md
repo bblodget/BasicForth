@@ -2,7 +2,7 @@
 
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
-optimizer path was reopened on 2026-12-21. Steps 1 to 3 are built; the steps
+optimizer path was reopened on 2026-12-21. Steps 1 to 4 are built; the steps
 after it are not.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
@@ -347,7 +347,27 @@ The step starts with tests for the return-stack cases above, since the
 suites passed both unsound rules.
 
 **Built 2026-12-22,** on both architectures and as decided.
-[Compiler.md](Compiler.md) has the rules under "Tail Calls". Not timed yet.
+[Compiler.md](Compiler.md) has the rules under "Tail Calls". Against the
+baselines saved after step 3 (`tests/bench/step3-*.json`):
+
+| Row | Laptop | Pi 400 |
+|---|---|---|
+| `fib` | 95 ms, 0.98x | 295 ms, 1.01x |
+| `siev` | 120 ms, 1.00x | 515 ms, 0.96x |
+| `matrix` | 12.5 ms, 0.96x | 35.6 ms, 0.97x |
+| `bubble` | 65 ms, 1.01x | 490 ms, 0.98x |
+| `mandel` | 42 ms, 0.75x | 167 ms, 1.01x |
+| `cd16sim` | 197 ms, 0.91x | 699 ms, 0.96x |
+| `fcp` | 487 ms, 0.89x | 2056 ms, 0.93x |
+| `tail3` | 1.0 ns, 0.31x | 9.8 ns, 1.44x |
+
+- **On the Pi a wrapper got slower.** `tail3` is three words that each
+  only call the next. Each now saves its return address and loads it
+  back in the next instruction, then jumps, and the Cortex-A72 pays for
+  a load that follows its own store that closely. A word that makes no
+  call of its own needs no saved return address at all: dropping the
+  pair for such a word is the fix, and it is worth most after step 7,
+  when short primitives stop being calls.
 
 | `core.fs`, optimizations on | x86-64 | ARM64 |
 |---|---|---|
