@@ -11457,6 +11457,14 @@ assert_result 's\": it does not write over what WORD returned' \
     "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz|"
 assert_error  's\": no room left for the text' 'unused 100 - allot
 : t s\" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;'  "dictionary full"
+# The space above HERE holds the start of the text, but not the whole of it.
+for cext_w in 's\"' 'c"'; do
+    assert_result "$cext_w: ...and nothing is written past the end" \
+        ": past 0 here unused + 24 over + swap do  i c@ [char] Q = +  loop ;
+: t [ unused 60 - allot ] $cext_w QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\" ;
+past ."                                                        "dictionary full
+0 "
+done
 
 # --- c" ------------------------------------------------------------------
 assert_result 'c": a counted string'                           ': t c" abc" ; t c@ . t count type ." |" depth .'  "3 abc|0"
@@ -11534,8 +11542,8 @@ rs-save .\" a\" 3 rs-again [if] rs-back [then] .\" b\" depth ."                 
 assert_result "a typed line: with the flag, false each time" "$cext_words
 rs-save rs-n @ 0= [if] 1 rs-n ! rs-back [then] . .\" end\""                                          "0 end"
 assert_result "a typed line: the place is as it was after a name, for WORD" "$cext_words
-: t rs-save parse-word 2drop 2 rs-again if rs-back drop then [char] ) word count type .\" |\" ;
-t   x y)"                                                      "  x y|"
+: t rs-save parse-word 2drop 2 rs-again if rs-back drop then [char] ) word .\" |\" count type .\" |\" ;
+t   x y)"                                                      "|  x y|"
 assert_result "the prompt: another line, even one as long, cannot be gone back from" "$cext_words
 rs-save      99 . .\" one\"
 rs-back    . 98 . .\" two\""                                   "99 one ok
@@ -11582,6 +11590,20 @@ rs-save
 CE
 hw_check "a file: SEE of a definition on the line that was left" \
     "$(cext_load ends.fs 'see ce-e')"                            ': ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]~'
+cext_file early.fs <<'CE'
+rs-save
+
+: ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]
+.( end )
+CE
+hw_check "a file: ...and when that is several lines further on" \
+    "$(cext_load early.fs 'see ce-e')"                           ': ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]~ ok'
+cext_file again.fs <<'CE'
+rs-save : ce-f 1 ;
+2 rs-again [if] rs-back [then]
+CE
+hw_check "a file: SEE of a definition on the line that was gone back to" \
+    "$(cext_load again.fs 'see ce-f')"                           'rs-save : ce-f 1 ;~'
 cext_file fwd.fs <<'CE'
 rs-save .( a )
 : ce-next refill drop refill drop ;
