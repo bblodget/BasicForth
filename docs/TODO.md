@@ -74,12 +74,29 @@ carry no such limit and run in parallel freely.
       stops at its first `[IF]`, and the core tests stop at once for want
       of the tester.
       In order:
-      1. *A coverage list:* the standard's words by word set, each looked
-         up in the dictionary, missing ones printed. A list of names and a
-         lookup; no test file needed.
-      2. *`[if]` `[else]` `[then]` `[defined]` `[undefined]`,* which the
-         tester needs and portable programs use. The tester also asks
-         `environment?` about floating point.
+      1. *A coverage list.* **Done 2026-12-21:** `make coverage`
+         (`tests/standard_coverage.py`, names in
+         `tests/standard-words.txt`). v0.24.0 defines 225 of the
+         standard's 435 names: all 133 of CORE, 37 of CORE EXT's 49
+         (missing `2>R` `2R>` `2R@` `BUFFER:` `C"` `DEFER!` `REFILL`
+         `RESTORE-INPUT` `ROLL` `SAVE-INPUT` `S\"` `[COMPILE]`), 18 of
+         FILE's 21, 11 of DOUBLE's 20, and none of FLOATING, which is 79
+         of the 210 missing. Gforth 0.7.3 scores 413.
+      2. *`refill`, then `[if]` `[else]` `[then]` `[defined]`
+         `[undefined]`,* which the tester needs and portable programs
+         use. The tester also asks `environment?` about floating point.
+         `[if]` has to skip across lines, and no word can fetch the next
+         line of a file being loaded: `forth_included` keeps its place in
+         registers. So `refill` is assembly on both architectures, an
+         `[ENGINE]` job: the loader's position moves into globals that
+         nested includes and `catch` save and restore, and `see` gets
+         the end of a definition that closes on a refilled line. For a
+         file and for `evaluate` (always false) it is contained. At the
+         prompt it also has to feed the capture log, and replaying a
+         captured line goes through `evaluate`, where it is false; on a
+         pipe, end of input exits the process today. Whether the first
+         version covers files only is Brandon's to decide. With `refill`
+         in place the five bracket words are Forth in `core.fs`.
       3. *The tester and the core tests loading,* with each change they
          needed written down.
       4. *In the normal test run,* both architectures, with a list of
@@ -1427,6 +1444,21 @@ parked here so they stay visible without pretending to be queue items.
 ---
 
 ## Known Bugs
+
+- [ ] **`deps` refuses a file whose path is longer than 63 characters.**
+      Found 2026-12-21 running the suites in a worktree. `(dp-nmax)` in
+      `core.fs` is 64, the width of one slot in the queue of files to
+      scan, so `deps /a/long/path/disasm.fs` answers
+      `deps: name too long`, and `word-deps` fails the same way. An
+      install under a deep prefix would meet it. Two integration tests
+      fail for this reason in any checkout with a long path ("word-deps
+      reports for the file a word came from", "deps did not accept the
+      path where printed"), which makes `make gates` fail in a worker's
+      worktree; the gates are run at the main checkout's path until it
+      is fixed.
+      Done when: a path of 200 characters is accepted, a test builds
+      such a path, and `make gates` passes in a worktree under
+      `.claude/worktrees/`.
 
 - [ ] **`begin ... while ... until ... then` is rejected.** Found 2026-12-21
       porting a chess program for the benchmarks. The standard allows it:
