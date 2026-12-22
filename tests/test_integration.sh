@@ -8901,9 +8901,13 @@ dis t" | sed '/^> /d'; }
     for dis_w in vv uu dd ww; do
         hw_check "dis names $dis_w where it is compiled"  "$(dis_in $dis_w)"  "\\ $dis_w"
     done
-    for dis_w in 'vv @' '5 vv !' 'vv +!' 'vv c@' '1 vv c!' 'vv +' '3 to uu' 'to uu' 'uu 1+'; do
-        dis_n=${dis_w#* }; [[ $dis_w == vv* ]] && dis_n=vv; [[ $dis_w == *uu* ]] && dis_n=uu
-        hw_check "dis names what an instruction works on: $dis_w"  "$(dis_in "$dis_w")"  "\\ ${dis_n%% *}"
+    # With the switch off, ARM64 builds the cell `to` writes in two instructions, and
+    # that has no name (docs/Disassembler.md), so those two turn it on.
+    dis_on='[ true (optimize) ! ]'
+    for dis_w in 'vv @' '5 vv !' 'vv +!' 'vv c@' '1 vv c!' 'vv +' \
+                 "$dis_on 3 to uu" "$dis_on to uu" 'uu 1+'; do
+        dis_n=vv; [[ $dis_w == *uu* ]] && dis_n=uu
+        hw_check "dis names what an instruction works on: ${dis_w#"$dis_on "}"  "$(dis_in "$dis_w")"  "\\ $dis_n"
     done
     dis_buf="create buf 40 allot create nx 1 , : t"
     if [ "$OPT_MODE" = "off" ]; then dis_exp='\ buf'; else dis_exp='\ buf + 16'; fi
