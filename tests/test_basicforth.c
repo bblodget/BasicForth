@@ -547,6 +547,45 @@ static void test_max_negative(void)
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
 }
 
+/* MIN and MAX against what C says, over all pairs from a set that reaches both
+ * ends of the signed range. The cell below the operands must survive. */
+static void test_min_max_table(void)
+{
+    static const int64_t v[] = { INT64_MIN, INT64_MIN + 1, -2, -1, 0, 1, 2,
+                                 INT64_MAX - 1, INT64_MAX };
+    static const struct { const char *name; void (*fn)(void); } ops[] = {
+        { "MIN", forth_min }, { "MAX", forth_max },
+    };
+    const int n = sizeof v / sizeof v[0];
+
+    for (int op = 0; op < 2; op++) {
+        char name[64];
+        int bad = 0;
+        int64_t bad_a = 0, bad_b = 0, bad_got = 0;
+
+        for (int i = 0; i < n * n; i++) {
+            int64_t a = v[i / n], b = v[i % n];
+            int64_t want = op == 0 ? (a < b ? a : b) : (a > b ? a : b);
+            int64_t *dsp_in, *dsp_out;
+
+            dsp_in = setup_3(77, a, b);
+            call_primitive(ops[op].fn, dsp_in, &dsp_out);
+            if (stack_depth(dsp_out) != 2 || dsp_out[1] != 77
+                || dsp_out[0] != want) {
+                bad++;
+                bad_a = a; bad_b = b; bad_got = dsp_out[0];
+            }
+        }
+        snprintf(name, sizeof name, "%s agrees with C on %d boundary pairs",
+                 ops[op].name, n * n);
+        if (bad == 0)
+            pass(name);
+        else
+            fail(name, "%d wrong, last ( %ld %ld -- %ld )",
+                 bad, bad_a, bad_b, bad_got);
+    }
+}
+
 /* --- Comparison tests --- */
 
 static void test_equal_true(void)
@@ -2010,6 +2049,7 @@ int main(void)
     test_min_negative();
     test_max();
     test_max_negative();
+    test_min_max_table();
 
     section("Comparisons");
     test_equal_true();

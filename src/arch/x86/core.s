@@ -499,16 +499,20 @@ forth_abs:
     mov %rax, (%r15)
     ret
 
+# MIN and MAX pick their result with CMOVcc, not a conditional jump, for the
+# same reason as the comparisons after them.
+
 # MIN ( a b -- min )
 .global forth_min
 forth_min:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    cmp %rax, (%r15)            # compare a with b
-    jle 1f
-    mov %rax, (%r15)            # a > b, so store b
-1:  ret
+    mov (%r15), %rcx            # rcx = a
+    cmp %rax, %rcx              # compare a with b
+    cmovl %rcx, %rax            # a < b, so take a
+    mov %rax, (%r15)
+    ret
 
 # MAX ( a b -- max )
 .global forth_max
@@ -516,10 +520,11 @@ forth_max:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    cmp %rax, (%r15)            # compare a with b
-    jge 1f
-    mov %rax, (%r15)            # a < b, so store b
-1:  ret
+    mov (%r15), %rcx            # rcx = a
+    cmp %rax, %rcx              # compare a with b
+    cmovg %rcx, %rax            # a > b, so take a
+    mov %rax, (%r15)
+    ret
 
 # The comparisons below build their flag with SETcc and NEG, not a conditional
 # jump, so their cost does not depend on how well the result can be predicted.
