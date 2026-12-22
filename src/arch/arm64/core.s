@@ -42,11 +42,17 @@
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 // Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
-// nibble reserved for future flags. Types: 0 = ordinary code, 1 = deferred.
+// nibble reserved for future flags. The code says what kind of word this is, and
+// so what `to`, `is` and `see` may assume of it.
+// Whatever builds a header sets it before clearing HIDDEN; (does>) changes the
+// code of the word it patches. 0, plain code, is always a safe answer.
 .equ F2_TYPE_MASK,  0x0F
 .equ T_DEFER,       1
 .equ T_VALUE,       2
 .equ T_NONAME,      3
+.equ T_CONSTANT,    4
+.equ T_CREATE,      5               // create, and all built on it (variable)
+.equ T_DOES,        6               // a word whose behavior does> has set
 // THROW code for an interpreter error that has ALREADY been reported by the
 // word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 // token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -2729,7 +2735,7 @@ build_header_anon:
     STRB W9, [X21]
     ADD X21, X21, #1
 
-    // Write Flags2 byte (type = 0, ordinary; DEFER retags after)
+    // Write Flags2 byte (type = 0, plain code; the defining word retags after)
     STRB WZR, [X21]
     ADD X21, X21, #1
 
@@ -5987,7 +5993,9 @@ forth_create:
     MOV X1, X24                    // end = code end
     BL platform_flush_icache
 
-    // Clear HIDDEN flag
+    // Tag Flags2 with the type, then clear HIDDEN, last (see VALUE)
+    MOV W9, #T_CREATE
+    STRB W9, [X22, #9]
     LDRB W9, [X22, #8]
     AND W9, W9, #~F_HIDDEN
     STRB W9, [X22, #8]
@@ -6033,7 +6041,9 @@ forth_constant:
     MOV X1, X21
     BL platform_flush_icache
 
-    // Clear HIDDEN flag
+    // Tag Flags2 with the type, then clear HIDDEN, last (see VALUE)
+    MOV W9, #T_CONSTANT
+    STRB W9, [X22, #9]
     LDRB W9, [X22, #8]
     AND W9, W9, #~F_HIDDEN
     STRB W9, [X22, #8]
@@ -6057,12 +6067,36 @@ forth_constant:
 // Patches the most recently CREATE'd word (via colon_code_len_addr)
 // to B (branch) to the does-body instead of RETurning.
 // does_body = X30 + 8 (skip LDP + RET compiled after BL to us).
+//
+// The word's type code changes with its code. It is 0 while the patch is being
+// written, since a Ctrl-C can stop here and a plain call is right either way.
+// Only a word that pushes a cell of its own can take the new code: does> on a
+// colon definition overwrites the middle of it, and that stays plain code. And
+// only if LATEST is still the word being patched: a marker run in between
+// leaves colon_code_len_addr behind.
 .global forth_does_runtime
 forth_does_runtime:
     ADD X9, X30, #8                 // X9 = does_body (skip LDP 4 + RET 4)
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
     MOV X23, X9                     // X23 = does_body (callee-saved)
+    MOV X25, #0                     // X25 = the header to retag, or 0
+    MOV X10, X22
+    BL meta_from_entry              // X10 = its metadata block; clobbers X11
+    SUB X10, X10, #4                // its CodeLen field
+    ADR X9, colon_code_len_addr
+    LDR X9, [X9]
+    CMP X10, X9
+    B.NE 1f
+    LDRB W9, [X22, #9]
+    AND W9, W9, #F2_TYPE_MASK
+    CBZ W9, 1f
+    CMP W9, #T_NONAME
+    B.EQ 1f
+    MOV X25, X22
+    STRB WZR, [X25, #9]
+1:
     // Get CREATE'd word's code start from colon_code_len_addr
     ADR X9, colon_code_len_addr
     LDR X9, [X9]                    // X9 = code_len field address
@@ -6080,6 +6114,10 @@ forth_does_runtime:
     MOV X0, X10
     ADD X1, X10, #4
     BL platform_flush_icache
+    CBZ X25, 2f
+    MOV W9, #T_DOES
+    STRB W9, [X25, #9]
+2:  LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET

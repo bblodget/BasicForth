@@ -41,11 +41,17 @@
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 # Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
-# nibble reserved for future flags. Types: 0 = ordinary code, 1 = deferred.
+# nibble reserved for future flags. The code says what kind of word this is, and
+# so what `to`, `is` and `see` may assume of it.
+# Whatever builds a header sets it before clearing HIDDEN; (does>) changes the
+# code of the word it patches. 0, plain code, is always a safe answer.
 .equ F2_TYPE_MASK,  0x0F
 .equ T_DEFER,       1
 .equ T_VALUE,       2
 .equ T_NONAME,      3
+.equ T_CONSTANT,    4
+.equ T_CREATE,      5               # create, and all built on it (variable)
+.equ T_DOES,        6               # a word whose behavior does> has set
 # THROW code for an interpreter error that has ALREADY been reported by the
 # word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 # token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -2526,7 +2532,7 @@ build_header_anon:
     movb %al, (%r13)
     inc %r13
 
-    # Write Flags2 byte (type = 0, ordinary; DEFER retags after)
+    # Write Flags2 byte (type = 0, plain code; the defining word retags after)
     movb $0, (%r13)
     inc %r13
 
@@ -5379,8 +5385,8 @@ forth_create:
     sub %rcx, %rdx
     mov %edx, (%rax)               # write code_len
 
-    # Clear HIDDEN flag — word is now visible
-    andb $~F_HIDDEN, 8(%r12)
+    movb $T_CREATE, 9(%r12)        # Flags2: the type, then
+    andb $~F_HIDDEN, 8(%r12)       # clear HIDDEN, last (see VALUE)
 
 .Lcreate_done:
     pop %rbp
@@ -5416,8 +5422,8 @@ forth_constant:
     sub %rcx, %rdx
     mov %edx, (%rax)
 
-    # Clear HIDDEN flag
-    andb $~F_HIDDEN, 8(%r12)
+    movb $T_CONSTANT, 9(%r12)       # Flags2: the type, then
+    andb $~F_HIDDEN, 8(%r12)        # clear HIDDEN, last (see VALUE)
 
     pop %rbp
     pop %rbx
@@ -5437,9 +5443,30 @@ forth_constant:
 # Patches the most recently CREATE'd word (via colon_code_len_addr)
 # to JMP to the does-body instead of RETurning.
 # does_body = our return address + 1 (skip the RET byte after CALL us).
+#
+# The word's type code changes with its code. It is 0 while the patch is being
+# written, since a Ctrl-C can stop here and a plain call is right either way.
+# Only a word that pushes a cell of its own can take the new code: does> on a
+# colon definition overwrites the middle of it, and that stays plain code. And
+# only if LATEST is still the word being patched: a marker run in between
+# leaves colon_code_len_addr behind.
 .global forth_does_runtime
 forth_does_runtime:
     push %rbx
+    xor %edx, %edx                 # RDX = the header to retag, or 0
+    mov %r12, %rax
+    call meta_from_entry           # RAX = its metadata block; clobbers RCX
+    sub $4, %rax                   # its CodeLen field
+    cmp colon_code_len_addr(%rip), %rax
+    jne 1f
+    movzbl 9(%r12), %eax
+    and $F2_TYPE_MASK, %eax
+    jz 1f
+    cmp $T_NONAME, %eax
+    je 1f
+    mov %r12, %rdx
+    movb $0, 9(%rdx)
+1:
     # Get does_body address from our return address
     mov 8(%rsp), %rax              # return addr (8 = 1 pushed reg)
     lea 1(%rax), %rbx              # RBX = does_body (skip the 1-byte RET)
@@ -5452,7 +5479,10 @@ forth_does_runtime:
     mov %rbx, %rax
     sub %rcx, %rax                # offset = does_body - after_jmp
     mov %eax, 14(%rdi)            # write rel32
-    pop %rbx
+    test %rdx, %rdx
+    jz 2f
+    movb $T_DOES, 9(%rdx)
+2:  pop %rbx
     ret
 
 # DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
