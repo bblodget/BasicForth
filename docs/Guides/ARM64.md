@@ -77,9 +77,9 @@ avoid all three. `SP` must stay 16-byte aligned.
 
 ## arm64-frame
 
-**This is the difference that will confuse you first.** Every colon
-definition opens and closes with a pair of instructions that have no x86
-counterpart:
+**This is the difference that will confuse you first.** A colon
+definition that calls another word opens and closes with a pair of
+instructions that have no x86 counterpart:
 
     stp x29, x30, [sp, #-16]!      // prologue: save frame pointer and LR
     ...
@@ -105,6 +105,10 @@ Two practical consequences when reading a listing:
 - **A definition whose last word is a call ends in a jump to it.** The `ldp`
   comes first and a `b` takes the place of the `bl` and the `ret`, so that
   word returns straight to the caller.
+- **A definition that calls nothing has a `nop` in their place.** With no
+  `BL` in it, X30 still holds the way home at the end, so there is nothing
+  to save. `: sq dup * ;` starts with a `nop` and ends `nop`, `ret`. A word
+  that uses `>r` or `r>` keeps the pair.
 - **Primitives usually have no prologue.** `dis dup` is three instructions
   with no `stp`, because it calls nothing and never disturbs X30. A `stp`
   at the top of a primitive means it makes a call.

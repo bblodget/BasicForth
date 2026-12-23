@@ -13473,6 +13473,58 @@ hw_check "the primitives that can be copied are marked, the same on both archite
     "$ck_status ${ck_out%%:*}"  "0 62 may be copied"
 
 # =========================================================================
+section "ARM64: No Saved Return Address Without A Call"
+# =========================================================================
+# On ARM64 a definition opens by saving X29 and X30 and loads them again at
+# each way out. One that is clean and has no call left in it does neither: the
+# STP and each LDP are NOPs (tail_no_frame). `fr` says which a definition got,
+# and how many LDP X29, X30 are still in it. The definitions set the switch
+# themselves, so these hold in both modes. x86-64 has no such pair.
+nf_pre=': p 1 drop ; hex
+: fr ( xt end -- )  over l@ dup A9BF7BFD = if drop ." frame " else
+    D503201F = if ." none " else ." other " then then
+    0 -rot swap do i l@ A8C17BFD = if 1+ then 4 +loop . ; decimal'
+nf() {  # <name> <definition of t> <frame|none> <LDPs left> [<then run>] [<its output>]
+    assert_result "no frame: $1" "$nf_pre
+true (optimize) ! $2 ' t here fr $5"  "$3 $4 $6"
+}
+case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    112*) nf_arch=arm64 ;;
+    *)    nf_arch=x86 ;;
+esac
+if [ $nf_arch = arm64 ]; then
+nf "only copied primitives"          ': t dup * ;'                 none 0  '7 t .'  '49'
+nf "an empty definition"             ': t ;'                       none 0
+nf "a number and a variable"         'variable v : t 5 v ! v @ ;'  none 0  't .'  '5'
+nf "only a jump to another word"     ': t p ;'                     none 0  't depth .'  '0'
+nf "a call and then a jump"          ': t p p ;'                   frame 1
+nf "a call that is not last"         ': t p 5 ;'                   frame 1
+nf "two ways out"                    ': t dup if drop 1 exit then drop 2 ;'  none 0  '0 t . 5 t .'  '2 1'
+nf "a do loop"                       ': t 0 swap 0 do i + loop ;'  none 0  '10 t .'  '45'
+nf "a loop left early"               ': t 0 10 0 do i 5 = if leave then 1+ loop ;'  none 0  't .'  '5'
+nf "unloop and exit"                 ': t 10 0 do i 5 = if i unloop exit then loop 99 ;'  none 0  't .'  '5'
+nf "begin and until"                 ': t begin 1- dup 0= until ;' none 0  '9 t .'  '0'
+nf "locals"                          ': t {: a b :} a b + ;'       none 0  '3 4 t .'  '7'
+nf "the return stack keeps it"       ': t >r 1+ r> ;'              frame 1
+nf "a word that drops a return"      ': t r> drop ;'               frame 1
+nf "execute keeps it"                ': t execute ;'               frame 1
+nf "a string keeps it"               ': t s" abc" ;'               frame 1
+nf "recurse that is a call"          ': t dup 0> if 1- recurse then ;'  frame 1
+nf "recurse that became a jump"      ': t dup 0> if 1- recurse exit then ;'  none 0  '1000000 t .'  '0'
+nf "does> keeps both"                ': t create , does> @ ;'      frame 2
+nf "a word that is not clean, called" ': r r> drop ; : t r ;'      frame 1
+assert_result "no frame: none with the switch off" "$nf_pre
+0 (optimize) ! : t dup * ; ' t here fr"  "frame 1"
+assert_result "no frame: called from a word with a frame, in a loop" "$nf_pre
+true (optimize) ! : sq dup * ; : t 0 100 0 do i sq + loop ; t ."  "328350"
+assert_result "no frame: a throw through one" "$nf_pre
+true (optimize) ! : th 1 throw ; : t dup 0= if drop th then ;
+: u ['] t catch ; 0 u . 5 u . ."  "1 0 5"
+else
+    printf "  ${YELLOW}SKIP${NC}  no saved return address (ARM64 only)\n"
+fi
+
+# =========================================================================
 # Summary
 # =========================================================================
 

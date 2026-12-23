@@ -32,7 +32,9 @@ return of its own (see [Tail Calls](#tail-calls)).
 
 ARM64 compiled words have a prolog/epilog to save and restore the link
 register (X30), because BL overwrites it.  On x86, CALL pushes the return
-address onto the hardware stack, so no prolog is needed.
+address onto the hardware stack, so no prolog is needed. A definition with no
+call in it has nothing to save: see
+[ARM64: No Saved Return Address Without a Call](#arm64-no-saved-return-address-without-a-call).
 
 ### Instruction Sizes
 
@@ -53,7 +55,48 @@ a `CREATE` body holds its data-field address there. `[']` and `POSTPONE` also
 keep it, so `dis` can still name the word.
 
 ARM64 prolog (STP) and epilog (LDP + RET) add 4 + 8 = 12 bytes of overhead
-per compiled word, or 8 when the word ends in a jump.
+per compiled word, or 8 when the word ends in a jump. The bytes are there in a
+definition with no call too, as NOPs.
+
+### ARM64: No Saved Return Address Without a Call
+
+The STP is there because a BL would overwrite X30. A definition with no BL in
+it keeps its return address in X30 from start to finish, so it does not save
+it. `:` cannot know that, and compiles the STP as always. `;` knows, and
+`tail_no_frame` turns the STP and each LDP in front of a way out into a NOP:
+
+```
+: sq dup * ;                        : a2 a1 ;
+  nop                                 nop
+  ldr x9, [x19]         \ dup         nop
+  str x9, [x19, #-8]!                 b   a1
+  ldr x9, [x19], #8     \ *
+  ldr x10, [x19]
+  mul x10, x10, x9
+  str x10, [x19]
+  nop
+  ret
+```
+
+The code keeps its length, so no branch in it moves and nothing that reads a
+definition by offset changes.
+
+It applies to a definition that is clean (F2_CLEAN, under
+[Tail Calls](#tail-calls)) with the optimizations on. That leaves out any word
+that uses `>r`, `r>` or `r@`, which reach the return stack, and any that calls
+a word that might. A `do` loop is no obstacle: its index and limit go on the
+return stack and come off again, and nothing in the loop looks below them.
+
+Whether a call is left is read from the code itself, after the tail calls are
+jumps. One BL or BLR anywhere in the definition, however it got there, keeps
+the pair. So does a second STP (the code after `does>`), and so does finding a
+different number of LDPs than were compiled, which would mean one of them is
+not an instruction. A string in a definition comes with the BL that pushes it,
+so its text is never taken for code.
+
+On the Pi 400 three words that each only call the next (`tail3`) went from
+9.7 ns to between 3.0 and 3.4 ns, and `matrix` and `mandel` to 0.92 of their
+time.
 
 ## STATE Variable
 
@@ -645,7 +688,8 @@ When `;` executes (it runs even in compile mode because it is IMMEDIATE):
    - x86: RET (1 byte), or JMP in place of a last CALL
    - ARM64: LDP + RET (8 bytes), or LDP + B in place of a last BL
 3. Sets F2_CLEAN if nothing in the definition ruled it out, and turns any
-   `recurse exit` in it into a jump
+   `recurse exit` in it into a jump. On ARM64, if the definition is clean and
+   no call is left in it, the STP and each LDP become NOPs
 4. Calculates code length = HERE - code start
 5. Writes code length to the placeholder reserved by `:`
 6. Clears F_HIDDEN on the new entry (makes it findable)

@@ -69,8 +69,20 @@ carry no such limit and run in parallel freely.
       `fib` and `siev` there and little else; `i 1+ 1+ 1+ 1+ drop` is
       13.4 ns with the calls and without. `docs/Engine_Plan.md`, step 7,
       has the table and the reading: the time is in loading and storing
-      the top of the stack. Step 8 starts from that. `cd16sim` is 3%
-      slower on the Pi and nobody knows why yet.
+      the top of the stack. Step 8 starts from that. `cd16sim` was 3%
+      slower on the Pi after step 7 (673 ms against 652). Since the
+      ARM64 change below it has measured 637, 638 and 678 ms; why it
+      slowed was not found.
+
+- [ ] **`[ENGINE]` Step 8: top of the stack in a register, measured.**
+      Branch `scratch/tos-experiment` (not merged) has nine kernels
+      built by hand both ways, a harness and `scratch/tos/REPORT.md`.
+      With the register, on the Pi 400: 0.53x to 0.61x on `fib`,
+      `bubble` and the sieve, 0.27x on `i 1+ 1+ 1+ 1+ drop`, none
+      slower. On the laptop: about 0.9x on those three, 0.55x on the
+      `1+` row, two kernels slower (1.08x and 1.19x). One more load per
+      word that leaves a result keeps underflow exact and costs 2 to 10
+      points on the Pi. Whether to build it is Brandon's.
 
 - [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
       are colon words. `base`, `>in` and `state` push the address of a
@@ -146,12 +158,12 @@ carry no such limit and run in parallel freely.
       the Pi passed with the switch on and off. Built in a cloud
       session.
 
-- [ ] **`[ENGINE]` ARM64: no saved return address in a word that makes
-      no call.** Found with step 4 on the Pi 400: a word that only jumps
-      to another saves X29 and X30 and loads them straight back, and
-      `tail3` went from 6.7 to 9.8 ns. A definition with no `BL` in it
-      can do without the pair. Step 7 is in, and far more words make
-      no call now.
+- [x] **`[ENGINE]` ARM64: no saved return address in a word that makes
+      no call. DONE 2026-12-23.** A clean definition with no call left
+      in it has NOPs where it saved and reloaded X29 and X30
+      (`docs/Compiler.md`). Pi 400 against step 7: `tail3` 9.7 to about
+      3.1 ns, `matrix` and `mandel` 0.92x, `fcp` 0.97x. `make gates-all`
+      and the Pi passed with the switch on and off.
 
 - [x] **The standard core tests: all pass but `find`. DONE 2026-12-22.**
       822 of 824 on both architectures, both modes. `*/` and `*/mod`
