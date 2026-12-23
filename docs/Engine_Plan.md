@@ -626,7 +626,10 @@ From a survey of both architectures, 2026-12-21.
   code region still writable.
 - A register or a global for the code pointer? Only the compiler uses it,
   but the fault, dictionary-full and break paths have to restore it.
-- How is the 512 KB divided?
+- How is the dictionary divided? Measured first, on `core.fs`, the
+  libraries and the largest programs. A region cannot borrow from another,
+  so the 512 KB total grows if a region would be tight; it was never more
+  than a round number. *Decided 2026-12-22.*
 
 ## After These
 
