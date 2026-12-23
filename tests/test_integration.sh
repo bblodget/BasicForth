@@ -12164,9 +12164,9 @@ variable sum 0 sum !
 # How many bytes a definition holding one reference takes, plus 100: the only
 # sign, without a disassembler, that the reference is not a call to the word.
 cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create w 4 , patch
-: sz here swap - 100 + . ;'
+: sz (code-here) swap - 100 + . ;'
 cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
-case "$OPT_MODE $(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$OPT_MODE $(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     "on 101"*)   cp_want="112 112 115 107 116" cp_onoff="106 112 106" ;;
     "on 112"*)   cp_want="120 120 120 120 120" cp_onoff="116 120 116" ;;
     "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 112 106" ;;
@@ -12201,7 +12201,7 @@ assert_result "in place: constants of every width" \
 # compile a reference to LATEST itself, and that has to be a call, or the does>
 # that follows would leave it stale. The size of a bare compile, says which.
 assert_result "a reference to LATEST is a call" \
-'create w 5 , here -1 state ! w [ here swap - here '\'' w compile, here swap - = 100 + .'  "99"
+'create w 5 , (code-here) -1 state ! w [ (code-here) swap - (code-here) '\'' w compile, (code-here) swap - = 100 + .'  "99"
 assert_result "a reference compiled after does> runs the does> code" \
 ': patch does> @ 1+ ; create w 41 , patch : t w ; t .'  "42"
 assert_result "does> after a later definition leaves a compiled reference alone" \
@@ -12473,7 +12473,7 @@ dw "does> on a colon definition can be caught" ": x 5 ; ' q1 catch . x ."  "does
 # does>. A reference to a word while it is LATEST, which only `-1 state !` can
 # compile, has to be a call, since does> can still change what the word does.
 dw "a reference to LATEST calls the word, which a later does> changes" \
-    "create x 5 , here -1 state ! x [ calls ' x = . ' x p1 execute ."  "-1 105"
+    "create x 5 , (code-here) -1 state ! x [ calls ' x = . ' x p1 execute ."  "-1 105"
 dw "references compiled after it run the new code, older words keep theirs" \
     ": o c @ ; create x 5 , p1 : t x ; t . o . create y 6 , p2 : t2 x y ; t2 . . t ."  "105 60 206 105 105"
 dw "a tick taken before does> follows it"   "create x 5 , ' x p1 execute ."  "105"
@@ -12536,7 +12536,7 @@ tc_p=': pa 65 emit ; : pb 66 emit ; : pc 67 emit ; : pd 68 emit ; : pe 69 emit ;
 tc() { assert_result "$1" "$tc_p
 $2"  "$3"; }
 # The size of an empty definition says which architecture this is.
-case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     101*) tc_arch=x86 ;;
     112*) tc_arch=arm64 ;;
     *)    tc_arch=unknown ;;
@@ -12643,22 +12643,22 @@ fi
 
 # --- machine code by hand ---
 # One instruction that drops a return address: pop %rax, and ldp x29, x30.
-if [ $tc_arch = x86 ]; then tc_pop='$58 c,'; else tc_pop='$fd c, $7b c, $c1 c, $a8 c,'; fi
-if [ $tc_arch = x86 ]; then tc_nop='$90 c,'; else tc_nop='$1f c, $20 c, $03 c, $d5 c,'; fi
+if [ $tc_arch = x86 ]; then tc_pop='$58 1 (code,)'; else tc_pop='$a8c17bfd 4 (code,)'; fi
+if [ $tc_arch = x86 ]; then tc_nop='$90 1 (code,)'; else tc_nop='$d503201f 4 (code,)'; fi
 tc "a return address dropped by hand-laid code" \
     ": h pa [ $tc_pop ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
 tc "...laid down by a word" \
     ": pop, $tc_pop ; : h pa [ pop, ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
 tc "...by an immediate word" \
     ": pop, $tc_pop ; immediate : h pa pop, ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
-tc "...with allot" \
-    ": h pa [ here $([ $tc_arch = x86 ] && echo '1 allot $58 swap c!' || echo '4 allot $a8c17bfd swap l!') ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...eight bytes of it at once" \
+    ": h pa [ $([ $tc_arch = x86 ] && echo '$9090909090909058' || echo '$d503201fa8c17bfd') 8 (code,) ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
 tc "hand-laid code around calls" \
     ": h [ $tc_nop ] pa [ $tc_nop ] pb ; : h1 h ; : h2 h1 pc ; [[ h2 ]]"  "[ABC]"
 tc "hand-laid code between a call and the end" \
     ": h pa [ $tc_nop ] ; : h1 h pb ; [[ h1 ]]"  "[AB]"
 tc "data laid down inside a definition, and jumped over" \
-    ": h 0 if [ 1234 , 5678 , ] then pa ; : h1 h ; : h2 h1 pb ; [[ h2 ]]"  "[AB]"
+    ": h 0 if [ 1234 8 (code,) 5678 8 (code,) ] then pa ; : h1 h ; : h2 h1 pb ; [[ h2 ]]"  "[AB]"
 
 # --- does> ---
 tc "a does> child in tail position" \
@@ -12789,7 +12789,7 @@ tc "the switch turned inside a definition" \
 
 # --- a definition given up ---
 tc "an abandoned definition leaves nothing for the next" \
-    ': bad r> [ 1 c, ] 2 0 do unloop unloop nosuchword
+    ': bad r> [ 1 1 (code,) ] 2 0 do unloop unloop nosuchword
 : t pa ; : u t pb ; [[ u ]]'  "[AB]"
 tc "a word that returns past its caller, after an abandoned one" \
     ': bad pa pb nosuchword
@@ -12811,12 +12811,12 @@ section "Tail Calls: What Gets Compiled"
 tj_pre=': p 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : iv invert ; : du dup ; : mi 1- ; : dr drop ;
 : mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
-: u1 ; here '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
+: u1 ; (code-here) '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
 tj() {  # <name> <body> <ways out that are jumps> [<lines to run first>]
     assert_result "$1" "$tj_pre
 $4
-0 (optimize) ! : t1 $2 ; here ' t1 -
-true (optimize) ! : t2 $2 ; here ' t2 - - unit / 100 + ."  "$((100 + $3))"
+0 (optimize) ! : t1 $2 ; (code-here) ' t1 -
+true (optimize) ! : t2 $2 ; (code-here) ' t2 - - unit / 100 + ."  "$((100 + $3))"
 }
 tj "a colon word"                          'p'                 1
 tj "a primitive"                           'depth'             1
@@ -12847,8 +12847,8 @@ tj "exit and end with locals"              '{: a :} a if p exit then p'  2
 tj "recurse at the end"                    'du if mi recurse then p'  1
 tj "recurse, in the word's last place"     'mi recurse'        1
 tj "recurse in a word that is not clean"   'r recurse'   0
-tj "code laid by hand"                     'p [ here 0 c, -1 allot drop ] p'  0
-tj "c, once the definition is closed"      'p'                 1  ': x p ; 5 c, 5 , here drop'
+tj "code laid by hand"                     'p [ 0 0 (code,) ] p'  0
+tj "...once the definition is closed"      'p'                 1  ': x p ; 5 1 (code,)'
 tj "a does> child is no word to jump to by its xt" "[ ' w compile, ]"  0
 # (does>) is followed by a return that does> compiles, and children enter behind
 # it: the call must stay a call. What follows does> is a way out like another.
@@ -12859,7 +12859,7 @@ tj "a defining word called last"           '5 mk'              1
 # way: the second of two takes as much room as the first.
 tj_two() {  # <name> <word> <0: the last is a call too, 1: a jump>
     assert_result "$1" "$tj_pre
-true (optimize) ! : t0 ; here ' t0 -  : t1 $2 ; here ' t1 -  : t2 $2 $2 ; here ' t2 -
+true (optimize) ! : t0 ; (code-here) ' t0 -  : t1 $2 ; (code-here) ' t1 -  : t2 $2 $2 ; (code-here) ' t2 -
 swap 2* - + unit / 100 + ."  "$((100 + $3))"
 }
 tj_two "a deferred word last"              'd'                 0
@@ -12870,14 +12870,14 @@ tj_two "a colon word last"                 'p'                 1
 # not the newest any more. The marker makes it the newest again after another.
 assert_result "no jump to a word that does> may still patch" "$tj_pre
 true (optimize) ! : t0 1 drop ;  marker gone : t1 ; gone
-here -1 state ! t0 exit [ here swap - : t1 ;
-here -1 state ! t0 exit [ here swap - - unit / 100 + ."  "101"
+(code-here) -1 state ! t0 exit [ (code-here) swap - : t1 ;
+(code-here) -1 state ! t0 exit [ (code-here) swap - - unit / 100 + ."  "101"
 
 # A definition given up leaves nothing for the next one to inherit.
-tj "after an abandoned definition with hand-laid code"  'p'  1  ': bad [ 1 c, ] nosuchword'
+tj "after an abandoned definition with hand-laid code"  'p'  1  ': bad [ 1 1 (code,) ] nosuchword'
 tj "after an abandoned definition that was not clean"   'p'  1  ': bad r> nosuchword'
 tj "after an abandoned definition with loops open"      'p'  1  ': bad 2 0 do unloop unloop nosuchword'
-tj "after a definition left by abort"                   'p'  1  ': bad r> [ 1 c, abort'
+tj "after a definition left by abort"                   'p'  1  ': bad r> [ 1 1 (code,) abort'
 
 # The same question asked of the header: is this word clean? The bit is kept with
 # the switch on and off, since the switch may be turned for the next definition.
@@ -12908,15 +12908,17 @@ tb "unloop, and on round the loop"     ': t 3 0 do unloop loop ;'           n
 tb "i with no loop"                    ': t i drop ;'                       n
 tb "j in one loop"                     ': t 3 0 do j drop loop ;'           n
 tb "i after unloop"                    ': t 3 0 do unloop i drop exit loop ;'  n
-tb "code laid by hand, with c,"        ': t [ 0 c, ] ;'                     n
-tb "code laid by hand, with ,"         ': t [ 0 , ] ;'                      n
+tb "code laid by hand"                 ': t [ 0 1 (code,) ] ;'              n
+tb "...and none of it"                 ': t [ 0 0 (code,) ] ;'              n
+tb "bytes laid down with c,"           ': t [ 0 c, ] ;'                     n
+tb "a cell laid down with ,"           ': t [ 0 , ] ;'                      n
 tb "room made by allot"                ': t [ 8 allot ] ;'                  n
-tb "bytes laid down after it"          ': t p ; 5 c, 5 ,'                   y
+tb "bytes laid down after it"          ': t p ; 5 c, 5 , 5 1 (code,)'       y
 tb "recurse"                           ': t 1- recurse ;'                   y
 tb "locals"                            ': t {: a b :} a b 2drop ;'          y
 tb "a word does> was refused on"       ': pt does> drop ; : t 1 2 3 4 2drop 2drop ; pt
 '  y
-tb "a word after an abandoned one"     ': bad r> [ 1 c, ] nosuchword
+tb "a word after an abandoned one"     ': bad r> [ 1 1 (code,) ] nosuchword
 : t p ;'                               y
 
 # --- constant return stack ---
@@ -12939,7 +12941,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 253 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 255 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -13050,7 +13052,7 @@ ww "a value"                     ': t 10 u - . 10 u . . ; t'                    
 ww "a does> child"               ': t 2 ch . ; t'                                  "42"
 ww "a word compiled by its xt"   ": t 5 [ ' sq compile, ] . ; t"                   "25"
 ww "the newest word, which does> may still change" \
-   ': q p. ; here -1 state ! 7 q [ c@ here -1 state ! 7 [ c@ = .'                  "-1"
+   ': q p. ; (code-here) -1 state ! 7 q [ c@ (code-here) -1 state ! 7 [ c@ = .'                  "-1"
 ww "the last word, as a jump"    ': t 5 sq ; t .'                                  "25"
 ww "a local"                     ': t {: a :} 10 a - . 10 a . . ; 4 t'             "6 4 10"
 ww "to a local"                  ': t {: a :} 1 9 to a a . . ; 4 t'                "9 1"
@@ -13072,7 +13074,7 @@ ww "leave"                       ': t 5 0 do i 2 = if 77 leave then loop . ; t' 
 ww "unloop and exit"             ': t 5 0 do i 2 = if 77 unloop exit then loop 1 ; t .'  "77"
 ww "exit"                        ': t if 5 exit then 6 ; 1 t . 0 t .'              "5 6"
 ww "the end"                     ': t 5 ; : t2 6 ; t . t2 .'                       "5 6"
-ww "[, for here"                 ': t 5 [ here ] 6 + . [ here < p. ] ; t'          "99 11"
+ww "[, for (code-here)"          ': t 5 [ (code-here) ] 6 + . [ (code-here) < p. ] ; t'          "99 11"
 ww "[, and literal after it"     ': t 5 [ 2 3 + ] literal - . ; t'                 "0"
 ww "[ ... ] with code in it"     ': t 5 [ 6 ] literal [ 7 ] literal . . . ; t'     "7 6 5"
 ww "literal in a word that compiles"  ': l+ postpone literal postpone + ; immediate : t 5 [ 6 ] l+ . ; t'  "11"
@@ -13084,22 +13086,22 @@ ww "recurse"                     ': t dup if . 0 recurse 5 . else 9 . drop then 
 ww "postpone"                    ': c 5 postpone sq . ; immediate : t 3 c . ; t'   "5 9"
 ww "postpone of an immediate word" ': i5 5 . ; immediate : c 3 postpone i5 . ; c'  "5 3"
 ww "does>"                       ': mk2 create 5 , 6 does> @ 1 + . ; mk2 x . x'    "6 6"
-ww "a macro that reads here"     ': m here ; immediate : t 5 m [ here = p. ] . ; t'  "99 5"
-ww "code that runs after literal"  ': m 5 postpone literal here ; immediate : t m [ here = p. ] . ; t'  "99 5"
-ww "code that runs after postpone" ': m postpone k here ; immediate : t m [ here = p. ] . ; t'  "99 9"
-ww "code that runs after compile,"  ": m [ ' k ] literal compile, here ; immediate : t m [ here = p. ] . ; t"  "99 9"
+ww "a macro that reads (code-here)"  ': m (code-here) ; immediate : t 5 m [ (code-here) = p. ] . ; t'  "99 5"
+ww "code that runs after literal"  ': m 5 postpone literal (code-here) ; immediate : t m [ (code-here) = p. ] . ; t'  "99 5"
+ww "code that runs after postpone" ': m postpone k (code-here) ; immediate : t m [ (code-here) = p. ] . ; t'  "99 9"
+ww "code that runs after compile,"  ": m [ ' k ] literal compile, (code-here) ; immediate : t m [ (code-here) = p. ] . ; t"  "99 9"
 ww "code that runs after a caught to" \
-   ": ev s\" to v\" evaluate ; : m ['] ev catch drop 5 postpone literal here ; immediate : t m [ here = p. ] . ; t"  \
+   ": ev s\" to v\" evaluate ; : m ['] ev catch drop 5 postpone literal (code-here) ; immediate : t m [ (code-here) = p. ] . ; t"  \
    "v: not a value or deferred word 99 5"
-ww "a macro that lays down bytes, and removes them" \
-   ': m 1 c, -1 allot ; immediate : t 5 m 6 m + . ; t'                             "11"
+ww "a macro that lays down code" \
+   ": m $tc_nop ; immediate : t 5 m 6 m + . ; t"                                    "11"
 ww "a word that evaluates"       ': m s" 5 +" evaluate ; immediate : t 4 m 3 m . . ; t'  "8 9"
 ww "...and stops with a number"  ': m s" 5" evaluate ; immediate : t m 4 m + . . ; t'  "9 5"
-ww "...in front of code"         ': m s" 5" evaluate here ; immediate : t m [ here = p. ] . ; t'  "99 5"
+ww "...in front of code"         ': m s" 5" evaluate (code-here) ; immediate : t m [ (code-here) = p. ] . ; t'  "99 5"
 ww "the end of a line" ': t 5
 6 +
-[ here ] 7
-[ here < p. ] . . ; t'  "99 7 11"
+[ (code-here) ] 7
+[ (code-here) < p. ] . . ; t'  "99 7 11"
 ww "a file's line"               ': t 5 \ five
 6 ( six ) + ( eleven )
 . ; t'  "11"
@@ -13115,7 +13117,7 @@ ww "[char] and the word after"   ': t [char] A [char] B emit emit [char] C 1 + e
 wf() {
     local out; out=$(run_forth ": boom -9 throw ; immediate : ab abort ; immediate variable v
 $2
-here clearstack : t 3 . ; t depth . here -1 state ! [ here = 100 + .
+here clearstack : t 3 . ; t depth . (code-here) -1 state ! [ (code-here) = 100 + .
 : t2 2 + ; 40 t2 . depth ." | sed '/^> /d; /^>$/d; /^\.\.\. /d')
     hw_check "nothing left waiting by $1" "$(tail -3 <<< "$out" | tr '\n' '|')"  "3 0 99  ok|42 0  ok|"
 }
@@ -13153,11 +13155,11 @@ section "Waiting Constants: What Gets Compiled"
 # The switch is set by the definitions themselves, so these hold in both modes.
 # A size says which instructions were chosen: the same body with the switch off
 # holds a push and a call, and no other shape has these sizes.
-wz_pre=': sz ( xt -- n ) here swap - ; true (optimize) ! : t0 ; here '\'' t0 - constant empty
+wz_pre=': sz ( xt -- n ) (code-here) swap - ; true (optimize) ! : t0 ; (code-here) '\'' t0 - constant empty
 variable v 5 value u 7 constant k'
 # Folded: the code is the code for the answer alone.
 wfold() { wx "worked out while compiling: $1" "$wz_pre
-: t1 $1 ; here ' t1 - : t2 $2 ; here ' t2 - - 100 + . t1 t2 - ."  "100 0"; }
+: t1 $1 ; (code-here) ' t1 - : t2 $2 ; (code-here) ' t2 - - 100 + . t1 t2 - ."  "100 0"; }
 for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 xor:6' '1 4 lshift:16' '256 4 rshift:16' \
          '3 3 =:-1' '3 3 <>:0' '3 4 <:-1' '3 4 >:0' '3 4 <=:-1' '3 4 >=:0' '3 -4 u<:-1' '3 4 u<=:-1' '3 4 u>=:0' \
          '3 4 min:3' '3 4 max:4' '5 negate:-5' '5 1+:6' '5 1-:4' '-5 abs:5' '5 0=:0' '5 0<>:-1' '5 0<:0' '5 0>:-1' \
@@ -13166,21 +13168,21 @@ for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 
     wfold "${w%:*}" "${w##*:}"
 done
 wx "not worked out while compiling: division" "$wz_pre
-: t1 12 4 / ; here ' t1 - : t2 3 ; here ' t2 - - 0 > 100 + . t1 t2 - ."  "99 0"
+: t1 12 4 / ; (code-here) ' t1 - : t2 3 ; (code-here) ' t2 - - 0 > 100 + . t1 t2 - ."  "99 0"
 wx "not worked out while compiling: /mod and um/mod" "$wk_pre
-: t1 17 5 /mod u ; here ' t1 - : t2 2 3 u ; here ' t2 - - 0 > 100 + .
-: t3 17 0 5 um/mod u ; here ' t3 - : t4 2 3 u ; here ' t4 - - 0 > 100 + . t1 drop t2 drop d= t3 drop t4 drop d= and ."  "99 99 -1"
+: t1 17 5 /mod u ; (code-here) ' t1 - : t2 2 3 u ; (code-here) ' t2 - - 0 > 100 + .
+: t3 17 0 5 um/mod u ; (code-here) ' t3 - : t4 2 3 u ; (code-here) ' t4 - - 0 > 100 + . t1 drop t2 drop d= t3 drop t4 drop d= and ."  "99 99 -1"
 wx "a number that is dropped leaves no code"  "$wz_pre
-: t 5 drop 6 7 2drop ; here ' t - empty - 100 + ."  "100"
+: t 5 drop 6 7 2drop ; (code-here) ' t - empty - 100 + ."  "100"
 # One operand known. The first size is x86-64's, the second ARM64's.
-case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
 wsz() {
     local want="$2"; [ $wk_arch = arm64 ] && want="$3"
     wx "one operand known: $1" "$wz_pre
-: t $1 ; here ' t - empty - 100 + ."  "$((100 + want))"
+: t $1 ; (code-here) ' t - empty - 100 + ."  "$((100 + want))"
 }
 wsz '4 +'               4 12
 wsz '-4 +'              4 12
@@ -13228,15 +13230,15 @@ wsz 'v v !'            11 12
 wsz '2 pick'           11 8
 wsz '300 pick'         14 8
 wx "one operand known: to is a store"  "$wz_pre
-: t1 9 to u ; here ' t1 - : t2 9 v ! ; here ' t2 - - 100 + . : t3 to u ; here ' t3 - : t4 v ! ; here ' t4 - - 100 + ."  "100 100"
+: t1 9 to u ; (code-here) ' t1 - : t2 9 v ! ; (code-here) ' t2 - - 100 + . : t3 to u ; (code-here) ' t3 - : t4 v ! ; (code-here) ' t4 - - 100 + ."  "100 100"
 wx "one operand known: k is as good as 7"  "$wz_pre
-: t1 k + k v ! ; here ' t1 - : t2 7 + 7 v ! ; here ' t2 - - 100 + ."  "100"
+: t1 k + k v ! ; (code-here) ' t1 - : t2 7 + 7 v ! ; (code-here) ' t2 - - 100 + ."  "100"
 # With the switch off nothing waits: a push and a call each.
 wx "with the switch off, nothing waits" "$wz_pre
-0 (optimize) ! : e ; here ' e - constant e#
-: t1 5 ; here ' t1 - e# - constant lit#
-: t2 dup ; here ' t2 - e# - constant call#
-: t3 3 5 + ; here ' t3 - e# - lit# 2* call# + - 100 + . : t4 5 + ; here ' t4 - e# - lit# call# + - 100 + ."  "100 100"
+0 (optimize) ! : e ; (code-here) ' e - constant e#
+: t1 5 ; (code-here) ' t1 - e# - constant lit#
+: t2 dup ; (code-here) ' t2 - e# - constant call#
+: t3 3 5 + ; (code-here) ' t3 - e# - lit# 2* call# + - 100 + . : t4 5 + ; (code-here) ' t4 - e# - lit# call# + - 100 + ."  "100 100"
 wx "the switch, turned while something waits" "$wz_pre
 : t 5 [ 0 (optimize) ! ] 6 + [ true (optimize) ! ] 7 + ; t ."  "18"
 
@@ -13312,7 +13314,7 @@ wb "the end of a line between"   ': t 5 <
 if y else < \ here
 if y else n then then ; 4 t 1 2 5 t 2 1 5 t'  "yyn"
 wb "[ ] between"                 ': t 5 < [ ] if y else n then ; 4 t 5 t : t2 5 [ ] < if y else n then ; 4 t2 5 t2 : t3 < [ here drop ] if y else n then ; 1 2 t3 2 1 t3'  "ynynyn"
-wb "a comparison written out for here"  ': m here ; immediate : t < m [ here = . ] if y else n then ; 1 2 t 2 1 t'  "-1 yn"
+wb "a comparison written out for (code-here)"  ': m (code-here) ; immediate : t < m [ (code-here) = . ] if y else n then ; 1 2 t 2 1 t'  "-1 yn"
 wb "literal between"             ': t 5 < [ 7 ] literal swap if . else drop n then ; 4 t 5 t : t2 [ 5 ] literal < if y else n then ; 4 t2 5 t2'  "7 nyn"
 wb "[char] and to between"       ': t 5 < [char] A swap if emit else drop then ; 4 t 5 t : t2 5 < 9 to u if u . then ; 4 t2'  "A9"
 wb "postpone of the comparison"  ': m postpone < ; immediate : t m if y else n then ; 1 2 t 2 1 t : m5 5 postpone literal postpone < ; immediate : t2 m5 if y else n then ; 4 t2 5 t2'  "ynyn"
@@ -13320,7 +13322,7 @@ wb "postpone of the branch"      ': m postpone if ; immediate : t 5 < m y else n
 : t2 begin dup 3 < w dup . 1+ repeat drop begin 1- dup 0= r . ; 3 1 t2'  "yn 1 2 0"
 wb "postpone of both"            ': m postpone 0= postpone if ; immediate : t m y else n then ; 0 t 1 t : m2 7 postpone literal postpone = postpone if ; immediate : t2 m2 y else n then ; 7 t2 1 t2'  "ynyn"
 wb "evaluated"                   ': m s" 5 < if" evaluate ; immediate : t m y else n then ; 4 t 5 t : c s" 5 <" evaluate ; immediate : t2 c if y else n then ; 4 t2 5 t2'  "ynyn"
-wb "a macro that reads here"     ': m here ; immediate : t 5 < m [ here = . ] if y else n then ; 4 t 5 t'  "-1 yn"
+wb "a macro that reads (code-here)" ': m (code-here) ; immediate : t 5 < m [ (code-here) = . ] if y else n then ; 4 t 5 t'  "-1 yn"
 wb "a string, and abort\""       ': t 5 < s" ab" type if y then ; 4 t : t2 5 < abort" low" y ; 5 t2 4 t2'  "abyylow"
 wb "the switch turned in between" ': t 5 < [ 0 (optimize) ! ] if y else n then < [ -1 (optimize) ! ] if y else n then ; 1 2 4 t 2 1 5 t'  "yynn"
 wb "nine numbers in front"       ': t 1 2 3 4 5 6 7 8 0= if y else n then + + + + + + . ; t : t2 1 2 3 4 5 6 7 8 < if y else n then + + + + + . ; t2 : t3 1 2 3 4 5 6 7 8 9 > if y else n then + + + + + + . ; t3'  "n28 y21 n28"
@@ -13379,7 +13381,7 @@ section "Compare And Branch: What Gets Compiled"
 wc_pre="$wz_pre
 : h. ( u -- ) base @ >r hex 0 <# # # #> type r> base ! ;
 ' t0 c@ \$C3 = constant x86?
-: code ( xt -- ) here x86? if 1- swap do i c@ h. loop else
+: code ( xt -- ) (code-here) x86? if 1- swap do i c@ h. loop else
     8 - swap 4 + do i 3 + c@ h. i 2 + c@ h. i 1+ c@ h. i c@ h. 4 +loop then ;"
 wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecimal
     local want="$2"; [ $wk_arch = arm64 ] && want="$3"
@@ -13492,7 +13494,7 @@ wq "at the end of a line"        ': t dup
 * swap
 [ here drop ] dup
 * + ; 3 4 t .'  "25"
-wq "a macro that reads here"     ': m here ; immediate : t dup m [ here = 100 + . ] * ; 4 t .'  "99 16"
+wq "a macro that reads (code-here)" ': m (code-here) ; immediate : t dup m [ (code-here) = 100 + . ] * ; 4 t .'  "99 16"
 wq "evaluated"                   ': m s" dup *" evaluate ; immediate : t m 1+ m ; 2 t .'  "25"
 wq "under a word of the same name" ': t dup ; : dup 5 ; : t2 dup ; 1 t . . t2 .'    "1 1 5"
 wq "the switch turned in between" ': t dup [ 0 (optimize) ! ] dup * [ true (optimize) ! ] + dup ; 4 t . .'  "20 20"
@@ -13628,13 +13630,13 @@ wsz 'depth dup'                 15 12
 wsz 'dup depth'                 14 8
 wsz 'depth dup exit'            16 20
 wx "postpone copies as well"  "$wz_pre
-: m postpone dup ; immediate : t1 m m ; here ' t1 - : t2 dup dup ; here ' t2 - - 100 + ."  "100"
+: m postpone dup ; immediate : t1 m m ; (code-here) ' t1 - : t2 dup dup ; (code-here) ' t2 - - 100 + ."  "100"
 wx "with the switch off, a call each"  "$wz_pre
-0 (optimize) ! : e ; here ' e - constant e#
-: t1 dup ; here ' t1 - e# - constant call#  : t2 dup rot + here ; here ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
+0 (optimize) ! : e ; (code-here) ' e - constant e#
+: t1 dup ; (code-here) ' t1 - e# - constant call#  : t2 dup rot + here ; (code-here) ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
     "100 $([ $wk_arch = arm64 ] && echo 104 || echo 105)"
 wx "the newest word is called, whatever it is"  "$wz_pre
-here -1 state ! t0 [ here swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
+(code-here) -1 state ! t0 [ (code-here) swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
 
 # --- the marks ---
 # Which primitives may be copied, from their machine code, and whether both
@@ -13663,9 +13665,9 @@ nf_pre=': p 1 drop ; hex
     0 -rot swap do i l@ A8C17BFD = if 1+ then 4 +loop . ; decimal'
 nf() {  # <name> <definition of t> <frame|none> <LDPs left> [<then run>] [<its output>]
     assert_result "no frame: $1" "$nf_pre
-true (optimize) ! $2 ' t here fr $5"  "$3 $4 $6"
+true (optimize) ! $2 ' t (code-here) fr $5"  "$3 $4 $6"
 }
-case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) nf_arch=arm64 ;;
     *)    nf_arch=x86 ;;
 esac
@@ -13692,7 +13694,7 @@ nf "recurse that became a jump"      ': t dup 0> if 1- recurse exit then ;'  non
 nf "does> keeps both"                ': t create , does> @ ;'      frame 2
 nf "a word that is not clean, called" ': r r> drop ; : t r ;'      frame 1
 assert_result "no frame: none with the switch off" "$nf_pre
-0 (optimize) ! : t dup * ; ' t here fr"  "frame 1"
+0 (optimize) ! : t dup * ; ' t (code-here) fr"  "frame 1"
 assert_result "no frame: called from a word with a frame, in a loop" "$nf_pre
 true (optimize) ! : sq dup * ; : t 0 100 0 do i sq + loop ; t ."  "328350"
 assert_result "no frame: a throw through one" "$nf_pre
@@ -13711,7 +13713,7 @@ section "Strings Outside The Code"
 
 # at: where the text is in a piece of memory. Its own text is in the string space
 # too, so that is searched from where it ended before the definition.
-str_pre=': code ( xt -- a u )  dup 12 - l@ ;
+str_pre=': code ( xt -- a u )  (xt>nt) drop (nt>code) ;
 : in? ( addr a u -- f )  over + within ;
 : at ( a u -- a2 | 0 )  over + swap ?do  i 5 s" zebra" compare 0= if  i unloop exit  then loop 0 ;'
 # st NAME SOURCE EXPECTED -- with the switch on, and with it off
@@ -13763,9 +13765,9 @@ st "in the middle of case and begin"        ': t 2 begin dup while dup case 1 of
 st "typed at the prompt, one is not in the string space"  "(strings) nip s\" quagga\" 2drop .\" yes \" (strings) nip = ."  "yes -1"
 if [ "$OPT_MODE" = "on" ]; then
     assert_result "strings: what waits in front of one goes on waiting" \
-        ': e 8 ; : t 5 s" abc" nip + ; '"' t 12 - l@ ' e 12 - l@ = . t ."  "-1 8"
+        ': e 8 ; : t 5 s" abc" nip + ; '"' t (xt>nt) drop (nt>code) nip ' e (xt>nt) drop (nt>code) nip = . t ."  "-1 8"
     assert_result "strings: one that is dropped compiles nothing" \
-        ': e ; : t s" abc" 2drop ; '"' t 12 - l@ ' e 12 - l@ = ."  "-1"
+        ': e ; : t s" abc" 2drop ; '"' t (xt>nt) drop (nt>code) nip ' e (xt>nt) drop (nt>code) nip = ."  "-1"
 fi
 
 # The text comes through whole.

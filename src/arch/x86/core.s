@@ -8754,6 +8754,39 @@ forth_strings:
     mov %rcx, (%r15)
     ret
 
+# ---------- Code laid by hand ----------
+
+# (code-here) ( -- addr )  Where the next instruction goes.
+.balign 16
+.global forth_code_here
+forth_code_here:
+    sub $CELL, %r15
+    mov %r13, (%r15)
+    ret
+
+# (code,) ( x u -- )  Lay the low u bytes of x, the lowest first, as code. u is 0
+# to 8, and is not checked. With 0 nothing is laid, and an open definition counts
+# as holding code by hand all the same. Not listed by HELP: `,` and `c,` are for
+# data.
+.balign 16
+.global forth_code_comma
+forth_code_comma:
+    CHECK_DICT 8
+    TAIL_BY_HAND
+    mov (%r15), %rcx                # u
+    mov CELL(%r15), %rax            # x
+    add $2*CELL, %r15
+.Lcode_comma_next:
+    test %rcx, %rcx
+    jz .Lcode_comma_done
+    mov %al, (%r13)
+    inc %r13
+    shr $8, %rax
+    dec %rcx
+    jmp .Lcode_comma_next
+.Lcode_comma_done:
+    ret
+
 # S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_s_quote
@@ -9344,7 +9377,9 @@ DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
 DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
 DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_compile_name
+DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
+DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_code_comma
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta

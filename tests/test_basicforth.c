@@ -2334,7 +2334,7 @@ static void test_semicolon_state_0(void)
         { "; ends a definition while STATE is 0",
           ": p postpone ; ; : w 42 [ p (latest@) 8 + c@ 64 and", 0 },
         { "; with nothing open compiles nothing",
-          ": p postpone ; ; create x p here x -", 0 },
+          ": p postpone ; ; create x (code-here) p (code-here) -", 0 },
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         int depth;
@@ -2435,21 +2435,21 @@ static void test_tail_calls(void)
 {
     static const struct { const char *name, *src; int on; int want; } t[] = {
         { "tail call: a colon word is jumped to",
-          ": p 1 drop ; : t p ; ' t here ' p", 1, 'j' },
+          ": p 1 drop ; : t p ; ' t (code-here) ' p", 1, 'j' },
         { "tail call: a primitive is jumped to",
-          ": t depth ; ' t here ' depth", 1, 'j' },
+          ": t depth ; ' t (code-here) ' depth", 1, 'j' },
         { "tail call: recurse is jumped to",
-          ": t 1 drop recurse ; ' t here over", 1, 'j' },
+          ": t 1 drop recurse ; ' t (code-here) over", 1, 'j' },
         { "tail call: r> stays a call, when it is one",
-          ": t [ ' r> compile, ] ; ' t here ' r>", 1, 'c' },
+          ": t [ ' r> compile, ] ; ' t (code-here) ' r>", 1, 'c' },
         { "tail call: execute stays a call",
-          ": t execute ; ' t here ' execute", 1, 'c' },
+          ": t execute ; ' t (code-here) ' execute", 1, 'c' },
         { "tail call: a word that is not clean stays a call",
-          ": p r> drop ; : t p ; ' t here ' p", 1, 'c' },
+          ": p r> drop ; : t p ; ' t (code-here) ' p", 1, 'c' },
         { "tail call: a return a branch lands on stays",
-          ": p 1 drop ; : t if p then ; ' t here ' p", 1, 'c' },
+          ": p 1 drop ; : t if p then ; ' t (code-here) ' p", 1, 'c' },
         { "tail call: none with the switch off",
-          ": p 1 drop ; : t p ; ' t here ' p", 0, 'c' },
+          ": p 1 drop ; : t p ; ' t (code-here) ' p", 0, 'c' },
     };
     int64_t was = optimize;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
@@ -2508,7 +2508,7 @@ static void shape(const char *src, char *out, size_t room)
 
 static void test_waiting_shapes(void)
 {
-#define T(code) "create v 0 , v : t " code " ; ' t here"
+#define T(code) "create v 0 , v : t " code " ; ' t (code-here)"
 #define TOP  "F9400269 "            /* LDR X9, [X19] */
 #define PUT  "F9000269 "            /* STR X9, [X19] */
 #define PUSH "F81F8E69 "            /* STR X9, [X19, #-8]! */

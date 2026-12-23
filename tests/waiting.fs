@@ -225,9 +225,9 @@ variable putter
 \ Is the code of `: t dup ;` the primitive's own? HEAD is the size of what comes
 \ before it, the prolog on ARM64, and TAIL of what comes after, the return.
 : t-empty ;
-here ' t-empty - constant empty#   empty# 1 <> 4 and constant head
+(code-here) ' t-empty - constant empty#   empty# 1 <> 4 and constant head
 : copied? ( c-addr u -- )  \ prints the word, and how many bytes were copied
-    begin-op  prim!  mark-1 mark  word{ }word  here over - empty# -   ( xt u )
+    begin-op  prim!  mark-1 mark  word{ }word  (code-here) over - empty# -   ( xt u )
     op$ op# @ type ." :" dup .
     >r head +  r@ plain @ r>  compare 0= if ." same" else ." DIFFERS" then cr
     mark-1 rewind ;

@@ -42,6 +42,7 @@ LEFT_OUT = {
     "case": "an immediate word",
     "(latest@)": "for tools, where speed does not matter",
     "(acq@)": "for threads.fs, where a call is not what it costs",
+    "(code-here)": "for tools and tests, where speed does not matter",
     "(lstack-size)": "a number, asked for once",
     "(dict-record)": "a number, asked for once",
     "(loc-max)": "a number, asked for once",
