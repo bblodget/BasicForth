@@ -863,6 +863,51 @@ From a survey of both architectures, 2026-12-21, less what steps 1 and 2 changed
   larger than that, so each such place takes `ADRP` and a second
   instruction. *Decided 2026-12-23,* for the room to grow.
 
+### Relocation and macOS
+
+*Not decided. Noted 2026-12-23* so that the split does not make either
+harder. Nothing here is built, and no macOS build is planned by it. The
+points on macOS are from memory and are to be checked against Apple's
+documentation before anything relies on them.
+
+**What is fixed today:**
+
+- Both Makefiles link with `-no-pie`, so every address is the same on
+  every run. macOS on ARM64 takes only position-independent programs.
+- A word compiled from source may hold absolute addresses, which are
+  right for that run. A saved image or a standalone executable is where
+  that stops being true.
+- The regions are in the image's `.bss`, at labels such as `dict_space`
+  that the assembly names directly (19 lines in the x86-64 `core.s`, 30
+  in ARM64's). On macOS, memory for compiled code comes from `mmap` with
+  a flag for it, so the code region probably cannot be in the image, and
+  its distance to the primitives in `.text` would differ each run.
+- Both Ctrl-C handlers test whether the interrupted address is inside
+  the image.
+
+**What the split can do now, at little cost:**
+
+- **Ask one place where a region is.** Its start and end come from one
+  routine or one pair of cells set at start-up, and not from a label used
+  throughout. Step 3 does this for the string area.
+- **Keep the regions at fixed distances from each other,** in one block,
+  so that code reaches data the same way wherever the block is.
+- **Compile calls to primitives through one emitter,** so that it can
+  use another form if a `BL` cannot reach them.
+- **Write into code through one gate** (step 6): allow writing, write,
+  forbid writing, flush the instruction cache. The emitters and the
+  patchers (`;`, forward branches) go through it. On macOS the switch is
+  per thread; `mprotect` on Linux is for the whole process, so execute
+  permission is never removed there.
+- **The Ctrl-C test asks the regions,** not the image.
+- **C functions are looked up again at every start,** which a standalone
+  executable needs too.
+
+**A fallback,** from SwiftForth (`docs/TODO.md`, the talk's item): keep
+the whole dictionary in a read/write block and copy each newly compiled
+word into a read/execute block beside it. One dictionary pointer, but
+code is stored twice and every code address has two forms.
+
 ## After These
 
 - **A debugger.** Trace points and `stop` can be built at any time.
