@@ -901,6 +901,15 @@ From a survey of both architectures, 2026-12-21, less what steps 1 to 3 changed.
     says where each is. The Ctrl-C test asks the regions if that is a
     small change. The gate for writes into code waits for step 6.
   - Strings keep a region of their own.
+- **The sizes: code 64 MB, data 64 MB, strings 4 MB, and headers 16 MB
+  when they move.** *Decided 2026-12-23,* in place of 512 KB, 1 MB, 128 KB
+  and 256 KB. The regions are zero-filled memory that takes real pages
+  only where it is touched, so the size costs nothing until it is used.
+  What bounds it: an ARM64 `BL` from compiled code to a primitive reaches
+  128 MB, so the code region is at most about 64 MB and lies next to
+  `.text`; and the primitives reach their variables with a 1 MB
+  instruction, so the regions come after those variables. A test that
+  wants a full region lowers its limit and does not fill it.
 - **Threads and the split.** A worker may run `to` or `is`; since step 1
   they write only data. Making
   code read-only (step 6) may add and remove write permission but never
