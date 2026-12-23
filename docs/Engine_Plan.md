@@ -751,8 +751,18 @@ From a survey of both architectures, 2026-12-21.
 - **Code is read-only in a later merge,** not from the first.
   *Decided 2026-12-22.* A Mac port needs it; the split lands with the
   code region still writable.
-- A register or a global for the code pointer? Only the compiler uses it,
-  but the fault, dictionary-full and break paths have to restore it.
+- **The code pointer is a global,** not a register. *Decided
+  2026-12-23.* Only the compiler uses it, and only the REPL thread
+  compiles (`docs/Threading.md`), so one value for the process is right;
+  a register would be a stale copy in every worker, as HERE is today,
+  and step 8 needs the registers. The fault, dictionary-full and break
+  paths have to restore it. If workers ever compile it moves into
+  thread-local storage, as `base` did.
+- **Threads and the split.** A worker may run `to` or `is`, which today
+  writes into a stub; the cell's new home (step 1) ends that. Making
+  code read-only (step 6) may add and remove write permission but never
+  execute, since a worker can be running in the region while the REPL
+  compiles.
 - How is the dictionary divided? A region cannot borrow from another,
   so the 512 KB total grows if a region would be tight; it was never more
   than a round number. *Decided 2026-12-22.* Measured 2026-12-23 with
