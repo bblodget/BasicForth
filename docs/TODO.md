@@ -129,6 +129,25 @@ carry no such limit and run in parallel freely.
     against zero. Does not depend on the split or on step 8.
   - **`drop <number>`** lays down `add $8,%r15` and then `sub $8,%r15`
     (seen in the same listing). It could be one store.
+  - **These two are phrase rules, and steps 5 and 6 already are a
+    rule-based optimizer** (`1024 4 *`, `4 +`, `total @`, `9 > if`).
+    Sent by the papers session on 2026-12-23 as a way to grow it:
+    - Decide before code is laid down, as waiting operands do, and never
+      rewrite finished instructions. For the `dup` rule, `dup` waits
+      for the next word as a number does, is written out by whatever
+      writes out waiting operands, and compiles as today when no rule
+      matches.
+    - Choose rules by counting: which runs of two to four words are most
+      common in `core.fs`, the libraries and the benchmarks, counted
+      where the compiler handles each word and not in source text. A
+      rule earns its place by being common or by moving a benchmark,
+      since each is written and tested on both architectures.
+    - Rules by hand while they are few; a table of phrase and generator
+      if the list keeps growing.
+    - Every rule respects the off switch, keeps stack underflow exact,
+      and reads well in `dis`.
+    - The `dup` rule could be done at any time. A larger batch waits for
+      step 8, which changes the code nearly every rule produces.
   - **The loop index and limit in registers.** They are popped and
     pushed on every pass today. A candidate for after step 8. `catch`
     and `throw`, calls back from C, threads and nested loops would have
