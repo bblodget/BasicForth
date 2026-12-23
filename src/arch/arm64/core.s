@@ -87,16 +87,20 @@
 .equ K_ULT, 15
 .equ K_ULE, 16
 .equ K_UGE, 17
-.equ K_FETCH, 18
-.equ K_CFETCH, 19
-.equ K_WFETCH, 20
-.equ K_LFETCH, 21
-.equ K_STORE, 22
-.equ K_CSTORE, 23
-.equ K_WSTORE, 24
-.equ K_LSTORE, 25
-.equ K_PLUS_STORE, 26
-.equ K_PICK, 27
+.equ K_ZEQ, 18                      // the zero tests. K_EQ to here, the
+.equ K_ZNE, 19                      //   comparisons, are one range, and these
+.equ K_ZLT, 20                      //   the end of it (known_word)
+.equ K_ZGT, 21
+.equ K_FETCH, 22
+.equ K_CFETCH, 23
+.equ K_WFETCH, 24
+.equ K_LFETCH, 25
+.equ K_STORE, 26
+.equ K_CSTORE, 27
+.equ K_WSTORE, 28
+.equ K_LSTORE, 29
+.equ K_PLUS_STORE, 30
+.equ K_PICK, 31
 // THROW code for an interpreter error that has ALREADY been reported by the
 // word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 // token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -2183,11 +2187,15 @@ compile_table:
 
 // A call, and one that may end the definition as a jump if X12 says so.
 //                                                                1 instruction
-// With something waiting, a primitive may not need the call (known_word).
+// A primitive may not need the call (known_word).
 compile_plain_ref:
-    ADR X9, wait_count
-    LDR X9, [X9]
-    CBNZ X9, known_word
+    ADRP X9, dict_space
+    ADD  X9, X9, :lo12:dict_space
+    CMP X0, X9
+    B.LO known_word
+    STP X29, X30, [SP, #-16]!
+    BL wait_flush                   // keeps X0 and X12
+    LDP X29, X30, [SP], #16
 .Lcpr_call:
     CBZ X12, compile_call
     // fall through
@@ -2477,11 +2485,19 @@ ref_blr_tmpl:
 // end of the line. So the queue is empty whenever anything but the outer
 // interpreter's own loop is running, and HERE can be trusted there.
 //
-// Each item has a type. A new one (a comparison, for IF to use) needs a case in
-// wait_flush and has to be one that the known_ routines and known_fold refuse or
-// turn into a number first.
+// A comparison waits too, for IF, WHILE or UNTIL to make one compare and branch
+// of it (compile_test). It is the only item then: whatever was under it has been
+// written out, and anything that joins the queue has it written out first, as
+// the flag it leaves. So known_fold and the known_ routines never meet one.
+//
+// An item is a value and a type, and the type is one of these:
 .equ WAIT_NUMBER,  0
 .equ WAIT_ADDRESS, 1                // points into the dictionary
+.equ WAIT_COMPARE, 2                // a comparison, with its K_ code in bits 8-15.
+                                    //   The value is its known operand, and bit 0
+                                    //   says if that is an address
+.equ WAIT_STACK,   4                // with WAIT_COMPARE: all its operands are on
+                                    //   the stack, and the value is its xt
 .equ MAX_WAITING,  8
 
 // compile_number — a number the program gives: X0.  Clobbers X0, X1, X9-X11.
@@ -2495,6 +2511,9 @@ compile_number:
 // wait_push — X0 = value, X1 = type. If there is no room, the others are
 // written out first.  Clobbers X9-X11.
 wait_push:
+    STP X29, X30, [SP, #-16]!
+    BL wait_flag
+    LDP X29, X30, [SP], #16
     ADR X9, wait_count
     LDR X10, [X9]
     CMP X10, #MAX_WAITING
@@ -2511,6 +2530,17 @@ wait_append:
     ADD X10, X10, #1
     STR X10, [X9]
     RET
+
+// wait_flag — a comparison that waits is wanted as a flag after all: write it out.
+// Clobbers X9, X10, X11.
+wait_flag:
+    ADR X9, wait_count
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, wait_items
+    LDR X9, [X9, #8]
+    TBNZ X9, #1, wait_flush         // WAIT_COMPARE
+1:  RET
 
 // wait_settle — the end of a word with F2_WAITS that may leave something waiting.
 // Only the outer interpreter knows what comes next. If a program ran the word
@@ -2546,9 +2576,13 @@ wait_flush:
     LDP X29, X30, [SP], #16
     RET
 
-// compile_item — push one item: X0 = value, X1 = type.  2 to 5 instructions
+// compile_item — X0 = value, X1 = type. A number or an address is pushed, by 2 to
+// 5 instructions. A comparison leaves its flag: the call, if its operands are on
+// the stack, or else the instructions that hold the one that is known.
 // Clobbers X0-X2, X9-X11.
 compile_item:
+    TBNZ X1, #2, compile_call_tail  // WAIT_STACK: no comparison is F2_CALLED
+    TBNZ X1, #1, lay_flag           // WAIT_COMPARE
     CHECK_DICT 20
     STP X29, X30, [SP, #-16]!
     MOV X2, #9
@@ -2583,17 +2617,15 @@ lay_adr_tmpl:
     ADR X0, .
 
 // ---------- known_word (internal) ----------
-// A reference to plain code with something waiting. A primitive that is a pure
-// function of its inputs, all of them waiting, runs now, and its results wait in
-// their place. One with a K_ code compiles as instructions that hold what is on
-// top of the stack. Anything else is a call, with everything written out first.
+// A reference to a primitive. One that is a pure function of its inputs, all of
+// them waiting, runs now, and its results wait in their place. A comparison
+// waits. One with a K_ code compiles as instructions that hold what is on top of
+// the stack, if that is known. Anything else is a call, with everything written
+// out first.
 // In: X0 = xt, X1 = header, X12 as for compile_plain_ref.
 known_word:
     STP X29, X30, [SP, #-16]!
-    ADRP X10, dict_space            // a colon word's header has a source offset
-    ADD  X10, X10, :lo12:dict_space //   where a primitive has its codes
-    CMP X0, X10
-    B.HS .Lkw_call
+    BL wait_flag                    // keeps X0, X1 and X12
     MOV X10, X1
     BL meta_from_entry              // clobbers X11
     LDRB W13, [X10, #4]             // the K_ code
@@ -2609,7 +2641,13 @@ known_word:
     B.HS 1f                         // DUP and the like have to have room
     LDP X29, X30, [SP], #16
     B known_fold
-1:  CBZ X13, .Lkw_call
+1:  SUB W9, W13, #K_EQ
+    CMP W9, #(K_ZGT - K_EQ)
+    B.LS wait_compare
+    CBZ X13, .Lkw_call
+    ADR X9, wait_count
+    LDR X9, [X9]
+    CBZ X9, .Lkw_call
     // The known_ routines use X23-X26 and call others freely, so they are
     // branched to and come back by a branch, to one of the two places below.
     STP X23, X24, [SP, #-16]!
@@ -2633,6 +2671,28 @@ known_not:                          // it has no short form for this one
     BL wait_flush
     LDP X29, X30, [SP], #16
     B .Lcpr_call
+
+// wait_compare — the end of known_word for a comparison, X13 = its K_ code. It
+// takes the known operand off the queue if there is one, and waits.
+wait_compare:
+    MOV X1, #WAIT_COMPARE
+    ORR X1, X1, X13, LSL #8
+    ADR X9, wait_count
+    LDR X10, [X9]
+    CBZ X10, 1f
+    CMP X13, #K_ZEQ                 // a zero test comes here with its operand
+    B.HS 1f                         //   known only when the queue is full
+    SUB X10, X10, #1
+    STR X10, [X9]
+    ADR X11, wait_items
+    ADD X11, X11, X10, LSL #4
+    LDP X0, X10, [X11]
+    ORR X1, X1, X10                 // is it an address?
+    B 2f
+1:  ORR X1, X1, #WAIT_STACK         // X0 = the xt
+2:  BL wait_flush                   // keeps X0 and X1
+    LDP X29, X30, [SP], #16
+    B wait_append
 
 // known_fold — run the primitive at X0 on the X14 newest items. The answer is
 // the primitive's own, so it cannot differ from what the call would leave.
@@ -2693,15 +2753,20 @@ known_table:
     .quad known_logic, kt_eor       // K_XOR
     .quad known_lshift, 0
     .quad known_rshift, 0
-    .quad known_compare, kt_eq      // K_EQ
-    .quad known_compare, kt_ne      // K_NE
-    .quad known_compare, kt_lt      // K_LT
-    .quad known_compare, kt_gt      // K_GT
-    .quad known_compare, kt_le      // K_LE
-    .quad known_compare, kt_ge      // K_GE
-    .quad known_compare, kt_lo      // K_ULT
-    .quad known_compare, kt_ls      // K_ULE
-    .quad known_compare, kt_hs      // K_UGE
+    // comparisons wait, and compare_tmpl reads the second column
+    .quad 0, kt_eq                  // K_EQ
+    .quad 0, kt_ne                  // K_NE
+    .quad 0, kt_lt                  // K_LT
+    .quad 0, kt_gt                  // K_GT
+    .quad 0, kt_le                  // K_LE
+    .quad 0, kt_ge                  // K_GE
+    .quad 0, kt_lo                  // K_ULT
+    .quad 0, kt_ls                  // K_ULE
+    .quad 0, kt_hs                  // K_UGE
+    .quad 0, kt_eq                  // K_ZEQ
+    .quad 0, kt_ne                  // K_ZNE
+    .quad 0, kt_lt                  // K_ZLT
+    .quad 0, kt_gt                  // K_ZGT
     .quad known_fetch, kt_fetch     // K_FETCH
     .quad known_fetch, kt_cfetch    // K_CFETCH
     .quad known_fetch, kt_wfetch    // K_WFETCH
@@ -2764,6 +2829,11 @@ kt_store:   STR X9, [X10]
 kt_cstore:  STRB W9, [X10]
 kt_wstore:  STRH W9, [X10]
 kt_lstore:  STR W9, [X10]
+kt_pop2:    LDP X10, X9, [X19], #2*CELL     // the top one is at the lower address
+kt_cmpr:    CMP X9, X10
+kt_bcond:   B.EQ .                  // EQ is 0 in the condition field
+kt_cbnz:    CBNZ X9, .
+kt_cbz:     CBZ X9, .
 kt_mul:     MUL X9, X9, X10
 kt_lsl:     UBFM X9, X9, #0, #0     // LSL and LSR are both this
 kt_top:     LDR X9, [X19]
@@ -2908,16 +2978,38 @@ known_rshift:
     MOV X10, #63                    // imms = 63
     B .Lkn_shift
 
+// compare_tmpl — X1 = the type of a comparison that waits. Returns W9 = the CSETM
+// for it.  Clobbers X10.
+compare_tmpl:
+    UBFX X9, X1, #8, #8
+    ADR X10, known_table - 8
+    ADD X10, X10, X9, LSL #4
+    LDR X9, [X10]
+    LDR W9, [X9]
+    RET
+
+// lay_flag — a comparison with the known operand X0, of type X1, as a flag.
 //   LDR X9, [X19] ; CMP X9, #n ; CSETM X9, cc ; STR X9, [X19]          4 to 8
-known_compare:
-    BL known_take
+// Clobbers X0-X2, X9-X11.
+lay_flag:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
+    MOV X25, X1
+    MOV X23, X0
+    AND X24, X1, #WAIT_ADDRESS
+    BL known_room
     LAY kt_top
-    MOV X25, X26
     ADR X26, kt_cmp
     BL lay_arith
-    LDR W9, [X25]
+    MOV X1, X25
+    BL compare_tmpl
     STR W9, [X21], #4
-    B .Lkn_put
+    LAY kt_put
+    LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
 
 //   LDR X9, address ; STR X9, [X19, #-8]!                                   2
 //   ADR X10, address ; LDRB W9, [X10] ; STR X9, [X19, #-8]!            3 to 6
@@ -3175,12 +3267,27 @@ compile_literal:
 //   LDR X9, [X19], #8    pop flag     (0xF8408669)
 //   CBZ X9, +0            branch if 0  (0xB4000009)
 //
+// compile_test does the same for a comparison that waits, with no flag. If one
+// operand is known:
+//   LDR X9, [X19], #8
+//   CMP X9, #n            or more, as lay_arith says
+//   B.cond +0             branch if false
+// If that operand is 0, `=` and `<>` leave the CMP out, and so do `0=` and `0<>`:
+//   LDR X9, [X19], #8
+//   CBNZ X9, +0           or CBZ
+// With both on the stack:
+//   LDP X10, X9, [X19], #16
+//   CMP X9, X10
+//   B.cond +0
+//
 // branch emits 4 bytes:
 //   B +0                  unconditional (0x14000000)
 //
 // ARM64 offset encoding:
 //   B:   26-bit signed word offset in bits [25:0]
-//   CBZ: 19-bit signed word offset in bits [23:5]
+//   CBZ, CBNZ, B.cond: 19-bit signed word offset in bits [23:5], which is 1 MB
+//        either way. The dictionary is smaller, and the assembly stops with an
+//        error if it ever is not (DICT_SPACE_SIZE).
 
 .equ INSN_LDR_X9_X19_POST8, 0xF8408669
 .equ INSN_CBZ_X9,            0xB4000009
@@ -3200,6 +3307,66 @@ compile_0branch:
     MOV X0, X21                    // X0 = address of CBZ instruction
     STR W9, [X21]
     ADD X21, X21, #4
+    RET
+
+// compile_test — what IF, WHILE and UNTIL compile: a conditional branch with a
+// placeholder, taken when what is tested is false. If a comparison waits it is
+// used up here. Anything else that waits is written out.
+// Returns: X0 = address of the branch instruction (for patching).
+compile_test:
+    ADR X9, wait_count
+    LDR X10, [X9]
+    CBZ X10, compile_0branch
+    ADR X11, wait_items
+    LDP X0, X1, [X11]
+    TBNZ X1, #1, 1f                 // WAIT_COMPARE
+    STP X29, X30, [SP, #-16]!
+    BL wait_flush
+    LDP X29, X30, [SP], #16
+    B compile_0branch
+1:  STR XZR, [X9]
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
+    TAIL_FLOW
+    MOV X25, X1
+    UBFX X9, X1, #8, #8             // the K_ code
+    MOV X23, X0
+    AND X24, X1, #WAIT_ADDRESS
+    BL known_room                   // clobbers X9, X10
+    UBFX X9, X25, #8, #8
+    CMP X9, #K_ZEQ
+    B.HS 2f
+    TBZ X25, #2, 3f                 // WAIT_STACK
+    LAY kt_pop2
+    LAY kt_cmpr
+    B 5f
+2:  MOV X23, XZR                    // a zero test compares with 0
+3:  LAY kt_pop
+    ORR X9, X23, X24
+    CBNZ X9, 4f                     // not the number 0
+    UBFX X9, X25, #8, #8
+    LDR W10, kt_cbnz
+    CMP X9, #K_EQ
+    CCMP X9, #K_ZEQ, #4, NE
+    B.EQ 6f
+    LDR W10, kt_cbz
+    CMP X9, #K_NE
+    CCMP X9, #K_ZNE, #4, NE
+    B.EQ 6f
+4:  ADR X26, kt_cmp
+    BL lay_arith
+5:  MOV X1, X25
+    BL compare_tmpl
+    UBFX W9, W9, #12, #4            // CSETM holds the opposite condition, which
+    LDR W10, kt_bcond               //   is the one to branch on
+    ORR W10, W10, W9
+6:  STR W10, [X21]
+    MOV X0, X21
+    ADD X21, X21, #4
+    LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
     RET
 
 // compile_branch — emit forward unconditional branch with placeholder.
@@ -3235,33 +3402,12 @@ patch_forward:
     ORR W9, W9, W10                 // insert new offset
     STR W9, [X0]
     RET
-.Lpf_19bit:
+.Lpf_19bit:                         // UNTIL joins here
     // CBZ or B.cond: 19-bit offset in bits [23:5]
     AND X10, X10, #0x7FFFF         // mask to 19 bits
     BIC W9, W9, #(0x7FFFF << 5)    // clear old offset bits
     ORR W9, W9, W10, LSL #5        // insert new offset
     STR W9, [X0]
-    RET
-
-// compile_0branch_back — emit conditional backward branch to known target.
-// Input: X0 = target address.
-compile_0branch_back:
-    CHECK_DICT 8
-    TAIL_FLOW
-    MOV X10, X0                    // X10 = target
-    MOV W9, #0x8669
-    MOVK W9, #0xF840, LSL #16     // LDR X9, [X19], #8
-    STR W9, [X21]
-    ADD X21, X21, #4
-    // Calculate offset: (target - cbz_addr) / 4
-    SUB X10, X10, X21              // byte offset = target - cbz_addr
-    ASR X10, X10, #2               // word offset
-    AND X10, X10, #0x7FFFF         // mask to 19 bits
-    MOV W9, #0x0009
-    MOVK W9, #0xB400, LSL #16     // CBZ X9 base
-    ORR W9, W9, W10, LSL #5        // insert offset
-    STR W9, [X21]
-    ADD X21, X21, #4
     RET
 
 // compile_branch_back — emit unconditional backward branch to known target.
@@ -5636,7 +5782,7 @@ cf_check_tag:
 .global forth_if
 forth_if:
     STP X29, X30, [SP, #-16]!
-    BL compile_0branch              // X0 = patch addr
+    BL compile_test                 // X0 = patch addr
     STR X0, [X19, #-CELL]!         // push patch address
     MOV X9, #CF_ORIG
     STR X9, [X19, #-CELL]!         // push tag
@@ -5694,10 +5840,15 @@ forth_until:
     MOV X0, #CF_DEST
     BL cf_check_tag
     ADD X19, X19, #CELL             // drop tag
-    LDR X0, [X19], #CELL           // pop begin-addr
-    BL compile_0branch_back
+    LDR X9, [X19], #CELL           // pop begin-addr
+    STR X9, [SP, #-16]!
+    BL compile_test                 // X0 = the branch
+    LDR X10, [SP], #16
     LDP X29, X30, [SP], #16
-    RET
+    SUB X10, X10, X0
+    ASR X10, X10, #2                // word offset
+    LDR W9, [X0]
+    B .Lpf_19bit
 
 // AGAIN ( C: dest -- )  IMMEDIATE, COMPILE_ONLY
 .global forth_again
@@ -5724,7 +5875,7 @@ forth_while:
     // is how WHILE alone kept reporting a stack underflow with no BEGIN open.
     MOV X0, #CF_DEST
     BL cf_check_tag
-    BL compile_0branch              // X0 = while-patch
+    BL compile_test                 // X0 = while-patch
     LDR X10, [X19, #CELL]           // begin-addr
     STR X0, [X19, #CELL]            // while-patch and its tag go below it
     MOV X9, #CF_ORIG
@@ -9527,10 +9678,10 @@ DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_
 DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2
 DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2
 DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2
-DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, 0, 1
-DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, 0, 1
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, 0, 1
-DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, K_ZEQ, 1
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, K_ZNE, 1
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, K_ZLT, 1
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, K_ZGT, 1
 DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2
 DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2
 DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2
@@ -9555,13 +9706,13 @@ DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIAT
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
 DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
 DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
-DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_then,       "then",       forth_then,        dict_if,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_else,       "else",       forth_else,        dict_then,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_begin,      "begin",      forth_begin,       dict_else,      F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_until,      "until",      forth_until,       dict_begin,     F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_until,      "until",      forth_until,       dict_begin,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_again,      "again",      forth_again,       dict_until,     F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_repeat,     "repeat",     forth_repeat,      dict_while,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_recurse,    "recurse",    forth_recurse,     dict_repeat,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_here,       "here",       forth_here,        dict_recurse

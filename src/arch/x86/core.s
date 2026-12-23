@@ -86,16 +86,20 @@
 .equ K_ULT, 15
 .equ K_ULE, 16
 .equ K_UGE, 17
-.equ K_FETCH, 18
-.equ K_CFETCH, 19
-.equ K_WFETCH, 20
-.equ K_LFETCH, 21
-.equ K_STORE, 22
-.equ K_CSTORE, 23
-.equ K_WSTORE, 24
-.equ K_LSTORE, 25
-.equ K_PLUS_STORE, 26
-.equ K_PICK, 27
+.equ K_ZEQ, 18                      # the zero tests. K_EQ to here, the
+.equ K_ZNE, 19                      #   comparisons, are one range, and these
+.equ K_ZLT, 20                      #   the end of it (known_word)
+.equ K_ZGT, 21
+.equ K_FETCH, 22
+.equ K_CFETCH, 23
+.equ K_WFETCH, 24
+.equ K_LFETCH, 25
+.equ K_STORE, 26
+.equ K_CSTORE, 27
+.equ K_WSTORE, 28
+.equ K_LSTORE, 29
+.equ K_PLUS_STORE, 30
+.equ K_PICK, 31
 # THROW code for an interpreter error that has ALREADY been reported by the
 # word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 # token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -2174,10 +2178,12 @@ compile_table:
 .text
 
 # A call, and one that may end the definition as a jump if RSI says so.  5 bytes
-# With something waiting, a primitive may not need the call (known_word).
+# A primitive may not need the call (known_word).
 compile_plain_ref:
-    cmpq $0, wait_count(%rip)
-    jne known_word
+    lea dict_space(%rip), %rcx
+    cmp %rcx, %rax
+    jb known_word
+    call wait_flush
 .Lcpr_call:
     test %rsi, %rsi
     jz compile_call
@@ -2406,7 +2412,7 @@ compile_does_ref:
     pop %rcx
     movslq 14(%rcx), %rax           # the stub's jmp rel32...
     lea 18(%rcx,%rax), %rax         # ...counts from the end of the jmp
-    jmp compile_plain_ref
+    jmp .Lcpr_call
 
 # ---------- Waiting items ----------
 # A number or an address is not compiled when it is met. It waits here, so that
@@ -2419,11 +2425,19 @@ compile_does_ref:
 # end of the line. So the queue is empty whenever anything but the outer
 # interpreter's own loop is running, and HERE can be trusted there.
 #
-# Each item has a type. A new one (a comparison, for IF to use) needs a case in
-# wait_flush and has to be one that the known_ routines and known_fold refuse or
-# turn into a number first.
+# A comparison waits too, for IF, WHILE or UNTIL to make one compare and jump of
+# it (compile_test). It is the only item then: whatever was under it has been
+# written out, and anything that joins the queue has it written out first, as
+# the flag it leaves. So known_fold and the known_ routines never meet one.
+#
+# An item is a value and a type, and the type is one of these:
 .equ WAIT_NUMBER,  0
 .equ WAIT_ADDRESS, 1                # points into the dictionary
+.equ WAIT_COMPARE, 2                # a comparison, with its K_ code in bits 8-15.
+                                    #   The value is its known operand, and bit 0
+                                    #   says if that is an address
+.equ WAIT_STACK,   4                # with WAIT_COMPARE: all its operands are on
+                                    #   the stack, and the value is its xt
 .equ MAX_WAITING,  8
 
 # compile_number — a number the program gives: RAX.  Clobbers RAX, RCX, RDX, RSI.
@@ -2436,6 +2450,7 @@ compile_number:
 # wait_push — RAX = value, RCX = type. If there is no room, the others are
 # written out first.  Clobbers RDX, RSI.
 wait_push:
+    call wait_flag
     cmpq $MAX_WAITING, wait_count(%rip)
     jb wait_append
     call wait_flush
@@ -2447,6 +2462,15 @@ wait_append:
     mov %rcx, 8(%rsi,%rdx)
     incq wait_count(%rip)
     ret
+
+# wait_flag — a comparison that waits is wanted as a flag after all: write it out.
+# Changes no register but the flags.
+wait_flag:
+    cmpq $0, wait_count(%rip)
+    je 1f
+    testb $WAIT_COMPARE, wait_items+8(%rip)
+    jnz wait_flush
+1:  ret
 
 # wait_top — RAX = the newest item's value.  wait_pop takes it off as well.
 # Neither changes any other register.
@@ -2485,8 +2509,9 @@ wait_flush:
     mov wait_count(%rip), %rbp
     movq $0, wait_count(%rip)       # first: a full dictionary throws from here,
     lea wait_items(%rip), %rbx      #   and THROW flushes
-1:  mov (%rbx), %rax                # a number or an address: here both are
-    call compile_literal_imm        #   compiled as an immediate
+1:  mov (%rbx), %rax
+    mov 8(%rbx), %rdx
+    call compile_item
     add $16, %rbx
     dec %rbp
     jnz 1b
@@ -2497,16 +2522,26 @@ wait_flush:
     pop %rax
 2:  ret
 
+# compile_item — RAX = value, RDX = type. A number and an address are both an
+# immediate here. A comparison leaves its flag: the call, if its operands are on
+# the stack, or else the instructions that hold the one that is known.
+# Clobbers RAX, RCX, RDX.
+compile_item:
+    test $WAIT_COMPARE, %dl
+    jz compile_literal_imm
+    test $WAIT_STACK, %dl
+    jnz compile_call_tail           # no comparison is F2_CALLED
+    jmp lay_flag
+
 # ---------- known_word (internal) ----------
-# A reference to plain code with something waiting. A primitive that is a pure
-# function of its inputs, all of them waiting, runs now, and its results wait in
-# their place. One with a K_ code compiles as instructions that hold what is on
-# top of the stack. Anything else is a call, with everything written out first.
+# A reference to a primitive. One that is a pure function of its inputs, all of
+# them waiting, runs now, and its results wait in their place. A comparison
+# waits. One with a K_ code compiles as instructions that hold what is on top of
+# the stack, if that is known. Anything else is a call, with everything written
+# out first.
 # In: RAX = xt, RDX = header, RSI as for compile_plain_ref.
 known_word:
-    lea dict_space(%rip), %rcx      # a colon word's header has a source offset
-    cmp %rcx, %rax                  #   where a primitive has its codes
-    jae .Lkw_call
+    call wait_flag
     push %rax
     push %rsi
     mov %rdx, %rax
@@ -2523,8 +2558,13 @@ known_word:
     pop %rax
     jmp known_fold
 1:  movzbl %cl, %ecx
+    lea -K_EQ(%rcx), %edi
+    cmp $K_ZGT - K_EQ, %edi
+    jbe wait_compare
     test %ecx, %ecx
     jz .Lkw_none
+    cmpq $0, wait_count(%rip)
+    je .Lkw_none
     shl $4, %ecx
     lea known_table-16(%rip), %rdi
     mov 8(%rdi,%rcx), %rdx          # what sets this word apart from its kind
@@ -2537,9 +2577,33 @@ known_word:
 .Lkw_none:
     pop %rsi
     pop %rax
-.Lkw_call:
     call wait_flush
     jmp .Lcpr_call
+
+# wait_compare — the end of known_word for a comparison, RCX = its K_ code. It
+# takes the known operand off the queue if there is one, and waits.
+wait_compare:
+    shl $8, %ecx
+    or $WAIT_COMPARE, %ecx
+    cmpq $0, wait_count(%rip)
+    je 1f
+    cmp $K_ZEQ << 8, %ecx           # a zero test comes here with its operand
+    jae 1f                          #   known only when the queue is full
+    mov wait_count(%rip), %rdi
+    dec %rdi
+    mov %rdi, wait_count(%rip)
+    shl $4, %rdi
+    lea wait_items(%rip), %rsi
+    mov (%rsi,%rdi), %rax
+    or 8(%rsi,%rdi), %rcx           # is it an address?
+    jmp 2f
+1:  or $WAIT_STACK, %ecx
+    mov 8(%rsp), %rax               # the xt
+2:  call wait_flush
+    call wait_append
+    pop %rsi
+    add $CELL, %rsp
+    ret
 
 # known_fold — run the primitive at RAX on the RDI newest items. The answer is
 # the primitive's own, so it cannot differ from what the call would leave.
@@ -2600,15 +2664,20 @@ known_table:
     .quad known_alu, 0x30           # K_XOR
     .quad known_shift, 0x27         # K_LSHIFT: the ModRM byte of C1
     .quad known_shift, 0x2F         # K_RSHIFT
-    .quad known_compare, 0x94       # K_EQ: the second byte of SETcc
-    .quad known_compare, 0x95       # K_NE
-    .quad known_compare, 0x9C       # K_LT
-    .quad known_compare, 0x9F       # K_GT
-    .quad known_compare, 0x9E       # K_LE
-    .quad known_compare, 0x9D       # K_GE
-    .quad known_compare, 0x92       # K_ULT
-    .quad known_compare, 0x96       # K_ULE
-    .quad known_compare, 0x93       # K_UGE
+    # comparisons wait, and compare_cc reads the second byte of SETcc from here
+    .quad 0, 0x94                   # K_EQ
+    .quad 0, 0x95                   # K_NE
+    .quad 0, 0x9C                   # K_LT
+    .quad 0, 0x9F                   # K_GT
+    .quad 0, 0x9E                   # K_LE
+    .quad 0, 0x9D                   # K_GE
+    .quad 0, 0x92                   # K_ULT
+    .quad 0, 0x96                   # K_ULE
+    .quad 0, 0x93                   # K_UGE
+    .quad 0, 0x94                   # K_ZEQ
+    .quad 0, 0x95                   # K_ZNE
+    .quad 0, 0x9C                   # K_ZLT
+    .quad 0, 0x9F                   # K_ZGT
     .quad known_fetch, 0x02008B48   # K_FETCH:  mov    mem, %rax
     .quad known_fetch, 0x0200B60F   # K_CFETCH: movzbl mem, %eax
     .quad known_fetch, 0x0200B70F   # K_WFETCH: movzwl mem, %eax
@@ -2749,10 +2818,24 @@ known_shift:
     mov $1, %eax
     ret
 
+# compare_cc — RDX = the type of a comparison that waits. Returns RDX = the second
+# byte of the SETcc for it.  Changes no other register.
+compare_cc:
+    push %rcx
+    movzbl %dh, %edx
+    shl $4, %edx
+    lea known_table-8(%rip), %rcx
+    mov (%rcx,%rdx), %rdx
+    pop %rcx
+    ret
+
+# lay_flag — a comparison with the known operand RAX, of type RDX, as a flag.
 #   xor %ecx, %ecx ; cmpq $n, (%r15) ; setCC %cl ; neg %rcx ; mov %rcx, (%r15)
 #                                                       15, 18 or 24 bytes
-known_compare:
-    call known_take
+# Clobbers RCX, RDX.
+lay_flag:
+    call known_room
+    call compare_cc
     movw $0xC931, (%r13)
     add $2, %r13
     push %rdx
@@ -2765,7 +2848,6 @@ known_compare:
     movl $0x49D9F748, 3(%r13)
     movw $0x0F89, 7(%r13)
     add $9, %r13
-    mov $1, %eax
     ret
 
 #   mov addr, %rax ; sub $8, %r15 ; mov %rax, (%r15)            13 or 14 bytes
@@ -2964,10 +3046,22 @@ compile_literal:
 #   48 85 C0           test %rax, %rax      (3)
 #   0F 84 [offset32]   jz rel32             (6)
 #
+# compile_test does the same for a comparison that waits, with no flag. If one
+# operand is known, and for the zero tests, where it is 0:
+#   49 83 3F [n]       cmpq $n, (%r15)      (4, or 7 or 13 as lay_alu says)
+#   4D 8D 7F 08        lea 8(%r15), %r15    (4)   keeps the flags
+#   0F 8x [offset32]   jCC rel32            (6)
+# and with both on the stack:
+#   49 8B 07           mov (%r15), %rax     (3)
+#   49 83 C7 10        add $16, %r15        (4)
+#   49 39 47 F8        cmp %rax, -8(%r15)   (4)
+#   0F 8x [offset32]   jCC rel32            (6)
+# The jump is taken when the comparison is false.
+#
 # branch emits 5 bytes:
 #   E9 [offset32]      jmp rel32            (5)
 #
-# Offset formula for both: target - (offset_field_addr + 4)
+# Offset formula for all of them: target - (offset_field_addr + 4)
 
 # compile_0branch — emit forward conditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
@@ -2991,6 +3085,47 @@ compile_0branch:
     add $16, %r13                  # advance HERE
     ret
 
+# compile_test — what IF, WHILE and UNTIL compile: a conditional branch with a
+# placeholder offset, taken when what is tested is false. If a comparison waits
+# it is used up here. Anything else that waits is written out.
+# Returns: RAX = address of the 4-byte offset field (for patching).
+compile_test:
+    cmpq $0, wait_count(%rip)
+    je compile_0branch
+    testb $WAIT_COMPARE, wait_items+8(%rip)
+    jnz 1f
+    call wait_flush
+    jmp compile_0branch
+1:  movq $0, wait_count(%rip)
+    TAIL_FLOW
+    call known_room
+    mov wait_items(%rip), %rax
+    mov wait_items+8(%rip), %rdx
+    push %rdx
+    test $WAIT_STACK, %dl
+    jz 2f
+    xor %eax, %eax                  # a zero test compares with 0
+    cmp $K_ZEQ << 8, %edx
+    jae 2f
+    movl $0x49078B49, (%r13)        # mov (%r15), %rax
+    movl $0x4910C783, 4(%r13)       # add $16, %r15
+    movl $0x00F84739, 8(%r13)       # cmp %rax, -8(%r15)
+    add $11, %r13
+    jmp 3f
+2:  mov $0x38, %edx                 # CMP is 81 /7
+    call lay_alu
+    movl $0x087F8D4D, (%r13)        # lea 8(%r15), %r15
+    add $4, %r13
+3:  pop %rdx
+    call compare_cc
+    xor $0x11, %edx                 # SETcc to Jcc, and the opposite condition
+    movb $0x0F, (%r13)
+    movb %dl, 1(%r13)
+    movl $0, 2(%r13)                # placeholder offset
+    lea 2(%r13), %rax
+    add $6, %r13
+    ret
+
 # compile_branch — emit forward unconditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_branch:
@@ -3011,31 +3146,6 @@ patch_forward:
     sub %rax, %rcx                 # RCX = HERE - offset_addr
     sub $4, %rcx                   # RCX = HERE - (offset_addr + 4)
     mov %ecx, (%rax)               # write 32-bit offset
-    ret
-
-# compile_0branch_back — emit conditional backward branch to known target.
-# Input: RAX = target address.
-compile_0branch_back:
-    CHECK_DICT 16
-    TAIL_FLOW
-    push %rax                      # save target
-    movb $0x49, (%r13)             # mov (%r15), %rax
-    movb $0x8B, 1(%r13)
-    movb $0x07, 2(%r13)
-    movb $0x49, 3(%r13)            # add $8, %r15
-    movb $0x83, 4(%r13)
-    movb $0xC7, 5(%r13)
-    movb $0x08, 6(%r13)
-    movb $0x48, 7(%r13)            # test %rax, %rax
-    movb $0x85, 8(%r13)
-    movb $0xC0, 9(%r13)
-    movb $0x0F, 10(%r13)           # jz rel32
-    movb $0x84, 11(%r13)
-    pop %rax                       # RAX = target
-    lea 16(%r13), %rcx             # RCX = HERE after emission
-    sub %rcx, %rax                 # RAX = target - (HERE + 16)
-    mov %eax, 12(%r13)             # write offset
-    add $16, %r13                  # advance HERE
     ret
 
 # compile_branch_back — emit unconditional backward branch to known target.
@@ -5083,7 +5193,7 @@ cf_check_tag:
 .balign 16
 .global forth_if
 forth_if:
-    call compile_0branch            # RAX = patch addr
+    call compile_test               # RAX = patch addr
     sub $2*CELL, %r15
     mov %rax, CELL(%r15)            # push patch address
     movq $CF_ORIG, (%r15)           # push tag
@@ -5144,9 +5254,13 @@ forth_until:
     mov $CF_DEST, %rax
     call cf_check_tag
     add $CELL, %r15                 # drop tag
-    mov (%r15), %rax                # pop begin-addr
+    push (%r15)                     # pop begin-addr
     add $CELL, %r15
-    call compile_0branch_back
+    call compile_test               # RAX = offset field
+    pop %rcx
+    sub %rax, %rcx
+    sub $4, %rcx                    # from the end of the field
+    mov %ecx, (%rax)
     ret
 
 # AGAIN ( C: dest -- )  IMMEDIATE, COMPILE_ONLY
@@ -5175,7 +5289,7 @@ forth_while:
     # is how WHILE alone kept reporting a stack underflow with no BEGIN open.
     mov $CF_DEST, %rax
     call cf_check_tag
-    call compile_0branch            # RAX = while-patch
+    call compile_test               # RAX = while-patch
     mov CELL(%r15), %rcx            # begin-addr
     sub $2*CELL, %r15
     mov %rcx, CELL(%r15)            # the loop's start stays on top
@@ -8735,10 +8849,10 @@ DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_
 DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2
 DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2
 DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2
-DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, 0, 1
-DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, 0, 1
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, 0, 1
-DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, K_ZEQ, 1
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, K_ZNE, 1
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, K_ZLT, 1
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, K_ZGT, 1
 DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2
 DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2
 DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2
@@ -8763,13 +8877,13 @@ DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIAT
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
 DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
 DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
-DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_then,       "then",       forth_then,        dict_if,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_else,       "else",       forth_else,        dict_then,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_begin,      "begin",      forth_begin,       dict_else,      F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_until,      "until",      forth_until,       dict_begin,     F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_until,      "until",      forth_until,       dict_begin,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_again,      "again",      forth_again,       dict_until,     F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_repeat,     "repeat",     forth_repeat,      dict_while,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_recurse,    "recurse",    forth_recurse,     dict_repeat,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_here,       "here",       forth_here,        dict_recurse
