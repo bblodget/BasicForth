@@ -2075,17 +2075,17 @@ static void test_defer_store(void)
         { "zero",        0 },
     };
     int64_t *dsp_in, *dsp_out, *got;
-    char before[24], name[60];
+    char before[16], name[60];
 
     for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
-        memcpy(before, test_defer_word, 18);
+        memcpy(before, test_defer_word, sizeof before);
         dsp_in = setup_3(42, t[i].action, (int64_t)test_defer_word);
         call_primitive(forth_defer_store, dsp_in, &dsp_out);
         int ok = stack_depth(dsp_out) == 1 && dsp_out[0] == 42;
         dsp_in = setup_1((int64_t)test_defer_word);
         call_primitive(forth_defer_fetch, dsp_in, &got);
-        /* The call in front of the cell is as it was. */
-        ok = ok && got[0] == t[i].action && !memcmp(before, test_defer_word, 4);
+        /* The code is as it was. */
+        ok = ok && got[0] == t[i].action && !memcmp(before, test_defer_word, sizeof before);
         snprintf(name, sizeof name, "DEFER!: %s, read back by DEFER@", t[i].name);
         if (ok) pass(name);
         else    fail(name, "got=%ld", got[0]);

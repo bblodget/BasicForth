@@ -3,8 +3,8 @@
 You've been told BasicForth compiles your definitions to real machine code —
 no interpreter in the middle. In this lesson you stop taking that on faith:
 you'll disassemble your own words and read the instructions the compiler
-laid down, watch a constant hide its bytes in the code stream, and peek at
-the assembly behind the built-ins.
+laid down, find the data a constant and a variable keep beside their code, and
+peek at the assembly behind the built-ins.
 
 The listings below appear on an x86-64 machine; on ARM64 the instructions
 differ but every idea is the same — that's the point of using the system
@@ -119,23 +119,32 @@ out by itself, so it did, and compiled the answer: 4096, which objdump writes as
 runs. (With `BASICFORTH_OPTIMIZE=0` both numbers and the `*` are there.)
 `next`.
 
-## Data hiding in the instruction stream
+## Data behind the code
 
-Some words really do carry data among their instructions. A constant is
-one:
+Some words have data of their own as well as code. A constant is one:
 
     42 constant answer
     dis answer
 
-Here you *do* see a call to `lit`, and the next 8 bytes *are the number
-42* — data sitting in the middle of the code. Words built this way keep
-their data where the system can find it: that cell is what `>body` points
-at for a `create`d word, and what `to` writes into for a `value`. A plain disassembler would chew those bytes
-into garbage instructions (on x86-64 it even loses step and swallows the
-following `ret`), but `dis` knows the compiler's idiom and prints the
-span as what it is: `\ literal: 42`, hex intact, `ret` still honest.
-Strings work the same way: try `: hi ." hello" ;` then `dis hi` and read
-your text back out of the code. `next`.
+The instructions fetch something from memory, push it, and jump. They are followed
+by two lines that are not instructions: 8 bytes of data each. The first is the
+number itself, `\ pushes: 42`. The second is the address of the code to go on to,
+and for a constant there is nothing more to do: `\ then: return`.
+
+A plain disassembler would chew those bytes into garbage instructions, but `dis`
+knows where the code ends and prints what follows as what it is. `next`.
+
+## Data hiding in the instruction stream
+
+Text goes into the code itself:
+
+    : hi  ." hello" ;
+    dis hi
+
+There is a `call` (on ARM64 a `bl`) to the code that handles strings, and right
+behind it, in the middle of the instructions, are the length and the letters. `dis`
+shows them as `\ s" hello"`, hex intact, and picks up the instructions again after
+them. A plain disassembler would lose its place there. `next`.
 
 ## Control flow becomes jumps
 
@@ -158,13 +167,19 @@ instructions, as you now expect.) `next`.
     variable hits
     dis hits
 
-Even a variable compiles code: a call to `lit` with the *address* of its
-cell inline — shown as a `\ literal:` whose hex value is exactly where
-your data lives — then `ret`. That's how `hits` pushes its address when
-you type it. The stub also leaves `does>` (see `help defining-words`) room
-to graft new behavior onto a created word later: on x86-64 that's the
-trailing `nop`s you see after the `ret`; on ARM64 `does>` instead
-overwrites the `ret` itself with a branch. `next`.
+Even a variable has code, and look closely: apart from the addresses, the
+instructions are the ones `answer` has. Only the data differs. What `hits` pushes is
+the *address* of the place where its number is kept, its body: `\ pushes: its body`.
+A `value` has the same code again, and `to` writes its first cell.
+
+The second cell is where `does>` (see `help defining-words`) puts new behavior:
+
+    : doubled  create ,  does> @ 2 * ;
+    21 doubled twice-21
+    dis twice-21
+    twice-21 .
+
+Same instructions, but the last line now says `\ then: does> of doubled`. `next`.
 
 ## Using a variable
 

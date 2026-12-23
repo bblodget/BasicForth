@@ -171,12 +171,22 @@ same instructions with a different address in them:
 
 So choose between them by meaning and not by speed (`help defining-words`).
 
-**Called through its stub, the same variable costs far more.** That is what
-`execute` does, and what every reference does with `BASICFORTH_OPTIMIZE=0`: the
-`i v !` loop then takes 27 ns a pass. The stub pushes an address that sits
-beside it in memory, and the store lands next to code that is about to run
-again. An x86-64 processor takes that for code changing itself and empties its
-pipeline. A stub that is not called is not in the way.
+**Reached by its stub, a data word costs a little more than a call.** That is what
+`execute` does, and a deferred word with a data word for its action. Measured
+2026-12-23, same laptop, less the empty loop, where `nop` is an empty definition
+and `x` holds the xt:
+
+    nop, by execute          ( x @ execute )              1.3 ns
+    a constant, variable, value or does> child
+                             ( x @ execute drop )         1.5 ns
+    a deferred word          ( x @ execute )              1.8 ns
+
+**A store to a variable just after its stub has run can cost far more.** With
+`BASICFORTH_OPTIMIZE=0` every reference runs the stub. The `i v !` loop then takes
+2 ns a pass or 28, depending on where the variable lies: its body is behind its
+stub, and when the two share a 64-byte cache line, the store lands next to code
+that is about to run again. An x86-64 processor takes that for code changing itself
+and empties its pipeline. A stub that does not run is not in the way.
 
 ## `<=` as a primitive, versus spelling it `> 0=`
 

@@ -67,6 +67,9 @@ Add a fixed 8-byte metadata block **after `CodeLen`, before the code body**:
     these are `forth_semicolon`, `forth_value`, `forth_create`,
     `forth_constant`, and `forth_does_runtime`; `forth_recurse` reads `CodePtr`
     (`code_len_addr − 8`) and `>BODY` is xt-relative, so both are unaffected.
+    A constant, a value, a `create`d word and a deferred word have the address of
+    their data between the header and the code; they set `CodePtr` themselves
+    (see "Data Words" in [Defining_Words.md](Defining_Words.md)).
 - `DEFWORD` (primitives): append the fields with `SrcId = PRIM` sentinel,
   `Off = Len = 0`.
 

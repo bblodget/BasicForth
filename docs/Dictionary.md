@@ -20,6 +20,12 @@ aligned   8       CodePtr     Execution token — address of the code to run
 aligned+8 4       CodeLen     Length of code in bytes (0 for ASM primitives)
 ```
 
+The code of a colon word starts right behind this, at aligned+20. A constant, a
+variable, a value, a deferred word and any other data word has padding to the next
+8-byte boundary and then the address of its data in between, so its code starts
+at aligned+32. CodePtr is what says where. See "Data Words" in
+[Defining_Words.md](Defining_Words.md).
+
 ### Alignment
 
 The name is variable-length, so padding is inserted after it to align the
@@ -96,7 +102,7 @@ user-defined words. HERE starts at the beginning of this space and advances
 as new definitions are compiled. The size is `DICT_SPACE_SIZE`, one `.equ` per
 architecture; being in `.bss` it costs address space rather than binary size.
 
-`core.fs` itself takes about 128 KB of that, leaving roughly 384 KB for your
+`core.fs` itself takes about 177 KB of that, leaving roughly 335 KB for your
 own definitions — `unused` reports it. It was 64 KB originally, 256 KB from
 June 2026, and 512 KB from 2026-08-20, when `include core.fs` — which loads a
 second complete copy into the same arena — came within 54 bytes of failing.

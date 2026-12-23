@@ -82,12 +82,13 @@ There are two ways to get the xt that `is` installs:
 
 ## How it works
 
-`defer` compiles a tiny word whose body is "push the stored xt, then `execute`
-it". The xt lives in an inline cell at the same offset `value` uses for its
-datum, so `is` is mechanically the same operation as `to` — it stores a cell into
-that slot. A freshly deferred word's cell points at a small per-word stub compiled
-after the body, which reports `<name>: uninitialized deferred word` and aborts
-(`is` overwrites the cell, after which the stub is dead code).
+`defer` makes a tiny word that does "push the stored xt, then `execute` it". The
+xt lives in a cell of data outside the word's code, the same cell a `value` keeps
+its number in, so `is` is mechanically the same operation as `to` — it stores into
+that cell (see "Data Words" in [Defining_Words.md](Defining_Words.md)). A freshly
+deferred word's cell points at a few instructions compiled after the word's own,
+which report `<name>: uninitialized deferred word` and abort (once `is` has
+overwritten the cell, nothing reaches them).
 
 The action runs in the deferred word's place: the word jumps to it, so the
 action finds the caller's return address on top of the return stack, as it would
@@ -102,8 +103,8 @@ reads the cell each time it runs, so a later `is` reaches it.
 
 `action-of <name>` pushes a deferred word's current action (checked); `defer@`
 is its raw ( xt1 -- xt2 ) form. `defer!` ( xt2 xt1 -- ) is `is` by xt. It has no
-header to check, so it looks at the code: only a deferred word has a jump to
-`execute` right after its cell, and anything else is refused. `see <name>` on a deferred word appends what it
+header to check, so it looks at the code and the data: only a deferred word goes on
+to `execute` with its cell, and anything else is refused. `see <name>` on a deferred word appends what it
 currently does:
 
 ```

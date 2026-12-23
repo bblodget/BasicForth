@@ -103,6 +103,39 @@ such a call. With `BASICFORTH_OPTIMIZE=0` every definition ends in one. The
 listing stops where the header's `CodeLen` says, not at a `ret`. After a
 `recurse exit` that became a jump there is one `ret` that nothing reaches.
 
+**A word that holds data is a few instructions and two cells.** A constant, a
+variable, a value, a deferred word and a `does>` word have the same code, and work on
+two cells of data behind it (see "Data Words" in docs/Defining_Words.md). `dis`
+prints those after the code, as what they are:
+
+```
+> 42 constant answer
+ ok
+> dis answer
+answer: 20 bytes at 00461650 (dictionary)
+  461650:  48 8b 05 11 00 00 00     mov    0x11(%rip),%rax        # 0x461668
+  461657:  49 83 ef 08              sub    $0x8,%r15
+  46165b:  49 89 07                 mov    %rax,(%r15)
+  46165e:  ff 25 0c 00 00 00        jmp    *0xc(%rip)        # 0x461670
+  461668:  2a 00 00 00 00 00 00 00  \ pushes: 42
+  461670:  60 4e 40 00 00 00 00 00  \ then: return
+```
+
+| First cell | Shown as |
+|---|---|
+| a constant's number, a value's contents | `\ pushes: 42` |
+| the address of a `create`d or `does>` word's body | `\ pushes: its body` |
+| the action of a deferred word | `\ action: name`, or `\ action: no named word` |
+
+| Second cell | Shown as |
+|---|---|
+| nothing more to do | `\ then: return` |
+| the code after a `does>` | `\ then: does> of name` |
+| in a deferred word | `\ then: execute` |
+
+On ARM64 the first instruction loads the address of the two cells from the 8 bytes
+in front of the code. The byte count in the first line is that of the code.
+
 **A word that holds data leaves an address, not a call.** A reference to a
 variable, a value, a deferred word or a `does>` word is compiled in place (see
 docs/Compiler.md), and nothing records which word it was. `dis` looks for the
@@ -114,15 +147,15 @@ word that owns the address:
 > : t hits @ lives brain ;
  ok
 > dis t
-t: 35 bytes at 00459D84 (dictionary)
-  459d84:  48 8b 05 45 ff ff ff  mov    -0xbb(%rip),%rax        # 0x459cd0  \ hits
-  459d8b:  49 83 ef 08           sub    $0x8,%r15
-  459d8f:  49 89 07              mov    %rax,(%r15)
-  459d92:  48 8b 05 68 ff ff ff  mov    -0x98(%rip),%rax        # 0x459d01  \ lives
-  459d99:  49 83 ef 08           sub    $0x8,%r15
-  459d9d:  49 89 07              mov    %rax,(%r15)
-  459da0:  ff 15 93 ff ff ff     call   *-0x6d(%rip)        # 0x459d39  \ brain
-  459da6:  c3                    ret
+t: 35 bytes at 004617C4 (dictionary)
+  4617c4:  48 8b 05 0d ff ff ff   mov    -0xf3(%rip),%rax        # 0x4616d8  \ hits
+  4617cb:  49 83 ef 08            sub    $0x8,%r15
+  4617cf:  49 89 07               mov    %rax,(%r15)
+  4617d2:  48 8b 05 4f ff ff ff   mov    -0xb1(%rip),%rax        # 0x461728  \ lives
+  4617d9:  49 83 ef 08            sub    $0x8,%r15
+  4617dd:  49 89 07               mov    %rax,(%r15)
+  4617e0:  ff 15 aa ff ff ff      call   *-0x56(%rip)        # 0x461790  \ brain
+  4617e6:  c3                     ret
 ```
 
 | Address found | Shown as |
@@ -148,17 +181,17 @@ docs/Compiler.md), and there is no name to show for it. What it works on is name
 > : t 4 + v @ 5 v ! buf 16 + c@ ;
  ok
 > dis t
-t: 44 bytes at 00459C6C (dictionary)
-  459c6c:  49 83 07 04           addq   $0x4,(%r15)
-  459c70:  48 8b 05 69 ff ff ff  mov    -0x97(%rip),%rax        # 0x459be0  \ v
-  459c77:  49 83 ef 08           sub    $0x8,%r15
-  459c7b:  49 89 07              mov    %rax,(%r15)
-  459c7e:  48 c7 05 57 ff ff ff  movq   $0x5,-0xa9(%rip)        # 0x459be0  \ v
-  459c85:  05 00 00 00
-  459c89:  0f b6 05 a0 ff ff ff  movzbl -0x60(%rip),%eax        # 0x459c30  \ buf + 16
-  459c90:  49 83 ef 08           sub    $0x8,%r15
-  459c94:  49 89 07              mov    %rax,(%r15)
-  459c97:  c3                    ret
+t: 44 bytes at 00461954 (dictionary)
+  461954:  49 83 07 04            addq   $0x4,(%r15)
+  461958:  48 8b 05 49 ff ff ff   mov    -0xb7(%rip),%rax        # 0x4618a8  \ v
+  46195f:  49 83 ef 08            sub    $0x8,%r15
+  461963:  49 89 07               mov    %rax,(%r15)
+  461966:  48 c7 05 37 ff ff ff   movq   $0x5,-0xc9(%rip)        # 0x4618a8  \ v
+  46196d:  05 00 00 00
+  461971:  0f b6 05 a0 ff ff ff   movzbl -0x60(%rip),%eax        # 0x461918  \ buf + 16
+  461978:  49 83 ef 08            sub    $0x8,%r15
+  46197c:  49 89 07               mov    %rax,(%r15)
+  46197f:  c3                     ret
 ```
 
 **A comparison in front of `if`, `while` or `until` has no name either.** The two are a
@@ -193,10 +226,9 @@ swallow the following real instructions.
 **A plain number is not one of them.** Since 2026-08-15 a number compiles to
 an immediate — the value is built into an instruction, with no call and no
 inline cell — so there is nothing to split and nothing to annotate; the value
-is legible in the instruction itself. The `call lit` shape survives only where
-the cell is *storage* someone reads or patches later: a `constant`, a `value`,
-a `create` body, a deferred word, and `[']`/`postpone`, which keep it so the
-word can still be named. Those are what the splitting below is for.
+is legible in the instruction itself. The `call lit` shape is what `[']` and
+`postpone` compile, so that the word whose xt or header it holds can be
+named.
 
 `dis` knows both idioms. The dict path *scans* the word first, splitting
 it into code spans (each decoded by objdump with `--start/--stop-address`
@@ -204,7 +236,6 @@ over one shared temp file) and data spans, which are printed as what they
 are — hex column intact, meaning in the margin:
 
 ```
-  43d5f1:  2a 00 00 00 00 00 00 00   \ literal: 42
   43d629:  08 00 ... 68 69 20 74 ..  \ s" hi there"
   43d669:  e4 16 40 00 00 00 00 00   \ xt: dup
 ```
@@ -216,7 +247,7 @@ string runtime's own call is annotated `\ (s")` even
 though it has no dictionary entry.
 
 The idiom addresses are **self-calibrated**: at load time the module
-compiles two probes (a constant and a `:noname` holding `s" x"`) and reads the call targets
+compiles two `:noname` probes (one holds `['] dup`, the other `s" x"`) and reads the call targets
 back out of its own compiled bytes. No dependence on internal names, and
 if the core ever moves those helpers, `dis` recalibrates on the next
 load. If calibration fails, the addresses stay 0, no call ever matches,

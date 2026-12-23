@@ -363,10 +363,10 @@ AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 | ALLOT    | ( n -- )                    | Bounds-checked both directions  |
 | ,        | ( x -- )                    | Store cell at HERE, advance     |
 | C,       | ( char -- )                 | Store byte at HERE, advance     |
-| CREATE   | ( "name" -- )               | Compile push-data-address code  |
-| CONSTANT | ( x "name" -- )             | Compile push-value code         |
+| CREATE   | ( "name" -- )               | Make a word that pushes its data address |
+| CONSTANT | ( x "name" -- )             | Make a word that pushes x       |
 | VALUE    | ( x "name" -- )             | Like CONSTANT, mutable via TO   |
-| DOES>    | ( -- a-addr )               | Attach runtime to CREATE'd word |
+| DOES>    | ( -- a-addr )               | Attach runtime to CREATE'd word, by a cell of data |
 | >BODY    | ( xt -- a-addr )            | xt to data field address        |
 | TYPE     | ( c-addr u -- )             | Write string to stdout          |
 | S"       | ( "ccc" -- c-addr u )       | Inline string literal (IMM+CO)  |

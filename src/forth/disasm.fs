@@ -19,7 +19,9 @@
 \    belongs to a dictionary word -- its code, a variable's body, the cell
 \    of a value or a deferred word -- is annotated with the word's name,
 \    and one further into a body with how far:
-\    the readable half no external tool can do alone. The idiom
+\    the readable half no external tool can do alone. A constant, a variable
+\    and their kin all have the same few instructions, so what tells them
+\    apart, the two cells of data they work on, is printed below. The idiom
 \    addresses are self-calibrated from :noname probes at load time. A
 \    primitive copied in place has its name on the first line of the copy.
 \  - primitives (CodeLen == 0): the code sits in the (unstripped,
@@ -191,8 +193,10 @@ create (d-od) 64 allot     variable (d-od#)     \ which objdump to run
 \ word it was, so the dictionary is searched for the one that owns the address.
 \ A constant leaves only its number, which is shown as that.
 variable (d-xt)                             \ the listed word's code start
-: (nt>cell) ( nt -- a-addr )                \ the cell in a data word's stub
-    (nt>xt)  (d-x86?) if 5 else 8 then + ;
+\ A data word (docs/Defining_Words.md) has its record's address in the cell in
+\ front of its code. The record is two cells: what the word pushes, and the code
+\ it goes on to.
+: (nt>cell) ( nt -- a-addr )  (nt>xt) 8 - @ ;
 : (d-owns?) ( addr nt -- f )                \ its body, or a cell to/is write?
     dup (nt-type) case
         1 of (nt>cell) = endof              \ deferred word
@@ -348,6 +352,24 @@ variable (d-p)  variable (d-span)  variable (d-end)
         then then
     repeat
     (d-end) @ (d-flush) ;
+: (d-data-word?) ( nt -- f )
+    (nt-type)  dup 0<>  swap 3 <>  and ;    \ all types but plain and :noname
+\ The cells a data word works on. The first is what it pushes: a number, or the
+\ address of a body, or an xt. After it, where the word goes next.
+: (d-pushes.) ( record nt -- )
+    over @ rot 16 + over = if  2drop ." \ pushes: its body" exit  then     ( nt x )
+    swap (nt-type) 1 = if
+        ." \ action: " (dis-xt>nt) ?dup if (nt>name) type else ." no named word" then
+        exit then
+    ." \ pushes: " dup -65536 65536 within if . else ." 0x" (d-h.) then ;
+: (d-then.) ( addr nt -- )
+    over (dis-xt>nt) ?dup if  nip nip ." \ then: " (nt>name) type exit  then
+    over (d-code>nt) ?dup if  nip nip ." \ then: does> of " (nt>name) type exit  then
+    (nt-type) 6 = if ." \ then: 0x" (d-h.) else drop ." \ then: return" then ;
+: (d-record) ( nt -- )
+    dup (nt>cell)                                           ( nt record )
+    dup 8 (d-data.)  2dup swap (d-pushes.) cr
+    8 +  dup 8 (d-data.)  @ swap (d-then.) cr ;
 : (d-dict) ( xt len -- )
     over (d-xt) !  2dup + (d-lim) !  0 (d-past) !
     s" basicforth-dis" (sh-mktemp) 0= if
@@ -398,37 +420,27 @@ variable (d-in)                             \ inside our symbol's block?
     (d-probe) 0= if drop exit then
     dup (dis-xt>nt) dup 0= if 2drop ." dis: word has no dictionary entry" cr exit then
     (d-banner)
-    dup (nt>clen) ?dup if nip (d-dict) else drop (d-prim) then ;
+    dup (nt>clen) ?dup 0= if drop (d-prim) exit then    ( xt nt len )
+    swap >r (d-dict)  r> dup (d-data-word?) if (d-record) else drop then ;
 
 \ --- self-calibration (runs now, at load) ---
 \ Compile probes and read the compiler's own idiom addresses out of their
 \ first call instructions. If a read fails, its address stays 0 and the
 \ scanner simply never splits (stage-1 whole-range listings).
 \
-\ The LIT probe must be a CONSTANT, not `:noname 0 ;`. Since literals compile
-\ as immediates, a plain number pushes itself with no call and no inline data
-\ -- there is nothing to calibrate from and nothing to split. The call idiom
-\ survives only where the inline cell is STORAGE: a constant, a value, a
-\ CREATE body, a deferred word. Those still carry eight bytes of data that
-\ must not be disassembled as instructions, which is the whole job here.
-\ Probing the wrong shape leaves (d-lit) at 0 and prints a constant's value
-\ as three bogus instructions.
+\ The LIT probe is `[']`: a number compiles as an immediate, with no call and no
+\ inline data, and the call idiom is left only where `dis` reads the cell back,
+\ to name the word whose xt or header it is. Probing the wrong shape leaves
+\ (d-lit) at 0 and prints those eight bytes as bogus instructions.
 \
-\ Both probes go through (d-target1), which steps over ARM64's STP prologue:
-\ a constant is built with compile_prolog there, so its body starts with the
-\ prologue and not with the call. On x86 there is no prologue and (d-target1)
-\ skips nothing, so one path serves both -- reading the xt directly worked on
-\ x86 and silently failed on ARM64, which is the kind of asymmetry only the
-\ second architecture ever shows you.
-\ Arch detection also has to come from the STRING probe now: the lit probe no
-\ longer begins with a call on either architecture.
+\ Both probes go through (d-target1), which steps over ARM64's STP. The arch
+\ comes from the first byte of the string probe: a call, on x86-64.
 \ The calibration lives in a colon word because a file's top level runs at
 \ INTERPRET state, where `if` is compile-only: written inline it aborts the
 \ load at that line, silently leaving (d-lit) at 0 -- which looks exactly like
 \ a probe that legitimately found no call.
-0 constant (d-lit-probe)                    \ body: CALL lit + cell + RET
-: (d-calibrate) ( str-probe-xt -- )
+: (d-calibrate) ( lit-probe-xt str-probe-xt -- )
     dup c@ $E8 = to (d-x86?)
     (d-target1) to (d-sq)
-    ['] (d-lit-probe) (d-target1) to (d-lit) ;
-:noname s" x" 2drop ; (d-calibrate)
+    (d-target1) to (d-lit) ;
+:noname ['] dup drop ;  :noname s" x" 2drop ;  (d-calibrate)
