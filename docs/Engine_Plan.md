@@ -3,7 +3,7 @@
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
 optimizer path was reopened on 2026-12-21. Steps 1 to 7 are built; step 8 is
-not.
+decided and comes after the split track.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
 their detail, are in `docs/TODO.md` under "Performance / Optimizer"; this
@@ -646,10 +646,26 @@ each build:
 
 ### 8. Measure again, then decide
 
-- **Top of stack in a register.** Worth more once the calls are gone, most
-  of all on the Pi. It changes nearly every primitive and has to answer
-  the empty-stack question that ended it in April 2026. Five words in a
-  scratch copy first, on both machines.
+- **Top of stack in a register: to be built, after the split track.**
+  *Decided 2026-12-23,* on both architectures, with stack underflow kept
+  exact. Measured first on nine kernels built by hand both ways (branch
+  `scratch/tos-experiment`, `scratch/tos/REPORT.md`). With the register
+  and the probe below, on the Pi 400: 0.56x to 0.65x on `fib`, `bubble`,
+  the sieve, `juggle` and `mix`, and 0.26x on `i 1+ 1+ 1+ 1+ drop`.
+  Without the probe on the laptop: about 0.9x on `fib`, `bubble` and the
+  sieve, and two kernels slower (1.08x and 1.19x).
+
+  It changes nearly every primitive, and `catch`, `throw`, `.s`, `pick`,
+  `execute`, the call into C and the thread trampoline. R14 and X20, which
+  the experiment used for the top, are scratch registers today.
+
+  **Underflow.** Today a word touches the slot of the deepest item it
+  needs, and the guard page past the base of the stack faults when the
+  item is not there. With the top in a register a word that leaves a
+  result does not touch that slot, and misses being one item short: `dup`
+  and `1+` on an empty stack, `+` and `over` with one item. Each such
+  word gets one load of that slot, its value unused (the probe), as
+  `drop` has today. The fault handler does not change.
 - **Inlining colon words.** Needs nested locals.
 - **The registerized `loop`** that was once to come first: an empty loop
   from 0.41 s to 0.36 s by estimate, so it waits for this measurement.

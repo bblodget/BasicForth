@@ -74,7 +74,10 @@ carry no such limit and run in parallel freely.
       ARM64 change below it has measured 637, 638 and 678 ms; why it
       slowed was not found.
 
-- [ ] **`[ENGINE]` Step 8: top of the stack in a register, measured.**
+- [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
+      after the split track, on both architectures, with underflow kept
+      exact by a probe load** (*decided 2026-12-23*; `docs/Engine_Plan.md`,
+      step 8). ARM64 first. Measured:
       Branch `scratch/tos-experiment` (not merged) has nine kernels
       built by hand both ways, a harness and `scratch/tos/REPORT.md`.
       With the register, on the Pi 400: 0.53x to 0.61x on `fib`,
@@ -82,7 +85,7 @@ carry no such limit and run in parallel freely.
       slower. On the laptop: about 0.9x on those three, 0.55x on the
       `1+` row, two kernels slower (1.08x and 1.19x). One more load per
       word that leaves a result keeps underflow exact and costs 2 to 10
-      points on the Pi. Whether to build it is Brandon's.
+      points on the Pi.
 
 - [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
       are colon words. `base`, `>in` and `state` push the address of a
