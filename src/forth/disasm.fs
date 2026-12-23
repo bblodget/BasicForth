@@ -252,8 +252,8 @@ variable (d-newer)
 : (d-string.) ( addr -- )
     ."   \ " dup (d-counted?) if 1+ [char] c else [char] s then emit
     [char] " emit space  dup (d-zlen) (d-text.)  [char] " emit ;
-\ On ARM64 an address is built by two instructions, 16 bits each, and it is known
-\ at the second. One is enough if the low half is 0.
+\ On ARM64 the address of a string is a number, built by two instructions, 16 bits
+\ each, and it is known at the second. One is enough if the low half is 0.
 : (d-imm16) ( addr -- u )  l@ 5 rshift $FFFF and ;
 : (d-built) ( addr -- n | 0 )               \ what is complete in this line
     (d-x86?) if drop 0 exit then
@@ -263,13 +263,37 @@ variable (d-newer)
         >r drop 0 r>
     endcase ;
 
-: (d-name.) ( addr -- )     \ "  \ name" for an address a word owns
-    dup (dis-xt>nt) ?dup if  nip ."   \ " (nt>name) type exit then
-    dup (d-addr>nt) ?dup if  nip ."   \ " (nt>name) type exit then
-    dup (d-code>nt) ?dup if  nip ."   \ does> of " (nt>name) type exit then
-    (d-data?) 0= if drop exit then
+\ The address of a data word's cell or body is an ADRP, which gives the address of
+\ its page, and then the low 12 bits: in an ADD, or in the load or the store that
+\ goes there, counted in what that moves. The first line of the two has an address
+\ in it too, but of the page, and that belongs to nothing in particular.
+: (d-adrp?) ( addr -- f )
+    (d-x86?) if drop false else l@ $9F000000 and $90000000 = then ;
+: (d-page) ( addr -- a )                    \ what the ADRP there gives
+    dup l@ dup 29 rshift 3 and  swap 5 rshift $7FFFF and 2 lshift or    ( addr n )
+    dup $100000 and if $200000 - then  12 lshift  swap -4096 and + ;
+: (d-low) ( addr -- u true | false )        \ the low bits its instruction adds
+    l@ dup 10 rshift $FFF and swap                                      ( n w )
+    dup $FFC00000 and $91000000 = if drop true exit then                \ add
+    dup $3F000000 and $39000000 = if 30 rshift lshift true exit then    \ load, store
+    2drop false ;
+: (d-paged) ( addr -- a | 0 )               \ the address complete in this line
+    dup (d-xt) @ = if drop 0 exit then
+    dup 4 - (d-adrp?) 0= if drop 0 exit then
+    dup l@ 5 rshift  over 4 - l@  xor 31 and if drop 0 exit then \ another register
+    dup (d-low) if swap 4 - (d-page) + else drop 0 then ;
+
+: (d-owner.) ( addr -- addr f )     \ "  \ name" for an address a word owns
+    dup (dis-xt>nt) ?dup if  ."   \ " (nt>name) type true exit then
+    dup (d-addr>nt) ?dup if  ."   \ " (nt>name) type true exit then
+    dup (d-code>nt) ?dup if  ."   \ does> of " (nt>name) type true exit then
+    false ;
+: (d-place.) ( addr -- )            \ the same for one that is data
     dup (d-text?) if (d-string.) exit then
     (d-near>nt) ?dup if  ."   \ " (nt>name) type ."  + " (d-n.) then ;
+: (d-name.) ( addr -- )
+    (d-owner.) if drop exit then
+    (d-data?) if (d-place.) else drop then ;
 : (d-annotate) ( a u -- )   \ print the line; name the address it holds
     2dup type
     (d-last-0x) if (d-hexnum) if (d-name.) then then cr ;
@@ -302,7 +326,9 @@ variable (d-best)
     repeat 2drop (d-best) @ ;
 : (d-line) ( a u -- )       \ one line of a dictionary word
     2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
-    dup (d-past) @ < if drop type cr exit then
+    dup (d-past) @ <  over (d-adrp?) or if drop type cr exit then
+    dup (d-paged) ?dup if
+        nip -rot type  (d-owner.) if drop else (d-place.) then cr exit then
     dup (d-copy>nt) ?dup 0= if
         (d-built) dup (d-text?) if -rot type (d-string.) cr exit then
         drop (d-annotate) exit then

@@ -8988,6 +8988,15 @@ dis t" | sed '/^> /d'; }
         dis_n=vv; [[ $dis_w == *uu* ]] && dis_n=uu
         hw_check "dis names what an instruction works on: ${dis_w#"$dis_on "}"  "$(dis_in "$dis_w")"  "\\ $dis_n"
     done
+    # Each once. On ARM64 the address of a cell is in two instructions, and the first
+    # holds only that of its page, which can lie in the body of some other word.
+    if [ "$OPT_MODE" = "off" ]; then dis_exp='\ vv \ @ \ uu \ dd \ ww \ big'
+    else dis_exp='\ vv \ uu \ dd \ ww \ does> of mk \ big + 4096'; fi
+    hw_check "dis names an address once, and not its page" \
+        "$(run_forth "$dis_pre
+create big 9000 allot  variable vv 5 value uu defer dd : mk create , does> @ ; 6 mk ww
+: t vv @ uu dd ww big $([ "$OPT_MODE" = "off" ] || echo '4096 + ') ;
+dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' ')"  "$dis_exp "
     dis_buf="create buf 40 allot create nx 1 , : t"
     if [ "$OPT_MODE" = "off" ]; then dis_exp='\ buf'; else dis_exp='\ buf + 16'; fi
     hw_check "dis names a place inside a buffer" \
@@ -12168,7 +12177,7 @@ cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create
 cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
 case "$OPT_MODE $(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     "on 101"*)   cp_want="112 112 115 107 116" cp_onoff="106 112 106" ;;
-    "on 112"*)   cp_want="120 120 120 120 120" cp_onoff="116 120 116" ;;
+    "on 112"*)   cp_want="120 124 124 124 124" cp_onoff="116 120 116" ;;
     "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 112 106" ;;
     "off 112"*)  cp_want="116 116 116 116 116" cp_onoff="116 120 116" ;;
     *)           cp_want="unknown"             cp_onoff="unknown" ;;
@@ -12188,6 +12197,23 @@ $cp_kinds
 assert_result "(optimize) off makes the next reference a call, and only that" \
     "$cp_kinds
 0 (optimize) ! : t1 k ; ' t1 sz  true (optimize) ! : t2 k ; ' t2 sz  0 (optimize) ! : t3 k ; ' t3 sz"  "$cp_onoff"
+
+# ARM64 puts the low 12 bits of an address in the load or store that goes there, if
+# they are a multiple of its size: the first and the last cell of a page, and the
+# places inside a body that are no multiple of anything. `at` puts the cell of the
+# next value there; the body of a created word is two cells further on.
+cp_at='align here 5 value z1 '\'' z1 8 - @ swap - constant dist
+: at ( u -- ) align dist - here - 4095 and allot ;  : lo ( xt -- ) 8 - @ @ 4095 and . ;'
+assert_result "in place: at the first and the last cell of a page" "$cp_at
+0 at 5 value v0  4088 at 6 value v8  0 at defer d0  4088 at defer d8  ' 1+ dup is d0 is d8
+4080 at create c0 70 ,  4072 at create c8 80 ,  : mk create , does> @ ;  4080 at 90 mk w0  4072 at 100 mk w8
+: t v0 d0 . v8 d8 . c0 @ . c8 @ . w0 . w8 .  9 to v0 3 +to v8 v0 . v8 .  1 c0 +! 2 c8 ! c0 @ . c8 c@ . ;
+' v0 8 - @ 4095 and .  ' v8 8 - @ 4095 and .  ' c0 lo ' c8 lo ' w0 lo ' w8 lo  t" \
+"0 4088 0 4088 0 4088 6 7 70 80 90 100 9 9 71 2"
+assert_result "in place: at places that are no multiple of the size" \
+'create b $1122334455667788 , $99AABBCCDDEEFF00 ,
+: t b @ . b 1+ @ . b 3 + l@ . b 5 + w@ . b 7 + c@ . 0 b 1+ w! b @ . 0 b 9 + l! b 8 + @ . -1 b 5 + ! b @ . b 8 + @ . 1 b 3 + +! b @ . ;
+hex t'  "1122334455667788 11223344556677 22334455 2233 11 1122334455000088 -6655450000000000 -BBAAFFFF78 -6655440000000001 -BBA9FFFF78"
 
 # A number too wide for one short immediate, on both sides of zero.
 assert_result "in place: constants of every width" \
@@ -13207,7 +13233,7 @@ wsz '$1000000 +'        7 16
 wsz '5000000000 +'     13 24
 wsz '4 -'               4 12
 wsz '4096 -'            7 12
-wsz 'v +'               7 16
+wsz 'v +'               7 20
 wsz '3 *'               7 16
 wsz '1000 *'           10 16
 wsz '5000000000 *'     17 24
@@ -13223,10 +13249,10 @@ for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 15 16; done
 wsz '-4 ='             15 16
 wsz '1000 ='           18 16
 wsz '5000 ='           18 20
-wsz 'v @'              14 8
+wsz 'v @'              14 12
 wsz 'v c@'             14 12
 wsz 'v w@'             14 12
-wsz 'v l@'             13 8
+wsz 'v l@'             13 12
 wsz 'v !'              14 12
 wsz 'v c!'             13 12
 wsz 'v w!'             14 12
@@ -13236,7 +13262,7 @@ wsz '5 v c!'            7 12
 wsz '5 v w!'            9 12
 wsz '5 v l!'           10 12
 wsz '5000000000 v !'   17 20
-wsz 'v v !'            11 12
+wsz 'v v !'            11 16
 wsz '2 pick'           11 8
 wsz '300 pick'         14 8
 wx "one operand known: to is a store"  "$wz_pre

@@ -2511,14 +2511,10 @@ tail_no_frame:
 .Ltnf_done:
     RET
 
-// ADR and LDR (literal) reach 1 MB either way. The code compiled and the cell or
-// body it names are both in dict_space, so its size is what keeps them in reach
-// (checked where the space is reserved).
-
 // A constant's number and a created word's body address wait like a number that
 // was typed. Each is the first cell of the word's record, and nothing writes that
 // cell once the word is complete.  2 to 5 instructions if a number is pushed after
-// all, 2 for an address: ADR X9, body ; STR X9, [X19, #-8]!
+// all, 3 for an address: ADRP X9, body ; ADD X9, X9, #low ; STR X9, [X19, #-8]!
 compile_constant_ref:
     LDR X0, [X0, #-CELL]
     LDR X0, [X0]
@@ -2531,46 +2527,35 @@ compile_create_ref:
     B wait_push
 
 // Load the cell when the code runs, since `to` may write it at any time.
-//   LDR X9, cell ; STR X9, [X19, #-8]!                           2 instructions
+//   ADRP X10, cell ; LDR X9, [X10, #low] ; STR X9, [X19, #-8]!   3 instructions
 compile_value_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
-    LDP X29, X30, [SP], #16
-    CHECK_DICT 8
+    CHECK_DICT 24
     LDR X0, [X0, #-CELL]            // the cell
-    SUB X9, X0, X21
-    UBFX X9, X9, #2, #19            // word offset
-    ADR X11, ref_ldr_tmpl
-    LDR W11, [X11]
-    ORR W11, W11, W9, LSL #5
-    STR W11, [X21], #4
-    ADR X9, lit_push_tmpl
-    LDR W11, [X9]
-    STR W11, [X21], #4
+    LDR W1, kt_fetch
+    BL lay_at
+    BL lay_push
+    LDP X29, X30, [SP], #16
     RET
 
 // Call through the cell, since `is` may write it at any time. Until it does, the
 // cell holds the stub that reports the word as uninitialized.
-//   LDR X9, cell ; BLR X9                                        2 instructions
+//   ADRP X10, cell ; LDR X9, [X10, #low] ; BLR X9                3 instructions
 compile_defer_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
-    LDP X29, X30, [SP], #16
-    CHECK_DICT 8
+    CHECK_DICT 24
     LDR X0, [X0, #-CELL]
-    SUB X9, X0, X21
-    UBFX X9, X9, #2, #19
-    ADR X11, ref_ldr_tmpl
-    LDR W11, [X11]
-    ORR W11, W11, W9, LSL #5
-    STR W11, [X21], #4
-    ADR X9, ref_blr_tmpl
-    LDR W11, [X9]
-    STR W11, [X21], #4
+    LDR W1, kt_fetch
+    BL lay_at
+    LDR W9, ref_blr_tmpl
+    STR W9, [X21], #4
+    LDP X29, X30, [SP], #16
     RET
 
 // Push the body address, then call the does> code: the two cells of the word's
-// record.                                                        3 instructions
+// record.                                                        4 instructions
 compile_does_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0 and X12
@@ -2583,9 +2568,7 @@ compile_does_ref:
     LDP X29, X30, [SP], #16
     B compile_plain_ref
 
-// Templates for the above, as for compile_literal_imm.
-ref_ldr_tmpl:
-    LDR X9, .
+// A template for the above, as for compile_literal_imm.
 ref_blr_tmpl:
     BLR X9
 
@@ -2711,28 +2694,80 @@ lay_push:                           // STR X9, [X19, #-8]!
     STR W9, [X21], #4
     RET
 
+// An address takes two instructions. ADRP puts the address of its 4 KB page in a
+// register, anywhere within 4 GB of the code, and the next instruction adds the
+// low 12 bits. The regions are close enough by far. An address that a program
+// worked out for itself may be anywhere, and is then built like a number.
+//
 // lay_value — put X0, of type X1, in the register numbered X2. An address is an
-// ADR and a number moves, 1 to 4 of them.  Clobbers X0, X9-X11.
+// ADRP and an ADD, and a number moves, 1 to 4 of them.  Clobbers X0, X9-X11.
 lay_value:
     CBZ X1, lay_number
     // fall through
 
-// lay_address — the same for an address of any kind: an ADR if it reaches.
+// lay_address — the same for an address of any kind. It is always two
+// instructions if the ADRP reaches, so that how much room a definition takes does
+// not depend on where it is.
 lay_address:
-    SUB X9, X0, X21                 // byte offset from the ADR
-    ASR X10, X9, #20                // within 1 MB either way?
-    CMP X10, X9, ASR #63
+    STP X29, X30, [SP, #-16]!
+    BL lay_page
+    LDP X29, X30, [SP], #16
     B.NE lay_number
+    AND X9, X0, #0xFFF
+    LDR W11, lay_low_tmpl
+    ORR W11, W11, W9, LSL #10
+    ORR W11, W11, W2, LSL #5        // Rn
+    ORR W11, W11, W2                // Rd
+    STR W11, [X21], #4
+    RET
+lay_low_tmpl:
+    ADD X0, X0, #0
+
+// lay_page — the ADRP of the address X0 into the register numbered X2. Returns
+// EQ, or NE and nothing laid if it does not reach.  Clobbers X9-X11.
+lay_page:
+    ASR X9, X0, #12
+    SUB X9, X9, X21, ASR #12        // from this page to that one
+    ASR X10, X9, #20                // within 2^20 pages either way?
+    CMP X10, X9, ASR #63
+    B.NE 1f
     AND X10, X9, #3                 // immlo, bits 30:29
     UBFX X9, X9, #2, #19            // immhi, bits 23:5
-    LDR W11, lay_adr_tmpl
+    LDR W11, lay_page_tmpl
     ORR W11, W11, W10, LSL #29
     ORR W11, W11, W9, LSL #5
     ORR W11, W11, W2                // Rd
     STR W11, [X21], #4
+1:  RET
+lay_page_tmpl:
+    .word 0x90000000                // ADRP X0, with no distance
+
+// lay_at — a load or a store at the address X0. W1 = the instruction, which goes
+// through X10 with no offset. The offset it can hold is counted in what it loads
+// or stores, so the low bits of an address fit if that divides them.
+//   ADRP X10, address ; LDR X9, [X10, #low]                                  2
+//   ADRP X10, address ; ADD X10, X10, #low ; LDR X9, [X10]      unaligned    3
+// and up to 5 with the address as a number.  Clobbers X0-X2, X9-X11.
+lay_at:
+    STP X29, X30, [SP, #-16]!
+    MOV X2, #10
+    LSR W9, W1, #30                 // log2 of the size
+    MOV X10, #1
+    LSL X10, X10, X9
+    SUB X10, X10, #1
+    TST X0, X10
+    B.NE 1f                         // unaligned
+    BL lay_page
+    B.NE 1f                         // out of reach: lay_address finds the same
+    AND X9, X0, #0xFFF
+    LSR W10, W1, #30
+    LSR X9, X9, X10
+    ORR W1, W1, W9, LSL #10
+    B 2f
+1:  BL lay_address
+2:  STR W1, [X21], #4
+    LDP X29, X30, [SP], #16
     RET
-lay_adr_tmpl:
-    ADR X0, .
 
 // ---------- copy_word (internal) ----------
 // Compile a reference to a primitive as a copy of the primitive: X0 = xt, X2 =
@@ -2958,19 +2993,11 @@ kt_ge:  CSETM X9, GE
 kt_lo:  CSETM X9, LO
 kt_ls:  CSETM X9, LS
 kt_hs:  CSETM X9, HS
-// Through a register, and from a word-aligned address in reach, if there is one.
-kt_fetch:
-    LDR X9, [X10]
-    LDR X9, .
-kt_cfetch:
-    LDRB W9, [X10]
-    .word 0
-kt_wfetch:
-    LDRH W9, [X10]
-    .word 0
-kt_lfetch:
-    LDR W9, [X10]
-    LDR W9, .
+// At the address in X10 (lay_at).
+kt_fetch:   LDR X9, [X10]
+kt_cfetch:  LDRB W9, [X10]
+kt_wfetch:  LDRH W9, [X10]
+kt_lfetch:  LDR W9, [X10]
 kt_store:   STR X9, [X10]
 kt_cstore:  STRB W9, [X10]
 kt_wstore:  STRH W9, [X10]
@@ -3157,34 +3184,19 @@ lay_flag:
     LDP X29, X30, [SP], #16
     RET
 
-//   LDR X9, address ; STR X9, [X19, #-8]!                                   2
-//   ADR X10, address ; LDRB W9, [X10] ; STR X9, [X19, #-8]!            3 to 6
+//   ADRP X10, address ; LDR X9, [X10, #low] ; STR X9, [X19, #-8]!      3 to 6
 known_fetch:
     BL known_take
-    LDR W10, [X26, #4]
-    CBZ W10, 1f
-    TST X23, #3
-    B.NE 1f
-    SUB X9, X23, X21
-    ASR X11, X9, #20                // within 1 MB either way?
-    CMP X11, X9, ASR #63
-    B.NE 1f
-    UBFX X9, X9, #2, #19
-    ORR W10, W10, W9, LSL #5
-    STR W10, [X21], #4
-    B 2f
-1:  MOV X0, X23
-    MOV X2, #10
-    BL lay_address
-    LDR W9, [X26]
-    STR W9, [X21], #4
-2:  BL lay_push
+    MOV X0, X23
+    LDR W1, [X26]
+    BL lay_at
+    BL lay_push
     B known_done
 
 // With the value on the stack:
-//   LDR X9, [X19], #8 ; ADR X10, address ; STR X9, [X10]                3 to 6
+//   LDR X9, [X19], #8 ; ADRP X10, address ; STR X9, [X10, #low]         3 to 6
 // With the value known too:
-//   MOV X9, #n ; ADR X10, address ; STR X9, [X10]                       3 to 9
+//   MOV X9, #n ; ADRP X10, address ; STR X9, [X10, #low]                3 to 9
 known_store:
     BL known_pop
     MOV X25, X23                    // the address
@@ -3200,17 +3212,16 @@ known_store:
     MOV X2, #9
     BL lay_value
 2:  MOV X0, X25
-    MOV X2, #10
-    BL lay_address
-    LDR W9, [X26]
-    STR W9, [X21], #4
+    LDR W1, [X26]
+    BL lay_at
     B known_done
 
 // With the number on the stack:
-//   LDR X9, [X19], #8 ; ADR X11, address ; LDR X10, [X11]
-//   ADD X9, X9, X10 ; STR X9, [X11]                                     5 to 8
+//   LDR X9, [X19], #8 ; ADRP X11, address ; ADD X11, X11, #low
+//   LDR X10, [X11] ; ADD X9, X9, X10 ; STR X9, [X11]                    6 to 8
 // With the number known too:
-//   ADR X11, address ; LDR X9, [X11] ; ADD X9, X9, #n ; STR X9, [X11]  4 to 11
+//   ADRP X11, address ; ADD X11, X11, #low ; LDR X9, [X11]
+//   ADD X9, X9, #n ; STR X9, [X11]                                     5 to 11
 known_plus_store:
     BL known_pop
     MOV X25, X23                    // the address

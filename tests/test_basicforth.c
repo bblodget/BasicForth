@@ -2472,7 +2472,9 @@ static void test_tail_calls(void)
 /* The code of `t` in hex, for a definition compiled by src, which leaves
  * ( addr xt-of-t end-of-t ). On ARM64 it is one word at a time, without the STP
  * it starts with. An instruction that holds addr has its offset replaced by "@",
- * so what matches is that it reaches addr and not where t happens to be. */
+ * so what matches is that it reaches addr and not where t happens to be. On ARM64
+ * two of them do: "PAGEn@", an ADRP of register n, and the one after it, which has
+ * the low 12 bits. */
 static void shape(const char *src, char *out, size_t room)
 {
     int64_t *dsp_in, *dsp_out;
@@ -2493,15 +2495,23 @@ static void shape(const char *src, char *out, size_t room)
         } else n += snprintf(out + n, room - n, "%02X", *p);
     }
 #else
+    int paged = 0;                      /* was the last one its ADRP? */
     for (uint32_t *p = (uint32_t *)xt + 1; (int64_t)p < end && n + 12 < room; p++) {
         uint32_t w = *p;
         int64_t rel = (int64_t)((int32_t)(w << 8) >> 13);       /* bits 23:5 */
-        if ((w & 0x9F000000) == 0x10000000
-            && (int64_t)p + rel * 4 + (w >> 29 & 3) == addr)
-            n += snprintf(out + n, room - n, "ADR%u@ ", w & 31);
-        else if ((w & 0xBF000000) == 0x18000000 && (int64_t)p + rel * 4 == addr)
-            n += snprintf(out + n, room - n, "%s%u@ ", w >> 30 ? "LDR" : "LDRW", w & 31);
+        /* an ADD, or a load or a store, which counts in what it moves */
+        int low = (w & 0xFFC00000) == 0x91000000 ? 0
+                : (w & 0x3F000000) == 0x39000000 ? (int)(w >> 30) : -1;
+        if ((w & 0x9F000000) == 0x90000000
+            && ((int64_t)p >> 12) + rel * 4 + (w >> 29 & 3) == addr >> 12) {
+            n += snprintf(out + n, room - n, "PAGE%u@ ", w & 31);
+            paged = 1;
+            continue;
+        }
+        if (paged && low >= 0 && (int64_t)(w >> 10 & 0xFFF) << low == (addr & 0xFFF))
+            n += snprintf(out + n, room - n, "%08X@ ", w & ~(0xFFFu << 10));
         else n += snprintf(out + n, room - n, "%08X ", w);
+        paged = 0;
     }
 #endif
 }
@@ -2542,23 +2552,23 @@ static void test_waiting_shapes(void)
         { "waiting: 5 <", T("5 <"),
           SHAPE("31C949833F050F9CC148F7D949890FC3", TOP "F100153F DA9FA3E9 " PUT OUT) },
         { "waiting: v @ is one load", T("v @"),
-          SHAPE("488B05@" PUSHX "C3", "LDR9@ " PUSH OUT) },
+          SHAPE("488B05@" PUSHX "C3", "PAGE10@ F9400149@ " PUSH OUT) },
         { "waiting: v c@", T("v c@"),
-          SHAPE("0FB605@" PUSHX "C3", "ADR10@ 39400149 " PUSH OUT) },
+          SHAPE("0FB605@" PUSHX "C3", "PAGE10@ 39400149@ " PUSH OUT) },
         { "waiting: v ! is one store", T("v !"),
-          SHAPE("498B0F48890D@" DROPX "C3", POP "ADR10@ F9000149 " OUT) },
+          SHAPE("498B0F48890D@" DROPX "C3", POP "PAGE10@ F9000149@ " OUT) },
         { "waiting: 5 v !", T("5 v !"),
-          SHAPE("48C705@05000000C3", "D28000A9 ADR10@ F9000149 " OUT) },
+          SHAPE("48C705@05000000C3", "D28000A9 PAGE10@ F9000149@ " OUT) },
         { "waiting: 1 v +!", T("1 v +!"),
-          SHAPE("488305@01C3", "ADR11@ F9400169 91000529 F9000169 " OUT) },
+          SHAPE("488305@01C3", "PAGE11@ 9100016B@ F9400169 91000529 F9000169 " OUT) },
         { "waiting: v alone is its address", T("v"),
-          SHAPE(NULL, "ADR9@ " PUSH OUT) },
+          SHAPE(NULL, "PAGE9@ 91000129@ " PUSH OUT) },
         { "copied: dup is its own instructions", T("dup"),
           SHAPE("498B07" PUSHX "C3", TOP PUSH OUT) },
         { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
           SHAPE("4983EF0849C70705000000" "4983EF0849C707FAFFFFFF" "488B05@" PUSHX
                 "498B07498B4F0849890F49894708C3",
-                "D28000A9 " PUSH "928000A9 " PUSH "LDR9@ " PUSH
+                "D28000A9 " PUSH "928000A9 " PUSH "PAGE10@ F9400149@ " PUSH
                 TOP "F940066A F900026A F9000669 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
           SHAPE("498B4710" PUSHX "C3", "F9400A69 " PUSH OUT) },
