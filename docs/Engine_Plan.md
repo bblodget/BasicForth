@@ -689,6 +689,7 @@ deferred words reached through a stub.
 2. **Stubs that do not use `forth_lit`.** *Built 2026-12-23, with step 1.*
 3. **`s"` text out of line,** compiled as two literals. Strings are never
    written, so a string area is the smallest first region.
+   *Built 2026-12-23, below.*
 4. **The split, with data staying put.** Code moves to its own region
    inside the binary's image; `here`, `,`, `allot` and `create` keep their
    meaning; only the compiler uses the second pointer. Every rollback
@@ -777,9 +778,65 @@ where it was 171,128, with the nine libraries 352,669, with `fcp` 306,717, and w
 `cd16sim` 495,069 of the 524,288 there are. A data word takes about 32 bytes more on
 x86-64. ARM64 has `core.fs` at 175,096 where it was 170,232.
 
+### Step 3, Built
+
+*2026-12-23, both architectures.* `docs/String_Words.md`, "The String Space",
+and `docs/Compiler.md`, "Dictionary Records", have the details. In short:
+
+- **The text of every compiled string is in a region of its own,** 128 KB of `.bss`
+  that is not executable. `s"`, `s\"`, `."` and `c"` compile numbers, by
+  the same path as a number that was typed. `abort"` is built on `s"`. There is no
+  runtime helper.
+- **They wait as operands.** `s" abc" nip` is the number 3, and `s" abc" 2drop`
+  is nothing.
+- **A text is its bytes and a zero byte.** The length is in the code. `dis` stops at
+  the zero.
+- **One routine says where the region is,** `strings_init`, at startup. It sets
+  `string_base`, `string_limit` and `string_here`, and nothing else has the
+  region's label.
+- **Every rollback goes through one record,** by `dict_save` and `dict_restore`: the
+  recovery anchor, the start of the open definition, the session mark and every
+  `marker`. It holds LATEST, HERE and the string pointer, and has two cells to
+  spare.
+- **A full region is an error,** `string space full`, handled as a full dictionary is.
+- **A fault in a definition of several lines drops all of it.** The fault
+  handler went back only to the start of the line and left the header hidden, so the next `:`
+  was refused once.
+
+**What steps 4 to 6 still have to change:**
+
+- *Step 4.* A code pointer goes in the record's fourth cell, and `dict_save` and
+  `dict_restore` are where it is saved and put back. `dict_open`'s HERE also says where the
+  code of the open definition starts, for ARM64's instruction cache, and `tail_reset`
+  and the waiting items compare addresses with HERE: those want the new pointer.
+- *Step 5.* The fifth cell, for headers, in the same two routines. A record is taken
+  by `build_header` before the header is laid down, which is what it needs.
+- *Step 6.* The string region can be read-only outside of compiling by the
+  same gate. `string_lay` is the one writer for `s"`, `."` and `c"`. `s\"` and
+  `c"` also build a text in the free part, at `(str-room)`, before it is laid.
+
+**Speed,** x86-64 laptop, `tests/bench/split3-laptop.json` against
+`split1-laptop.json`. No program moved by more than its spread, and start-up is
+18.0 ms in both. The row `s" abc" 2drop` went from 4.5 ns to nothing, since it
+compiles nothing now. A string that is used, `s" abc"` and a call to a word that
+drops the two, went from 5.2 ns to 0.6 less the empty loop, which is what two
+numbers cost, and with the optimizations off from 6.1 to 1.2. The Pi was not measured.
+
+**Size,** x86-64, in bytes. The strings are outside the total:
+
+| Loaded | Words | Headers | Code | The rest | Total | Strings |
+|---|---|---|---|---|---|---|
+| `core.fs` | 795 | 37,208 | 91,978 | 48,158 | 177,344 | 6,913 |
+| and nine libraries | 1,715 | 82,688 | 191,883 | 70,026 | 344,597 | 17,496 |
+| and `fcp` | 1,217 | 56,504 | 129,969 | 115,708 | 302,181 | 8,611 |
+| and `cd16sim` | 1,085 | 49,748 | 123,320 | 318,625 | 491,693 | 7,414 |
+
+`core.fs` was 180,904 bytes, so the dictionary has 3,560 more to spare. ARM64
+has `core.fs` at 170,608 where it was 175,096. The most measured is 13% of the 128 KB.
+
 ### What the code assumes today
 
-From a survey of both architectures, 2026-12-21, less what steps 1 and 2 changed.
+From a survey of both architectures, 2026-12-21, less what steps 1 to 3 changed.
 
 **Already in the split's favor:**
 
@@ -794,10 +851,9 @@ From a survey of both architectures, 2026-12-21, less what steps 1 and 2 changed
 
 **What has to change:**
 
-- Every rollback moves one HERE that covers header, code and body at once:
-  an aborted line, an unclosed definition in a file, a full dictionary,
-  the fault handler, Ctrl-C, `marker`, and the session mark. Each needs a
-  second saved pointer.
+- HERE covers header, code and body at once. Every rollback goes through one
+  record, which has the cells for a code pointer and a header pointer; `dict_save`
+  and `dict_restore` have to fill them.
 - The code region has to stay inside the binary's image, in `.bss` as the
   dictionary is. ARM64's `BL` reaches 128 MB and its conditional branches
   1 MB, and both Ctrl-C handlers interrupt only code whose address lies

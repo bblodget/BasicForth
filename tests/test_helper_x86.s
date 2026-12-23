@@ -425,7 +425,7 @@ test_throw_deep:
 .data
 .global error_flag
 error_flag:
-    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full
+    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full
 
 .text
 .global stack_underflow
@@ -441,6 +441,11 @@ stack_overflow:
 .global dict_full
 dict_full:
     movq $3, error_flag(%rip)
+    ret
+
+.global string_full
+string_full:
+    movq $4, error_flag(%rip)
     ret
 
 .global repl_loop

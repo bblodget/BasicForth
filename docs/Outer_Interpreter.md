@@ -22,7 +22,7 @@ _start
   │
   └── repl_loop:
         ├── If script_running still set (a fault recovered here) → exit non-zero
-        ├── Save rp0, saved_latest, saved_here (for error recovery)
+        ├── Save rp0 and dict_anchor (for error recovery)
         ├── Print "> " prompt
         ├── ACCEPT a line into input buffer (Enter leaves a newline OWED;
         │     the next write to stdout pays it — see below)

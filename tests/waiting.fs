@@ -23,9 +23,9 @@ create txt 256 allot   variable txt#
 : t+  ( c-addr u -- )  txt txt# @ + swap  dup txt# +!  cmove ;
 : hex$ ( u -- c-addr u )  base @ >r hex  0 <# #s #>  r> base ! ;
 : n+  ( n -- )  s"  $" t+  hex$ t+  s"  " t+ ;
-create mark-1 2 cells allot   create mark-2 2 cells allot
-: mark ( a -- )  here over !  (latest@) swap cell+ ! ;
-: rewind ( a -- )  dup @ swap cell+ @ (restore-dict) ;
+create mark-1 (dict-record) allot   create mark-2 (dict-record) allot
+: mark ( a -- )  (dict-save) ;
+: rewind ( a -- )  (dict-restore) ;
 : xt  ( -- xt )  txt txt# @ evaluate ;
 create op$ 32 allot   variable op#
 : op!  ( c-addr u -- )  dup op# !  op$ swap cmove ;

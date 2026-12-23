@@ -134,17 +134,20 @@ and for a constant there is nothing more to do: `\ then: return`.
 A plain disassembler would chew those bytes into garbage instructions, but `dis`
 knows where the code ends and prints what follows as what it is. `next`.
 
-## Data hiding in the instruction stream
+## Text becomes two numbers
 
-Text goes into the code itself:
+A string of letters does not fit in an instruction. So where does it go?
 
     : hi  ." hello" ;
     dis hi
 
-There is a `call` (on ARM64 a `bl`) to the code that handles strings, and right
-behind it, in the middle of the instructions, are the length and the letters. `dis`
-shows them as `\ s" hello"`, hex intact, and picks up the instructions again after
-them. A plain disassembler would lose its place there. `next`.
+Not into the code. The letters are kept somewhere else, and what `hi` pushes is two
+numbers: the *address* of the text and its length, 5. `dis` follows the address
+and shows what it finds there, `\ s" hello"`. (ARM64 needs two instructions to
+build an address, and the text is beside the second.) Then comes `type`,
+normally by a jump: it is the last thing `hi` does, so it can return for `hi` as well.
+
+So `."` is `s"` and `type`, and a string costs what two numbers cost. `next`.
 
 ## Control flow becomes jumps
 

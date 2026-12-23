@@ -216,42 +216,69 @@ t: 42 bytes at 00459C6C (dictionary)
 
 ## Idiom-aware listings
 
-Compiled code embeds data in the instruction stream in exactly two shapes:
-`call lit` + 8 value bytes, and `s"` / `."` / `abort"`, which compile a call
-to the string runtime + an 8-byte length + the characters (padded to 4
-alignment on ARM64). A linear disassembler decodes that data as garbage
+Compiled code embeds data in the instruction stream in one shape: `call lit` and
+8 value bytes. It is what `[']` and `postpone` compile, so that the word whose xt or
+header it holds can be named. A linear disassembler decodes that data as garbage
 instructions — on x86 the variable-width decode can even lose step and
 swallow the following real instructions.
 
-**A plain number is not one of them.** Since 2026-08-15 a number compiles to
+A plain number is not one of them. It compiles to
 an immediate — the value is built into an instruction, with no call and no
-inline cell — so there is nothing to split and nothing to annotate; the value
-is legible in the instruction itself. The `call lit` shape is what `[']` and
-`postpone` compile, so that the word whose xt or header it holds can be
-named.
+inline cell — so there is nothing to split and nothing to annotate.
 
-`dis` knows both idioms. The dict path *scans* the word first, splitting
+The dict path *scans* the word first, splitting
 it into code spans (each decoded by objdump with `--start/--stop-address`
 over one shared temp file) and data spans, which are printed as what they
 are — hex column intact, meaning in the margin:
 
 ```
-  43d629:  08 00 ... 68 69 20 74 ..  \ s" hi there"
   43d669:  e4 16 40 00 00 00 00 00   \ xt: dup
 ```
 
 A literal that matches a word's `CodePtr` is named (`['] dup` reads as
 `\ xt: dup`), and so is the header that `postpone` leaves in front of a call to
-`(compile-name)` (`\ nt: dup`), or of the jump to it that ends a definition; the
-string runtime's own call is annotated `\ (s")` even
-though it has no dictionary entry.
+`(compile-name)` (`\ nt: dup`), or of the jump to it that ends a definition.
 
-The idiom addresses are **self-calibrated**: at load time the module
-compiles two `:noname` probes (one holds `['] dup`, the other `s" x"`) and reads the call targets
+The address of `lit` is **self-calibrated**: at load time the module
+compiles a `:noname` probe that holds `['] dup` and reads the call target
 back out of its own compiled bytes. No dependence on internal names, and
-if the core ever moves those helpers, `dis` recalibrates on the next
-load. If calibration fails, the addresses stay 0, no call ever matches,
+if the core ever moves the helper, `dis` recalibrates on the next
+load. If calibration fails, the address stays 0, no call ever matches,
 and the scanner degrades to whole-range listings.
+
+## Strings
+
+The text of a compiled string is not in the code. It is in the string space (see
+docs/String_Words.md), and the code holds its address and its length, two numbers. A
+number that is an address in the string space has the text beside it:
+
+```
+> : hi ." hello" ;
+ ok
+> dis hi
+hi: 27 bytes at 0046082C (dictionary)
+  46082c:  49 83 ef 08           sub    $0x8,%r15
+  460830:  49 c7 07 df 0e 4b 00  movq   $0x4b0edf,(%r15)  \ s" hello"
+  460837:  49 83 ef 08           sub    $0x8,%r15
+  46083b:  49 c7 07 05 00 00 00  movq   $0x5,(%r15)
+  460842:  e9 e9 61 fa ff        jmp    0x406a30  \ type
+```
+
+On ARM64 the address is built by a `mov` and a `movk`, and the text is beside
+the `movk`.
+
+The length is another number, further on, so `dis` goes by the zero byte that ends
+every text. That has three consequences:
+
+- **A text with a zero byte in it** is shown as far as that byte.
+- **`\ c" abc"`** stands beside a text whose first byte is the number of the
+  characters after it. The text of an `s"` that happens to be like that is shown so.
+- **`s\"` shows what was stored,** with a dot for a byte that does not print, and
+  not the escapes that were typed.
+
+A string that is dropped again leaves nothing to show: `s" abc" 2drop` compiles no
+code, and `s" abc" nip` compiles 3. Any number that happens to be an address in the
+string space is taken for a string. `(strings)` is what says where that is.
 
 ## Finding the binary and its architecture
 
@@ -308,7 +335,7 @@ recover when you install binutils mid-session, and the declaration is what lets
 - **With `BASICFORTH_OPTIMIZE=0`, on ARM64, the cell a compiled `to` or `is`
   writes is not named.** Its address is built by two instructions, and `dis` looks
   up one line at a time.
-- Long strings show their first 40 characters (and 16 hex bytes) with an
+- Long strings show their first 40 characters with an
   ellipsis; unprintable bytes display as dots, like `dump`.
 
 ## Testing

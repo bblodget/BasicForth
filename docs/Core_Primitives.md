@@ -369,7 +369,7 @@ AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 | DOES>    | ( -- a-addr )               | Attach runtime to CREATE'd word, by a cell of data |
 | >BODY    | ( xt -- a-addr )            | xt to data field address        |
 | TYPE     | ( c-addr u -- )             | Write string to stdout          |
-| S"       | ( "ccc" -- c-addr u )       | Inline string literal (IMM+CO)  |
+| S"       | ( "ccc" -- c-addr u )       | String literal, text in the string space (IMM+CO) |
 | ."       | ( "ccc" -- )                | Compile string + TYPE (IMM+CO)  |
 
 ### Variables (all in asm)

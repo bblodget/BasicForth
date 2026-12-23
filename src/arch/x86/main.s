@@ -171,9 +171,10 @@ _start:
     lea dict_space(%rip), %r13      # HERE
     lea dict_throw(%rip), %r12      # LATEST (head of the built-in dictionary chain)
 
+    call strings_init
+
     # Initialize saved state for error recovery
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    call dict_anchor_save
 
     call platform_init_guard_pages
     # Raw terminal mode is entered lazily on the first interactive input
@@ -385,9 +386,8 @@ repl_loop:
     mov %rsp, rp0(%rip)
     movq $0, %fs:handler@tpoff          # any CATCH frames died with the last line
 
-    # Save LATEST and HERE for guard page recovery
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    # Note where the dictionary is, for guard page recovery
+    call dict_anchor_save
 
     # Session capture: discard any pending partial definition left over from a
     # prior line error or fault (the hook drops it only when STATE = interpret).
@@ -809,12 +809,19 @@ forth_version_str:
 
 # ---------- Error Handlers ----------
 # Stack underflow/overflow are caught by guard pages (SIGSEGV handler
-# in platform_linux.s). Only dict_full remains as an explicit handler.
+# in platform_linux.s). The dictionary and the string space have no guard page:
+# what would write past the end of one comes here instead.
 
+.global string_full
+string_full:
+    lea msg_string_full(%rip), %rsi
+    mov $msg_string_full_len, %rdx
+    jmp .Ldf_report
 .global dict_full
 dict_full:
     lea msg_dict_full(%rip), %rsi
     mov $msg_dict_full_len, %rdx
+.Ldf_report:
     call platform_write
 
     # Reset return stack, data stack and locals stack
@@ -845,8 +852,7 @@ dict_full:
     jz repl_loop
 .Ldf_rollback:
     movq $0, state(%rip)
-    mov saved_latest(%rip), %r12
-    mov saved_here(%rip), %r13
+    call dict_anchor_restore
     call drop_partial_header            # the anchor may still point AT it
 
     jmp repl_loop
@@ -865,6 +871,8 @@ err_msg:    .ascii "? "
 .equ err_len, . - err_msg
 msg_dict_full:  .ascii "dictionary full\n"
 .equ msg_dict_full_len, . - msg_dict_full
+msg_string_full: .ascii "string space full\n"
+.equ msg_string_full_len, . - msg_string_full
 # Lines 2-3 of the interactive banner. Kept here rather than in the generated
 # version.inc because nothing in them varies with the build; version.inc stays
 # a single line so `basicforth -v` prints exactly one line for scripts.

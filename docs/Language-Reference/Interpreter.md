@@ -221,7 +221,8 @@ read it by name and write it with `to`.
 
 ## unused ( -- u )
 The number of free bytes left in the dictionary — handy for keeping an eye on
-space (the whole dictionary is 512 KB; prefer `allocate` for big buffers).
+space (the whole dictionary is 512 KB; prefer `allocate` for big buffers). The
+text of compiled strings is elsewhere and does not count.
 
     unused .          \ e.g. 340000-ish
 

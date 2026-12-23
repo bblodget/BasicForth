@@ -291,8 +291,8 @@ variable (cmp-a2)  variable (cmp-u2)
 
 \ Interpreted S" and ." — STATE-smart redefinitions of the ASM primitives.
 \ The ASM versions (xts captured below) are compile-only: they parse the
-\ string and compile it inline. These wrappers delegate to them when
-\ compiling (identical compiled code, so SEE still recognizes strings) and
+\ string, copy it to the string space, and compile its address and length.
+\ These wrappers delegate to them when compiling and
 \ add interpretation semantics: S" returns the string in one of two
 \ alternating transient buffers (ANS 2012 — the string stays valid until
 \ the second-next interpreted S"), ." types it immediately.
@@ -317,15 +317,18 @@ variable (s"flip)
 : (s"parse) ( "ccc<quote>" -- c-addr u )
     (name-end?)  (next-ch) 32 =  and if  1 >in +!  then
     [char] " parse ;
-: s"    ( Compiling: append inline string. Interpreting: -- c-addr u )
-    state @ if (s"prim) execute else (s"parse) (s"copy) then ; immediate
-: ."    ( Compiling: append inline string + TYPE. Interpreting: type now )
+\ (waits) marks the newest word as one that sees to the compiler's waiting items
+\ itself (F2_WAITS in core.s): what it compiles is numbers, and they may wait.
+: (waits)  ( -- )  (latest@) 9 + dup c@ 128 or swap c! ;
+: s"    ( Compiling: the string's address and length. Interpreting: -- c-addr u )
+    state @ if (s"prim) execute else (s"parse) (s"copy) then ; immediate (waits)
+: ."    ( Compiling: the same, and TYPE. Interpreting: type now )
     state @ if (."prim) execute else (s"parse) type then ; immediate
 
 \ S\" is S" with escapes. The text is translated as it is parsed, since a \" in
 \ it does not end it, into a buffer of (esc-max) bytes at (esc-a). Interpreting,
-\ that is one of the two S" uses. Compiling, it is the free space a little way
-\ above HERE, and (string,) copies the text down into the definition.
+\ that is one of the two S" uses. Compiling, it is the free part of the string
+\ space, and (string,) takes the text from there.
 \ An unknown escape is an error, so a slip like \d is not taken for text.
 variable (esc-a)  variable (esc-u)  variable (esc-max)
 : (esc,)    ( char -- )  \ append a character to the translated text
@@ -358,31 +361,27 @@ variable (esc-a)  variable (esc-u)  variable (esc-max)
         dup 92 = if  drop (esc)  else  (esc,)  then
     repeat  34 =
     (esc-a) @ (esc-u) @  rot ;
-\ (str-room) answers with the free space the text of a compiled string is put
-\ together in: clear of HERE by more than the call and the length that go in
-\ front of it. The line it comes from has to fit, or ALLOT reports the
-\ dictionary full.
-: (str-room) ( -- c-addr )
-    source nip 64 +  dup unused > if  dup allot  then  drop
-    here 32 + ;
+\ (line-room) is where the text of a compiled string is put together, and how
+\ much fits: as much as the line it comes from, since no text is longer than that.
+: (line-room) ( -- c-addr u )  source nip dup (str-room) swap ;
 \ (closed) hands a string with no closing quote to the primitive, which finds
 \ itself at the end of the input and reports it.
 : (closed)  ( closed? -- )  0= if  (s"prim) execute  then ;
 : (s\",)    ( "ccc<quote>" -- )  (need-def)
-    (str-room) unused (s\"parse) (closed) (string,) ;
-: s\"       ( Compiling: append inline string. Interpreting: -- c-addr u )
-    state @ if  (s\",)  else  (s"buf) (s"max) (s\"parse) drop  then ; immediate
+    (line-room) (s\"parse) (closed) (string,) ;
+: s\"       ( Compiling: its address and length. Interpreting: -- c-addr u )
+    state @ if  (s\",)  else  (s"buf) (s"max) (s\"parse) drop  then ; immediate (waits)
 
-\ C" ( "ccc<quote>" -- )  Run time: ( -- c-addr )  A counted string. It is an
-\ inline string whose first byte is the count, less the length S" would give.
+\ C" ( "ccc<quote>" -- )  Run time: ( -- c-addr )  A counted string: the count
+\ and the text go to the string space as one text, and its address is compiled.
 \ Nothing here depends on STATE, so a postponed one compiles too.
 : c"        ( Compiling: "ccc<quote>" -- )  (need-def)
     (s"parse)                               ( c-addr u )
     2dup + source + <> (closed)             \ it stopped at a quote, not the end
     dup 255 > if  ." counted string too long" cr -2 throw  then
-    (str-room) >r
+    (line-room) drop >r
     dup r@ c!  tuck r@ 1+ swap move         ( u )
-    r> swap 1+ (string,)  postpone drop ; immediate
+    r> swap 1+ (str,)  postpone literal ; immediate (waits)
 (latest@) 8 +  dup c@ 32 or  swap c!        \ compile-only
 
 \ ABORT" ( flag "ccc" -- )  IMMEDIATE
@@ -669,20 +668,19 @@ create   (rl-ch) 1 allot                \ 1-byte scratch for each read
     swap free ;                       ( a2 ior )  \ release old; ior from FREE
 
 \ ===== Dictionary restore points: MARKER =====
-\ MARKER <name> defines <name> as a word that, when executed, restores HERE and
-\ LATEST to their values just before the marker — forgetting <name> and every
-\ definition made after it (and reclaiming the dictionary space). The modern
-\ replacement for FORGET; handy for an edit/compile/run loop.
+\ MARKER <name> defines <name> as a word that, when executed, puts the dictionary
+\ back to where it was just before the marker — forgetting <name> and every
+\ definition made after it, and reclaiming the space they and their strings took.
+\ The modern replacement for FORGET; handy for an edit/compile/run loop.
 \
-\ Like CONSTANT (create , does> @), but it snapshots HERE/LATEST *before* CREATE
-\ builds its own header, stores them in the body, and restores instead of
-\ fetching. Executing the marker sets the registers back via (restore-dict); its
+\ Its body is a dictionary record (core.s), taken *before* CREATE builds the
+\ marker's own header. Executing the marker hands that to (dict-restore); its
 \ now-orphaned code sits above the new HERE and is overwritten by the next word.
+create (mark-rec)  (dict-record) allot
 : marker ( "name" -- )
-    here (latest@)                    ( saved-here saved-latest )
-    create swap , ,                   \ body: [saved-here][saved-latest]
-  does> ( body -- )
-    dup @ swap cell+ @ (restore-dict) ;
+    (mark-rec) (dict-save)
+    create  (mark-rec) here  (dict-record) dup allot  move
+  does> ( body -- )  (dict-restore) ;
 
 \ ===== Session persistence (SAVE) =====
 \ Capture the source text of interactive definitions into a heap-backed log,

@@ -35,7 +35,7 @@ The sections — each of these is `help <topic>`:
     arm64-frame     the stp/ldp prologue, and why x86 has no equivalent
     arm64-regs      the whole register file, and what each one is for
     arm64-stack     push, pop and top-of-stack as instruction shapes
-    arm64-literal   numbers, strings, and data embedded in the code
+    arm64-literal   numbers, strings, and a cell embedded in the code
     arm64-calls     calling a word, control flow, and words that hold data
     arm64-abi       the C and syscall conventions, for FFI and platform code
     arm64-worked    a whole definition read end to end
@@ -220,18 +220,19 @@ the cell as data rather than decoding it as instructions:
     bl  0x401d40  \ lit
     98 0d 40 00 00 00 00 00      \ xt: dup
 
-Strings are the other embedded shape — a call to the string runtime, an
-8-byte length, then the characters, **padded to a 4-byte boundary** so the
-next instruction stays aligned:
+Strings are not in the code. Their text is in a place of its own, and what the
+code holds is two numbers, the address and the length. `dis` follows the
+address and shows the text beside it. From `: greet  s" hi" type cr ;`:
 
-    bl  0x4048d0  \ (s")
-    02 00 00 00 00 00 00 00 68 69 00 00   \ s" hi"
-    bl  0x4048a0  \ type
+    mov x9, #0xfee5            // #65253
+    movk x9, #0x4b, lsl #16    \ s" hi"
+    str x9, [x19, #-8]!
+    mov x9, #0x2               // #2
+    str x9, [x19, #-8]!
+    bl  0x4065f4               \ type
 
-Those two trailing zeros are the padding, not part of the string. ARM64
-instructions are always four bytes at a four-byte boundary, so unlike x86 a
-misaligned resume would not merely decode wrongly — it could not decode at
-all.
+An address needs more than the 16 bits one `mov` carries, so it takes a `mov`
+and a `movk`, which fills in the next 16.
 
 ## arm64-calls
 

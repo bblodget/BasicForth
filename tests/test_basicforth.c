@@ -98,6 +98,7 @@ extern void init_engine(int64_t here_val, int64_t latest_val);
 /* Data stack and dictionary (defined in core.s) */
 extern char data_stack_top;
 extern char dict_space;
+extern void strings_init(void);
 extern char dict_include;
 /* base and sp0 live in thread-local storage (see the TLS block in core.s), so
    they must be declared __thread here or the link fails on a TLS/non-TLS
@@ -2344,7 +2345,8 @@ static void test_semicolon_state_0(void)
 }
 
 extern char compiler_state, compiler_state_end;
-extern int64_t colon_code_len_addr, colon_dsp, saved_latest, saved_here;
+extern int64_t colon_code_len_addr, colon_dsp;
+extern char dict_anchor, dict_open;
 extern int64_t do_depth, leave_count, locals_count;
 extern char locals_names, leave_stack;
 extern int64_t tail_end, tail_join, tail_unloops, tail_unclean, tail_by_hand;
@@ -2360,7 +2362,7 @@ static void test_compiler_state(void)
     uint8_t *cs = (uint8_t *)&compiler_state;
     size_t n = &compiler_state_end - &compiler_state, i;
     const void *parts[] = { &state, &colon_code_len_addr, &colon_dsp,
-        &saved_latest, &saved_here, &do_depth, &leave_count, &locals_count,
+        &dict_anchor, &dict_open, &do_depth, &leave_count, &locals_count,
         &locals_names, &leave_stack, &tail_end, &tail_join, &tail_unloops,
         &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites,
         &wait_count, &wait_direct, &wait_items };
@@ -2828,6 +2830,8 @@ int main(void)
     test_throw_zero();
 
     section("Compiler");
+    strings_init();
+
     /* Make dict_space executable for compiler tests */
     {
         uintptr_t page = (uintptr_t)&dict_space & ~0xFFF;

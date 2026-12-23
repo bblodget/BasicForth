@@ -734,18 +734,45 @@ for name, line, quick, want in (
            stopped and t.run(inc, b"666") and t.alive(), t.last)
 t.close()
 
+# A definition that is stopped half way gives back the string space its strings
+# took, whoever drops it: the prompt, an uncaught break, or CATCH.
+ctrl_c_file("part.fs", ": t  s\" lost lost\"\n  [ 21 2 * . spin ]\n")
+t = Session(); t.until(b"> ")
+for l in (b": old s\" older\" ;", b": kept 7500 31 + ;", b": spin  begin again ;",
+          b": inc  s\" " + part.encode() + b"\" included ;",
+          b": inc2  ['] inc catch . ;", b"variable n",
+          b": used  (strings) nip n @ - 7000 + . ;", b"(strings) nip n !"):
+    t.run(l)
+lost = (b": t  s\" lost lost\"", b"  .\" more\"")
+said = b"interrupted\r\n> "
+for name, lines, typed, shown, after in (
+        ("at the prompt", lost, b"half", b"half", b"^C\r\n> "),
+        ("in brackets", lost, b"[ 21 2 * . spin ]\r", b"42 ", said),
+        ("in a file", (), b"inc\r", b"42 ", said),
+        ("in a file, caught", (), b"inc2\r", b"42 ", b"-28  ok\r\n> ")):
+    began = all([t.run(l, b"... ") for l in lines])
+    t.keys(typed)
+    began = t.until(shown) and began
+    stopped = t.stop(after)
+    report("a definition stopped %s gives its strings back" % name,
+           began and stopped and t.run(b"used", b"7000  ok") and t.alive(), t.last)
+report("...and the ones before it are whole",
+       t.run(b": new2 s\" ne\" ; new2 type old type", b"neolder ok"), t.last)
+t.close()
+
 # Any instruction can be the one interrupted. A loop that interprets, defines,
 # copies and frames locals is stopped over and over at whatever moment it has
 # reached, caught and uncaught by turns, and must leave a working system.
 t = Session(); t.until(b"> ")
 for l in (b": kept 7500 31 + ;", b"create buf 4000 allot",
-          b": loc  {: a b :} a b + ;", b"variable h  variable l"):
+          b": loc  {: a b :} a b + ;", b"create rec (dict-record) allot"):
     t.run(l)
-for l in (b": work  begin  here h !  (latest@) l !  buf buf 8 + 3000 move",
+for l in (b": work  begin  rec (dict-save)  buf buf 8 + 3000 move",
           b"  s\" 1 2 + drop\" evaluate  s\" : w1 1 2 + ;\" evaluate",
+          b"  s\\\" : w0 c\\\" abc\\\" .\\\" def\\\" ;\" evaluate",
           b"  s\" create w2 5 , 7 constant w3 8 value w4 defer w5\" evaluate"):
     t.run(l, b"... ")
-t.run(b"  3 4 loc drop  h @ l @ (restore-dict)  again ;")
+t.run(b"  3 4 loc drop  rec (dict-restore)  again ;")
 t.run(b": work2  ['] work catch drop ;")
 bad = ""
 for i in range(60):
