@@ -190,6 +190,27 @@ carry no such limit and run in parallel freely.
     the split. What it suggests for the split is in
     `docs/Engine_Plan.md`, "Relocation and macOS".
 
+- [ ] **`[ENGINE]` After step 8, an idea: several stack items in
+      registers. Not decided.** From a talk at SVFIG, November 2026, on
+      Machine Forth for RISC-V, sent by the papers session on
+      2026-12-23; static stack caching, as in the 2005 paper by Ertl
+      and Gregg. Nothing was tried.
+  - While compiling, the compiler tracks which register holds which
+    stack item. `swap` then compiles to nothing, and `+`, `dup` and
+    `over` are one instruction each. Everything is back in memory at
+    every branch, label and call.
+  - The compiler could write the items out itself, where it already
+    writes out waiting operands.
+  - It may help the Pi most: there each word waits for the store and
+    load of the one before (`docs/Optimizing_BasicForth.md`, step 7).
+  - Measure first how much straight-line code lies between calls and
+    branches, since the gain depends on it.
+  - To settle: exact stack underflow, `catch` and `throw`, and what
+    `dis` shows for a `swap` that compiled to nothing.
+  - Only if the top-of-stack register pays off once it is built and
+    measured. It would make some phrase rules unnecessary, such as
+    `dup <number> <compare> if`.
+
 - [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
       512 KB used after step 7, 43 KB left. The total may be raised
       (*decided 2026-12-22*). How it divides was measured 2026-12-23
