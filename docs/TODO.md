@@ -211,6 +211,13 @@ carry no such limit and run in parallel freely.
     measured. It would make some phrase rules unnecessary, such as
     `dup <number> <compare> if`.
 
+- [ ] **Future: the J1 target as a package.** Brandon's idea,
+      2026-12-23: a package in a repository of its own that holds an
+      assembler, a simulator, a cross-compiler and a live link to the
+      board, so that BasicForth on the laptop or the Pi builds small
+      programs for the J1. After the engine work; nothing is built.
+      `docs/WildIdeas.md`, "A J1 Target", has the draft.
+
 - [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
       512 KB used after step 7, 43 KB left. The total may be raised
       (*decided 2026-12-22*). How it divides was measured 2026-12-23

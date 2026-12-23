@@ -146,6 +146,34 @@ To read: Bowman, "J1: a small Forth CPU Core for FPGAs", EuroForth 2010,
 four pages; and Pelc, "Compiling to Flash", EuroForth 2014, on a similar
 target.
 
+**As a package, 2026-12-23.** Brandon's idea: the J1 target is a BasicForth
+package in a GitHub repository of its own (perhaps `basicforth-j1`).
+BasicForth stays on the laptop or the Pi and cross-compiles small programs
+for the J1. Nothing is built; it comes after the engine work. The parts
+below are a draft from the papers session, not approved one by one:
+
+1. An assembler, checked against the expected hex files of the existing
+   Python assembler.
+2. A J1 simulator, so that nobody needs a board to try it.
+3. A cross-compiler, with free returns and tail calls.
+4. A live link: a word typed at the prompt is compiled, sent over the
+   serial port and run on the board.
+
+The hardware side (Verilog and the FPGA project) stays in the J1 project.
+
+- **Why not a port of BasicForth:** the memory block in the present J1
+  design is 4 KB, 2048 words of 16 bits, and `core.fs` alone compiles to
+  about 180 KB.
+- **What it asks of BasicForth:** probably nothing to start with. `w@`,
+  `w!`, `parse-name`, files and `pkg-install <path>` exist.
+- **Names:** J1 words need the names BasicForth's own words have, such as
+  `+` and `if`. The package can read names itself and look them up in a
+  list of its own. If the Search-Order words are built for packages, this
+  is another user of them.
+- **Serial port:** no word sets the speed. `stty` from the shell may be
+  enough; not tried.
+- It does not depend on the split or on the compact executable.
+
 ## Growing the dictionary at runtime
 
 The mmap-backed data heap (ANS MEMORY wordset: `ALLOCATE`/`FREE`/`RESIZE`) is
