@@ -67,7 +67,7 @@
  */
 .equ REGION_ALIGN,      0x10000 /* 64 KB, the largest page ARM64 Linux has */
 .equ DICT_SPACE_SIZE,   0x80000 /* 512 KB: headers, code and data */
-.equ STRING_SPACE_SIZE, 0x20000 /* 128 KB: the text of strings in definitions */
+.equ STRING_SPACE_SIZE, 0x400000 /* 4 MB: the text of strings in definitions */
 
 /* --- the compiler -------------------------------------------------------- */
 

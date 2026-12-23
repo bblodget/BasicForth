@@ -13867,9 +13867,9 @@ s\" more\" type [ drop drop ] ;"
 sr "the dictionary full"                  "$str_l [ unused 8 - allot ] s\" more\" type ;"
 sr "...on a later line"                   "$str_l
 [ unused 1+ allot ] ;"
-sr "the string space full"                "$str_l [ 200000 (str-room) ] ;"
+sr "the string space full"                "$str_l [ 5000000 (str-room) ] ;"
 sr "...on a later line"                   "$str_l
-[ here 200000 (str,) ] ;"
+[ here 5000000 (str,) ] ;"
 sr "a :noname"                            ":noname s\" lost\" type
 s\" more\" nosuchword"
 sr "a marker"                             "marker m $str_l ; : u .\" lost\" c\" x\" ; m"
@@ -13890,10 +13890,12 @@ st "a marker leaves older strings and those that follow whole" \
     ': a s" one" ; marker m : b s" two" ; m : c s" three" ; a type c type'  "onethree"
 
 # --- the string space full -----------------------------------------------
-# (left) is how much is free, and `only` leaves so much.
-str_fill=': (left) 131072 (strings) nip - ;
+# The space is made to end after 128 KB. (left) is how much is free, and `only`
+# leaves so much.
+str_fill='(regions) 24 + constant lim  (strings) drop 131072 + lim !
+: (left) lim @ (strings) + - ;
 : only ( u -- )  (left) swap - 1- here swap (str,) drop ;
-: past ( -- u )  0 (strings) drop 131072 + 32 bounds do i c@ + loop ;  variable was'
+: past ( -- u )  0 lim @ 32 bounds do i c@ + loop ;  variable was'
 str_full() {
     st "$1"  "$str_fill
 $2"  "$3"
@@ -13904,12 +13906,12 @@ for str_w in 's"' '."' 'abort"'; do
 (left) . : t $str_w zebr\" ;
 (left) . past was @ = ."  "string space full 5 0 -1"
 done
-# These two put the text together at the free end first. What is right behind the
-# space is in use and changes, so the text is long and the look is further on.
+# These two put the text together at the free end first. The text is long, and the
+# look is further on.
 str_dir="$(mktemp -d)"
 for str_w in 's\"' 'c"'; do
     { printf ': t %s ' "$str_w"; printf 'zebra%.0s' {1..50}; printf '" ;%2000s\n' ' '; } > "$str_dir/far.fs"
-    str_full "full: $str_w writes nothing past the end" ": far ( -- u )  0 (strings) drop 131072 + 60 + 100 bounds do i c@ + loop ;
+    str_full "full: $str_w writes nothing past the end" ": far ( -- u )  0 lim @ 60 + 100 bounds do i c@ + loop ;
 far was ! 20 only
 s\" $str_dir/far.fs\" included
 (left) . far was @ = ."  "string space full 20 -1"
