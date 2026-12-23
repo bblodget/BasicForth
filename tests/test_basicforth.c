@@ -2064,6 +2064,7 @@ static void test_catch_clean(void)
 
 extern void forth_defer_store(void);
 extern void forth_defer_fetch(void);
+extern void forth_to_body(void);
 extern char test_defer_word[], test_not_defer_word[];
 
 static void test_defer_store(void)
@@ -2096,12 +2097,26 @@ static void test_defer_store(void)
     call_primitive(forth_catch, dsp_in, &dsp_out);
     int64_t thrown = dsp_out[0];
     dsp_in = setup_1((int64_t)test_not_defer_word);
-    call_primitive(forth_defer_fetch, dsp_in, &got);
+    call_primitive(forth_to_body, dsp_in, &got);
     if (thrown != 0 && got[0] == 11)
         pass("DEFER!: another word is refused, and left alone");
     else
         fail("DEFER!: another word is refused, and left alone",
              "thrown=%ld cell=%ld", thrown, got[0]);
+
+    /* DEFER@ refuses the same word, and a deferred one it reads. */
+    dsp_in = setup_2((int64_t)test_not_defer_word, (int64_t)forth_defer_fetch);
+    call_primitive(forth_catch, dsp_in, &dsp_out);
+    thrown = dsp_out[0];
+    dsp_in = setup_2((int64_t)forth_dup, (int64_t)test_defer_word);
+    call_primitive(forth_defer_store, dsp_in, &dsp_out);
+    dsp_in = setup_2((int64_t)test_defer_word, (int64_t)forth_defer_fetch);
+    call_primitive(forth_catch, dsp_in, &dsp_out);
+    if (thrown == -1 && dsp_out[0] == 0 && dsp_out[1] == (int64_t)forth_dup)
+        pass("DEFER@: another word is refused");
+    else
+        fail("DEFER@: another word is refused",
+             "thrown=%ld then=%ld cell=%ld", thrown, dsp_out[0], dsp_out[1]);
 }
 
 static void test_catch_throw(void)
