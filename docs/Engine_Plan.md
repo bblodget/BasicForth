@@ -685,9 +685,8 @@ deferred words reached through a stub.
 
 1. **The cell's new home,** designed once for both: where a value's and a
    deferred word's cell live, how `>body`, `to`, `is` and `does>` find it.
-2. **Stubs that do not use `forth_lit`.** By hand on x86-64 they took 7.5
-   to 10.5 cycles against 29 to 64 today. On ARM64 a constant is three
-   instructions with no call.
+   *Built 2026-12-23, below.*
+2. **Stubs that do not use `forth_lit`.** *Built 2026-12-23, with step 1.*
 3. **`s"` text out of line,** compiled as two literals. Strings are never
    written, so a string area is the smallest first region.
 4. **The split, with data staying put.** Code moves to its own region
@@ -703,9 +702,68 @@ deferred words reached through a stub.
 emitters, and the split changes the pointer every emitter writes through;
 converting them is mechanical.
 
+### Steps 1 and 2, Built
+
+*2026-12-23, both architectures.* `docs/Defining_Words.md`, "Data Words", has
+the layout. In short:
+
+- **One stub for every kind.** A constant, a variable, a value, a deferred word
+  and a `does>` child have the same code: push the first cell of a two-cell
+  record and jump through the second. The second is a bare return, `execute`,
+  or the code after a `does>`. 20 bytes on x86-64, 16 on ARM64.
+- **The address of the record is at xt-8,** written once, when the word is
+  made. `>body`, `to`, `is`, `defer!`, `defer@`, `does>`, `dis` and the compiler
+  all find the record there, and none of them knows where records are.
+- **`data_stub_close` is the one place that decides where a record goes.** It is
+  HERE now, and step 4 changes that line. The stubs keep their shape: ARM64's
+  loads the full address from beside its code, and x86-64's reaches 2 GB.
+- **`to`, `is`, `defer!` and `does>` write data.** A cell is aligned, so a worker
+  thread sees the old value or the new.
+
+**What still writes into finished code:**
+
+1. `(does>)`, when the newest word is a colon definition or a `:noname` and not a
+   data word: a jump, 5 bytes at offset 13 on x86-64 and 4 bytes at offset 20 on
+   ARM64. This is the only place in the engine. Before step 6 it needs an answer:
+   an error, or write permission for that moment.
+
+Two things are not on that list but matter to steps 4 and 6. `;` changes code
+already compiled in the word it is finishing (the frame that goes, a `recurse` that
+becomes a jump), as do `then` and its kin while a definition is open. And a program
+can write anywhere it has the address of, with `!` or `c!`.
+
+**Speed,** x86-64 laptop, ns less the empty loop, median of 3 runs before and after,
+with spreads of 0.1 to 0.7 inside a run and up to 1.5 in the old ones:
+
+| | before | after |
+|---|---|---|
+| an empty word, by `execute` | 1.6 | 1.3 |
+| a constant, by `execute` | 5.5 | 1.5 |
+| a variable | 5.5 | 1.5 |
+| a value | 5.4 | 1.5 |
+| a `does>` child | 5.9 | 1.5 |
+| a deferred word | 6.1 | 1.8 |
+| a constant, as the action of a deferred word | 5.1 | 0.6 |
+| a variable | 5.1 | 0.6 |
+| a value | 5.1 | 0.8 |
+| a `does>` child | 5.4 | 0.9 |
+| a deferred word | 6.1 | 0.9 |
+
+Compiled references do not run the stub, so the programs did not move by more than
+their spread. `mandel` measured 11.1 ms before and 12.2 after, but both builds
+go from 11.1 to 12.6 when the dictionary is shifted by 8 bytes at a time, so that is
+where its loop lies. **Startup is about 1 ms slower,** 16.8 to 17.9: the same number
+of instructions, 4.5% more cycles and 4% more cache misses, in `forth_find`, which
+walks headers that are further apart. Step 5 packs them together.
+
+**Size,** measured as in the table further down: `core.fs` 180,904 bytes
+where it was 171,128, with the nine libraries 352,669, with `fcp` 306,717, and with
+`cd16sim` 495,069 of the 524,288 there are. A data word takes about 32 bytes more on
+x86-64. ARM64 has `core.fs` at 175,096 where it was 170,232.
+
 ### What the code assumes today
 
-From a survey of both architectures, 2026-12-21.
+From a survey of both architectures, 2026-12-21, less what steps 1 and 2 changed.
 
 **Already in the split's favor:**
 
@@ -713,18 +771,15 @@ From a survey of both architectures, 2026-12-21.
   `(nt>code)` and `(xt>nt)` all go through it. The built-in words already
   have headers in `.data` and code in `.text`. "Code starts 20 bytes past
   the header" is true only where a header is built.
-- `>body` reads the body's address from the stub's cell. No word computes
+- `>body` reads the body's address from the word's record. No word computes
   a body from an xt and a constant.
 - `see`, `save` and `uses` read source text. `dis` is the only reader of
   compiled code.
 
 **What has to change:**
 
-- A value's cell and a deferred word's cell are inside the code stub and
-  are written at run time. A compiled `to` stores to that address from
-  inside a loop.
-- `does>` patches the code of a word that is already finished, at run
-  time, at a fixed offset in the stub: 13 on x86-64, 20 on ARM64.
+- `does>` on a colon definition patches the code of a word that is already
+  finished, at run time (see above).
 - Every rollback moves one HERE that covers header, code and body at once:
   an aborted line, an unclosed definition in a file, a full dictionary,
   the fault handler, Ctrl-C, `marker`, and the session mark. Each needs a
@@ -736,12 +791,12 @@ From a survey of both architectures, 2026-12-21.
 - `mprotect` makes the whole dictionary readable, writable and executable,
   and the fault handler knows only the stack guard pages.
 - A worker thread has no HERE of its own and may not compile. It does
-  write variables, and may run `to`, which writes into a stub today.
+  write variables, and may run `to` and `is`, which write data.
 - `core.fs` assumes new headers sit at higher addresses than old ones
   (the directory grouping, the capture of a typed line).
-- `dis` calibrates its literal idiom from a constant's stub, and the
-  Machine-Code lesson promises `call lit` with the number inline. The unit
-  tests hand-assemble a `forth_lit` call into the dictionary.
+- `dis` prints the record of a data word as what follows its code, by the
+  address at xt-8. The unit tests hand-assemble a `forth_lit` call into the
+  dictionary.
 
 **Questions the design has to answer:**
 
@@ -758,15 +813,15 @@ From a survey of both architectures, 2026-12-21.
   and step 8 needs the registers. The fault, dictionary-full and break
   paths have to restore it. If workers ever compile it moves into
   thread-local storage, as `base` did.
-- **Threads and the split.** A worker may run `to` or `is`, which today
-  writes into a stub; the cell's new home (step 1) ends that. Making
+- **Threads and the split.** A worker may run `to` or `is`; since step 1
+  they write only data. Making
   code read-only (step 6) may add and remove write permission but never
   execute, since a worker can be running in the region while the REPL
   compiles.
 - How is the dictionary divided? A region cannot borrow from another,
   so the 512 KB total grows if a region would be tight; it was never more
-  than a round number. *Decided 2026-12-22.* Measured 2026-12-23 with
-  `tests/bench/dictsize.fs`, x86-64, in bytes (ARM64 is within 4% on
+  than a round number. *Decided 2026-12-22.* Measured 2026-12-23, before steps
+  1 and 2, with `tests/bench/dictsize.fs`, x86-64, in bytes (ARM64 is within 4% on
   every figure):
 
 | Loaded | Words | Headers | Code | The rest | Total |

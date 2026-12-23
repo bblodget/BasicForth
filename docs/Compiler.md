@@ -38,10 +38,10 @@ call in it has nothing to save: see
 
 ### Instruction Sizes
 
-| Architecture | CALL/BL | RET     | Number (immediate) | Patchable cell (CALL LIT + value) |
-|--------------|---------|---------|--------------------|-----------------------------------|
-| x86-64       | 5 bytes | 1 byte  | 11 or 17 bytes     | 13 bytes                          |
-| ARM64        | 4 bytes | 4 bytes | 8 to 20 bytes      | 12 bytes                          |
+| Architecture | CALL/BL | RET     | Number (immediate) | Named cell (CALL LIT + value) |
+|--------------|---------|---------|--------------------|-------------------------------|
+| x86-64       | 5 bytes | 1 byte  | 11 or 17 bytes     | 13 bytes                      |
+| ARM64        | 4 bytes | 4 bytes | 8 to 20 bytes      | 12 bytes                      |
 
 A number compiles to an **immediate** — the value built into the instruction
 stream, no call and no inline data. x86 uses 11 bytes when the value fits a
@@ -49,10 +49,10 @@ signed 32-bit immediate (smaller than the old idiom) and 17 otherwise; ARM64
 needs one `MOVZ`, or one `MOVN` for a small negative, up to four moves for an
 arbitrary 64-bit value, plus the push.
 
-The `CALL LIT` + cell form remains where the cell is **storage** rather than a
-value: `>body` reads it, `TO` writes it, `IS` patches a deferred word's xt, and
-a `CREATE` body holds its data-field address there. `[']` and `POSTPONE` also
-keep it, so `dis` can still name the word.
+The `CALL LIT` + cell form is what `[']` and `POSTPONE` compile, so that `dis` can
+read the xt or the header back out of the code and name the word. Nothing writes
+such a cell. What `to`, `is` and `does>` write is data, outside the code (see "Data
+Words" in [Defining_Words.md](Defining_Words.md)).
 
 ARM64 prolog (STP) and epilog (LDP + RET) add 4 + 8 = 12 bytes of overhead
 per compiled word, or 8 when the word ends in a jump. The bytes are there in a
@@ -161,15 +161,16 @@ the xt and the flag. With no header, `compile_word` compiles a plain call,
 which is right for any word. It never searches the dictionary for one.
 
 These emit calls that are not references to a word, and use `compile_call` or
-`compile_call_tail` directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`, the bodies
-`defer` builds, locals, the primitives `of` and `endcase` lay down, and
+`compile_call_tail` directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`,
+what an uninitialized deferred word runs, locals, the primitives `of` and `endcase` lay down, and
 `recurse`, whose target is always the open definition.
 
 ### Words Compiled in Place
 
-A word that holds data has a small stub of code, which pushes the word's cell
-or calls through it (see [Defining_Words.md](Defining_Words.md)). A compiled
-reference does the stub's work itself and does not call it.
+A word that holds data has a small stub of code, which works on the two cells of
+the word's record (see [Defining_Words.md](Defining_Words.md)). A compiled
+reference does the stub's work itself and does not call it. It finds the record
+as everything else does, by the address in front of the word's code.
 
 | Kind | Compiled code | x86-64 | ARM64 |
 |---|---|---|---|
@@ -193,7 +194,8 @@ x86-64                               ARM64
 ```
 
 - **Read when compiled:** a constant's number, a body's address and the address
-  of the `does>` code. None of them changes once the word is complete.
+  of the `does>` code. They are cells of the record that nothing changes once the
+  word is complete.
 - **Read when run:** a value's cell and a deferred word's, so `to` and `is`
   reach code that is already compiled.
 - **The word itself is not touched.** Its stub is what `'`, `execute`,
@@ -233,7 +235,7 @@ The bytes come from the primitive itself, in the running binary. There is no
 second version of it to keep in step, so a copy does what a call does, down to
 the item it reads first and the `stack underflow` that ends in.
 
-These are copied, 62 of them, the same on both architectures:
+These are copied, 60 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
@@ -242,7 +244,7 @@ These are copied, 62 of them, the same on both architectures:
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` |
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 | memory | `@` `!` `+!` `2@` `2!` `c@` `c!` `w@` `w!` `l@` `l!` |
-| dictionary | `here` `>body` `defer@` |
+| dictionary | `here` |
 | return stack | `>r` `r>` `r@` `2>r` `2r>` `2r@` |
 
 **Which primitives can be.** One whose code means the same at another address and
@@ -298,7 +300,7 @@ stops it before it has written anything.
 **These stay calls:**
 
 - a primitive that is not marked, because it loops, branches, calls, traps, or
-  uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `type`;
+  uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `>body` `type`;
 - a reference with no header, from `compile,`;
 - a reference to LATEST;
 - the calls the compiler lays down itself, such as the `over` and `=` of `of`.
@@ -639,7 +641,7 @@ switch on.
 - **Bytes laid down by hand**, `[ $58 c, ]`: machine code that nothing here can
   judge. A return that an earlier `exit` had already converted stays a jump. That
   is safe, since what matters there is the callee.
-- `does>` run on a finished colon word. It overwrites the word, and `(does>)`
+- `does>` run on a finished colon word. It overwrites part of the word, and `(does>)`
   clears the flag. A reference to LATEST is always a plain call, so nothing can
   have jumped to that word before.
 
@@ -697,8 +699,9 @@ When `;` executes (it runs even in compile mode because it is IMMEDIATE):
 
 ## Inline Literals: LIT
 
-A cell inside a definition that something later reads or writes is compiled as
-inline data using the LIT primitive.  `compile_literal` emits a CALL/BL to `forth_lit` followed by
+A cell inside a definition that something later reads back is compiled as
+inline data using the LIT primitive: the xt that `[']` holds and the header that
+`POSTPONE` does, for `dis` to name.  `compile_literal` emits a CALL/BL to `forth_lit` followed by
 the 8-byte value:
 
 ```
@@ -875,5 +878,8 @@ internally:
 | `compile_return`  | 1 byte, or 5 for the call's 5 | 8 bytes, or 8 for the call's 4 | The way out of a definition: a return, or a jump in place of the last call |
 | `compile_ret`     | 1 byte        | 8 bytes       | Emit RET or LDP+RET epilog |
 | `compile_literal_imm` | 11/17 bytes | 8-20 bytes | Build a value into an immediate — no call |
-| `compile_literal` | 13 bytes      | 12 bytes      | Emit CALL LIT + 8-byte value (a PATCHABLE cell) |
+| `compile_literal` | 13 bytes      | 12 bytes      | Emit CALL LIT + 8-byte value, a cell that `dis` reads back |
+| `data_stub_open`  | 8 + 20 bytes  | 8 + 16 bytes  | After a header: room for the record's address and the stub of a data word |
+| `data_stub_close` | 16 bytes      | 16 bytes      | Lay down the stub and the record, and finish the header |
+| `data_record`     | nothing       | nothing       | Find the record of an xt, or say that it is no data word |
 | `compile_prolog`  | n/a           | 4 bytes       | Emit STP prolog (ARM64 only) |

@@ -3117,9 +3117,9 @@ section "System Words"
 # =========================================================================
 
 # >BODY — meaningful for CREATEd words only.  A created word stores a POINTER
-# to its data field and >body follows it; a value/constant/colon word keeps
-# something else in that slot, so >body hands back a plausible NUMBER that is
-# not an address (@ on it faults).  The standard leaves those cases undefined
+# to its data field and >body follows it; a value or a constant keeps its number
+# in that cell and a colon word has none, so >body hands back a plausible NUMBER
+# that is not an address (@ on it faults).  The standard leaves those cases undefined
 # and gforth answers differently — it returns a real address for every word,
 # which it can because its bodies sit at a fixed offset from the xt and ours
 # do not.  Pinned here so the divergence is a decision, not a surprise.
@@ -8937,15 +8937,22 @@ dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
     assert_contains "dis primitive: banner" \
         "$(printf '%s\ndis dup' "$dis_pre")"  "(in the binary)"
     # stage 2: inline data is split out of the stream, not decoded as code.
-    # A CONSTANT is the probe for that now, because a plain number compiles to
-    # an immediate with no inline data at all (2026-08-15). The constant's cell
-    # is the case that MUST still split -- when the disassembler's calibration
-    # probe was left as `: five 5 ;` it silently stopped resolving and printed
-    # a constant's 8 data bytes as three bogus instructions.
-    assert_contains "dis splits a constant's inline cell" \
-        "$(printf '%s\n42 constant answer\ndis answer' "$dis_pre")"  "literal: 42"
-    assert_contains "dis keeps the ret after a constant's cell" \
-        "$(printf '%s\n42 constant answer\ndis answer' "$dis_pre")"  "ret"
+    # A constant, a variable and their kin have the same code. What tells them apart
+    # is two cells of data behind it, which are printed as what they are.
+    dis_data="$dis_pre
+42 constant kk variable vv 5 value uu defer dd defer de ' dup is de
+: mk create , does> @ ; 6 mk ww : dk constant does> 1+ ; 7 dk wk"
+    for dis_w in 'kk|pushes: 42|then: return' 'vv|pushes: its body|then: return' 'uu|pushes: 5|then: return' \
+                 'dd|action: no named word|then: execute' 'de|action: dup|then: execute' \
+                 'ww|pushes: its body|then: does> of mk' 'wk|pushes: 7|then: does> of dk'; do
+        IFS='|' read -r dis_w dis_a dis_b <<< "$dis_w"
+        dis_out=$(run_forth "$dis_data
+dis $dis_w" | sed '/^> /d')
+        hw_check "dis shows the data of $dis_w: $dis_a, $dis_b" \
+            "$(grep -cF "\\ $dis_a" <<< "$dis_out") $(grep -cF "\\ $dis_b" <<< "$dis_out") $(grep -c '[\] lit$' <<< "$dis_out")"  "1 1 0"
+    done
+    assert_absent "dis shows no such cells for a colon word" \
+        "$(printf '%s\n: w 5 ;\ndis w' "$dis_pre")"  "then: "
     # ...and a plain number is now an immediate: no call, and no cell to split.
     # Asserted as an ABSENCE because the instruction that replaced it differs
     # per architecture (movq $0x5 against movz #5), and this suite runs on both.
@@ -12145,7 +12152,7 @@ assert_result "a word of each kind, compiled" \
 : t k v ! v @ u d w c @ + + + + ; t . 30 to u t .'  "33 56"
 
 # The table has an entry for every code the four bits can hold. The ones that
-# belong to a data word read its stub, so a colon word can only try the others.
+# belong to a data word read its record, so a colon word can only try the others.
 assert_result "every other type code compiles a reference that runs" \
 ': w 3 ; (latest@) 9 + constant f2
 variable sum 0 sum !
@@ -12349,6 +12356,153 @@ hw_check "BASICFORTH_OPTIMIZE=0: off"     "$(export BASICFORTH_OPTIMIZE=0; opt_r
 hw_check "BASICFORTH_OPTIMIZE=1: on"      "$(export BASICFORTH_OPTIMIZE=1; opt_run "$opt_src")"    "99 42"
 assert_result "(optimize) can be changed while running" \
 '42 constant k 0 (optimize) ! : a k ; true (optimize) ! : b k ; a b + .'  "84"
+
+# =========================================================================
+section "Data Words: Code and Cells"
+# =========================================================================
+# A constant, a variable, a created word, a value, a deferred word and a does>
+# child have the same few instructions and snap what they work on in two cells of
+# data (docs/Defining_Words.md). Everything here runs with the optimizations on
+# and again with them off, whichever way the suite was started.
+#
+# code gives a word's instructions and their length, from its header. snap notes
+# the bytes of them, and kept? says if they are the same as before. lits counts
+# the calls to forth_lit in them; where that is comes from a definition that
+# holds a tick.
+dw_pre=': code ( xt -- a u )  (xt>nt) 0= if 0 0 else (nt>code) then ;
+create kept 200 allot
+: snap ( xt -- )  code kept swap cmove ;
+: kept? ( xt -- )  code dup 0> -rot kept over compare 0= and if ." same " else ." CHANGED " then ;
+:noname ['\''] dup drop ; constant probe
+probe c@ $E8 = constant x86?
+: sx ( u bit -- n )  2dup and if 2* - else drop then ;
+: calls ( a -- a2 )
+    x86? if  dup c@ $E8 <> if drop 0 exit then  dup 1+ l@ $80000000 sx + 5 + exit  then
+    dup l@ $FC000000 and $94000000 <> if drop 0 exit then
+    dup l@ $3FFFFFF and $2000000 sx 4 * + ;
+probe x86? 0= 4 and + calls constant lit
+: lits ( xt -- )  0 swap code over + swap ?do  i calls lit = if 1+ then  x86? if 1 else 4 then +loop  . ;
+: ones 1111 ; : twos 2222 ;
+5 constant k   variable v  50 v !   create c 60 ,   7 value u   defer d  '\'' ones is d
+: mk create , does> @ 1+ ;   80 mk w
+: p1 does> @ 100 + ;  : p2 does> @ 200 + ;       \ for a created word
+: q1 does> 1000 + ;  : q2 does> 2000 + ;         \ for one that pushes a number
+: x1 does> execute 1+ ;  : x2 does> execute 2 + ;'
+dw() {
+    local out="" m
+    for m in true false; do
+        out+="$(run_forth "$dw_pre
+$m (optimize) !
+$2" | sed '/^> /d; /^\.\.\. /d; s/ *ok$//; s/redefined [^ ]* *//g' | tr -s '\n ' ' ')|"
+    done
+    hw_check "data words: $1"  "[$out]"  "[$3 |$3 |]"
+}
+
+# The check itself: a definition with one literal cell in it has one such call.
+dw "lits finds a call to forth_lit"         ': t ['\''] dup drop ; '\'' t lits  : t2 5 ; '\'' t2 lits'  "1 0"
+dw "no code of theirs calls forth_lit"      "defer e ' k lits ' v lits ' c lits ' u lits ' d lits ' e lits ' w lits"  "0 0 0 0 0 0 0"
+dw "to, typed and compiled, writes no code of the value" \
+    "' u snap 8 to u ' u kept? : t to u ; 9 t ' u kept? u ."  "same same 9"
+dw "is, typed and compiled, writes no code of the deferred word" \
+    "' d snap ' twos is d ' d kept? : t is d ; ' ones t ' d kept? d ."  "same same 1111"
+dw "defer! writes no code of the deferred word" \
+    "' d snap ' twos ' d defer! ' d kept? d ."  "same 2222"
+dw "does> writes no code of a created word, once or twice" \
+    "create x 5 , ' x snap p1 ' x kept? x . p2 ' x kept? x ."  "same 105 same 205"
+dw "...nor of a constant, a value or a deferred word" \
+    "5 constant x ' x snap q1 ' x kept? x . 6 value y ' y snap q1 ' y kept? y .
+defer z ' ones is z ' z snap x1 ' z kept? z ."  "same 1005 same 1006 same 1112"
+
+# Each kind, reached by its xt: typed, compiled, and as the action of another word.
+dw "execute, typed"                         "' k execute . ' v execute @ . ' c execute @ . ' u execute . ' d execute . ' w execute ."  "5 50 60 7 1111 81"
+dw "execute of a tick in a definition"      ": t ['] k execute . ['] v execute @ . ['] c execute @ . ['] u execute . ['] d execute . ['] w execute . ; t"  "5 50 60 7 1111 81"
+dw "as the action of a deferred word"       "defer e ' k is e e . ' v is e e @ . ' c is e e @ . ' u is e e . ' d is e e . ' w is e : t e . ; t"  "5 50 60 7 1111 81"
+dw "through compile,"                       ": x, compile, ; immediate : t [ ' k ] x, [ ' u ] x, [ ' d ] x, [ ' w ] x, . . . . ; t"  "81 1111 7 5"
+dw "they leave the stack as they should"    ": t 9 k drop v drop c drop u drop d drop w drop . depth . ; t 9 ' k execute drop ' u execute drop ' d execute drop ' w execute drop . depth ."  "9 0 9 0"
+dw "a constant of every width, by its xt"   "-1 constant a 5000000000 constant b -1 1 rshift negate constant e 0 constant f ' a execute . ' b execute . ' e execute . ' f execute ."  "-1 5000000000 -9223372036854775807 0"
+dw "with the stack full they overflow"      ": t begin ['] k execute again ; t
+depth . : t2 begin ['] u execute again ; t2
+depth ."  "stack overflow 0 stack overflow 0"
+
+# >body and the words that go by an xt.
+dw ">body of each created kind"             "' v >body v = . ' c >body c = . ' c >body @ . ' w >body @ . : t ['] v >body ['] c >body ['] w >body ; t @ . @ . @ ."  "-1 -1 60 80 80 60 50"
+dw ">body is where the word began, and on a cell" "create x here x = . ' x >body here = . here 7 and ."  "-1 -1 0"
+dw ">body before and after does>"           "create x 5 , ' x >body p1 ' x >body = . ' x >body @ ."  "-1 5"
+dw ">body of a value and a constant"        "' u >body . 8 to u ' u >body . ' k >body ."  "7 8 5"
+dw ">body and defer@ of other words come back" "' dup >body drop ' ones >body drop ' dup defer@ drop ' k defer@ drop depth ."  "0"
+
+# to, is, defer!, defer@ and action-of.
+dw "to, typed: every way to read the value" ": t u ; 8 to u u . t . ' u execute ."  "8 8 8"
+dw "to, compiled: every way to read it"     ": t u ; : s to u ; : s8 8 to u ; 9 s u . t . ' u execute . s8 u . t . ' u execute ."  "9 9 9 8 8 8"
+dw "is, typed: every way to run it"         ": t d ; ' twos is d d . t . ' d execute ."  "2222 2222 2222"
+dw "is, compiled: every way to run it"      ": t d ; : s is d ; : s2 ['] twos is d ; s2 d . t . ' d execute . ' ones s d . t . ' d execute ."  "2222 2222 2222 1111 1111 1111"
+dw "defer!, typed and compiled"             ": t d ; : s ['] d defer! ; ' twos ' d defer! t . ' ones s t ."  "2222 1111"
+dw "defer@ and action-of, typed and compiled" "' d defer@ ' ones = . action-of d ' ones = . ' twos is d : t ['] d defer@ ; t ' twos = . action-of d ' twos = ."  "-1 -1 -1 -1"
+dw "to on a deferred word sets its action"  "' twos to d d . : t to d ; ' ones t d ."  "2222 1111"
+dw "each value and deferred word has its own" "1 value a 2 value b defer e defer f 3 to a 4 to b ' ones is e ' twos is f a . b . e . f . u . d ."  "3 4 1111 2222 7 1111"
+dw "an uninitialized one still says so"     "defer e ' e execute
+: t e ; t
+' ones is e t ."  "e: uninitialized deferred word e: uninitialized deferred word 1111"
+dw "see reports what a deferred word runs"  "defer e see e ' ones is e see e"  "see: e defined, but no source captured \\ currently: uninitialized see: e defined, but no source captured \\ currently: ' ones is e"
+for dw_x in 'k' 'v' 'u' 'w' 'ones' 'dup'; do
+    dw "defer! refuses what is no deferred word: $dw_x" "' dup ' $dw_x defer!
+u . ' ones ' d defer! d ."  "defer!: not a deferred word 7 1111"
+done
+dw "defer! refuses one that does> has changed" "defer e x1 ' dup ' e defer!"  "defer!: not a deferred word"
+
+# does>. A reference to a word while it is LATEST, which only `-1 state !` can
+# compile, has to be a call, since does> can still change what the word does.
+dw "a reference to LATEST calls the word, which a later does> changes" \
+    "create x 5 , here -1 state ! x [ calls ' x = . ' x p1 execute ."  "-1 105"
+dw "references compiled after it run the new code, older words keep theirs" \
+    ": o c @ ; create x 5 , p1 : t x ; t . o . create y 6 , p2 : t2 x y ; t2 . . t ."  "105 60 206 105 105"
+dw "a tick taken before does> follows it"   "create x 5 , ' x p1 execute ."  "105"
+dw "does> twice: the last one holds"        "create x 5 , ' x p1 x . dup execute . p2 x . execute . : t x ; t ."  "105 105 205 205 205"
+dw "does> on a constant, twice"             "5 constant x ' x q1 x . dup execute . q2 1 , x . execute . : t x ; t ."  "1005 1005 2005 2005 2005"
+dw "does> on a value, twice"                "5 value x ' x q1 x . dup execute . q2 1 , x . execute . : t x ; t ."  "1005 1005 2005 2005 2005"
+dw "does> on a deferred word, twice"        "defer x ' ones is x ' x x1 x . dup execute . x2 1 , x . execute . : t x ; t ."  "1112 1112 1113 1113 1113"
+dw "each child keeps its own"               ": arr create cells allot does> swap cells + ; 3 arr a 3 arr b 7 1 a ! 8 1 b ! 1 a @ . 1 b @ . 1 ' a execute @ . 1 ' b execute @ ."  "7 8 7 8"
+
+# marker
+dw "marker forgets words of every kind"     "marker m 1 constant k variable v 2 v ! create c 3 , 4 value u defer d ' twos is d 5 mk w m k . v @ . c @ . u . d . w ."  "5 50 60 7 1111 81"
+dw "...leaves the older ones their cells, and gives the room back" \
+    "unused marker m 1 constant kk 2 value uu defer dd create cc 5 mk ww 8 to u ' twos is d m unused = . u . d . 3 value uu uu . : t uu ; 4 to uu t ."  "-1 8 2222 3 4"
+
+# The end of the dictionary, at each place in each kind: some do not fit, some do,
+# (a header asks for 128 bytes, and only one with a long name takes most of them)
+# none runs past the end, and what was there before is as it was.
+for dw_x in "5 constant" "5 value" "variable" "create" "defer" "5 mk"; do
+    dw_src="$dw_pre
+variable past  : fill unused swap - allot ;"
+    for i in {100..164..2}; do dw_src+="
+marker gone $i fill $dw_x a23456789b23456789c23456789d234 unused 0< past +!
+gone u . d . 100000 unused < ."; done
+    dw_src+="
+past @ 100 + ."
+    dw_out=$(run_forth "$dw_src" | sed '/^> /d')
+    dw_no=$(grep -c '^dictionary full' <<< "$dw_out")
+    hw_check "data words: the dictionary full in the middle of: $dw_x" \
+        "$(grep -c '7 1111 -1' <<< "$dw_out") $((dw_no > 5 && dw_no < 33)) $(tail -1 <<< "$dw_out")"  "33 1 100 "
+done
+
+# A worker may run to and is, and a definition of the REPL's that names the words
+# may be compiled at the same time. The two meet: the worker goes on until it is
+# told to stop, and the counts say that both did some work.
+dw_thr=$(printf '%s\n' "$dw_pre" 'require threads.fs
+variable stop  variable turns  variable bad
+: work  begin  turns @ dup to u  1 and if ['\''] ones else ['\''] twos then is d
+        u turns @ <> if 1 bad +! then  1 turns +!  stop @ until ;
+: define  s" : t u drop d dup 1111 = swap 2222 = or 0= if 1 bad +! then k v @ + ;" evaluate ;
+: check  s" t" evaluate 55 <> if 1 bad +! then ;
+'\'' u snap  : u-ok '\'' u kept? ;
+: go  ['\''] work thread drop  begin turns @ until
+      400 0 do s" marker gone" evaluate define check s" gone" evaluate loop
+      turns @ >r  begin turns @ r@ 1000 + > until  r> drop
+      1 stop !  join . . ;
+go bad @ . turns @ 1000 > .  u turns @ 1- = .  d 2222 turns @ 1- 1 and 1111 * - = .
+u-ok 5 to u : after u k + ; after .' \
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d; /^\.\.\. /d; s/ *ok$//; s/redefined [^ ]* *//g' | tr -s '\n ' ' ')
+hw_check "data words: a worker runs to and is while the REPL compiles"  "[$dw_thr]"  "[ 0 0 0 -1 -1 -1 same 10 ]"
 
 # =========================================================================
 section "Tail Calls: What a Program Can See"
@@ -13419,7 +13573,7 @@ wcp=('dup 10 8' 'drop 7 8' 'swap 14 16' 'over 11 8' '+ 10 16' '- 10 16' 'negate 
      '= 21 20' '<> 21 20' '< 21 20' '> 21 20' '<= 21 20' '>= 21 20' '0= 15 16' '0<> 15 16' '0< 10 12' '0> 15 16'
      'and 10 16' 'or 10 16' 'xor 10 16' 'invert 3 12' 'rot 22 24' 'nip 10 8' 'tuck 22 24' '2dup 18 20' '2drop 11 12'
      'here 7 4' 'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
-     'u< 21 20' 'u<= 21 20' 'u>= 21 20' '>body 10 12' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12' 'defer@ 10 12'
+     'u< 21 20' 'u<= 21 20' 'u>= 21 20' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12'
      '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 12' '2r> 13 12' '2r@ 20 12')
 wcp_src="$wk_pre
 true (optimize) !"
@@ -13470,7 +13624,7 @@ if [ $ck_status = 3 ]; then
     ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
-    "$ck_status ${ck_out%%:*}"  "0 62 may be copied"
+    "$ck_status ${ck_out%%:*}"  "0 60 may be copied"
 
 # =========================================================================
 section "ARM64: No Saved Return Address Without A Call"

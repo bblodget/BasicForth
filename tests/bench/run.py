@@ -62,7 +62,13 @@ MORE = {
 MICRO = ["nop", "tail3", "5 drop", "con drop", "var drop", "val drop", "cr8 drop",
          "dfr", "i dup drop drop", "i 1+ 1+ 1+ 1+ drop", "i 4 + drop",
          "var @ drop", "i var !", "i to val", "1 var +!", "i 7 / drop", "i 7 mod drop",
-         "pair 2@ 2drop", 's" abc" 2drop']
+         "pair 2@ 2drop", 's" abc" 2drop',
+         # The code of a word itself, which a definition that names the word does
+         # not run: reached by `execute`, and as the action of a deferred word.
+         # xnop and dfr are the ways there alone.
+         "xnop @ execute", "xcon @ execute drop", "xvar @ execute drop",
+         "xval @ execute drop", "xcr8 @ execute drop", "xdfr @ execute",
+         "dcon drop", "dvar drop", "dval drop", "dcr8 drop", "ddfr"]
 MICRO_SETUP = """
 : nop ;
 : tail1 nop ; : tail2 tail1 ; : tail3 tail2 ;
@@ -73,6 +79,10 @@ create pair 1 , 2 ,
 : mk create , does> @ ;
 7 mk cr8
 defer dfr  ' nop is dfr
+create xnop ' nop ,   create xcon ' con ,   create xvar ' var ,
+create xval ' val ,   create xcr8 ' cr8 ,   create xdfr ' dfr ,
+defer dcon  ' con is dcon   defer dvar  ' var is dvar
+defer dval  ' val is dval   defer dcr8  ' cr8 is dcr8   defer ddfr  ' dfr is ddfr
 """
 MARK = "987654321"
 # Prints MARK without containing it, so a Forth that echoes its input cannot

@@ -2269,9 +2269,9 @@ compile_ref:
     jmp compile_call
 
 # How each type code compiles, one entry for every value the code can hold, so
-# no header can index past the end. The routines read the word's stub: its cell
-# is at xt+5, and the jump (does>) wrote into it at xt+13. Nothing is recorded;
-# the stub stays as it is for ', execute, >body, `to` and `is`.
+# no header can index past the end. The routines go by the word's record, whose
+# address is at xt-8 (data_stub_open). Nothing is recorded; the word stays as it
+# is for ', execute, >body, `to` and `is`.
 .section .data.rel.ro,"aw"
 .balign 8
 compile_table:
@@ -2340,8 +2340,8 @@ tail_judge:
     jae .Ltj_unclean
     jmp .Ltj_may
 .Ltj_does:                          # the code is the word's that holds its does>:
-    movslq 14(%rax), %rcx           #   the newest header at or below it
-    lea 18(%rax,%rcx), %rcx
+    mov -CELL(%rax), %rcx           #   the newest header at or below it
+    mov CELL(%rcx), %rcx
     mov %rdx, %rdi
 1:  mov (%rdi), %rdi
     cmp %rcx, %rdi
@@ -2465,14 +2465,17 @@ tail_self_exits:
     ret
 
 # A constant's number and a created word's body address wait like a number that
-# was typed. The stub's cell has it, and nothing writes that cell once the word
-# is complete.  11 bytes if it is pushed after all, or 17 for a wide number
+# was typed. Each is the first cell of the word's record, and nothing writes that
+# cell once the word is complete.
+#                 11 bytes if it is pushed after all, or 17 for a wide number
 compile_constant_ref:
-    mov 5(%rax), %rax
+    mov -CELL(%rax), %rax
+    mov (%rax), %rax
     xor %ecx, %ecx                  # WAIT_NUMBER
     jmp wait_push
 compile_create_ref:
-    mov 5(%rax), %rax
+    mov -CELL(%rax), %rax
+    mov (%rax), %rax
     mov $WAIT_ADDRESS, %ecx
     jmp wait_push
 
@@ -2484,7 +2487,7 @@ compile_value_ref:
     movb $0x48, 0(%r13)             # mov rel32(%rip), %rax
     movb $0x8B, 1(%r13)
     movb $0x05, 2(%r13)
-    lea 5(%rax), %rax               # the cell...
+    mov -CELL(%rax), %rax           # the cell...
     lea 7(%r13), %rcx               # ...from the end of the instruction
     sub %rcx, %rax
     mov %eax, 3(%r13)
@@ -2506,22 +2509,23 @@ compile_defer_ref:
     CHECK_DICT 6
     movb $0xFF, 0(%r13)
     movb $0x15, 1(%r13)
-    lea 5(%rax), %rax
+    mov -CELL(%rax), %rax
     lea 6(%r13), %rcx
     sub %rcx, %rax
     mov %eax, 2(%r13)
     add $6, %r13
     ret
 
-# Push the body address, then call the does> code the stub jumps to.  16 bytes
+# Push the body address, then call the does> code: the two cells of the word's
+# record.                                                          16 bytes
 compile_does_ref:
     call wait_flush
+    mov -CELL(%rax), %rax
     push %rax
-    mov 5(%rax), %rax
+    mov (%rax), %rax
     call compile_literal_imm
-    pop %rcx
-    movslq 14(%rcx), %rax           # the stub's jmp rel32...
-    lea 18(%rcx,%rax), %rax         # ...counts from the end of the jmp
+    pop %rax
+    mov CELL(%rax), %rax
     jmp .Lcpr_call
 
 # ---------- Waiting items ----------
@@ -3121,13 +3125,10 @@ compile_ret:
 # ---------- compile_literal_imm (internal) ----------
 # Compile "push RAX's value" as an IMMEDIATE, with no call and no inline data.
 #
-# THE TWO ARE NOT INTERCHANGEABLE. compile_literal below emits a CALL plus an
-# 8-byte cell, and several features use that cell as PATCHABLE STORAGE at a
-# known offset: >body reads xt+5, TO writes it, DEFER/IS patch the xt inside
-# `CALL lit ; <xt> ; CALL execute`, and a CREATE body is `CALL lit + value +
-# RET`. Those sites must keep calling compile_literal. This one is for the
-# other half -- compiling a number, LITERAL, ['], [char], POSTPONE -- where the
-# value is only ever pushed and nothing ever looks at where it was stored.
+# compile_literal below emits a CALL plus an 8-byte cell instead. It is for the
+# places where something reads that cell back out of the code: `dis` names the
+# word whose xt or header it holds. Everything else -- a number, LITERAL, [char]
+# -- is only ever pushed, and belongs here.
 #
 # Why it is worth a second emitter: forth_lit reaches its operand through its
 # own return address and returns PAST it, so every literal mispredicts the
@@ -3178,9 +3179,9 @@ compile_literal_imm:
 # Value is taken from RAX.  Advances HERE by 13 bytes.
 # Clobbers RCX.
 #
-# Keep using this wherever the inline cell is STORAGE someone later reads or
-# patches (see compile_literal_imm above for the list). For a value that is
-# only pushed, compile_literal_imm is faster and usually smaller.
+# Only for a cell that something reads back out of the code (see
+# compile_literal_imm above). For a value that is only pushed,
+# compile_literal_imm is faster and usually smaller.
 .global compile_literal
 compile_literal:
     CHECK_DICT 13
@@ -5647,14 +5648,108 @@ forth_source_id:
     mov %rax, (%r15)
     ret
 
+# ---------- Data words: one stub, one record ----------
+# A constant, a value, a created word and a deferred word all have the same code
+# and differ in two cells of data, the word's record:
+#
+#   record+0   what the word pushes: the constant's number, the value, the
+#              address of the body, or the action of a deferred word
+#   record+8   the code it goes on to: a return, the code after does>, or
+#              EXECUTE for a deferred word
+#
+#   xt-8:  .quad record                                          8 bytes
+#   xt:    mov  record(%rip), %rax                               7
+#          sub  $8, %r15                                         4
+#          mov  %rax, (%r15)                                     3
+#          jmp  *record+8(%rip)                                  6
+#
+# `to`, `is` and defer! write the first cell and (does>) the second, so none of
+# them writes to code. The body of a created word is right behind the record.
+#
+# The record's address is at xt-8 for whatever has only an xt or a header.
+# Nothing assumes where the record is: data_stub_close is the one place that
+# decides, and today that is HERE, right behind the code.
+.equ DATA_STUB, 20                  # bytes of code
+.equ DATA_RECORD, 2*CELL
+
+# data_stub_open — after build_header: room for the record's address and the
+# stub. The code starts on a cell boundary, so the header's code pointer moves.
+# Clobbers RAX, RCX, RDX.
+data_stub_open:
+    CHECK_DICT 2*CELL+DATA_STUB
+    add $2*CELL-1, %r13
+    and $~(CELL-1), %r13
+    mov colon_code_len_addr(%rip), %rax
+    mov %r13, -CELL(%rax)           # the header's CodePtr
+    add $DATA_STUB, %r13
+    ret
+
+# data_stub_close — lay down the record and the stub, and finish the header.
+# RAX = the record's first cell (a created word's is worked out here), RBX = its
+# second, ECX = the type code. Leaves HERE behind the record.
+# Clobbers RAX, RCX, RDX, RDI.
+data_stub_close:
+    push %rax
+    push %rcx
+    CHECK_DICT CELL+DATA_RECORD
+    mov colon_code_len_addr(%rip), %rdx
+    mov -CELL(%rdx), %rdi           # RDI = xt
+    mov %r13, %rax
+    sub %rdi, %rax
+    mov %eax, (%rdx)                # CodeLen
+    add $CELL-1, %r13               # where data goes
+    and $~(CELL-1), %r13
+    mov %r13, -CELL(%rdi)
+    lea -7(%r13), %rax
+    sub %rdi, %rax                  # from the end of the mov to the record
+    movl $0x00058B48, 0(%rdi)       # mov rel32(%rip), %rax
+    mov %eax, 3(%rdi)
+    movl $0x08EF8349, 7(%rdi)       # sub $8, %r15
+    movl $0xFF078949, 11(%rdi)      # mov %rax, (%r15)
+    movw $0x25FF, 14(%rdi)          # jmp *rel32(%rip)
+    sub $DATA_STUB-7-CELL, %eax     # from the end of the jmp to its second cell
+    mov %eax, 16(%rdi)
+    pop %rcx
+    pop %rax
+    cmp $T_CREATE, %ecx
+    jne 1f
+    lea DATA_RECORD(%r13), %rax     # the body
+1:  mov %rax, (%r13)
+    mov %rbx, CELL(%r13)
+    add $DATA_RECORD, %r13
+    # The type, then HIDDEN. HIDDEN goes last: it is what says the word is
+    # unfinished if a Ctrl-C arrives here.
+    movb %cl, 9(%r12)
+    andb $~F_HIDDEN, 8(%r12)
+    ret
+
+# What a data word goes on to when there is nothing more to do.
+.balign 16
+data_stub_done:
+    ret
+
+# data_record — RAX = an xt, kept. Returns RDX = the record of the data word it
+# belongs to, or 0 if it is any other code: the stub is what tells, by an
+# instruction that reads the very address at xt-8.  Clobbers RCX.
+data_record:
+    xor %edx, %edx
+    mov (%rax), %ecx
+    and $0xFFFFFF, %ecx
+    cmp $0x058B48, %ecx             # mov rel32(%rip), %rax
+    jne 1f
+    movslq 3(%rax), %rcx
+    lea 7(%rax,%rcx), %rcx
+    cmp %rcx, -CELL(%rax)
+    jne 1f
+    mov %rcx, %rdx
+1:  ret
+
 # ---------- VALUE ----------
 # VALUE ( x "name" -- )
-# Create a named value. Like CONSTANT: the value is stored inline.
-# TO can modify the inline value at xt+5 (after the CALL forth_lit opcode).
+# Create a named value: a data word whose first cell TO writes.
 .balign 16
 .global forth_value
 forth_value:
-    # Identical to CONSTANT
     push %rbx
     push %rbp
 
@@ -5666,22 +5761,11 @@ forth_value:
     call build_header
     jc .Lvalue_err
 
-    # Compile code that pushes the value
+    call data_stub_open
     pop %rax                        # restore value
-    call compile_literal            # emit CALL forth_lit + value
-    call compile_ret                # emit RET
-
-    # Fill code_len
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx             # code start (past CodeLen + 8-byte SrcMeta)
-    mov %r13, %rdx
-    sub %rcx, %rdx
-    mov %edx, (%rax)
-
-    # Tag Flags2 as a value, then clear HIDDEN. HIDDEN goes last: it is what
-    # says the word is unfinished if a Ctrl-C arrives here.
-    movb $T_VALUE, 9(%r12)
-    andb $~F_HIDDEN, 8(%r12)
+    lea data_stub_done(%rip), %rbx
+    mov $T_VALUE, %ecx
+    call data_stub_close
 
     pop %rbp
     pop %rbx
@@ -5699,7 +5783,7 @@ forth_value:
 # TO ( x "name" -- ) IMMEDIATE
 # Assign a new value to a VALUE word. In interpret mode, stores immediately.
 # In compile mode, compiles code to store at runtime.
-# Value address is xt + 5 (skip CALL opcode + 4-byte rel32 of forth_lit).
+# The cell written is the first of the word's record, whose address is at xt-8.
 .balign 16
 .global forth_is
 forth_is:
@@ -5771,8 +5855,7 @@ forth_to:
     jne .Lto_type_err               # to: values or defers
 .Lto_target_ok:
 
-    # Value address = xt + 5 (past CALL forth_lit opcode)
-    lea 5(%rax), %rbx               # RBX = addr of inline value
+    mov -CELL(%rax), %rbx           # RBX = the word's cell
 
     # Check STATE
     cmpq $0, state(%rip)
@@ -5781,14 +5864,14 @@ forth_to:
     # Interpret mode: pop x from stack, store to value address
     mov (%r15), %rax                # x
     add $CELL, %r15
-    mov %rax, (%rbx)                # store x at value address
+    mov %rax, (%rbx)
     movq $1, assign_flag(%rip)      # signal a direct TO/IS so the session log
     pop %rbx                        #   can persist this line (read via (assign?))
     ret
 
 .Lto_compile:
     # Compile mode: what `cell !` would compile, the cell's address known
-    mov %rbx, %rax                  # addr of inline value
+    mov %rbx, %rax
     cmpq $0, optimize(%rip)
     je .Lto_plain
     mov $WAIT_ADDRESS, %ecx
@@ -5851,12 +5934,16 @@ forth_assign_query:
 
 # ---------- DEFER ----------
 # DEFER ( "name" -- )  Create a deferred (vectored) word. Executing it runs the
-# xt stored in its inline cell (at xt+5, the same layout VALUE uses); set that
-# xt with IS. Body compiled: CALL forth_lit ; <xt> ; CALL forth_execute ; RET —
-# forth_lit pushes the stored xt, forth_execute runs it. The cell starts out
-# pointing at a per-word uninit stub compiled after the RET, which pushes this
-# word's own header and reports "<name>: uninitialized deferred word"; IS
-# overwrites the cell, after which the stub is simply dead code.
+# xt in the first cell of its record, the cell VALUE keeps its number in; set
+# that xt with IS. It is a data word that goes on to EXECUTE: it pushes the xt
+# and jumps, so the action runs in this word's place, with the caller's return
+# address on top, exactly as a reference compiled in place runs it
+# (compile_defer_ref). R> DROP in an action then means the same thing whichever
+# way it was reached.
+#
+# The cell starts out pointing at a few instructions compiled behind the stub,
+# which push this word's own header and report "<name>: uninitialized deferred
+# word"; once IS has overwritten the cell nothing reaches them.
 .balign 16
 .global forth_defer
 forth_defer:
@@ -5866,38 +5953,16 @@ forth_defer:
     call build_header
     jc .Ldefer_err
 
-    xor %eax, %eax                      # placeholder action (patched below)
-    call compile_literal                # CALL forth_lit + 8-byte action cell
-    lea -8(%r13), %rbx                  # RBX = &action cell
-    lea forth_execute(%rip), %rax
-    call compile_call                   # CALL forth_execute...
-    movb $0xE9, -5(%r13)                # ...made a JMP: the action runs in this
-                                        #   word's place, with the caller's
-                                        #   return address on top, exactly as a
-                                        #   reference compiled in place runs it
-                                        #   (compile_defer_ref). R> DROP in an
-                                        #   action then means the same thing
-                                        #   whichever way it was reached.
-    call compile_ret                    # RET: never reached; kept so the cell
-                                        #   and the stub below stay where the
-                                        #   disassembler expects them
-
-    # Per-word uninit stub: push our header, report-and-abort (never returns).
-    mov %r13, (%rbx)                    # action cell ← the stub (starts at HERE)
+    call data_stub_open
+    push %r13                           # the first action: what comes next
     mov %r12, %rax                      # this word's header (nt)
-    call compile_literal                # stub: CALL forth_lit + nt cell
+    call compile_literal_imm
     lea forth_undef_defer(%rip), %rax
-    call compile_call                   # stub: CALL forth_undef_defer
-
-    # Fill code_len (code starts past CodeLen + 8-byte SrcMeta = +12)
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx
-    mov %r13, %rdx
-    sub %rcx, %rdx
-    mov %edx, (%rax)
-
-    movb $T_DEFER, 9(%r12)              # Flags2: tag as a deferred word
-    andb $~F_HIDDEN, 8(%r12)            # clear HIDDEN, last (see VALUE)
+    call compile_call                   # never returns
+    pop %rax
+    lea forth_execute(%rip), %rbx
+    mov $T_DEFER, %ecx
+    call data_stub_close
 
     pop %rbp
     pop %rbx
@@ -5909,8 +5974,8 @@ forth_defer:
     ret
 
 # Uninitialized-defer trap ( nt -- ): print "<name>: uninitialized deferred
-# word" and abort. Reached only via the per-word stub DEFER compiles; nt is the
-# deferred word's own header, pushed by the stub.
+# word" and abort. Reached only from the code DEFER compiles behind the stub; nt
+# is the deferred word's own header, pushed there.
 .balign 16
 .global forth_undef_defer
 forth_undef_defer:
@@ -5926,22 +5991,21 @@ forth_undef_defer:
     jmp forth_abort
 
 # defer! ( xt2 xt1 -- )  set the action of the deferred word xt1 to xt2. Standard
-# Forth 2012. Like IS it refuses anything else, whose code the store would
-# overwrite. An xt has no way back to its header, so this looks for what only a
-# deferred word has after its cell: the jump to forth_execute.
+# Forth 2012. Like IS it refuses anything else, which has no such cell. An xt has
+# no way back to its header, so this looks for what only a deferred word has: a
+# record that goes on to EXECUTE.
 .balign 16
 .global forth_defer_store
 forth_defer_store:
     mov (%r15), %rax                    # xt1
-    cmpb $0xE9, 13(%rax)                # JMP rel32...
-    jne .Lds_type_err
-    movslq 14(%rax), %rcx
-    lea 18(%rax,%rcx), %rcx             # ...to here
-    lea forth_execute(%rip), %rdx
-    cmp %rdx, %rcx
+    call data_record
+    test %rdx, %rdx
+    jz .Lds_type_err
+    lea forth_execute(%rip), %rcx
+    cmp %rcx, CELL(%rdx)
     jne .Lds_type_err
     mov CELL(%r15), %rcx                # xt2
-    mov %rcx, 5(%rax)
+    mov %rcx, (%rdx)
     add $2*CELL, %r15
     ret
 .Lds_type_err:
@@ -5950,18 +6014,14 @@ forth_defer_store:
     call platform_write
     jmp forth_abort
 
-# defer@ ( xt1 -- xt2 )  fetch a deferred word's current action — the inline
-# cell at xt+5, the same slot IS writes. Standard Forth 2012. Applying it to a
-# non-deferred xt reads garbage; checked callers (action-of, SEE) test the
-# Flags2 type first.
+# defer@ ( xt1 -- xt2 )  fetch a deferred word's current action, the cell IS
+# writes. Standard Forth 2012. It is what >BODY does: applied to a non-deferred
+# xt it gives a number that means something else, or nothing. Checked callers
+# (action-of, SEE) test the Flags2 type first.
 .balign 16
 .global forth_defer_fetch
 forth_defer_fetch:
-    mov (%r15), %rax
-    mov 5(%rax), %rax
-    mov %rax, (%r15)
-.Lforth_defer_fetch_end:
-    ret
+    jmp forth_to_body
 
 # ---------- :NONAME ----------
 # :NONAME ( -- xt )
@@ -6981,8 +7041,8 @@ forth_c_comma:
 # ---------- CREATE ----------
 
 # CREATE ( "name" -- )
-# Parse name, build dictionary header, compile code that pushes the
-# data field address. Does not enter compile mode.
+# Parse name, build dictionary header, and make a data word that pushes the
+# address of the data field, which starts at HERE. Does not enter compile mode.
 .balign 16
 .global forth_create
 forth_create:
@@ -6992,36 +7052,10 @@ forth_create:
     call build_header
     jc .Lcreate_done                # error → bail
 
-    # Compile code with placeholder data address (0), then patch after aligning
-    xor %eax, %eax                  # placeholder = 0
-    call compile_literal            # emit CALL forth_lit + 0
-    lea -8(%r13), %rbx              # RBX = address of inline value (to patch)
-    call compile_ret                # emit RET
-    # Reserve 4 NOP bytes for DOES> to overwrite (RET + 4 NOPs = 5 bytes for JMP rel32)
-    movb $0x90, 0(%r13)
-    movb $0x90, 1(%r13)
-    movb $0x90, 2(%r13)
-    movb $0x90, 3(%r13)
-    add $4, %r13
-
-    # Align HERE to CELL for data field
-    add $7, %r13
-    and $~7, %r13
-
-    # Patch the literal with the actual aligned data field address
-    mov %r13, (%rbx)                # write real data_addr into the literal
-
-    # Fill code_len (code = from code_start to just before alignment padding)
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx             # code start (past CodeLen + 8-byte SrcMeta)
-    mov %rbx, %rdx                 # end of code = literal value addr
-    add $8, %rdx                   # + 8 bytes for the value itself
-    add $5, %rdx                   # + 5 bytes for RET + 4 NOPs
-    sub %rcx, %rdx
-    mov %edx, (%rax)               # write code_len
-
-    movb $T_CREATE, 9(%r12)        # Flags2: the type, then
-    andb $~F_HIDDEN, 8(%r12)       # clear HIDDEN, last (see VALUE)
+    call data_stub_open
+    lea data_stub_done(%rip), %rbx
+    mov $T_CREATE, %ecx
+    call data_stub_close
 
 .Lcreate_done:
     pop %rbp
@@ -7031,7 +7065,7 @@ forth_create:
 # ---------- CONSTANT ----------
 
 # CONSTANT ( x "name" -- )
-# Parse name, build dictionary header, compile code that pushes x.
+# Parse name, build dictionary header, and make a data word that pushes x.
 .balign 16
 .global forth_constant
 forth_constant:
@@ -7046,20 +7080,11 @@ forth_constant:
     call build_header
     jc .Lconst_err                  # error → bail
 
-    # Compile code that pushes the constant value
+    call data_stub_open
     pop %rax                        # restore value
-    call compile_literal            # emit CALL forth_lit + value
-    call compile_ret                # emit RET
-
-    # Fill code_len
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx             # code start (past CodeLen + 8-byte SrcMeta)
-    mov %r13, %rdx
-    sub %rcx, %rdx
-    mov %edx, (%rax)
-
-    movb $T_CONSTANT, 9(%r12)       # Flags2: the type, then
-    andb $~F_HIDDEN, 8(%r12)        # clear HIDDEN, last (see VALUE)
+    lea data_stub_done(%rip), %rbx
+    mov $T_CONSTANT, %ecx
+    call data_stub_close
 
     pop %rbp
     pop %rbx
@@ -7076,51 +7101,45 @@ forth_constant:
 # ---------- DOES> ----------
 
 # (DOES>) runtime helper — called during defining word execution.
-# Patches the most recently CREATE'd word (via colon_code_len_addr)
-# to JMP to the does-body instead of RETurning.
+# Points the newest word at the does-body: the code it goes on to after it has
+# pushed its cell is in the second cell of its record, so no code is written.
 # does_body = our return address + 1 (skip the RET byte after CALL us).
 #
-# The word's type code changes with its code. It is 0 while the patch is being
-# written, since a Ctrl-C can stop here and a plain call is right either way.
-# Only a word that pushes a cell of its own can take the new code: does> on a
-# colon definition overwrites the middle of it, and that stays plain code. And
-# only if LATEST is still the word being patched: a marker run in between
-# leaves colon_code_len_addr behind.
+# The word's type code changes with it. It is 0 while that is being done, since a
+# Ctrl-C can stop here and a plain call is right either way.
+#
+# Two kinds of word are not data words. A colon definition has no record: does>
+# puts a jump in the middle of its code, and what is left stays plain code. And
+# after a marker run between CREATE and DOES>, LATEST is not the word that
+# colon_code_len_addr was left at; that one is gone, and nothing is done.
 .balign 16
 .global forth_does_runtime
 forth_does_runtime:
-    push %rbx
-    xor %edx, %edx                 # RDX = the header to retag, or 0
     mov %r12, %rax
     call meta_from_entry           # RAX = its metadata block; clobbers RCX
     sub $4, %rax                   # its CodeLen field
     cmp colon_code_len_addr(%rip), %rax
-    jne 1f
-    andb $~F2_CLEAN, 9(%r12)       # what `;` found is about to be overwritten
-    movzbl 9(%r12), %eax
-    and $F2_TYPE_MASK, %eax
+    jne 2f
+    mov (%rsp), %rcx               # our return address
+    inc %rcx                       # RCX = does_body (skip the 1-byte RET)
+    movzbl 9(%r12), %edx
+    and $F2_TYPE_MASK, %edx
     jz 1f
-    cmp $T_NONAME, %eax
+    cmp $T_NONAME, %edx
     je 1f
-    mov %r12, %rdx
-    movb $0, 9(%rdx)
-1:
-    # Get does_body address from our return address
-    mov 8(%rsp), %rax              # return addr (8 = 1 pushed reg)
-    lea 1(%rax), %rbx              # RBX = does_body (skip the 1-byte RET)
-    # Get CREATE'd word's code start from colon_code_len_addr
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rdi             # RDI = code_start (past CodeLen + 8-byte SrcMeta)
-    # Patch offset 13 (RET + NOPs) with JMP rel32 to does_body
-    movb $0xE9, 13(%rdi)          # JMP opcode
-    lea 18(%rdi), %rcx            # address after JMP (offset 13 + 5 = 18)
-    mov %rbx, %rax
-    sub %rcx, %rax                # offset = does_body - after_jmp
-    mov %eax, 14(%rdi)            # write rel32
-    test %rdx, %rdx
-    jz 2f
-    movb $T_DOES, 9(%rdx)
-2:  pop %rbx
+    movb $0, 9(%r12)
+    mov -CELL(%rax), %rax          # its xt
+    mov -CELL(%rax), %rax          # its record
+    mov %rcx, CELL(%rax)
+    movb $T_DOES, 9(%r12)
+2:  ret
+1:  # A colon definition: JMP rel32 at offset 13 of finished code
+    andb $~F2_CLEAN, 9(%r12)       # what `;` found is about to be overwritten
+    lea 12(%rax), %rdx             # its code (past CodeLen + 8-byte SrcMeta)
+    movb $0xE9, 13(%rdx)
+    lea 18(%rdx), %rax
+    sub %rax, %rcx                 # does_body - the address after the JMP
+    mov %ecx, 14(%rdx)
     ret
 
 # DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
@@ -7277,15 +7296,19 @@ forth_unused:
 # ---------- System Words ----------
 
 # >BODY ( xt -- a-addr )  Convert execution token to data field address.
-# For CREATE'd words, the code is: CALL forth_lit(5) + value(8) + RET + NOPs
-# The inline value at offset 5 IS the data field address.
+# What a data word pushes, the first cell of its record: a created word's body,
+# and also a value's contents and a constant's number. Any other word has no
+# record, and gives eight bytes of its code.
 .balign 16
 .global forth_to_body
 forth_to_body:
     mov (%r15), %rax                # xt
-    mov 5(%rax), %rax               # read inline value (data field address)
+    call data_record
+    test %rdx, %rdx
+    jnz 1f
+    lea 5(%rax), %rdx
+1:  mov (%rdx), %rax
     mov %rax, (%r15)
-.Lforth_to_body_end:
     ret
 
 # >IN ( -- a-addr )  Push address of >IN variable.
@@ -9091,7 +9114,7 @@ DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_
 DEFWORD dict_exit,       "exit",       forth_exit,        dict_bracket_char, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_compile_comma, "compile,", forth_compile_comma, dict_exit
 DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone, 0, 0, 0, 0, COPY
+DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
 DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
@@ -9174,7 +9197,7 @@ DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
 DEFWORD dict_system,      "(system)",     forth_system,      dict_tty
 DEFWORD dict_popen,       "(popen)",      forth_popen,       dict_system
 DEFWORD dict_pclose,      "(pclose)",     forth_pclose,      dict_popen
-DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose, 0, 0, 0, 0, COPY
+DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose
 DEFWORD dict_defer_store, "defer!",       forth_defer_store, dict_defer_fetch
 DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_store
 DEFWORD dict_dlopen,      "(dlopen)",     forth_dlopen,      dict_fill32

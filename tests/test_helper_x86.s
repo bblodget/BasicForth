@@ -378,24 +378,33 @@ test_throw7:
     movq $7, (%r15)
     jmp forth_throw
 
-# Two words laid out as DEFER lays one out, in memory that can be written: a
-# call, the action's cell at +5, and a jump, which must go to forth_execute.
-# The second one's goes somewhere else.
+# Two words laid out as DEFER lays one out, in memory that can be written: the
+# address of the record, the stub, and the record: the action, and where the stub
+# goes on to, which must be forth_execute. The second one's goes somewhere else.
 .data
+.balign 8
+.quad test_defer_word_record
 .global test_defer_word
 test_defer_word:
-    .byte 0xE8
-    .long forth_lit - . - 4
+    mov test_defer_word_record(%rip), %rax
+    sub $8, %r15
+    mov %rax, (%r15)
+    jmp *test_defer_word_record+8(%rip)
+.balign 8
+test_defer_word_record:
     .quad 11
-    .byte 0xE9
-    .long forth_execute - . - 4
+    .quad forth_execute
+.quad test_not_defer_word_record
 .global test_not_defer_word
 test_not_defer_word:
-    .byte 0xE8
-    .long forth_lit - . - 4
+    mov test_not_defer_word_record(%rip), %rax
+    sub $8, %r15
+    mov %rax, (%r15)
+    jmp *test_not_defer_word_record+8(%rip)
+.balign 8
+test_not_defer_word_record:
     .quad 11
-    .byte 0xE9
-    .long forth_dup - . - 4
+    .quad forth_dup
 .text
 
 # test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —

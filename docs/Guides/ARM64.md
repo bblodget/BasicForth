@@ -36,7 +36,7 @@ The sections — each of these is `help <topic>`:
     arm64-regs      the whole register file, and what each one is for
     arm64-stack     push, pop and top-of-stack as instruction shapes
     arm64-literal   numbers, strings, and data embedded in the code
-    arm64-calls     calling a word, control flow, and `does>` patching
+    arm64-calls     calling a word, control flow, and words that hold data
     arm64-abi       the C and syscall conventions, for FFI and platform code
     arm64-worked    a whole definition read end to end
     arm64-see-also  related pages
@@ -213,14 +213,12 @@ instruction, with no call and no inline data:
 Two instructions, and `objdump` helpfully prints the decimal value in the
 margin. That is the common case and it needs no annotation.
 
-The older shape — a `bl lit` followed by an 8-byte cell — survives only
-where the cell is **storage** that something reads or patches later: a
-`constant`, a `value`, a `create` body, a deferred word, and `[']`. `dis`
-knows the shape and prints the cell as data rather than decoding it as
-instructions:
+`[']` and `postpone` compile another shape, a `bl lit` followed by an 8-byte
+cell, so that `dis` can read the cell and name the word it stands for. It prints
+the cell as data rather than decoding it as instructions:
 
-    bl  0x401958  \ lit
-    2a 00 00 00 00 00 00 00      \ literal: 42
+    bl  0x401d40  \ lit
+    98 0d 40 00 00 00 00 00      \ xt: dup
 
 Strings are the other embedded shape — a call to the string runtime, an
 8-byte length, then the characters, **padded to a 4-byte boundary** so the
@@ -299,19 +297,22 @@ it is real but small, and an attempt to cache the pointer in X20 showed no
 improvement on a real workload and was discarded.
 
 **A `b` where you expect a `ret`** ends a definition whose last word is a call:
-it goes to that word, named beside it. In a `create`d word it means `does>`.
-`create` compiles a
-literal and a `ret`; attaching a `does>` overwrites that `ret` with a
-branch to the behavior:
+it goes to that word, named beside it.
 
-    bl   0x401958  \ lit
-    f0 c8 45 00 00 00 00 00      \ literal: 0x45c8f0
-    b    0x45c89c
+**A word that holds data has two cells behind its code.** A constant, a variable,
+a value, a deferred word and a `does>` word all have the same four instructions:
 
-No padding is involved, because a `B` and a `RET` are both exactly four
-bytes. (The x86 build has to reserve four `nop`s after its `ret` to make
-room for a five-byte `jmp` — see `help x86-calls`. Fixed-width instructions
-pay off here.)
+    ldr  x9, 0x46eca0          // the address of the cells, in front of the code
+    ldp  x9, x10, [x9]         // both of them
+    str  x9, [x19, #-8]!       // push the first
+    br   x10                   // go on to the second
+    2a 00 00 00 00 00 00 00      \ pushes: 42
+    b0 49 40 00 00 00 00 00      \ then: return
+
+For a constant the second is the address of a lone `ret`. Attach a `does>` and
+only that cell changes:
+
+    0c ee 46 00 00 00 00 00      \ then: does> of doubled
 
 ## arm64-abi
 

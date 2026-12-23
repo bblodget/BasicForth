@@ -65,7 +65,11 @@ The rows after the programs time one short loop body each, in ns per pass:
 constants, variables, values, `does>` words, deferred words, tail calls,
 literals and strings. They show which change had an effect; the programs
 show whether it matters. The `empty loop` row is the loop alone; every
-other row has it taken off. `tests/bench-locals.fs` covers locals.
+other row has it taken off. The rows with `execute`, and `dcon` to `ddfr`,
+time the code of a constant, a variable, a value, a `does>` word and a deferred
+word itself, reached by its xt and as the action of a deferred word. A
+definition that names the word does not run that code. `xnop @ execute` and
+`dfr` are the ways there alone. `tests/bench-locals.fs` covers locals.
 
 ## Baselines
 

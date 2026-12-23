@@ -791,14 +791,15 @@ one of your own, is called. If it comes last it is jumped to, and returns
 straight to whoever called the definition.
 
 Works on both architectures (objdump does the decoding). `dis` also knows
-the compiler's inline-data idioms — the 8 bytes after a `call lit`, a
+where the compiler keeps data in the code — the 8 bytes after a `call lit`, a
 string's length+characters after its runtime call — and prints those spans
 as data instead of letting the decoder chew them into garbage:
-`\ literal: 42`, `\ s" hi there"`, and `['] dup` reads as `\ xt: dup`.
+`\ s" hi there"`, and `['] dup` reads as `\ xt: dup`.
 A plain number needs none of that: it compiles to an immediate, so the
-value is legible in the instruction itself. The `call lit` form is left
-where the cell is storage — a `constant`, a `value`, a `create` body, a
-deferred word. A definition that uses one of those does not call it: the
+value is legible in the instruction itself. A `constant`, a `value`, a
+`create`d word and a deferred word keep their data behind their code, and
+`dis` shows it there: `\ pushes: 42`.
+A definition that uses one of those does not call it: the
 number or address is built in, and `dis` puts the word's name beside the
 address. See `docs/Disassembler.md`, or take the interactive lesson:
 `tutorial machine-code`.

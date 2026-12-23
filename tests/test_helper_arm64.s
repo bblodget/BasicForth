@@ -407,27 +407,31 @@ test_throw7:
     STR X9, [X19, #-CELL]!
     B forth_throw
 
-// Two words laid out as DEFER lays one out, in memory that can be written: a
-// call, the action's cell at +8, and at +20 a branch, which must go to
-// forth_execute. The second one's goes somewhere else.
+// Two words laid out as DEFER lays one out, in memory that can be written: the
+// address of the record, the stub, and the record: the action, and where the stub
+// goes on to, which must be forth_execute. The second one's goes somewhere else.
 .data
 .balign 8
+.quad test_defer_word_record
 .global test_defer_word
 test_defer_word:
-    BL forth_lit
-    NOP
+    LDR X9, test_defer_word-8
+    LDP X9, X10, [X9]
+    STR X9, [X19, #-CELL]!
+    BR X10
+test_defer_word_record:
     .quad 11
-    NOP
-    B forth_execute
-.balign 8
+    .quad forth_execute
+.quad test_not_defer_word_record
 .global test_not_defer_word
 test_not_defer_word:
-    BL forth_lit
-    NOP
+    LDR X9, test_not_defer_word-8
+    LDP X9, X10, [X9]
+    STR X9, [X19, #-CELL]!
+    BR X10
+test_not_defer_word_record:
     .quad 11
-    NOP
-    B forth_dup
-.balign 8
+    .quad forth_dup
 .text
 
 // test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —

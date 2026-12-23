@@ -432,10 +432,8 @@ and there are eight.
 
 **Normal return.** `forth_semicolon` and `forth_exit` emit an `lp` restore
 before the `RET`, or before the jump that takes its place, in definitions that
-declared locals. Both go through `compile_return`, one of the six callers of
-`compile_ret`; the other five (`forth_value`, `forth_defer`, `forth_create`,
-`forth_constant`, `forth_does`) emit `RET` for compiler-generated stubs that
-cannot contain locals.
+declared locals. Both go through `compile_return`. A constant, a variable or
+another data word has no locals, and its code returns by itself.
 
 **Cooperative unwind.** `forth_catch` carries one more cell in its frame
 alongside the saved DSP; `forth_throw`'s *caught* path restores `lp` from it.
