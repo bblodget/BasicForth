@@ -13,8 +13,9 @@
 \   a b op    both are known: a pure word is worked out while compiling
 \
 \ and all three have to leave the same stack, or the same bytes in memory. The
-\ first is the plain call to the primitive, which is the word's meaning. Nothing
-\ here says which was compiled, so it prints the same with the switch off.
+\ first is a call to the primitive or a copy of it, and the last part of the file
+\ compares that with the primitive itself. Nothing before COPIED? says which was
+\ compiled, so it prints the same with the switch off.
 
 \ --- the definitions being compared, built as text ---
 create txt 256 allot   variable txt#
@@ -176,3 +177,57 @@ variable putter
         mark-2 mark  ['] a-known is operands all-known 3ways
         ['] none all-known ask  mark-2 rewind
     loop  mark-1 rewind  report ;
+
+\ --- a primitive copied in place ---
+\ A reference to a short primitive compiles as the primitive's own instructions
+\ (docs/Compiler.md, "Primitives Copied in Place"). Each is compiled here alone, first, last
+\ and between two calls, and every one has to leave what the primitive itself
+\ leaves when it is reached by its xt. That goes for the items further down too:
+\ there are always four, so ROT and 2! have enough.
+4 cells constant /spots   create spots /spots allot   : call-me ;
+: spot  ( i -- )  >r xt r> cells spots + ! ;
+: 4spots ( -- )
+    word{ }word spots !
+    word{ s" call-me " t+ op+ s"  ; " t+ 1 spot
+    word{ op+ s"  call-me ; " t+ 2 spot
+    word{ s" call-me " t+ op+ s"  call-me ; " t+ 3 spot ;
+: prim! ( -- )  op$ op# @ find drop plain ! ;
+: begin-copies ( c-addr u -- )
+    begin-op  prim!  mark-1 mark  4spots  depth base-depth ! ;
+: copies ( c-addr u -- )   \ a word that only works on the stack
+    begin-copies
+    #vals 0 do  i val b !  #vals 0 do  i val a !
+        11 22 ab plain @ execute want grab
+        /spots 0 do  11 22 ab spots i + @ execute got grab ok?  8 +loop
+    loop loop  mark-1 rewind  report ;
+: fetch-copies ( c-addr u -- )
+    begin-copies  fresh
+    17 0 do  mem i + a !
+        11 22 a @ plain @ execute want grab
+        /spots 0 do  11 22 a @ spots i + @ execute got grab ok?  8 +loop
+    loop  mark-1 rewind  report ;
+: store-copies ( c-addr u -- )
+    begin-copies
+    9 0 do  mem 8 + i + b !  #vals 0 do  i val a !
+        fresh 11 22 ab plain @ execute want grab mem>want
+        /spots 0 do
+            fresh 11 22 ab spots i + @ execute got grab  ok?  mem-ok?
+        8 +loop
+    loop loop  mark-1 rewind  report ;
+: pick-copies ( -- )
+    s" pick" begin-copies
+    8 0 do  i a !
+        11 22 33 44 55 66 77 88 a @ plain @ execute want grab
+        /spots 0 do  11 22 33 44 55 66 77 88 a @ spots i + @ execute got grab ok?  8 +loop
+    loop  mark-1 rewind  report ;
+
+\ --- and what was compiled ---
+\ Is the code of `: t dup ;` the primitive's own? HEAD is the size of what comes
+\ before it, the prolog on ARM64, and TAIL of what comes after, the return.
+: t-empty ;
+here ' t-empty - constant empty#   empty# 1 <> 4 and constant head
+: copied? ( c-addr u -- )  \ prints the word, and how many bytes were copied
+    begin-op  prim!  mark-1 mark  word{ }word  here over - empty# -   ( xt u )
+    op$ op# @ type ." :" dup .
+    >r head +  r@ plain @ r>  compare 0= if ." same" else ." DIFFERS" then cr
+    mark-1 rewind ;

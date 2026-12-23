@@ -47,7 +47,7 @@ the case that otherwise costs a `dup` and a `rot` to set up:
 
 A local is read just by writing it. Reading one costs a memory load, not a
 call — the compiler resolves the name while compiling and emits the load
-directly, so locals are not slower than the stack shuffling they replace.
+directly. That is about the cost of a `dup`.
 
 Locals live on their own stack, so they do not interact with `>r` / `r>`, and
 they are per-thread: a worker running a word with locals cannot disturb the

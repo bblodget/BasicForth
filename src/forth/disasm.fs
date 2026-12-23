@@ -20,7 +20,8 @@
 \    of a value or a deferred word -- is annotated with the word's name,
 \    and one further into a body with how far:
 \    the readable half no external tool can do alone. The idiom
-\    addresses are self-calibrated from :noname probes at load time.
+\    addresses are self-calibrated from :noname probes at load time. A
+\    primitive copied in place has its name on the first line of the copy.
 \  - primitives (CodeLen == 0): the code sits in the (unstripped,
 \    no-pie) binary itself; `objdump -d --start-address` finds it and
 \    the symbol table both bounds it and labels its call targets.
@@ -248,6 +249,40 @@ variable (d-newer)
     2dup type
     (d-last-0x) if (d-hexnum) if (d-name.) then then cr ;
 
+\ --- naming a primitive copied in place ---
+\ A reference to a short primitive is a copy of its instructions (docs/Compiler.md)
+\ and there is no call to name. Nothing records it, but the bytes are the
+\ primitive's own: where an instruction starts, look for the longest one that is
+\ laid down there. Its header says how long it is.
+variable (d-lim)                            \ the listed word's end
+variable (d-past)                           \ lines before this are named already
+variable (d-best)
+: (nt>copy) ( nt -- u )                     \ bytes a reference copies, or 0
+    (nt>xtf) dup 12 + w@ $FFFF = if 18 + c@ else drop 0 then ;
+: (nt>form) ( nt -- addr )                  \ where the bytes to copy start
+    dup (nt>xt) swap (nt>xtf) 19 + c@ + ;
+\ On x86-64 `if` starts as `drop` does, and goes on to test %rax.
+: (d-if?) ( addr -- f )  (d-x86?) if l@ $FFFFFF and $C08548 = else drop false then ;
+: (d-copy?) ( addr nt -- f )                \ is this primitive laid down here?
+    dup (nt>copy) ?dup 0= if 2drop false exit then
+    swap (nt>form) swap >r                  ( addr form ) ( R: u )
+    over r@ + dup (d-lim) @ >  swap (d-if?) or if 2drop r> drop false exit then
+    r@ swap r> compare 0= ;
+: (d-copy>nt) ( addr -- nt | 0 )
+    0 (d-best) !  (latest@)
+    begin dup while
+        2dup (d-copy?) if
+            dup (nt>copy)  (d-best) @ dup if (nt>copy) then  > if dup (d-best) ! then
+        then @
+    repeat 2drop (d-best) @ ;
+: (d-line) ( a u -- )       \ one line of a dictionary word
+    2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
+    dup (d-past) @ < if drop type cr exit then
+    dup (d-copy>nt) ?dup 0= if drop (d-annotate) exit then
+    tuck (nt>copy) + (d-past) !                                 ( a u nt )
+    -rot type ."   \ " (nt>name) 2dup type
+    s" r@" compare 0= if ."  or i" then cr ;    \ in a loop, the index is there
+
 \ --- dictionary words: split into code spans (objdump) + data spans ---
 : (d-rm-tmp) ( -- ) (d-tmp) (d-tmp#) @ (sh-rm) ;
 : (d-objdump) ( start end -- )              \ decode one code span
@@ -263,7 +298,7 @@ variable (d-newer)
         \ section", the synthetic <.data> label) are objdump boilerplate
         (cmd-ln) swap
         2dup (d-code-line?) if
-            over c@ bl = if (d-annotate) else 2drop then
+            over c@ bl = if (d-line) else 2drop then
         else 2drop then
     repeat (cmd-close) ;
 : (d-data.) ( a u -- )      \ synthetic-line prefix: addr + capped hex column
@@ -314,7 +349,7 @@ variable (d-p)  variable (d-span)  variable (d-end)
     repeat
     (d-end) @ (d-flush) ;
 : (d-dict) ( xt len -- )
-    over (d-xt) !
+    over (d-xt) !  2dup + (d-lim) !  0 (d-past) !
     s" basicforth-dis" (sh-mktemp) 0= if
         2drop ." dis: cannot create a temp file (TMPDIR too long?)" cr exit then
     (cmd-ln) swap (d-tmp) (d-tmp#) (d-keep)

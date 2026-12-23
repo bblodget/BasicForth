@@ -2,8 +2,8 @@
 
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
-optimizer path was reopened on 2026-12-21. Steps 1 to 6 are built; the steps
-after it are not.
+optimizer path was reopened on 2026-12-21. Steps 1 to 7 are built; step 8 is
+not.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
 their detail, are in `docs/TODO.md` under "Performance / Optimizer"; this
@@ -532,6 +532,90 @@ be copied, a padding test that catches a wrong mark, and a size limit.
   dictionary. The limit, and whether the dictionary grows, are settled by
   measuring.
 - **Shows in:** `cd16sim`, `mandel`, `i 1+ 1+ 1+ 1+ drop`.
+
+**Built 2026-12-22,** on both architectures. [Compiler.md](Compiler.md) has the
+rules and the list of words under "Primitives Copied in Place". Sixty-two
+primitives carry the mark. The six return stack words among them are a change of
+their own, since x86-64 needs a second form of each. On the laptop, two runs of
+each build:
+
+| Row | Step 6 | Copied, without the return stack words | With them | Of step 6 |
+|---|---|---|---|---|
+| `fib` | 69.5, 69.7 ms | 21.0, 22.0 ms | 22.7, 22.9 ms | 0.33x |
+| `siev` | 102.2, 102.8 ms | 46.8, 46.1 ms | 41.6, 41.5 ms | 0.41x |
+| `matrix` | 10.9, 10.9 ms | 5.0, 4.9 ms | 3.1, 3.2 ms | 0.29x |
+| `bubble` | 50.9, 47.8 ms | 35.8, 36.7 ms | 35.8, 38.7 ms | 0.76x |
+| `mandel` | 27.7, 27.7 ms | 14.4, 14.0 ms | 10.7, 11.0 ms | 0.39x |
+| `cd16sim` | 180.3, 178.2 ms | 83.4, 82.6 ms | 84.6, 84.7 ms | 0.47x |
+| `fcp` | 372.2, 368.5 ms | 198.2, 199.2 ms | 194.5, 195.0 ms | 0.53x |
+| `i 1+ 1+ 1+ 1+ drop` | 3.8, 3.7 ns | 0.7, 0.6 ns | 0.8, 0.7 ns | 0.20x |
+
+- **The size limit is 24 bytes, 6 instructions on ARM64.** Three were measured,
+  without the return stack words. Times are the first of two runs:
+
+| Limit, bytes and instructions | None copied | 12 and 3 | 16 and 4 | 24 and 6 |
+|---|---|---|---|---|
+| `fib` | 70.1 ms | 23.9 ms | 21.9 ms | 21.1 ms |
+| `siev` | 100.9 ms | 62.8 ms | 53.1 ms | 46.0 ms |
+| `matrix` | 10.9 ms | 6.8 ms | 4.9 ms | 5.0 ms |
+| `bubble` | 50.0 ms | 54.5 ms | 44.8 ms | 35.5 ms |
+| `mandel` | 27.5 ms | 19.7 ms | 13.8 ms | 14.3 ms |
+| `cd16sim` | 176.6 ms | 96.5 ms | 82.1 ms | 83.8 ms |
+| `fcp` | 365.5 ms | 218.7 ms | 203.1 ms | 197.8 ms |
+| `core.fs`, x86-64 | 157,299 | 164,856 | 166,968 | 170,024 |
+| `core.fs`, ARM64 | 150,432 | 159,880 | 165,400 | 169,016 |
+
+  From 16 to 24 bytes `core.fs` grows by 3 KB, `bubble` gains 21% and `siev` 13%.
+  It is also the smallest of the three at which every marked word fits on both
+  architectures, so that both copy the same ones.
+
+- **Dictionary used, in bytes.** The 512 KB are enough: `cd16sim` leaves 43 KB.
+
+| After loading | x86-64 | ARM64 |
+|---|---|---|
+| `core.fs` | 171,128, was 157,299 | 170,232, was 150,432 |
+| `cd16sim` | 480,645, was 463,365 | 478,208, was 453,816 |
+| `fcp` | 292,237, was 271,973 | 295,512, was 266,408 |
+
+| `core.fs`, optimizations on | x86-64 | ARM64 |
+|---|---|---|
+| references copied | 2609 | 2609 |
+| ... `dup` | 433 | 433 |
+| ... `drop` | 350 | 350 |
+| ... `2drop` | 266 | 266 |
+| ... `+` | 175 | 175 |
+| ... `r>` `>r` `r@` | 303 | 303 |
+| ... `2dup` | 120 | 120 |
+| ... `over` | 116 | 116 |
+| ... `swap` | 112 | 112 |
+| ... `c@` | 105 | 105 |
+| ... `@` | 99 | 99 |
+| ... `1+` | 69 | 69 |
+| ... `-` | 59 | 59 |
+| ... `nip` | 57 | 57 |
+| ... `1-` | 44 | 44 |
+| ... the other 32 that occur | 301 | 301 |
+| primitives still called | 649 | 649 |
+
+- **The padding test became a check of the machine code.**
+  `tests/check_copied_primitives.py` disassembles every primitive in both
+  `core.s` files. It catches an address or a jump in a marked one, and also a
+  primitive that could be marked and is not.
+- **Left as calls, and why.** `type` (134 places) and the file and parsing words
+  do real work, so the call is not what they cost. `?dup` (26) has a branch in it.
+  `base` (18), `>in` (18) and `state` (12) hold the address of a variable:
+  compiling them as an address, as a variable is, is what would help them.
+  `depth`, `/`, `mod` and `popcount` are too long, or trap, or use an address.
+- **`cells`, `cell+` and `u>` are still called,** being colon words, though
+  `cell+` is one add and a return.
+- **The primitives that `of` and `endcase` lay down are still calls.** They are
+  compiled by the assembly itself and not as references.
+- **ARM64 definitions that no longer call anything** still save and restore the
+  return address. That is the fix described under step 4, and there are more of
+  them now.
+- **With the switch off** the dictionary is byte for byte what it was, apart from
+  the addresses of primitives that moved in the binary.
+- **Not yet measured on the Pi 400.**
 
 ### 8. Measure again, then decide
 

@@ -34,53 +34,63 @@ Define a word, then ask to see its machine code:
     dis sq
 
 The banner tells you where the code lives (an address in the
-*dictionary*) and how big it is — a couple dozen bytes at most. Then the
-listing: a `call` to `dup`, and normally a `jmp` to `*` (on ARM64 they are
-`bl` and `b`, with an `stp`/`ldp` pair that saves the return address and
-restores it). That's the whole word. `next`.
+*dictionary*) and how big it is — a few dozen bytes at most. Then the
+listing, one machine instruction to a line. Normally it is seven instructions
+that do the work and a `ret` (on ARM64 there is also an `stp`/`ldp` pair, which
+saves the return address and restores it). `\ dup` stands beside the first
+instruction of the `dup`, and `\ *` beside the first of the `*`. That's the whole
+word. `next`.
 
-## Subroutine Threaded Code
+## Copied, not called
 
-Look at what the compiler did with `: sq dup * ;` — it compiled one
-instruction per word in the definition, and each one runs that word. This
-scheme is called **Subroutine Threaded Code**, and it's the heart of
-BasicForth: your definition *is* a machine-code subroutine, run by the CPU
-directly.
+Look at what the compiler did with `: sq dup * ;`. Both words are so short that
+going to them and coming back would cost more than the work they do, so it
+copied their instructions into `sq`, one after the other. Your definition *is* a
+machine-code subroutine, run by the CPU directly.
 
-Why is the last one a jump? A `call` comes back, and after `*` there is
-nothing left for `sq` to do but return. So `sq` jumps, and `*` returns
-straight to whoever called `sq`. When the last thing is not a call, the
-definition ends in a `ret` of its own, as you'll see. (Started with
-`BASICFORTH_OPTIMIZE=0`, BasicForth compiles the last one as a `call` too,
-and a `ret` after it, in every definition.)
-
-The `\ dup` and `\ *` at the ends of the lines are `dis` helping you: a
-raw listing only shows target addresses, so `dis` looks each one up in the
-dictionary and writes the word's name in the margin. `next`.
+The names in the margin are `dis` helping you: a raw listing only shows
+instructions, so `dis` recognizes the ones that came from a built-in word and
+writes the word's name beside them. (Started with `BASICFORTH_OPTIMIZE=0`,
+BasicForth copies nothing: `sq` is then a `call` to `dup`, a `call` to `*` and a
+`ret`.) `next`.
 
 ## Inside a building block
 
-Those `call`s land in real code too. Look inside `dup`:
+Where did those instructions come from? Look inside `dup`:
 
     dis dup
 
 This time the banner says *primitive*: `dup` isn't compiled Forth, it's
 hand-written assembly living in the BasicForth binary itself, under the
 symbol `forth_dup`. Three instructions on x86-64: fetch the top of stack,
-grow the stack, store the copy. The register there (`%r15` on x86-64,
+grow the stack, store the copy. They are the ones you saw in `sq`, with a `ret`
+after them. The register there (`%r15` on x86-64,
 `x19` on ARM64) is the **data stack pointer** — the stack your numbers
 live on is just memory it points at. `next`.
 
-## Calls all the way down
+## Subroutine Threaded Code
 
-Your words and the built-ins are the same kind of thing. Prove it:
+What about a word of your own?
 
     : cube  dup sq * ;
     dis cube
 
-One line for each of the three words — and the middle call's target is your
-own `sq`, annotated just like the primitives around it. When you define a word, you
-extend the machine's vocabulary on equal footing with `dup` and `*`.
+Between the `dup` and the `*` there is one instruction for `sq`: a `call` (on
+ARM64 a `bl`), with the name of the word it goes to. The CPU runs `sq` and comes
+back for the rest. Calling one word after another is called **Subroutine
+Threaded Code**, and it's the heart of BasicForth. All of your own words are
+called like this, and so are the built-in ones that are too long to copy. `next`.
+
+## The last call is a jump
+
+    : fourth  sq sq ;
+    dis fourth
+
+`fourth` calls `sq` twice, but normally there is one `call`, and then a `jmp` (on
+ARM64 a `b`). A `call` comes back, and after the second `sq` there is nothing left
+for `fourth` to do but return. So it jumps, and `sq` returns straight to whoever
+called `fourth`. When the last thing is not a call, as in `cube`, the definition
+ends in a `ret` of its own. (With `BASICFORTH_OPTIMIZE=0` every definition does.)
 `next`.
 
 ## A number becomes an instruction
@@ -93,8 +103,7 @@ Numbers need different treatment — there's no `call 5`. Look:
 No call at all. The compiler builds the 5 *into* an instruction that
 writes it straight to the stack, so the number is right there in the
 disassembly where you can read it. That is the cheapest thing it could
-possibly do: nothing is fetched, nothing is called. And here is the `ret`:
-there is no last call to jump to. `next`.
+possibly do: nothing is fetched, nothing is called. `next`.
 
 ## A sum becomes a number
 

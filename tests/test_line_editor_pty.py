@@ -576,6 +576,14 @@ t.run(b"hello", b"Hi Hi Hi")
 report("ctrl-c stops a printing loop", t.stop(after=0) and t.alive(), t.last)
 t.keys(b"quiet\r")
 report("ctrl-c stops a silent loop", t.stop() and t.alive(), t.last)
+# Nothing in this loop is a call: the primitives are copied into it, so the press
+# lands in the dictionary, between any two of their instructions.
+t.run(b": churn  1 2 3  begin rot swap over + 1- nip dup 2dup 2drop again ;")
+churned = True
+for i in range(5):
+    t.keys(b"churn\r")
+    churned = t.stop(after=0.05 + 0.03 * i) and t.alive() and churned
+report("ctrl-c stops a loop of copied primitives, wherever it lands", churned, t.last)
 t.keys(b"key drop\r")
 report("ctrl-c stops a program waiting for a key", t.stop() and t.alive(), t.last)
 t.keys(b"600000 ms\r")

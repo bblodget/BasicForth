@@ -4,3 +4,6 @@
 
 # No speech engine is installed on a runner; piper needs a voice downloaded.
 real engine render+decode (no engine: install piper, or export VOICE_ENGINE_CMD -- see help engines)
+
+# A runner has the assembler of its own architecture only. The laptop has both.
+the copied primitives of the other architecture (no binutils for it)
