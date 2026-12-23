@@ -128,6 +128,26 @@ t: 44 bytes at 00459C6C (dictionary)
   459c97:  c3                    ret
 ```
 
+**A comparison in front of `if`, `while` or `until` leaves no call.** The two are a
+compare and a jump, and the jump is the opposite of the comparison, since it is
+taken when the answer is false:
+
+```
+> : t 5 < if 1 else 2 then ;
+ ok
+> dis t
+t: 42 bytes at 00459C6C (dictionary)
+  459c6c:  49 83 3f 05           cmpq   $0x5,(%r15)
+  459c70:  4d 8d 7f 08           lea    0x8(%r15),%r15
+  459c74:  0f 8d 10 00 00 00     jge    0x459c8a
+  459c7a:  49 83 ef 08           sub    $0x8,%r15
+  459c7e:  49 c7 07 01 00 00 00  movq   $0x1,(%r15)
+  459c85:  e9 0b 00 00 00        jmp    0x459c95
+  459c8a:  49 83 ef 08           sub    $0x8,%r15
+  459c8e:  49 c7 07 02 00 00 00  movq   $0x2,(%r15)
+  459c95:  c3                    ret
+```
+
 ## Idiom-aware listings
 
 Compiled code embeds data in the instruction stream in exactly two shapes:

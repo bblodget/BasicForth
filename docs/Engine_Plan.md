@@ -2,7 +2,7 @@
 
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
-optimizer path was reopened on 2026-12-21. Steps 1 to 5 are built; the steps
+optimizer path was reopened on 2026-12-21. Steps 1 to 6 are built; the steps
 after it are not.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
@@ -480,6 +480,45 @@ whole plan so far against v0.24.0:
 
 - **Needs:** 5.
 - **Shows in:** `fcp`, `bubble`, `fib`. Less on ARM64.
+
+**Built 2026-12-22,** on both architectures. [Compiler.md](Compiler.md) has the
+rules and the shapes under "A Comparison and Its Branch". On the laptop, two runs
+against the baselines saved after step 5 (`tests/bench/step5-laptop.json`):
+
+| Row | Laptop | Of step 5 |
+|---|---|---|
+| `fib` | 69.0, 69.2 ms | 0.94x, 0.94x |
+| `siev` | 99.8, 102.0 ms | 0.99x, 1.01x |
+| `matrix` | 10.9, 10.7 ms | 0.99x, 0.97x |
+| `bubble` | 47.7, 48.6 ms | 0.70x, 0.71x |
+| `mandel` | 27.5, 28.5 ms | 0.98x, 1.02x |
+| `cd16sim` | 175.9, 177.4 ms | 1.00x, 1.01x |
+| `fcp` | 363.5, 366.7 ms | 0.98x, 0.99x |
+
+- **`fcp` moves little.** Its busy tests are not comparisons: they are `and if`,
+  and flags from colon words such as `edge?`.
+- **The Pi 400 is not measured yet.**
+
+| `core.fs`, optimizations on | x86-64 | ARM64 |
+|---|---|---|
+| branches of `if`, `while` and `until` (and `of`) | 813 | 813 |
+| ... taken together with a comparison | 451 | 451 |
+| ... ... a comparison with 0 | 279 | 279 |
+| ... ... with another known operand | 100 | 100 |
+| ... ... of two stack items | 72 | 72 |
+| ... on a plain flag | 362 | 362 |
+| dictionary, bytes | 157,299, was 161,420 | 150,432, was 152,716 |
+
+- **With the switch off** the dictionary is byte for byte what it was, apart from
+  the addresses of primitives that moved in the binary.
+- **`u>` is still called,** and with it the 9 places in `core.fs` where `u>` stands
+  in front of one of the three. It is a colon word, `swap u<`. Making it a
+  primitive with a `K_` code would take it in, but it would also change the
+  dictionary with the switch off.
+- **`and if` is the next largest group** that could be one test and jump, 18 places
+  in `core.fs`. A comparison in front of `0= if`, 18 more, still makes a flag that
+  the `0=` tests.
+- **`of` and `?do` are as they were.**
 
 ### 7. Short primitives copied in place
 

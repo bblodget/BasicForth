@@ -140,7 +140,8 @@ First comes `1 and`. There is normally no `call` for it: the compiler held the
 1 inside. Then comes a short test-and-branch sequence, and the
 jump's target is an address *inside this same listing* — skip ahead and
 you'll find the instruction it lands on. `if`/`else`/`then` vanish at
-compile time; only jumps remain. (The three numbers are built into
+compile time; only jumps remain. A comparison goes with them: in `5 < if` there
+is normally no `<` to call, only a compare and a jump. (The three numbers are built into
 instructions, as you now expect.) `next`.
 
 ## A variable is code too

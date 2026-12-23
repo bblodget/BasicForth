@@ -177,13 +177,15 @@ leaves it on. A change while running applies to what is compiled after it.
 ## Waiting Items
 
 A number is not compiled when the compiler meets it. It waits, so that the next
-word can use it. Two things can come of that:
+word can use it. A comparison waits too. Three things can come of that:
 
 - **Folding.** `1024 4 *` compiles one number, 4096.
 - **One known operand.** `4 +` compiles one add that holds the 4, and `v @` one
   load that holds the address of `v`. There is no push and no call.
+- **A comparison and its branch.** `5 < if` compiles one compare and one jump, and
+  no flag.
 
-If the next word can use none of it, the number is compiled as it would have been
+If the next word can use none of it, what waits is compiled as it would have been
 at once.
 
 What waits is a queue of up to eight items (`wait_items`), oldest first. Each is a
@@ -193,6 +195,11 @@ value and a type:
 |---|---|---|
 | `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant | an immediate |
 | `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADR` on ARM64 |
+| `WAIT_COMPARE` | a comparison or a zero test | not pushed: compiled as the flag it leaves |
+
+The type of a comparison also holds its `K_` code, whether its known operand is an
+address, and `WAIT_STACK` if it has none. The value is the operand, or with
+`WAIT_STACK` the word's xt.
 
 The answer to a fold is an address if one of its inputs was and the answer is
 still inside the dictionary, so `buf 16 +` is an address and `end buf -` a number.
@@ -208,21 +215,19 @@ have seen without a queue.
 
 | Where | What it covers |
 |---|---|
-| the outer interpreter, before an immediate word | `[` `;` `exit` `if` `then` `begin` `do` `loop` `does>` `recurse` `[']`, strings, and every immediate word of a program's |
+| the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `does>` `recurse` `[']`, strings, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
 | the outer interpreter, at the end of a line | what runs between lines |
 | `compile_ref` | calls, values, deferred words, `does>` words |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
-Six immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
-7): `literal` `[char]` `to` `is` `(` and `\`. They either add an item or have
-nothing to do with the code, so `5 ( five ) +` is still one add. While the
+Nine immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
+7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
+write out anything else. `literal` `[char]` `to` `is` `(` and `\` either add an item or
+have nothing to do with the code, so `5 ( five ) +` is still one add. While the
 interpreter runs one of them, `wait_direct` is true. When a program runs one
 instead, `: lit, postpone literal ;`, `wait_direct` is false and the word writes
 its item out before it returns (`wait_settle`), since the program's code runs next.
-
-`if`, `while` and `until` are ordinary immediate words here, so a comparison in
-front of one is compiled in full.
 
 **Giving up a definition forgets what waits.** `tail_reset` clears the queue, and
 so does the fault handler. A THROW that is caught inside an open definition
@@ -257,7 +262,7 @@ architectures. The value may be of either type.
 | `+` `-` `and` `or` `xor` | one instruction on `(%r15)` | one instruction |
 | `*` | `imul`, and a store | `MOV` and `MUL` |
 | `lshift` `rshift` | one shift, the count modulo 64 | one shift |
-| `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` | compare, `setcc`, `neg`, store | `CMP` and `CSETM` |
+| `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=`, when the flag is kept | compare, `setcc`, `neg`, store | `CMP` and `CSETM` |
 | `@` `c@` `w@` `l@` | a load, and a push | a load, and a push: no other instructions |
 | `!` `c!` `w!` `l!` | pop, store | pop, address, store: no others |
 | `+!` | pop, one add to memory | pop, address, load, add, store: no others |
@@ -306,13 +311,74 @@ integration suite if a primitive with `F2_PURE` does anything but work on the da
 stack, if one that could have the flag does not, if the number of inputs is
 wrong, or if the architectures differ.
 
+### A Comparison and Its Branch
+
+`=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` and the zero tests `0=` `0<>` `0<` `0>`
+wait when they are met, unless every operand is known and the answer can be
+folded. If the next word is `if`, `while` or `until`, `compile_test` compiles the
+two as one: a compare, and a jump taken when the comparison is false.
+
+```
+x86-64                               ARM64
+  cmpq $5,(%r15)                       ldr x9, [x19], #8      \ 5 < if
+  lea  8(%r15),%r15                    cmp x9, #5
+  jge  ...                             b.ge ...
+
+  mov  (%r15),%rax                     ldp x10, x9, [x19], #16   \ < if
+  add  $16,%r15                        cmp x9, x10
+  cmp  %rax,-8(%r15)                   b.ge ...
+  jge  ...
+
+  cmpq $0,(%r15)                       ldr x9, [x19], #8      \ 0= if
+  lea  8(%r15),%r15                    cbnz x9, ...
+  jne  ...
+```
+
+| In front of the branch | x86-64 | ARM64 |
+|---|---|---|
+| a comparison, one operand known | 14, 17 or 23 bytes | 12 to 28 |
+| `0=` `0<>`, and `0 =` `0 <>` | 14 | 8 |
+| `0<` `0>` | 14 | 12 |
+| a comparison of two stack items | 17 | 12 |
+| any other flag | 16 | 8 |
+
+- **A zero test is a comparison with a known 0**, and compiles as one.
+- **Known operands** take the immediates and registers given above.
+- **On x86-64 the stack pointer moves by `lea`** after the compare, since `add`
+  would change the flags. ARM64's loads move it.
+- **The stack is touched as before,** so too few items still end in `stack
+  underflow`.
+- **It is the same branch to everything else.** `compile_test` returns the address
+  that `then`, `else` and `repeat` patch, `until` patches it at once, and
+  `TAIL_FLOW` and `tail_join` see it as they see the branch on a plain flag.
+- **ARM64 reach:** `B.cond` and `CBNZ` reach 1 MB, as `CBZ` does. Both ends are in
+  the dictionary, which is smaller, and the assembly stops with an error if it is
+  ever made larger than that. `TBNZ`, which would test a sign in one instruction,
+  reaches 32 KB and is not used.
+
+**Only one comparison waits, and by itself.** What was under it is written out
+when it joins the queue. Anything that joins after it, and any primitive, writes it
+out first (`wait_flag`). So `known_fold` and the `known_` routines never meet one.
+
+**A comparison that no branch takes is compiled as its flag:** the call to the
+primitive if its operands are on the stack, which may still become a jump at the
+end of a definition, or the short form with its operand built in. `5 < 0= if` makes
+a flag of `5 <` and one compare and jump of `0= if`.
+
+These are not taken as one:
+
+- a comparison and its branch on different lines, or with `[ ]` between them;
+- a branch that a macro compiles, since `postpone` leaves nothing waiting;
+- `u>` and `within`, which are colon words;
+- `of`, which compiles calls to `over` and `=` and a branch on the flag;
+- `?do`, which has a compare of its own.
+
 ### Adding a Type
 
-A comparison that waits for `if` needs three things: a type of its own, a case in
-`wait_flush` that pushes it as a flag, and `F2_WAITS` on `if`, `while` and
-`until`, which then take the comparison or write everything out. `known_fold` and
-the `known_` routines treat every item as a number, so they have to turn a
-comparison into one first.
+A new kind of item needs a type and a case in `compile_item`, which `wait_flush`
+calls to write each item out. `known_fold` and the `known_` routines treat every
+item as a number or an address, so a type that is neither has to be kept from them,
+as `wait_flag` does with a comparison, or handled in each.
 
 ## Tail Calls
 
@@ -640,10 +706,12 @@ internally:
 | Helper            | x86-64        | ARM64         | Purpose                    |
 |-------------------|---------------|---------------|----------------------------|
 | `compile_word`    | 5-17 bytes    | 4-20 bytes    | Compile a reference to a word, by its type |
-| `compile_ref`     | the same      | the same      | The same, and may leave a number or an address waiting |
+| `compile_ref`     | the same      | the same      | The same, and may leave a number, an address or a comparison waiting |
 | `wait_push`       | nothing       | nothing       | Add a number or an address to what waits |
 | `wait_flush`      | each item's   | each item's   | Compile everything that waits |
-| `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, or compile it with its operand built in |
+| `wait_flag`       | 5-24 bytes    | 4-32 bytes    | Compile a comparison that waits as its flag |
+| `compile_test`    | 14-23 bytes   | 8-28 bytes    | The branch of `if`, `while` and `until`, with a comparison if one waits |
+| `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operand built in |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at HERE       |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |
 | `tail_judge`      | nothing       | nothing       | Decide that for a word, from its header |

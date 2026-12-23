@@ -57,7 +57,7 @@ Bit 4         F2_CLEAN        a colon word that touches no return address but it
                               own, and calls only such words
 Bit 5         F2_CALLED       a primitive that has to be called, not jumped to
 Bit 6         F2_PURE         a primitive the compiler may run, given known inputs
-Bit 7         F2_WAITS        an immediate word that may run with numbers waiting
+Bit 7         F2_WAITS        an immediate word that may run with something waiting
 ```
 
 Bits 4 and 5 say whether a definition that ends in the word may end in a jump

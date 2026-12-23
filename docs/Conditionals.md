@@ -44,12 +44,19 @@ test %rax, %rax        # set zero flag                 [48 85 C0]
 jz rel32               # jump if false                 [0F 84 xx xx xx xx]
 ```
 
+**With a comparison in front** — 14 to 23 bytes, and no flag. For `5 < if`:
+```
+cmpq $5, (%r15)        # compare the item              [49 83 3F 05]
+lea 8(%r15), %r15      # pop, flags unchanged          [4D 8D 7F 08]
+jge rel32              # jump if false                 [0F 8D xx xx xx xx]
+```
+
 **Unconditional (branch)** — 5 bytes:
 ```
 jmp rel32              # always jump                   [E9 xx xx xx xx]
 ```
 
-Both use the same offset formula: `target - (offset_field_addr + 4)`.
+All use the same offset formula: `target - (offset_field_addr + 4)`.
 
 ### ARM64
 
@@ -59,6 +66,13 @@ LDR X9, [X19], #8     # pop flag from data stack      [F8408669]
 CBZ X9, offset         # branch if zero                [B4000009 + offset]
 ```
 
+**With a comparison in front** — 8 to 28 bytes, and no flag. For `5 < if`:
+```
+LDR X9, [X19], #8     # pop the item                  [F8408669]
+CMP X9, #5             #                               [F100153F]
+B.GE offset            # branch if false               [5400000A + offset]
+```
+
 **Unconditional (branch)** — 4 bytes:
 ```
 B offset               # always branch                 [14000000 + offset]
@@ -66,9 +80,14 @@ B offset               # always branch                 [14000000 + offset]
 
 ARM64 offsets are encoded as bitfields within the instruction word:
 - **B**: 26-bit signed word offset in bits [25:0] (range: +/-128 MB)
-- **CBZ**: 19-bit signed word offset in bits [23:5] (range: +/-1 MB)
+- **CBZ**, **CBNZ**, **B.cond**: 19-bit signed word offset in bits [23:5]
+  (range: +/-1 MB)
 
-Patching reads the instruction, detects B vs CBZ by checking bit 31,
+`if`, `while` and `until` compile a comparison right in front of them and their
+branch as one. [Compiler.md](Compiler.md) has every form, under "A Comparison and
+Its Branch".
+
+Patching reads the instruction, tells B from the others by its top three bits,
 calculates the word offset, and encodes it into the appropriate bitfield.
 
 ## Compile-Time Stack Tags
