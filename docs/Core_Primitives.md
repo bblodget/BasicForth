@@ -151,6 +151,16 @@ the flags with the code, and run as part of the integration suite. A `K_` form
 has to do exactly what the primitive does, for every input: `tests/waiting.fs`
 compares them.
 
+## Where a Primitive Sits (x86-64)
+
+The x86-64 primitives start on a 64-byte boundary, and each routine starts
+on a 16-byte one: there is a `.balign 16` before every `.global forth_` in
+`src/arch/x86/core.s`. A new primitive takes the same line. Where a short
+routine falls against a cache line decides its speed by several percent, and
+with the alignment a routine added among them moves the later ones by whole
+steps of 16 and no less. ARM64 has no such line: the effect has not been seen
+there.
+
 ## Current Primitives
 
 ### Stack Operations
