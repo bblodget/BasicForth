@@ -4,6 +4,40 @@
 
 Assembly changed on both architectures.
 
+### Faster: a string in a definition
+
+The text of `s"`, `s\"`, `."`, `c"` and `abort"` is no longer in the code
+of the definition that uses it. It goes to a string space of its own, and
+the code holds two plain numbers, the address and the length. Nothing is
+called to fetch a string, and the numbers can be used directly by the next
+word: `s" abc" nip` compiles the number 3. This is the third part of
+separating code from data.
+
+    a string handed to a word        5.2 ns to 0.6    (laptop)
+    s" abc" 2drop                    4.5 ns to none   12.4 ns to none
+
+(laptop, then Pi 400.) Programs run as fast as before on both machines.
+
+What changes for a program:
+
+- **The string space holds 128 KB.** `core.fs` uses 7 KB of it, and 17 KB
+  with nine libraries loaded. Past the end is an error like a full
+  dictionary: `string space full`, the definition given up, and the
+  prompt again.
+- **The dictionary has more room,** since text no longer takes it:
+  `core.fs` takes 177 KB, was 181.
+- **A `marker`, an error in a definition and Ctrl-C** give back the string
+  text with the rest.
+- **`dis`** shows the text beside its address: `\ s" hello"`.
+- **`tutorial Machine-Code`:** the step on text is now "Text becomes two
+  numbers".
+
+### Fixed: `:` refused once after a stack fault in a long definition
+
+A stack underflow or overflow on the second or later line of a definition
+left that definition half open, and the next `:` answered that a
+definition was still open. The fault now drops the whole definition.
+
 ### Faster: a constant, variable, value or deferred word reached by `execute`
 
 These words, and the children of a `does>` word, now share one short piece

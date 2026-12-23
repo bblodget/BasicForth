@@ -90,12 +90,36 @@ carry no such limit and run in parallel freely.
       a `does>` word: `x` silently keeps its plain address, as before
       this change.
 
-- [ ] **`[ENGINE]` The split track, step 3 next: `s"` text out of line.**
-      Then the split itself (code to its own region, a global code
-      pointer), headers, and read-only code. Start-up is 1 ms slower on
-      the laptop and 5 ms on the Pi after steps 1 and 2, in `find`;
-      the header region (step 5) is expected to win it back and that is
-      to be measured there.
+- [x] **`[ENGINE]` The split track, step 3: the text of a compiled
+      string is outside the code. DONE 2026-12-23.** A string space of
+      128 KB with a pointer of its own; `s"`, `s\"`, `."`, `c"` and
+      `abort"` compile numbers; every rollback goes through one
+      dictionary record (`dict_save`, `dict_restore`) with cells to
+      spare for code and headers; one routine says where the region is
+      (`docs/Engine_Plan.md`, "Step 3, Built"). `make gates-all` and
+      the Pi 400 passed with the switch on and off. Fixed on the way:
+      `:` refused once after a stack fault on a later line of a
+      definition.
+      **Open, Brandon's:** the wording `string space full`; whether a
+      word should report free string space, as `unused` does for the
+      dictionary; whether strings keep a region of their own or join
+      the data region when code moves (step 4).
+      **Seen and left:** `s" abc" nip` leaves the text in the string
+      space though nothing points at it. A file loaded from inside an
+      open definition that leaves a definition unclosed rolls the
+      outer definition's strings back with its HERE, as before for
+      HERE. `(session-restore)` does not move the fault anchor, as
+      before.
+
+- [ ] **`[ENGINE]` The split track, step 4 next: code to a region of its
+      own,** with a global code pointer in the dictionary record's
+      fourth cell. Then headers, and read-only code. To settle when it
+      is briefed: the points under "Relocation and macOS" in
+      `docs/Engine_Plan.md` (regions at fixed distances, one emitter
+      for calls to primitives, one gate for writes into code, the
+      Ctrl-C test). Start-up is 1 ms slower on the laptop and 5 ms on
+      the Pi after steps 1 and 2, in `find`; the header region (step 5)
+      is expected to win it back and that is to be measured there.
 
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
       after the split track, on both architectures, with underflow kept

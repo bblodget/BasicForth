@@ -317,6 +317,43 @@ ns:
 - **It found a bug:** on x86-64 a second `does>` on a constant wrote past
   the end of the old stub.
 
+### 10. Strings Out of the Code
+
+The second region. The text of `s"`, `."`, `c"` and `abort"` was laid down
+in the middle of the code, behind a call to a routine that read its own
+return address, pushed the text's address and length, and returned past
+the text. Now the text goes to a string space of its own and the code
+holds two numbers. For `: t s" abc" type ;` on x86-64:
+
+    call   (s")
+    03 00 00 00 00 00 00 00 61 62 63      \ s" abc"
+    jmp    type
+
+became
+
+    sub    $0x8,%r15
+    movq   $0x4b0ee5,(%r15)     \ s" abc"
+    sub    $0x8,%r15
+    movq   $0x3,(%r15)
+    jmp    type
+
+The numbers go through the same path as a typed number, so they wait for
+the next word: `s" abc" nip` compiles the number 3.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| a string handed to a word, in ns | 5.2 to 0.6 | |
+| `s" abc" 2drop`, in ns | 4.5 to 0 | 12.4 to 0 |
+| the programs | within spread | within 1% |
+
+- **No program moved** by more than its spread. The gain is for a
+  program that handles strings in a loop.
+- **The dictionary got room back:** `core.fs` takes 177 KB, was 181.
+- **Every rollback now goes through one record,** which the code and
+  header regions will use in their turn.
+- **It found a bug:** a stack fault on a later line of a definition left
+  the next `:` refused once.
+
 ## Where Code Sits
 
 Several results on the laptop turned on where code or data landed in

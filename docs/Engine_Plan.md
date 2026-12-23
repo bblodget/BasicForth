@@ -820,7 +820,11 @@ and `docs/Compiler.md`, "Dictionary Records", have the details. In short:
 18.0 ms in both. The row `s" abc" 2drop` went from 4.5 ns to nothing, since it
 compiles nothing now. A string that is used, `s" abc"` and a call to a word that
 drops the two, went from 5.2 ns to 0.6 less the empty loop, which is what two
-numbers cost, and with the optimizations off from 6.1 to 1.2. The Pi was not measured.
+numbers cost, and with the optimizations off from 6.1 to 1.2.
+
+On the Pi 400 (`split3-pi400.json` against `split1-pi400.json`) every program is
+within 1% and start-up is 85 ms where it was 88. `s" abc" 2drop` went from 12.4 ns
+to nothing.
 
 **Size,** x86-64, in bytes. The strings are outside the total:
 
