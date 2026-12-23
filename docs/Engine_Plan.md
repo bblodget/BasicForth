@@ -390,8 +390,7 @@ baselines saved after step 3 (`tests/bench/step3-*.json`):
 - **`recurse exit` is rewritten at `;`,** since only then is it known whether
   the definition is clean.
 - **More makes a word unclean than the study listed:** a branch between an
-  `unloop` and its `exit`, `exit` with a loop open, `i` after an `unloop`, and
-  `does>` run on a finished colon word.
+  `unloop` and its `exit`, `exit` with a loop open, and `i` after an `unloop`.
 - **Hand-laid code after an early `exit`** does not undo a jump that `exit`
   has already compiled. It does not need to: that jump depends on its callee
   only.
@@ -721,14 +720,13 @@ the layout. In short:
 - **`to`, `is`, `defer!` and `does>` write data.** A cell is aligned, so a worker
   thread sees the old value or the new.
 
-**What still writes into finished code:**
+**Nothing in the engine writes into finished code.** The last place was
+`(does>)` when the newest word is a colon definition or a `:noname`, which
+put a jump in the middle of that word. Decided 2026-12-23: that is an error,
+`does>: the newest word is a colon definition`. `defer@` likewise refuses a
+word that is not deferred, as `defer!` does.
 
-1. `(does>)`, when the newest word is a colon definition or a `:noname` and not a
-   data word: a jump, 5 bytes at offset 13 on x86-64 and 4 bytes at offset 20 on
-   ARM64. This is the only place in the engine. Before step 6 it needs an answer:
-   an error, or write permission for that moment.
-
-Two things are not on that list but matter to steps 4 and 6. `;` changes code
+Two things matter to steps 4 and 6 all the same. `;` changes code
 already compiled in the word it is finishing (the frame that goes, a `recurse` that
 becomes a jump), as do `then` and its kin while a definition is open. And a program
 can write anywhere it has the address of, with `!` or `c!`.
@@ -796,8 +794,6 @@ From a survey of both architectures, 2026-12-21, less what steps 1 and 2 changed
 
 **What has to change:**
 
-- `does>` on a colon definition patches the code of a word that is already
-  finished, at run time (see above).
 - Every rollback moves one HERE that covers header, code and body at once:
   an aborted line, an unclosed definition in a file, a full dictionary,
   the fault handler, Ctrl-C, `marker`, and the session mark. Each needs a

@@ -156,9 +156,12 @@ A direct `is` typed at the prompt persists across `save`/`reload`, like `to` —
 see `help modules`. Deeper dive: docs/Deferred_Words.md.
 
 ## defer@ ( xt1 -- xt2 )
-Fetch a deferred word's current action from its xt — the raw form of
-`action-of`. Applying it to a non-deferred xt reads garbage; prefer `action-of`,
-which checks.
+Fetch a deferred word's current action from its xt. It is `action-of` for a
+program that has the deferred word's xt and not its name. Anything but a
+deferred word is refused: `defer@: not a deferred word`.
+
+    defer brain   ' negate is brain
+    ' brain defer@  ' negate = .     \ -1
 
 ## defer! ( xt2 xt1 -- )
 Install `xt2` as the action of the deferred word whose xt is `xt1`. It is `is`
@@ -205,6 +208,11 @@ word's data address on the stack.
     : constant2  create , does> @ ;   \ a home-grown CONSTANT
     99 constant2 x
     x .               \ 99
+
+The newest word has to be one that `create` made (or a constant, value or
+deferred word). On a colon definition `does>` is refused:
+`does>: the newest word is a colon definition`. That is what a defining word
+prints if it has no `create` in it.
 
 ## marker ( "name" -- )
 Define a dictionary restore point. Running the name later forgets it and

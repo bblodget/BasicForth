@@ -101,10 +101,10 @@ reads the cell each time it runs, so a later `is` reaches it.
 
 ## Introspection: `action-of`, `defer@`, and `see`
 
-`action-of <name>` pushes a deferred word's current action (checked); `defer@`
-is its raw ( xt1 -- xt2 ) form. `defer!` ( xt2 xt1 -- ) is `is` by xt. It has no
-header to check, so it looks at the code and the data: only a deferred word goes on
-to `execute` with its cell, and anything else is refused. `see <name>` on a deferred word appends what it
+`action-of <name>` pushes a deferred word's current action; `defer@`
+( xt1 -- xt2 ) is the same by xt. `defer!` ( xt2 xt1 -- ) is `is` by xt. These two
+have no header to check, so they look at the code and the data: only a deferred word
+goes on to `execute` with its cell, and anything else is refused. `see <name>` on a deferred word appends what it
 currently does:
 
 ```

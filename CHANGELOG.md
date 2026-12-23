@@ -35,6 +35,20 @@ What changes for a program:
 - **`tutorial Machine-Code`** has a new step, "Data behind the code", and
   a `does>` example.
 
+### Changed: `does>` on a colon definition, and `defer@` on a word that is not deferred, are errors
+
+- **`does>` run when the newest word is a colon definition or a `:noname`**
+  prints `does>: the newest word is a colon definition` and aborts. It
+  used to overwrite the middle of that word's code; on x86-64 the word
+  could then not be run at all. A defining word with no `create` in it now
+  says so the first time it is used. `does>` on a constant, a value or a
+  deferred word works as before.
+- **`defer@` given an xt that is not a deferred word's** prints
+  `defer@: not a deferred word` and aborts, as `defer!` does. It used to
+  return a number that meant nothing.
+
+Both can be caught with `catch`, as -1.
+
 ### Fixed: `does>` twice on a constant or a value (x86-64)
 
 A second `does>` applied to a word made by `constant` or `value` wrote
