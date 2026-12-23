@@ -92,8 +92,11 @@ carry no such limit and run in parallel freely.
 
 - [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
       512 KB used after step 7, 43 KB left. The total may be raised
-      (*decided 2026-12-22*); the split track's first task measures how
-      it divides.
+      (*decided 2026-12-22*). How it divides was measured 2026-12-23
+      (`docs/Engine_Plan.md`, the split track; `tests/bench/dictsize.fs`):
+      `cd16sim` is 311 KB of data, 262 KB of it two arrays; code has
+      stayed under 200 KB and headers under 75 KB with everything
+      loaded. The sizes of the three regions are still to be chosen.
 
 - [x] **`[ENGINE]` Engine plan, step 6: compare and branch as one. DONE
       2026-12-22.** A comparison directly in front of `if`, `while` or
