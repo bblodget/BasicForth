@@ -674,8 +674,9 @@ create   (rl-ch) 1 allot                \ 1-byte scratch for each read
 \ The modern replacement for FORGET; handy for an edit/compile/run loop.
 \
 \ Its body is a dictionary record (core.s), taken *before* CREATE builds the
-\ marker's own header. Executing the marker hands that to (dict-restore); its
-\ now-orphaned code sits above the new HERE and is overwritten by the next word.
+\ marker's own header. Executing the marker hands that to (dict-restore); its own
+\ header, record and code are then above the pointers, and the next word overwrites
+\ them.
 create (mark-rec)  (dict-record) allot
 : marker ( "name" -- )
     (mark-rec) (dict-save)
@@ -962,10 +963,9 @@ variable (sp-end)                        \ write pointer while building a buffer
 \
 \ ----- why this is HERE, and shaped like this -----
 \ `include core.fs` re-runs this entire file into the same dictionary, so
-\ anything permanent here is paid for TWICE. That used to leave about 3200
-\ bytes out of a 256 KB dictionary -- a 1.2% margin. The dictionary is 512 KB
-\ since 2026-08-20 and the margin is comfortable again, but the DOUBLING has
-\ not gone away. Three consequences, each learned by breaking that test:
+\ anything permanent here is paid for TWICE. The regions have room for that many
+\ times over (src/config.inc). When code and data shared 256 KB it left about
+\ 3200 bytes, and what is here still has the shape that asked for:
 \
 \   * The buffers are ALLOCATEd, not ALLOTted. 2816 bytes of ALLOT broke it
 \     outright. They must outlive this file anyway, since (forth-path!) and

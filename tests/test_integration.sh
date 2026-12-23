@@ -9534,6 +9534,7 @@ assert_contains "unwind: data-stack overflow (guard page)" ": t 1 1 (lframe) beg
 t
 (lp@) (lp0@) = ."                                                        "-1"
 assert_contains "unwind: dictionary full" ": t 1 1 (lframe) begin 1 , again ;
+here 10000 + (regions) 40 + !
 t
 (lp@) (lp0@) = ."                                                        "-1"
 
@@ -9828,8 +9829,8 @@ fi
 # later definition and the session was wedged, with nothing on screen saying
 # why. STATE alone cannot answer "is a definition open" -- LATEST's hidden bit
 # has to be checked with it, as the ` ok` suppression already does.
-dw_out=$(printf ': dwfill 40000 0 do 1 , loop ;
-: dwt {: a :} [ dwfill dwfill dwfill dwfill dwfill dwfill dwfill dwfill ] a ;
+dw_out=$(printf ': dwfill 1000 0 do 1 , loop ;  here 4000 + (regions) 40 + !
+: dwt {: a :} [ dwfill ] a ;
 : dwnext 5 . ;
 dwnext
 bye\n' | BASICFORTH_PATH="$FORTH_LIB" timeout 30 $FORTH 2>&1 | sed '/^> /d; /^\.\.\. /d')
@@ -12287,15 +12288,16 @@ assert_result "in place next to locals, recurse, control flow and strings" \
 assert_result "in place inside begin while repeat and ?do" \
 '5 constant k variable v 0 value u : t 0 v ! begin v @ k < while 1 v +! u 2 + to u repeat u . v @ . k k ?do 9 . loop ; t'  "10 5"
 
-# Every routine stops at the end of the dictionary, and the line is rolled back.
+# Every routine stops at the end of the code region, and the line is rolled back.
+# The region is made to end where the test wants it to.
 for cp_w in k c u d w; do
-    assert_result "dictionary full in a run of: $cp_w" \
+    assert_result "code space full in a run of: $cp_w" \
         "$cp_kinds
-: many 60 0 do s\" $cp_w\" evaluate loop ; immediate
-unused 200 - allot
+: many 60 0 do s\" $cp_w\" evaluate loop ; immediate  (regions) 8 + constant lim
+(code-here) 200 + lim !
 : t many ;
-unused 100 + .
-: t2 k 100 + . ; t2"  "dictionary full
+lim @ (code-here) - 100 + .
+: t2 k 100 + . ; t2"  "code space full
 300  ok
 105"
 done
@@ -12528,6 +12530,20 @@ past @ 100 + ."
     dw_out=$(run_forth "$dw_src" | sed '/^> /d')
     dw_no=$(grep -c '^dictionary full' <<< "$dw_out")
     hw_check "data words: the dictionary full in the middle of: $dw_x" \
+        "$(grep -c '7 1111 -1' <<< "$dw_out") $((dw_no > 5 && dw_no < 33)) $(tail -1 <<< "$dw_out")"  "33 1 100 "
+done
+# The same for the end of the code region, where the stub goes.
+for dw_x in "5 constant" "5 value" "variable" "create" "defer" "5 mk"; do
+    dw_src="$dw_pre
+variable past  (regions) 8 + constant lim  lim @ constant end"
+    for i in {0..96..3}; do dw_src+="
+marker gone (code-here) $i + lim ! $dw_x a (code-here) lim @ > past +!
+end lim ! gone u . d . (code-here) 100000 + end < ."; done
+    dw_src+="
+past @ 100 + ."
+    dw_out=$(run_forth "$dw_src" | sed '/^> /d')
+    dw_no=$(grep -c '^code space full' <<< "$dw_out")
+    hw_check "data words: the code space full in the middle of: $dw_x" \
         "$(grep -c '7 1111 -1' <<< "$dw_out") $((dw_no > 5 && dw_no < 33)) $(tail -1 <<< "$dw_out")"  "33 1 100 "
 done
 
@@ -12874,6 +12890,7 @@ tj "recurse at the end"                    'du if mi recurse then p'  1
 tj "recurse, in the word's last place"     'mi recurse'        1
 tj "recurse in a word that is not clean"   'r recurse'   0
 tj "code laid by hand"                     'p [ 0 0 (code,) ] p'  0
+tj "data laid down in between"             'p [ 5 , 6 c, 7 allot ] p'  1
 tj "...once the definition is closed"      'p'                 1  ': x p ; 5 1 (code,)'
 tj "a does> child is no word to jump to by its xt" "[ ' w compile, ]"  0
 # (does>) is followed by a return that does> compiles, and children enter behind
@@ -12944,11 +12961,12 @@ tb "unloop, and on round the loop"     ': t 3 0 do unloop loop ;'           n
 tb "i with no loop"                    ': t i drop ;'                       n
 tb "j in one loop"                     ': t 3 0 do j drop loop ;'           n
 tb "i after unloop"                    ': t 3 0 do unloop i drop exit loop ;'  n
+# , c, and allot are for data, which is nowhere near the code.
 tb "code laid by hand"                 ': t [ 0 1 (code,) ] ;'              n
 tb "...and none of it"                 ': t [ 0 0 (code,) ] ;'              n
-tb "bytes laid down with c,"           ': t [ 0 c, ] ;'                     n
-tb "a cell laid down with ,"           ': t [ 0 , ] ;'                      n
-tb "room made by allot"                ': t [ 8 allot ] ;'                  n
+tb "bytes laid down with c,"           ': t [ 0 c, ] ;'                     y
+tb "a cell laid down with ,"           ': t [ 0 , ] ;'                      y
+tb "room made by allot"                ': t [ 8 allot ] ;'                  y
 tb "bytes laid down after it"          ': t p ; 5 c, 5 , 5 1 (code,)'       y
 tb "recurse"                           ': t 1- recurse ;'                   y
 tb "locals"                            ': t {: a b :} a b 2drop ;'          y
@@ -13492,7 +13510,7 @@ wk store-copies 2664   l! +! 2!
 wk_when=
 wx "pick, copied and called"  "$wk_pre
 pick-copies"  "pick: 0 wrong of 32"
-wx "here, >body and defer@, copied and called" \
+wx "here, >body and defer@, compiled and called" \
     "create cr 5 , defer d ' cr is d : t1 here ; : t2 >body ; : t3 defer@ ; t1 here = . ' cr t2 cr = . ' d t3 ' cr = . ' cr >body @ ."  "-1 -1 -1 5"
 
 wq() { wx "copied primitives: $1" ": y 121 emit ; : n 110 emit ; : sq dup * ; variable v 7 constant k 3 value u
@@ -13613,15 +13631,15 @@ wf "a copied word, then a throw"           ': bad dup boom'
 wf "numbers and copied words"              ': bad 5 dup swap 6 over nosuchword'
 # Every number of bytes left, so the end falls at each place in a copy. The line
 # stops there: P3 would say that the copies went on past the end.
-wcf_src=': fill unused swap - allot ;'
+wcf_src='(regions) 8 + constant lim  lim @ constant end  : fill (code-here) + lim ! ;'
 for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32; do
     wcf_src="$wcf_src
 marker gone 130 $i + fill : t $(printf 'rot %.0s' {1..45}) [ 80 emit 1 2 + . ] ;
-gone : t2 dup * ; 3 t2 100 + . unused 100000 > ."
+end lim ! gone : t2 dup * ; 3 t2 100 + . lim @ (code-here) - 100000 > ."
 done
 wcf_out=$(run_forth "$wcf_src" | sed '/^> /d')
-hw_check "the dictionary is full in the middle of a copy, at 33 places" \
-    "$(grep -c '^dictionary full' <<< "$wcf_out") $(grep -c '109 -1' <<< "$wcf_out") $(grep -c 'P3' <<< "$wcf_out")"  "33 33 0"
+hw_check "the code space is full in the middle of a copy, at 33 places" \
+    "$(grep -c '^code space full' <<< "$wcf_out") $(grep -c '109 -1' <<< "$wcf_out") $(grep -c 'P3' <<< "$wcf_out")"  "33 33 0"
 
 # =========================================================================
 section "Copied Primitives: What Gets Compiled"
@@ -13633,7 +13651,7 @@ wcp=('dup 10 8' 'drop 7 8' 'swap 14 16' 'over 11 8' '+ 10 16' '- 10 16' 'negate 
      '2! 22 16' '2@ 20 12' 'c@ 9 12' 'c! 13 12' '* 13 16' '1+ 4 12' '1- 4 12' 'abs 14 16' 'min 20 20' 'max 20 20'
      '= 21 20' '<> 21 20' '< 21 20' '> 21 20' '<= 21 20' '>= 21 20' '0= 15 16' '0<> 15 16' '0< 10 12' '0> 15 16'
      'and 10 16' 'or 10 16' 'xor 10 16' 'invert 3 12' 'rot 22 24' 'nip 10 8' 'tuck 22 24' '2dup 18 20' '2drop 11 12'
-     'here 7 4' 'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
+     'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
      'u< 21 20' 'u<= 21 20' 'u>= 21 20' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12'
      '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 12' '2r> 13 12' '2r@ 20 12')
 wcp_src="$wk_pre
@@ -13685,7 +13703,7 @@ if [ $ck_status = 3 ]; then
     ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
-    "$ck_status ${ck_out%%:*}"  "0 60 may be copied"
+    "$ck_status ${ck_out%%:*}"  "0 59 may be copied"
 
 # =========================================================================
 section "ARM64: No Saved Return Address Without A Call"
@@ -13822,8 +13840,8 @@ st "one of 5001 characters, from a file" \
 
 # --- rolling back --------------------------------------------------------
 # A definition that is given up gives its strings back, by whatever way it goes.
-# After it the pointer is where it was, a new string is whole, and so is one from
-# before. The bad lines may say anything, but the last line is checked whole.
+# After it the pointers of all three regions are where they were, a new string is
+# whole, and so is one from before. The bad lines may say anything, but the last line is checked whole.
 printf ': f1 1 ;\n: f2 s" lost lost lost"\n  s" more" ;\n: f3 s" lost" nosuchword ;\n' > "$str_dir/err.fs"
 printf ': f2 s" lost lost lost"\n  s" more"\n' > "$str_dir/open.fs"
 sr() {
@@ -13831,12 +13849,14 @@ sr() {
     for m in true false; do
         out+="$(run_forth "$m (optimize) !
 : old s\" older\" ;  variable n  : sp (strings) nip ;  : used sp n @ - . ;
-sp n !
+variable nc  variable nd  : back (code-here) nc @ =  here nd @ =  and . ;
+(regions) 8 + constant lim  lim @ constant end  : room end lim ! ;
+(code-here) nc !  here nd !  sp n !
 $2
-.\" !\" used : fresh s\" newer\" ; fresh type old type space used .\" !\"" \
+.\" !\" used back : fresh s\" newer\" ; fresh type old type space used .\" !\"" \
             | sed '/^> /d; /^\.\.\. /d; s/ *ok$//' | tr -s '\n ' ' ' | sed 's/^[^!]*!/!/')|"
     done
-    hw_check "strings rolled back: $1"  "[$out]"  "[!0 newerolder 6 ! |!0 newerolder 6 ! |]"
+    hw_check "strings, code and data rolled back: $1"  "[$out]"  "[!0 -1 newerolder 6 ! |!0 -1 newerolder 6 ! |]"
 }
 str_l=': t s" lost lost lost" 2drop'
 sr "a word that is not found"             "$str_l nosuchword ;"
@@ -13864,7 +13884,12 @@ sr "quit"                                 "$str_l
 sr "a fault"                              "$str_l [ drop drop ] ;"
 sr "...on a later line"                   "$str_l
 s\" more\" type [ drop drop ] ;"
-sr "the dictionary full"                  "$str_l [ unused 8 - allot ] s\" more\" type ;"
+sr "the code space full"                  "$str_l [ (code-here) 8 + lim ! ] s\" more\" type ;
+room"
+sr "...on a later line"                   "$str_l
+[ (code-here) 8 + lim ! ] s\" more\" type ;
+room"
+sr "the dictionary full"                  "$str_l [ unused 1+ allot ] ;"
 sr "...on a later line"                   "$str_l
 [ unused 1+ allot ] ;"
 sr "the string space full"                "$str_l [ 5000000 (str-room) ] ;"
@@ -13931,6 +13956,149 @@ s\" $str_dir/fill.fs\" included
 (left) 201 u< . w600 + 3 - 3 type
 : t s\" x\" ; t type m (left) 100000 u> . : t s\" y\" ; t type"  "string space full -1 600 x-1 y"
 rm -rf "$str_dir"
+
+# =========================================================================
+section "Regions"
+# =========================================================================
+# Machine code, the text of strings and data are in a region each (docs/Dictionary.md).
+# (regions) is a table of where each starts and ends, in that order.
+rg_pre=': rg ( n -- a )  cells (regions) + ;  0 rg constant code<  1 rg constant code>  4 rg constant data<  5 rg constant data>
+: in-code? ( a -- f )  code< @ code> @ within ;  : in-data? ( a -- f )  data< @ data> @ within ;'
+rg() { assert_result "regions: $1" "$rg_pre
+$2"  "$3"; }
+
+rg "they are apart, in the order code, strings, data" \
+    '0 rg @ 1 rg @ < . 1 rg @ 2 rg @ > . 2 rg @ 3 rg @ < . 3 rg @ 4 rg @ > . 4 rg @ 5 rg @ < . (strings) + 3 rg @ < .'  "-1 0 -1 0 -1 -1"
+rg "here is in data and (code-here) in code"  'here in-data? . here in-code? . (code-here) in-code? . (code-here) in-data? .'  "-1 0 -1 0"
+rg ", c, and allot move here and not (code-here)" \
+    '(code-here) here 1 , 2 c, 8 allot here swap - . (code-here) = .'  "17 -1"
+rg "the same inside a definition, which is none the longer" \
+    ': e 7 ; : t [ (code-here) here 1 , 2 c, 8 allot here swap - . (code-here) = . ] 7 ;
+: len ( xt -- u ) (xt>nt) drop (nt>code) nip ; '\'' e len '\'' t len = . t .'  "17 -1  ok
+-1 7"
+rg "a definition moves here by its header and no more" \
+    'align here : ab 1 2 3 + + . ; here swap - .  align here : xy ; here swap - .'  "36 36"
+rg "(code,) lays the low bytes of a number, the lowest first" \
+    '(code-here) $1122334455667788 5 (code,) dup (code-here) swap - . hex dup l@ . 4 + c@ .'  "5 55667788 44"
+
+# Where each kind of word has its code, its record and its body.
+rg "the code and the data of a word of each kind" \
+    ': where ( xt -- )  dup in-code? . 8 - @ dup in-data? . @ dup in-data? 100 + . drop ;
+: mk create , does> @ ;  5 constant k 6 value u defer d variable v create c 9 mk w
+'\'' k where '\'' u where '\'' d where '\'' v where '\'' c where '\'' w where : t ; '\'' t in-code? . :noname ; in-code? .'  \
+    "-1 -1 100 -1 -1 100 -1 -1 100 -1 -1 99 -1 -1 99 -1 -1 99 -1 -1"
+
+# Every word there is, from the newest down: its header, record and body are in the
+# data region, its code in the code region, and the code region holds nothing else.
+# What is between two words is what brings the second to a multiple of 16, and a
+# data word has the cell with its record's address in front of its code.
+rg_walk='variable bad  variable upper
+: no ( f nt -- )  swap if drop else 1 bad +! ." bad: " dup 10 + swap 8 + c@ 31 and type space then ;
+: one ( nt -- )
+    dup in-data? over no  dup (xt-of) in-code? over no
+    dup (nt>code) over + upper @ swap - 0 16 within 2 pick no                ( nt xt )
+    over (nt-type) dup 0<> swap 3 <> and if
+        8 -  dup @ in-data? 2 pick no
+        over (nt-type) 5 7 within if dup @ @ in-data? 2 pick no then
+    then
+    dup 15 and 0= 2 pick no  upper ! drop ;
+: prim ( nt -- )  dup in-data? 0= over no  dup (xt-of) in-code? 0= swap no ;
+: walk ( -- )  (code-here) upper !  (latest@)
+    begin dup (nt>code) nip while dup one @ repeat
+    upper @ code< @ = .  begin dup while dup prim @ repeat drop  bad @ . ;'
+rg "every word of core.fs is in its place, and no byte of code is unaccounted for"  "$rg_walk
+walk"  "-1 0"
+rg "...and those of the libraries" "$(printf 'require %s.fs\n' disasm ffi fontcore font-vga-8x8 pkg shellutil threads voice)
+$rg_walk
+walk"  "-1 0"
+
+rg "a thread has the same HERE as the REPL" \
+    'require threads.fs
+variable th  : w here th ! ; '\'' w thread drop join 2drop th @ here = . 1 , '\'' w thread drop join 2drop th @ here = .'  "-1 -1"
+
+# --- a region full -------------------------------------------------------
+# Each kind of thing that is laid down, at 33 places in front of the end of the
+# region. The limit is moved to where the end should be, and the bytes behind it
+# are marked: none of them may change. Then the pointers have to be where they
+# were, and the next definition has to work.
+rf_pre="$rg_pre
+"'variable end  code> @ end !  variable dend  data> @ dend !  variable ch  variable dh
+: far> ( a -- )  64 $5A fill ;  : far? ( a -- f )  true swap 64 bounds do i c@ $5A = and loop ;
+: cset ( n -- )  (code-here) dup ch ! + dup code> ! far>  here dh ! ;
+: dset ( n -- )  here dup dh ! + dup data> ! far>  (code-here) ch ! ;
+: ok? ( -- )  code> @ far? 0= data> @ dend @ <> if drop data> @ far? 0= then 100 +
+    (code-here) ch @ = here dh @ = and + end @ code> ! dend @ data> ! . ;
+: foo 1 drop ;  variable v  5 value u  defer d'
+rf() {  # <name> <start of a definition> <what is repeated> <how the limit is set> <message> <first place>
+    local src="$rf_pre
+: many 60 0 do s\" $3\" evaluate loop ; immediate" i out
+    for i in {0..32}; do src+="
+$(( $6 + i )) $4 $2 many ;
+ok? : t2 dup * ; 3 t2 200 + ."; done
+    out=$(run_forth "$src" | sed '/^> /d; s/redefined [^ ]* //g')
+    hw_check "regions: $5 in the middle of $1" \
+        "$(grep -c "^$5" <<< "$out") $(grep -c '^99 209 ' <<< "$out")"  "33 33"
+}
+rf "copies"             ': t'         'rot'                     cset  "code space full"  130
+rf "numbers"            ': t'         '$123456789ABCD emit'     cset  "code space full"  130
+rf "calls"              ': t'         'foo'                     cset  "code space full"  130
+rf "variables"          ': t'         'v @ emit 1 v +!'         cset  "code space full"  130
+rf "values"             ': t'         'u to u d'                cset  "code space full"  130
+rf "branches"           ': t'         'if else then'            cset  "code space full"  130
+rf "comparisons"        ': t'         '5 < if then'             cset  "code space full"  130
+rf "loops"              ': t'         'do loop'                 cset  "code space full"  130
+rf "locals"             ': t {: a :}' 'a to a'                  cset  "code space full"  130
+rf "ways out"           ': t'         'exit exit exit'          cset  "code space full"  130
+rf "code laid by hand"  ': t ['       '$90 1 (code,)'           cset  "code space full"  10
+rf "cells"              ': t ['       '1 ,'                     dset  "dictionary full"  190
+rf "bytes"              ': t ['       '1 c, 2 c, 3 c, 4 c,'                    dset  "dictionary full"  130
+rf "room"               ': t ['       '7 allot'                 dset  "dictionary full"  190
+rg "what just fits does fit" \
+    'here 9 + data> ! 1 , 2 c, unused . 3 c,
+here 1- c@ . unused . (code-here) 8 + code> ! 1 8 (code,) code> @ (code-here) - . 1 1 (code,)'  "0 dictionary full
+2 0 0 code space full"
+
+# --- reach ---------------------------------------------------------------
+# From the last page of the code region: a call and a jump to a primitive and to
+# the first word there is, and data of each kind.
+rg "a definition at the far end of the code region reaches everything" \
+    ': sq dup * ;  variable v 7 v ! 5 value u defer d '\'' sq is d : mk create , does> @ ; 9 mk w
+create r (dict-record) allot  create back (dict-record) allot  back (dict-save)
+r (dict-save)  code> @ 4096 - r 24 + !  r (dict-restore)
+: a depth ; : b sq ; : t 3 b . a . v @ . u . 2 d . w . 6 to u u . 1 v +! v @ . s" abc" type (code-here) code> @ 4096 - > . ;
+t (code-here) code> @ 4096 - > .'  "9 0 7 5 4 9 6 8 abc-1 -1"
+rg "...and going back leaves it all as it was" \
+    'create r (dict-record) allot  create back (dict-record) allot  back (dict-save)
+r (dict-save)  code> @ 4096 - r 24 + !  r (dict-restore)
+: t 1 ; back (dict-restore) (code-here) code> @ 4096 - < . : t 2 ; t .'  "-1 2"
+
+# ARM64 branches 1 MB at most when there is a condition, so a definition may have
+# that much code, on both architectures. e# is how long an empty one is.
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
+    101*) rg_arch=x86 ;;
+    *)    rg_arch=arm64 ;;
+esac
+rg_long="$rg_pre
+: nop8 $([ "$rg_arch" = x86 ] && echo '$9090909090909090' || echo '$d503201fd503201f') ;
+"': lay ( n -- )  dup 8 / 0 ?do nop8 8 (code,) loop  7 and nop8 swap (code,) ;
+: len ( xt -- u ) (xt>nt) drop (nt>code) nip ;  : e [ 0 lay ] ;  '\'' e len constant e#'
+rg_mb=$((1024 * 1024))
+assert_result "regions: branches across a definition of nearly 1 MB" "$rg_long
+: t if [ $((rg_mb - 200)) lay ] 1 . else 2 . then ; 1 t 0 t
+: u begin [ $((rg_mb - 200)) lay ] 1- dup 0= until . ; 3 u"  "1 2  ok
+0"
+assert_result "regions: a definition of exactly 1 MB" "$rg_long
+: t [ $rg_mb e# - lay ] ; t ' t len ."  "$rg_mb"
+rg_out=$(run_forth "$rg_long
+: old 5 . ;  (code-here) here
+: t [ $rg_mb e# - 4 + lay ] ;
+here = . (code-here) = . old : t 6 ; t .
+:noname [ $rg_mb lay ] ;
+: tt 7 ; tt ." | sed '/^> /d')
+hw_check "regions: one of more is refused, and leaves nothing behind"  "$rg_out"  "definition too long: t
+-1 -1 5 6  ok
+definition too long: ;
+7  ok"
 
 # =========================================================================
 # Summary

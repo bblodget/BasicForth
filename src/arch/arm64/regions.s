@@ -12,15 +12,24 @@
 
 .include "../../config.inc"
 
+// BL and B reach 128 MB. The farthest is from the last byte of code back to the
+// first of the program's own, and the code region is nearly all of that way. What
+// is behind the code region does not count.
+.if CODE_SPACE_SIZE > 0x4000000
+.error "a BL from the end of the code region may not reach the primitives"
+.endif
+
 .bss
 .balign REGION_ALIGN
+code_space:
+    .space CODE_SPACE_SIZE
+code_space_end:
 string_space:
     .space STRING_SPACE_SIZE
 string_space_end:
-.balign REGION_ALIGN
-dict_space:
-    .space DICT_SPACE_SIZE
-dict_space_end:
+data_space:
+    .space DATA_SPACE_SIZE
+data_space_end:
 
 .text
 
@@ -36,11 +45,12 @@ dict_space_end:
 // once, before anything is compiled.  Clobbers X9, X10.
 .global regions_init
 regions_init:
-    SET_REGION code_base, dict_space
-    SET_REGION code_limit, dict_space_end
+    SET_REGION code_base, code_space
+    SET_REGION code_limit, code_space_end
     SET_REGION string_base, string_space
     SET_REGION string_here, string_space
     SET_REGION string_limit, string_space_end
-    SET_REGION data_base, dict_space
-    SET_REGION data_limit, dict_space_end
+    SET_REGION data_base, data_space
+    SET_REGION data_here, data_space
+    SET_REGION data_limit, data_space_end
     RET

@@ -169,7 +169,7 @@ _start:
     mov %rax, %fs:lp@tpoff
     mov %rax, %fs:lp0@tpoff
     call regions_init
-    mov code_base(%rip), %r13       # HERE
+    mov code_base(%rip), %r13       # where the next code goes
     lea dict_throw(%rip), %r12      # LATEST (head of the built-in dictionary chain)
 
     # Initialize saved state for error recovery
@@ -808,13 +808,18 @@ forth_version_str:
 
 # ---------- Error Handlers ----------
 # Stack underflow/overflow are caught by guard pages (SIGSEGV handler
-# in platform_linux.s). The dictionary and the string space have no guard page:
+# in platform_linux.s). The regions for code, data and strings have no guard page:
 # what would write past the end of one comes here instead.
 
 .global string_full
 string_full:
     lea msg_string_full(%rip), %rsi
     mov $msg_string_full_len, %rdx
+    jmp .Ldf_report
+.global code_full
+code_full:
+    lea msg_code_full(%rip), %rsi
+    mov $msg_code_full_len, %rdx
     jmp .Ldf_report
 .global dict_full
 dict_full:
@@ -870,6 +875,8 @@ err_msg:    .ascii "? "
 .equ err_len, . - err_msg
 msg_dict_full:  .ascii "dictionary full\n"
 .equ msg_dict_full_len, . - msg_dict_full
+msg_code_full:  .ascii "code space full\n"
+.equ msg_code_full_len, . - msg_code_full
 msg_string_full: .ascii "string space full\n"
 .equ msg_string_full_len, . - msg_string_full
 # Lines 2-3 of the interactive banner. Kept here rather than in the generated

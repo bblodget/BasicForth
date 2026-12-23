@@ -66,8 +66,11 @@
  * names one: the region table in core.s says where each starts and ends.
  */
 .equ REGION_ALIGN,      0x10000 /* 64 KB, the largest page ARM64 Linux has */
-.equ DICT_SPACE_SIZE,   0x80000 /* 512 KB: headers, code and data */
+.equ CODE_SPACE_SIZE,   0x4000000 /* 64 MB: machine code. ARM64 allows no more
+                                   (regions.s) */
 .equ STRING_SPACE_SIZE, 0x400000 /* 4 MB: the text of strings in definitions */
+.equ DATA_SPACE_SIZE,   0x4000000 /* 64 MB: headers, and what HERE , and ALLOT
+                                   work on */
 
 /* --- the compiler -------------------------------------------------------- */
 

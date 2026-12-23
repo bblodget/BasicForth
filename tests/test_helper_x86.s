@@ -7,7 +7,7 @@
 #
 # Pure memory stack model:
 #   R15 = DSP (points to top item, or sp0 when empty)
-#   R13 = HERE, R12 = LATEST
+#   R13 = code pointer, R12 = LATEST
 
 # call_primitive(fn, dsp_in, dsp_out_ptr)
 #   RDI = function pointer to call
@@ -27,7 +27,7 @@ call_primitive:
 
     # Set engine registers
     mov %rsi, %r15              # DSP
-    # R13 (HERE) and R12 (LATEST) preserved from init_engine
+    # R13 (code pointer) and R12 (LATEST) preserved from init_engine
 
     # Call the primitive
     call *%rdi
@@ -425,7 +425,7 @@ test_throw_deep:
 .data
 .global error_flag
 error_flag:
-    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full
+    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full
 
 .text
 .global stack_underflow
@@ -441,6 +441,11 @@ stack_overflow:
 .global dict_full
 dict_full:
     movq $3, error_flag(%rip)
+    ret
+
+.global code_full
+code_full:
+    movq $5, error_flag(%rip)
     ret
 
 .global string_full

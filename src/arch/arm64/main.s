@@ -208,7 +208,7 @@ _start:
     TLS_ADDR X9, lp0
     STR X10, [X9]
     BL regions_init
-    ADRP X21, code_base             // HERE
+    ADRP X21, code_base             // where the next code goes
     LDR X21, [X21, :lo12:code_base]
     ADR X22, dict_throw             // LATEST (head of the built-in dictionary chain)
 
@@ -904,13 +904,18 @@ forth_version_str:
 
 // ---------- Error Handlers ----------
 // Stack underflow/overflow are caught by guard pages (SIGSEGV handler
-// in platform_linux.s). The dictionary and the string space have no guard page:
+// in platform_linux.s). The regions for code, data and strings have no guard page:
 // what would write past the end of one comes here instead.
 
 .global string_full
 string_full:
     ADR X0, msg_string_full
     MOV X1, #msg_string_full_len
+    B .Ldf_report
+.global code_full
+code_full:
+    ADR X0, msg_code_full
+    MOV X1, #msg_code_full_len
     B .Ldf_report
 .global dict_full
 dict_full:
@@ -974,6 +979,8 @@ err_msg:    .ascii "? "
 .equ err_len, . - err_msg
 msg_dict_full:  .ascii "dictionary full\n"
 .equ msg_dict_full_len, . - msg_dict_full
+msg_code_full:  .ascii "code space full\n"
+.equ msg_code_full_len, . - msg_code_full
 msg_string_full: .ascii "string space full\n"
 .equ msg_string_full_len, . - msg_string_full
 // Lines 2-3 of the interactive banner. Kept here rather than in the generated

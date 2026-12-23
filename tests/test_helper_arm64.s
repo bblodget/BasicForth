@@ -7,7 +7,7 @@
 //
 // Pure memory stack model:
 //   X19 = DSP (points to top item, or sp0 when empty)
-//   X21 = HERE, X22 = LATEST
+//   X21 = code pointer, X22 = LATEST
 
 // call_primitive(fn, dsp_in, dsp_out_ptr)
 //   X0 = function pointer to call
@@ -25,7 +25,7 @@ call_primitive:
 
     // Set engine registers
     MOV X19, X1                 // DSP
-    // X21 (HERE) and X22 (LATEST) preserved from init_engine
+    // X21 (code pointer) and X22 (LATEST) preserved from init_engine
 
     // Call the primitive
     BLR X0
@@ -453,7 +453,7 @@ test_throw_deep:
 .data
 .global error_flag
 error_flag:
-    .quad 0                     // 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full
+    .quad 0                     // 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full
 
 .text
 .global stack_underflow
@@ -474,6 +474,13 @@ stack_overflow:
 dict_full:
     ADR X9, error_flag
     MOV X10, #3
+    STR X10, [X9]
+    RET
+
+.global code_full
+code_full:
+    ADR X9, error_flag
+    MOV X10, #5
     STR X10, [X9]
     RET
 

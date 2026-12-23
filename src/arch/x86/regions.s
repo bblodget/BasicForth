@@ -14,13 +14,15 @@
 
 .bss
 .balign REGION_ALIGN
+code_space:
+    .space CODE_SPACE_SIZE
+code_space_end:
 string_space:
     .space STRING_SPACE_SIZE
 string_space_end:
-.balign REGION_ALIGN
-dict_space:
-    .space DICT_SPACE_SIZE
-dict_space_end:
+data_space:
+    .space DATA_SPACE_SIZE
+data_space_end:
 
 .text
 
@@ -28,15 +30,18 @@ dict_space_end:
 # once, before anything is compiled.  Clobbers RAX.
 .global regions_init
 regions_init:
-    lea dict_space(%rip), %rax
+    lea code_space(%rip), %rax
     mov %rax, code_base(%rip)
-    mov %rax, data_base(%rip)
-    lea dict_space_end(%rip), %rax
+    lea code_space_end(%rip), %rax
     mov %rax, code_limit(%rip)
-    mov %rax, data_limit(%rip)
     lea string_space(%rip), %rax
     mov %rax, string_base(%rip)
     mov %rax, string_here(%rip)
     lea string_space_end(%rip), %rax
     mov %rax, string_limit(%rip)
+    lea data_space(%rip), %rax
+    mov %rax, data_base(%rip)
+    mov %rax, data_here(%rip)
+    lea data_space_end(%rip), %rax
+    mov %rax, data_limit(%rip)
     ret
