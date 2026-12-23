@@ -143,14 +143,14 @@
 
 // TAIL_RESET: forget the open definition. `:` and `:noname` start from this,
 // `;` and every abort path leave it. DO nesting is in it because UNLOOP is
-// counted against it. The first seven cells are tail_end to tail_self_count.
+// counted against it. The first eight cells are tail_end to tail_restores.
 // Changes X16 only.
 .macro TAIL_RESET
     ADR X16, tail_end
     STP XZR, XZR, [X16]
     STP XZR, XZR, [X16, #16]
     STP XZR, XZR, [X16, #32]
-    STR XZR, [X16, #48]
+    STP XZR, XZR, [X16, #48]
     ADR X16, do_depth
     STR XZR, [X16]
     ADR X16, leave_count
@@ -2395,6 +2395,10 @@ compile_return:
     SUB X21, X21, #4                // take the call back
     BL compile_local_release
     CHECK_DICT 8
+    ADR X9, tail_restores
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
     MOV W9, #0x7BFD                 // LDP X29, X30, [SP], #16 = 0xA8C17BFD
     MOVK W9, #0xA8C1, LSL #16
     STR W9, [X21], #4
@@ -2463,6 +2467,68 @@ tail_self_exits:
     STR W13, [X12]
     B .Ltse_next
 .Ltse_done:
+    RET
+
+// tail_no_frame — at `;`, after tail_self_exits, in a definition that is clean.
+// If no call is left in it, nothing in it changes X30, and nothing in it or
+// under it looks for the saved pair: so the STP that opens it and each LDP in
+// front of a way out become NOPs. The code keeps its length, so no branch moves.
+//
+// It reads the definition to find out. A BL or a BLR, however it got there,
+// keeps the frame. So does a second STP X29, X30 (the code after DOES>), and
+// so does a count of LDP X29, X30 other than the count of those compiled
+// (tail_restores): one of them is then not an instruction but text that looks
+// like one, or was put there some other way. Text that looks like a BL only
+// keeps a frame that could have gone.
+// `;` flushes the I-cache afterwards.  Clobbers X9-X16.
+tail_no_frame:
+    ADR X9, colon_code_len_addr
+    LDR X9, [X9]
+    CBZ X9, .Ltnf_done              // :noname
+    ADD X9, X9, #12                 // the code, as `;` finds it
+    MOV W11, #0x7BFD                // STP X29, X30, [SP, #-16]! = 0xA9BF7BFD
+    MOVK W11, #0xA9BF, LSL #16
+    MOV W12, #0x7BFD                // LDP X29, X30, [SP], #16 = 0xA8C17BFD
+    MOVK W12, #0xA8C1, LSL #16
+    LDR W10, [X9]
+    CMP W10, W11
+    B.NE .Ltnf_done
+    MOV X13, #0                     // LDPs seen
+    ADD X14, X9, #4
+.Ltnf_look:
+    CMP X14, X21
+    B.HS .Ltnf_count
+    LDR W10, [X14], #4
+    AND W15, W10, #0xFC000000
+    MOV W16, #0x94000000            // BL
+    CMP W15, W16
+    B.EQ .Ltnf_done
+    AND W15, W10, #0xFFFFFC1F
+    MOV W16, #0xD63F0000            // BLR Xn
+    CMP W15, W16
+    B.EQ .Ltnf_done
+    CMP W10, W11
+    B.EQ .Ltnf_done
+    CMP W10, W12
+    CINC X13, X13, EQ
+    B .Ltnf_look
+.Ltnf_count:
+    ADR X10, tail_restores
+    LDR X10, [X10]
+    CMP X10, X13
+    B.NE .Ltnf_done
+    MOV W10, #0x201F                // NOP = 0xD503201F
+    MOVK W10, #0xD503, LSL #16
+    STR W10, [X9], #4
+.Ltnf_patch:
+    CMP X9, X21
+    B.HS .Ltnf_done
+    LDR W15, [X9], #4
+    CMP W15, W12
+    B.NE .Ltnf_patch
+    STR W10, [X9, #-4]
+    B .Ltnf_patch
+.Ltnf_done:
     RET
 
 // ADR and LDR (literal) reach 1 MB either way. The code compiled and the cell or
@@ -3225,10 +3291,14 @@ compile_prolog:
 // ---------- compile_ret (internal) ----------
 // Compile the epilog: LDP X29, X30, [SP], #16 + RET.
 // Advances HERE by 8 bytes.
-// Clobbers X9.
+// Clobbers X9, X16, X17.
 .global compile_ret
 compile_ret:
     CHECK_DICT 8
+    ADR X16, tail_restores
+    LDR X17, [X16]
+    ADD X17, X17, #1
+    STR X17, [X16]
     // LDP X29, X30, [SP], #16 = 0xA8C17BFD
     MOV W9, #0x7BFD
     MOVK W9, #0xA8C1, LSL #16
@@ -4281,6 +4351,7 @@ forth_semicolon:
     LDR X9, [X9]
     CBZ X9, .Lsemi_unclean
     BL tail_self_exits
+    BL tail_no_frame
 .Lsemi_unclean:
     TAIL_RESET
 
@@ -10161,6 +10232,9 @@ tail_by_hand:                       // true: `,` `c,` or `allot` ran in it
 .global tail_self_count
 tail_self_count:                    // `recurse exit`s waiting for `;`...
     .space 8
+.global tail_restores
+tail_restores:                      // how many LDP X29, X30 the definition has
+    .space 8                        //   (tail_no_frame)
 .global tail_self_sites
 tail_self_sites:                    // ...each its call and its return
     .space MAX_SELF_EXITS * 16
