@@ -12619,7 +12619,8 @@ section "Tail Calls: What Gets Compiled"
 # how many of its ways out became jumps: every one saves the return after the
 # call, 1 byte on x86-64 and 4 on ARM64. The definitions set the switch
 # themselves, so these hold in both modes, and the answers are the same on both
-# architectures. The words p and r are clean and not clean.
+# architectures. The words p and r are clean and not clean. (A comparison in front
+# of an if would change the size as well, so there is none here.)
 tj_pre=': p 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
 : u1 ; here '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
@@ -12640,11 +12641,11 @@ tj "nothing, after a call"                 'p 5'               0
 tj "an empty definition"                   ''                  0
 tj "a string after its call"               's" abc"'           0
 tj "type, after a string"                  '." abc"'           1
-tj "exit in an if, and the end"            '0= if p exit then p'  2
+tj "exit in an if, and the end"            'invert if p exit then p'  2
 tj "exit twice"                            'dup if p exit then dup if p exit then p'  3
-tj "a return that then lands on"           '0= if p then'      0
-tj "a return that else and then land on"   '0= if p else p then'  0
-tj "a call after then"                     '0= if dup drop then p'  1
+tj "a return that then lands on"           'invert if p then'      0
+tj "a return that else and then land on"   'invert if p else p then'  0
+tj "a call after then"                     'invert if dup drop then p'  1
 tj "exit in a begin"                       'begin dup if p exit then 1- again'  1
 tj "after until"                           'begin dup until p'  1
 tj "a return that until falls to"          'begin p dup until'  0
@@ -13056,7 +13057,190 @@ wx "the switch, turned while something waits" "$wz_pre
 ck_out=$(python3 "$REPO_ROOT/tests/check_known_primitives.py" \
     "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
 hw_check "the primitives that can be worked out are marked, the same on both architectures" \
-    "$ck_status $ck_out"  "0 43 are pure, 27 have a short form, 6 see to what waits"
+    "$ck_status $ck_out"  "0 43 are pure, 31 have a short form, 9 see to what waits"
+
+# =========================================================================
+section "Compare And Branch: Results"
+# =========================================================================
+# With the optimizations on, a comparison right in front of if, while or until
+# leaves no flag: the two become one compare and jump (docs/Compiler.md, "A
+# Comparison and Its Branch"). tests/waiting.fs asks each comparison in front of
+# each of the three words, with its operands on the stack, one known and both
+# known, and compares the answer with the flag the word leaves by itself. As
+# above, all of it prints the same with the switch off.
+wk branches 8325       '=' '<>' '<' '>'
+wk branches 8325       '<=' '>=' 'u<' 'u>'
+wk branches 8325       'u<=' 'u>='
+wk zero-branches 222   0= '0<>' '0<' '0>'
+
+# In each of these y or n is printed for one question after another.
+wb() { wx "a comparison and a branch: $1" ": y 121 emit ; : n 110 emit ; : yn if y else n then ; variable v
+create buf 64 allot  buf 32 + constant mid  12 value u  defer d ' 0= is d
+$2"  "$3"; }
+wb "an address known"            ': t dup v = if y else n then v u< if y else n then ; v t v 1- t v 1+ t'  "ynnynn"
+wb "an address computed"         ': t dup buf 32 + = if y else n then mid u>= if y else n then ; mid t mid 1- t'  "yynn"
+wb "two addresses on the stack"  ': t < if y else n then ; buf mid t mid buf t v v t'  "ynn"
+wb "an address compared with 0"  ': t v 0= if y else n then v 0<> if y else n then v if y else n then ; t'  "nyy"
+wb "a constant and a value"      ': t mid = if y else n then u < if y else n then u 12 = if y else n then ; 11 mid t 12 mid t'  "yyyyny"
+wb "an address out of reach"     '100 allocate drop constant m : t m = if y else n then ; m t m 1+ t'  "yn"
+wb "what is under the operands stays" ': t < if 1 else 2 then ; 7 8 3 4 t . . . : t2 4 < if 1 else 2 then ; 7 8 3 t2 . . . : t3 0= if 1 else 2 then ; 7 8 3 t3 . . .'  \
+   "1 8 7 1 8 7 2 8 7"
+wb "one inside another"          ': t {: a b e f :} a b < if e f = if 1 else 2 then else e f <> if 3 else 4 then then . ; 1 2 3 3 t 1 2 3 4 t 2 1 3 4 t 2 1 3 3 t'  "1 2 3 4"
+wb "nested, operands on the stack" ': t < if = if 1 else 2 then else = if 3 else 4 then then . ; 5 5 1 2 t 5 6 1 2 t 5 5 2 1 t 5 6 2 1 t'  "1 2 3 4"
+wb "one after another"           ': t dup 0< if drop -1 else dup 0= if else 0> if 1 else 99 then then then . ; -7 t 0 t 7 t'  "-1 0 1"
+wb "else if, down a list"        ': t dup 10 < if drop 1 else dup 100 < if drop 2 else 1000 < if 3 else 4 then then then . ; 9 t 10 t 99 t 100 t 999 t 1000 t'  "1 2 2 3 3 4"
+wb "a flag tested twice"         ': t < dup if y else n then if y else n then ; 1 2 t 2 1 t'  "yynn"
+wb "a loop with while"           ': t begin dup 0> while dup . 1- repeat . ; 3 t 0 t'  "3 2 1 0 0"
+wb "a loop with until"           ': t begin dup . 1+ dup 4 >= until . ; 1 t 9 t'  "1 2 3 4 9 10"
+wb "a loop with both, and two whiles" \
+   ': t begin dup 20 < while 3 + dup 11 <> while dup 17 = until 100 + then 1000 + then . ; 0 t 2 t 14 t 25 t'  "21 1011 1117 25"
+wb "a loop in a loop"            ': t 0 begin dup 3 < while 0 begin dup 2 <> while 2dup + . 1+ repeat drop 1+ repeat drop ; t'  "0 1 1 2 2 3"
+wb "until, operands on the stack" ': t begin 1+ 2dup = until . . ; 5 0 t'          "5 5"
+wb "the flag kept"               ': t 5 < ; 4 t . 5 t . : t2 < ; 4 5 t2 . 5 4 t2 . : t3 0= ; 0 t3 . 1 t3 .'  "-1 0 -1 0 -1 0"
+wb "the flag used by other words" ': t 5 < 1+ . ; 4 t 5 t : t2 2dup < -rot = or . ; 1 2 t2 2 2 t2 3 2 t2 : t3 0= negate . ; 0 t3 1 t3'  "0 1 -1 -1 0 1 0"
+wb "the flag stored"             ': t 5 < v ! v @ . ; 4 t 5 t : t2 < to u u . ; 4 5 t2 5 4 t2'  "-1 0 -1 0"
+wb "a number after it"           ': t 5 < 3 swap if . else drop then ; 4 t 6 t : t2 < 3 if y then . ; 1 2 t2'  "3 y-1"
+wb "a sum after it"              ': t 5 < 3 4 + + . ; 4 t 5 t'                     "6 7"
+wb "a comparison of a flag"      ': t 5 < 0= if y else n then ; 4 t 5 t : t2 < 0= 0= if y else n then ; 1 2 t2 2 1 t2 : t3 0= 0< if y else n then ; 0 t3 1 t3'  "nyynyn"
+wb "a comparison with a flag"    ': t 5 < = if y else n then ; -1 4 t 0 4 t 0 5 t' "yny"
+wb "drop after it"               ': t 5 < drop y ; 4 t : t2 5 = if then n ; 5 t2 6 t2'  "ynn"
+wb "a call after it"             ': t 5 < yn ; 4 t 5 t : t2 < d yn ; 1 2 t2 2 1 t2'  "ynny"
+wb "a call before it"            ': three 3 ; : t three 3 = if y then three < if n then ; 1 t 4 t'  "yny"
+wb "exit after it"               ': t dup 5 < exit y ; 4 t . . 5 t . .'            "-1 4 0 5"
+wb "exit in it"                  ': t 5 < if y exit then n ; 4 t 5 t : t2 = if exit then n ; 1 1 t2 1 2 t2'  "ynn"
+wb "recurse in it"               ': t dup 0> if dup . 1- recurse else 0= if y else n then then ; 3 t'  "3 2 1 y"
+wb "recurse after it"            ': t dup 1 > if 1- recurse else . then ; 9 t : t2 dup -1 = if drop y exit then 0< recurse ; -5 t2'  "1 y"
+wb "in a do loop"                ': t 6 0 do i 2 = if y else i 4 > if n else i . then then loop ; t'  "0 1 y3 4 n"
+wb "in a do loop, with leave"    ': t 9 0 do i 3 = if leave then i . loop ; t'     "0 1 2"
+wb "in a do loop, with unloop"   ': t 9 0 do i 3 = if unloop y exit then i . loop n ; t'  "0 1 2 y"
+wb "in front of ?do and +loop"   ': t 5 0= 3 swap ?do i . loop 6 0 do i 2 = if y then 2 +loop ; t'  "0 1 2 y"
+wb "in front of of"              ': t case 5 0= of 1 endof 5 0<> of 2 endof 3 swap endcase . ; 0 t -1 t 7 t : t2 case 3 < of y endof n endcase ; 7 2 t2'  "1 2 3 n"
+wb "with locals"                 ': t {: a b :} a b < if a . then a 3 = if b . then b 0= if y then ; 1 2 t 3 0 t'  "1 0 y"
+wb "with locals, and to"         ': t {: a :} begin a 3 < while a 1+ to a repeat a . ; 0 t 9 t'  "3 9"
+wb "locals under one operand"    ': t {: a :} 5 a < if y else n then ; 4 t 6 t'    "ny"
+wb "a comment between"           ': t 5 < ( is it ) if y else n then ; 4 t 5 t'    "yn"
+wb "the end of a line between"   ': t 5 <
+if y else < \ here
+if y else n then then ; 4 t 1 2 5 t 2 1 5 t'  "yyn"
+wb "[ ] between"                 ': t 5 < [ ] if y else n then ; 4 t 5 t : t2 5 [ ] < if y else n then ; 4 t2 5 t2 : t3 < [ here drop ] if y else n then ; 1 2 t3 2 1 t3'  "ynynyn"
+wb "a comparison written out for here"  ': m here ; immediate : t < m [ here = . ] if y else n then ; 1 2 t 2 1 t'  "-1 yn"
+wb "literal between"             ': t 5 < [ 7 ] literal swap if . else drop n then ; 4 t 5 t : t2 [ 5 ] literal < if y else n then ; 4 t2 5 t2'  "7 nyn"
+wb "[char] and to between"       ': t 5 < [char] A swap if emit else drop then ; 4 t 5 t : t2 5 < 9 to u if u . then ; 4 t2'  "A9"
+wb "postpone of the comparison"  ': m postpone < ; immediate : t m if y else n then ; 1 2 t 2 1 t : m5 5 postpone literal postpone < ; immediate : t2 m5 if y else n then ; 4 t2 5 t2'  "ynyn"
+wb "postpone of the branch"      ': m postpone if ; immediate : t 5 < m y else n then ; 4 t 5 t : w postpone while ; immediate : r postpone until ; immediate
+: t2 begin dup 3 < w dup . 1+ repeat drop begin 1- dup 0= r . ; 3 1 t2'  "yn 1 2 0"
+wb "postpone of both"            ': m postpone 0= postpone if ; immediate : t m y else n then ; 0 t 1 t : m2 7 postpone literal postpone = postpone if ; immediate : t2 m2 y else n then ; 7 t2 1 t2'  "ynyn"
+wb "evaluated"                   ': m s" 5 < if" evaluate ; immediate : t m y else n then ; 4 t 5 t : c s" 5 <" evaluate ; immediate : t2 c if y else n then ; 4 t2 5 t2'  "ynyn"
+wb "a macro that reads here"     ': m here ; immediate : t 5 < m [ here = . ] if y else n then ; 4 t 5 t'  "-1 yn"
+wb "a string, and abort\""       ': t 5 < s" ab" type if y then ; 4 t : t2 5 < abort" low" y ; 5 t2 4 t2'  "abyylow"
+wb "the switch turned in between" ': t 5 < [ 0 (optimize) ! ] if y else n then < [ -1 (optimize) ! ] if y else n then ; 1 2 4 t 2 1 5 t'  "yynn"
+wb "nine numbers in front"       ': t 1 2 3 4 5 6 7 8 0= if y else n then + + + + + + . ; t : t2 1 2 3 4 5 6 7 8 < if y else n then + + + + + . ; t2 : t3 1 2 3 4 5 6 7 8 9 > if y else n then + + + + + + . ; t3'  "n28 y21 n28"
+wb "if after nothing but if"     ': t if y else n then ; 1 t 0 t 1 2 < t'          "yny"
+wb "a branch over a lot of code" ": t 5 < if
+$(for i in {1..400}; do echo 'v @ drop v @ drop v @ drop v @ drop v @ drop'; done)
+y else n then ; 4 t 5 t
+: t2 begin dup 5 < while 1+
+$(for i in {1..400}; do echo 'v @ drop v @ drop v @ drop v @ drop v @ drop'; done)
+dup 3 = until y then . ; 1 t2 9 t2"  "yn y3 9"
+
+# One item too few underflows here too, and leaves an empty stack.
+wbu_words=('0= if then' '0< if then' '0> if then' '0<> if then' '4 < if then' '0 = if then' '5000000000 = if then' 'v = if then'
+    '< if then' '7 swap < if then' 'begin 0= until' 'begin 4 < until' 'begin < until' 'begin 0= while repeat' 'begin 4 = while repeat' 'begin = while repeat')
+wbu_src='variable v'
+for w in "${wbu_words[@]}"; do wbu_src="$wbu_src
+: t $w ; t 1 .\" not caught: $w \"
+depth ."; done
+wbu_out=$(run_forth "$wbu_src" | sed '/^> /d')
+hw_check "an empty stack underflows, in ${#wbu_words[@]} forms" \
+    "$(grep -c 'stack underflow' <<< "$wbu_out") $(grep -c '^0 ' <<< "$wbu_out") $(grep 'not caught' <<< "$wbu_out")" \
+    "${#wbu_words[@]} ${#wbu_words[@]} "
+for w in '< if then' 'u< if then' 'begin = until' 'begin > while repeat'; do
+    wx "one item where two are compared underflows: $w"  ": t 65 emit $w 66 emit ; 3 t
+7 ."  "Astack underflow 7"
+done
+
+# --- a comparison that waits does not reach the next definition ---
+wf "a comparison, then an unknown word"    ': bad < nosuchword'
+wf "a comparison, then a throw"            ': bad 5 < boom'
+wf "a comparison, then a definition"       ': bad 5 < : bad2 if ;'
+wf "a comparison and while, with no begin" ': bad 5 < while'
+wf "a comparison and until, with no begin" ': bad < until'
+wf "a comparison and until, closing an if" ': bad if 0= until'
+wf "a comparison before an unfinished if"  ': bad 5 < if ;'
+wf "a comparison, then a wrong to"         ': bad 5 < to nosuchword'
+wx "an error caught after a comparison keeps it" \
+"variable v : ev s\" 5 < to v\" evaluate ; : m ['] ev catch drop ; immediate
+: t m if 1 else 2 then . ; 4 t 5 t"  "v: not a value or deferred word 1 2"
+
+# --- and it is not the last call, nor hides where a branch lands ---
+wt "a comparison after a call"            ': a1 pa r> drop ; : t 1 2 a1 < if then ; : u t pb ; [[ u ]] 2drop'  "[AB]"
+wt "a call in an if, and the end"         ': t < if pa then ; : u t pb ; [[ 1 2 u 2 1 u ]]'  "[ABB]"
+wt "a call in both arms"                  ': t 5 < if pa else pb then ; : u t pb ; [[ 4 u 5 u ]]'  "[ABBB]"
+wt "a call and an exit in an if"          ': t 0= if pa exit then pb ; : u t pb ; [[ 0 u 1 u ]]'  "[ABBB]"
+wt "a call that until falls to"           ': t begin 1- pa dup 0= until pb ; : u t pb ; [[ 2 u ]] drop'  "[AABB]"
+tb "a comparison and until, between unloop and exit"  ': t 3 0 do begin unloop 1 < until exit loop ;'  n
+
+# =========================================================================
+section "Compare And Branch: What Gets Compiled"
+# =========================================================================
+# The bytes, in hexadecimal, since a compare and branch on two stack items takes
+# as much room on ARM64 as the call and branch it replaces. The branch in `if
+# then` goes to the next instruction, so its distance is 0 on x86-64 and one
+# instruction on ARM64. ARM64's prolog and the return are left out.
+wc_pre="$wz_pre
+: h. ( u -- ) base @ >r hex 0 <# # # #> type r> base ! ;
+' t0 c@ \$C3 = constant x86?
+: code ( xt -- ) here x86? if 1- swap do i c@ h. loop else
+    8 - swap 4 + do i 3 + c@ h. i 2 + c@ h. i 1+ c@ h. i c@ h. 4 +loop then ;"
+wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecimal
+    local want="$2"; [ $wk_arch = arm64 ] && want="$3"
+    wx "compiled as one: $1"  "$wc_pre
+: t $1 ; ' t code"  "$(tr -d ' ' <<< "$want" | tr a-f A-F)"
+}
+# Each comparison: the word, x86-64's jump and ARM64's condition, both of them
+# for the opposite of what the word asks.
+for w in '= 85 1' '<> 84 0' '< 8d a' '> 8e d' '<= 8f c' '>= 8c b' 'u< 83 2' 'u<= 87 8' 'u>= 82 3'; do
+    set -- $w
+    wcode "$1 if then"        "498b07 4983c710 493947f8 0f${2}00000000"   "a8c1266a eb0a013f 5400002$3"
+    wcode "5 $1 if then"      "49833f05 4d8d7f08 0f${2}00000000"          "f8408669 f100153f 5400002$3"
+done
+wcode '0= if then'            "49833f00 4d8d7f08 0f8500000000"            "f8408669 b5000029"
+wcode '0<> if then'           "49833f00 4d8d7f08 0f8400000000"            "f8408669 b4000029"
+wcode '0< if then'            "49833f00 4d8d7f08 0f8d00000000"            "f8408669 f100013f 5400002a"
+wcode '0> if then'            "49833f00 4d8d7f08 0f8e00000000"            "f8408669 f100013f 5400002d"
+wcode '0 = if then'           "49833f00 4d8d7f08 0f8500000000"            "f8408669 b5000029"
+wcode '0 <> if then'          "49833f00 4d8d7f08 0f8400000000"            "f8408669 b4000029"
+wcode '0 u< if then'          "49833f00 4d8d7f08 0f8300000000"            "f8408669 f100013f 54000022"
+wcode '-5 < if then'          "49833ffb 4d8d7f08 0f8d00000000"            "f8408669 b100153f 5400002a"
+wcode '1000 < if then'        "49813fe8030000 4d8d7f08 0f8d00000000"      "f8408669 f10fa13f 5400002a"
+wcode '5000 < if then'        "49813f88130000 4d8d7f08 0f8d00000000"      "f8408669 d282710a eb0a013f 5400002a"
+wcode '$123456789 < if then'  "48b88967452301000000 493907 4d8d7f08 0f8d00000000"  "f8408669 d28cf12a f2a468aa f2c0002a eb0a013f 5400002a"
+wcode 'begin < while repeat'  "498b07 4983c710 493947f8 0f8d05000000 e9eaffffff"   "a8c1266a eb0a013f 5400004a 17fffffd"
+wcode 'begin 5 < while repeat' "49833f05 4d8d7f08 0f8d05000000 e9edffffff"         "f8408669 f100153f 5400004a 17fffffd"
+wcode 'begin 0= while repeat' "49833f00 4d8d7f08 0f8505000000 e9edffffff"          "f8408669 b5000049 17fffffe"
+wcode 'begin < until'         "498b07 4983c710 493947f8 0f8defffffff"     "a8c1266a eb0a013f 54ffffca"
+wcode 'begin 5 < until'       "49833f05 4d8d7f08 0f8df2ffffff"            "f8408669 f100153f 54ffffca"
+wcode 'begin 0= until'        "49833f00 4d8d7f08 0f85f2ffffff"            "f8408669 b5ffffe9"
+wcode '5 < ( so ) if then'    "49833f05 4d8d7f08 0f8d00000000"            "f8408669 f100153f 5400002a"
+# A plain flag, and a comparison with something in between, are what they were.
+wcode 'if then'               "498b07 4983c708 4885c0 0f8400000000"       "f8408669 b4000029"
+wcode '5 < [ ] if then'       "31c9 49833f05 0f9cc1 48f7d9 49890f 498b07 4983c708 4885c0 0f8400000000" \
+                              "f9400269 f100153f da9fa3e9 f9000269 f8408669 b4000029"
+wz_same() {  # <what> <definition> <definition>: these compile to as much code
+    wx "$1"  "$wz_pre
+: t1 $2 ; here ' t1 - : t2 $3 ; here ' t2 - - 100 + ."  "100"
+}
+wz_same "a comparison whose flag is kept is a call"          '< drop'         'max drop'
+wz_same "a comparison whose flag is kept, last, is a jump"   '<'              'max'
+wz_same "a zero test whose flag is kept is a call"           '0= drop'        '1+ drop'
+# The sizes x86-64 and ARM64 come to, less those of an empty definition.
+wsz 'case 5 of endof endcase'   52 36
+wsz '5 < drop'                  19 16
+# A call that a branch lands behind stays a call, and one that exit or the end
+# follows directly is a jump.
+wsz '0= if dup then'            19 12
+wsz '0= if dup exit then dup'   23 16
+wsz '5 < if dup else dup then'  29 24
 
 # =========================================================================
 # Summary
