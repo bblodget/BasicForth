@@ -123,7 +123,7 @@ Ctrl-C can take the thread out of any instruction and not come back, so each
 step leaves the buffer true. Bytes are copied before they are counted, and
 `out_len` and `out_pos` are cleared by one 8-byte store. One gap is left: the
 kernel has taken the bytes but `out_pos` does not say so yet. A signal that
-arrives during the write lands exactly there, so `sigint_handler` recognises
+arrives during the write lands exactly there, so `sigint_handler` recognizes
 the stretch from `.Lflush_ret` to `.Lflush_kept` and does the counting itself.
 
 A signal that ends the process would take the saved bytes with it. So while
@@ -191,7 +191,7 @@ output on a fresh line. The rule to preserve:
 Prompts matter: pressing Enter on an empty line leaves a newline owed, and the
 next prompt pays it, so prompts can't pile up sideways (`>  >  > `).
 
-Both write paths honour it — `platform_emit` always (it is stdout by
+Both write paths honor it — `platform_emit` always (it is stdout by
 definition) and `platform_write_fd` **only when fd = 1**, since a write to a
 file must not push a stray byte to the terminal. The flag is cleared *before*
 the flushing write, so paying it cannot recurse.
@@ -252,6 +252,10 @@ return 27 (the ESC byte). Blocks until a character is available (VMIN=1,
 VTIME=0).
 
 Called by `forth_key` in core.s, which pushes the result onto the data stack.
+
+At the end of the input it exits through `platform_bye`. `platform_key_or_eof`
+is the same routine without that: it returns -1. `accept_line` in core.s reads
+with it, so that `refill` can answer false at the end of a pipe.
 
 ### platform_raw_mode
 
@@ -520,10 +524,9 @@ The name must match up to a following `=`: a prefix comparison alone would make
 `PATH` match `PATHOLOGICAL=1`. An empty name matches nothing, rather than
 matching an entry that begins with `=` — which some systems do produce.
 
-Backs the Forth `getenv` primitive, and startup's own five lookups —
+Backs the Forth `getenv` primitive, and startup's own six lookups —
 `BASICFORTH_PATH`, `BASICFORTH_SESSION`, `BASICFORTH_EDITOR`,
-`BASICFORTH_DOCS` and `HOME` — which used to be five hand-written copies of
-this walk in `main.s`, per architecture.
+`BASICFORTH_OPTIMIZE`, `BASICFORTH_DOCS` and `HOME`.
 
 A side effect worth knowing: `main.s` no longer reads `argv`/`envp` off the
 stack except in the few instructions that save them at `_start`, so the rest
@@ -542,7 +545,7 @@ One 64-bit value from the kernel's CSPRNG, for seeding the Forth generator.
 Backs the Forth `entropy` primitive; `core.fs` seeds `seed` with it at startup
 and falls back to `ms@` when it fails.
 
-`GRND_NONBLOCK` is deliberate. Before the pool is initialised — very early in
+`GRND_NONBLOCK` is deliberate. Before the pool is initialized — very early in
 boot — `getrandom` would otherwise **block**, and hanging at startup is a worse
 failure than a weaker seed, so `EAGAIN` comes back instead. A kernel without
 the call at all (pre-3.17) returns `-ENOSYS` through the same path.

@@ -112,14 +112,132 @@ on state an earlier section builds and will fail when run alone; the run labels
 itself `FILTERED RUN` at both ends for that reason. Release verification runs
 the whole file, which is what the `make` targets do.
 
+## The standard core tests
+
+`make run-standard` runs the core tests that John Hayes wrote for ANS Forth,
+and Anton Ertl's tests of `postpone`, which follow them. They are part of
+`make gates`. The files are in `tests/standard/`, copied unchanged; its
+`README.md` says where each is from.
+
+A test is `{ 1 2 + -> 3 }`: what is left by the words before the arrow has to
+equal what is left by the words after it. The tester prints `INCORRECT RESULT:`
+or `WRONG NUMBER OF RESULTS:` and the line when it does not, and goes on.
+
+`tests/standard/prelude.fs` is loaded first. It defines the floating-point names
+that the tester compiles in any case, loads the tester, and numbers the tests
+as they run. `tests/test_standard.py` compares those numbers with the files, so
+it can name the line of a failure, and a test that was passed over fails the
+run. So does anything but a load to the end with status 0.
+
+**Expected failures** are in `tests/standard/expected-failures.txt`, two lines
+each:
+
+    coretest.fs:638 stops  { GT1STRING FIND -> ' GT1 -1 }
+        deliberate: `find` takes an address and a length
+
+- `fails` is a test with a wrong answer.
+- `stops` is a line that ends the load, with an error or a stack underflow. It
+  is left blank in the main run, so that the rest can load. Then it gets a run
+  of its own, which has to stop there.
+- `fails on ARM64` or `stops on x86-64` applies on that architecture only.
+- The reason starts with `deliberate:` for a difference that is meant, `bug:`
+  for one that is not, or `missing:` for something that is not there yet.
+
+The run passes when the failures are exactly the ones listed. A failure that is
+not listed fails it. A listed one that passes fails it too: when a change makes
+one pass, take its two lines out.
+
+The environment is handed on to the Forth as it is, except for the search paths
+and session capture, which the runner sets.
+
+`python3 tests/test_standard_selftest.py` checks the runner itself, against a
+stand-in Forth that fails, stops, crashes and hangs. `make run-selftest` runs
+it and the benchmark script's own check, `tests/bench/test_run.py`; neither
+needs a build, and both are part of `make gates`.
+
+## With the optimizations on and off
+
+`make gates` runs the integration, lessons and standard suites twice, the second time
+with `BASICFORTH_OPTIMIZE=0`, which compiles every word as a plain call. The
+results have to match. Each suite asks the binary which way it is compiling and
+prints the answer at the start and beside its counts. To run one suite that
+way by hand:
+
+    BASICFORTH_OPTIMIZE=0 make run-integration
+
+## Which primitives have to be called
+
+`tests/check_called_primitives.py` reads a `core.s` and follows every path
+through every primitive, to find the ones that work on the return stack below
+their own frame. Those need `F2_CALLED` in their header (see "Tail Calls" in
+[Compiler.md](Compiler.md)). The integration suite runs it on both files:
+
+    python3 tests/check_called_primitives.py src/arch/x86/core.s
+
+It needs no build, and says which primitive is wrong and which instruction shows
+it. A new primitive is checked without being added to any list.
+
+## Which primitives the compiler may work out
+
+`tests/check_known_primitives.py` reads both `core.s` files and follows every path
+through every primitive, to find the ones that do nothing but work on the data
+stack and registers. Those carry `F2_PURE` in their header, with the number of
+items they take (see "Waiting Items" in [Compiler.md](Compiler.md)). It also
+checks that the two architectures agree on every flag and code. The integration
+suite runs it:
+
+    python3 tests/check_known_primitives.py src/arch/x86/core.s src/arch/arm64/core.s
+
+`tests/waiting.fs` checks the results. It compiles each of those words with its
+operands on the stack, with one known and with both known, over values from the
+ends of every range, and counts how often the three disagree.
+
+## Which primitives may be copied
+
+`tests/check_copied_primitives.py` assembles both `core.s` files and reads the
+machine code of every primitive, to find the ones whose instructions work
+anywhere: no jump, no call, no address, no return stack, one return at the end.
+The words that work on the return stack may use it, and may not look for a return
+address there.
+Those may carry `COPY` in their header (see "Primitives Copied in Place" in
+[Compiler.md](Compiler.md)). The integration suite runs it:
+
+    python3 tests/check_copied_primitives.py src/arch/x86/core.s src/arch/arm64/core.s
+
+A primitive that could have the mark and does not is an error, unless `LEFT_OUT`
+in the script gives a reason. The script needs the binutils of both architectures.
+With one of the two it checks what it can and exits with status 3, and the suite
+prints a SKIP line. A CI runner has one, so that line is in `tests/ci-skips.txt`.
+
+`tests/waiting.fs` compares each copied primitive with the primitive itself, called
+by its xt, over the same values as above.
+
+## Standard word coverage
+
+`make coverage` asks the native build which words of the Forth 2012 standard it
+defines. For each word set it prints how many are defined out of how many the
+standard lists, then the names that are missing, and last a total that counts
+each name once.
+
+It is a report and not a gate: missing words do not make it fail, and it is not
+part of `make gates`. It fails only when the Forth cannot be run or the run does
+not complete. It looks names up without executing them, so a word counted here
+is defined, which says nothing about whether it behaves as the standard says.
+
+The names are in `tests/standard-words.txt`. The script behind the target takes
+any Forth:
+
+    tests/standard_coverage.py --forth gforth
+
 ## Summary
 
 | Layer              | Approach           | Status                          |
 |--------------------|--------------------|---------------------------------|
-| `core.s`           | C harness (unit)   | 123 tests, both arches          |
-| Full binary        | Shell integration  | 1223 x86 / 1153 ARM64           |
-| Terminal behaviour | PTY harness        | 36 tests, both arches           |
-| Lessons + examples | Replay harness     | 32 tests, both arches           |
+| `core.s`           | C harness (unit)   | 170 tests, both arches          |
+| Full binary        | Shell integration  | 1837 x86 / 1757 ARM64           |
+| Terminal behavior | PTY harness        | 137 tests, both arches          |
+| Lessons + examples | Replay harness     | 34 tests, both arches           |
+| Standard core tests | Hayes tester      | 824 tests, both arches          |
 | `core.fs`          | Forth testbench    | Future                          |
 
 The integration counts differ by architecture on purpose. A handful of checks

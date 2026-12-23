@@ -5,6 +5,12 @@ BasicForth follows the Subroutine Threaded Code (STC) approach — each
 defining word compiles real machine code into the dictionary entry, so
 calling the defined word executes native instructions directly.
 
+That code is the word's **stub**. It runs when the word is typed, ticked and
+executed, or reached by `compile,`. A definition that names a constant, a
+variable or another data word does not call the stub: the compiler reads the
+stub's cell and does the same work in place. See
+[Compiler.md](Compiler.md#words-compiled-in-place).
+
 ## Dictionary Entry Layout
 
 Every word in the dictionary has this layout:
@@ -17,7 +23,7 @@ Every word in the dictionary has this layout:
 |----------|---------|---------------------------------------------------|
 | Link     | 8 bytes | Pointer to previous dictionary entry (or 0)       |
 | Flags+Len| 1 byte  | Upper bits = flags, lower 5 bits = name length    |
-| Flags2   | 1 byte  | Word-type code (low nibble: 0 = code, 1 = defer) + reserved |
+| Flags2   | 1 byte  | Word-type code (low nibble, see below) + four flags for the compiler |
 | Name     | N bytes | Word name (case-preserved, lookup case-insensitive)|
 | align    | 0-7     | Padding to 8-byte boundary                        |
 | CodePtr  | 8 bytes | Pointer to the start of compiled code              |
@@ -27,6 +33,26 @@ Every word in the dictionary has this layout:
 The `build_header` helper creates this structure. It is shared by `:`,
 CREATE, and CONSTANT — each calls `build_header` then compiles different
 code into the entry.
+
+### The Type Code
+
+The low nibble of Flags2 says what kind of word this is. The compiler picks
+how to compile a reference to the word by it (`compile_word`, see
+[Compiler.md](Compiler.md)), `to` and `is` check their target against it, and
+`see` and `action-of` read it.
+
+| Code | Name         | Set by |
+|------|--------------|--------|
+| 0    |              | `build_header`, so `:` and every assembly primitive |
+| 1    | `T_DEFER`    | `defer` |
+| 2    | `T_VALUE`    | `value` |
+| 3    | `T_NONAME`   | `:noname` |
+| 4    | `T_CONSTANT` | `constant` |
+| 5    | `T_CREATE`   | `create`, and so `variable`, `2variable` and anything else built on it |
+| 6    | `T_DOES`     | the runtime half of `does>`, on the word it patches (`2constant` is one) |
+
+Each defining word sets its code when the word is complete, just before it
+clears HIDDEN. 0 is always a safe answer: it means plain code, to be called.
 
 ### The `redefined` note
 
@@ -147,7 +173,9 @@ DOES> is IMMEDIATE, so it executes during compilation. It:
 2. Compiles epilog+RET — ends the defining word's normal code path
 3. On ARM64: compiles a prolog (STP) for the does-body
 4. Returns — subsequent words compile into the does-body
-5. `;` closes the does-body with its own epilog+RET
+5. `;` closes the does-body as it does any definition: epilog+RET, or a jump to
+   the last word called. The RET of step 2 is never a jump: `(does>)` finds the
+   does-body right behind it.
 
 **Phase 2 — Run time** (when the defining word executes):
 
@@ -156,7 +184,17 @@ The `(does>)` runtime helper:
 1. Calculates the does-body address from its return address
 2. Finds the most recently CREATE'd word's code via `colon_code_len_addr`
 3. Patches the CREATE'd word's code: replaces RET with JMP/B to does-body
-4. Returns normally to the defining word's caller
+4. Sets the word's type code to `T_DOES`, so a reference compiled from then on
+   pushes the data field address and calls the does-body
+5. Returns normally to the defining word's caller
+
+The type code is 0 while the patch is written, since a Ctrl-C can stop in the
+middle. A word of type 0 or `T_NONAME` keeps its code: `does>` after a colon
+definition overwrites the middle of that definition, and what is left is still
+plain code. Its `F2_CLEAN` flag goes, since the code after `does>` may do anything
+(see [Compiler.md](Compiler.md)). LATEST keeps its code too when it is
+not the word being patched, which a `marker` run between `create` and `does>`
+can bring about.
 
 ### Compiled Code for a Defining Word
 
@@ -169,8 +207,7 @@ CALL forth_comma          ; ,
 CALL forth_does_runtime   ; (DOES>) runtime helper
 RET                       ; end of defining word's normal path
 ; ---- does-body starts here ----
-CALL forth_fetch          ; @
-RET                       ; compiled by ;
+JMP forth_fetch           ; @, the last call, so ; compiles a jump
 ```
 
 **ARM64:**
@@ -183,9 +220,8 @@ LDP X29, X30, [SP], #16     ; defining word epilog
 RET                           ; end of defining word's normal path
 ; ---- does-body starts here ----
 STP X29, X30, [SP, #-16]!   ; does-body prolog
-BL forth_fetch                ; @
 LDP X29, X30, [SP], #16     ; does-body epilog
-RET                           ; compiled by ;
+B forth_fetch                 ; @, the last call, so ; compiles a jump
 ```
 
 ### DOES> Patching
@@ -214,17 +250,22 @@ Offset 20: 14xxxxxx          ; B does_body
 
 ### Execution Flow After Patching
 
-When `answer` is called:
+When `answer`'s stub runs:
 
 1. `CALL forth_lit` pushes the data field address onto the stack
 2. `JMP/B does_body` transfers to the does-body (no return address pushed)
 3. The does-body executes `@` — fetching the value from the data field
-4. The does-body's RET returns to `answer`'s caller
+4. The RET of the does-body, or of the word it jumps to last, returns to
+   `answer`'s caller
 
 The does-body is a standalone subroutine. On ARM64, the CREATE'd word's
 LDP (offset 16) restores X30 before the branch, so the does-body
 receives the correct return address and can save/restore it with its
 own prolog/epilog.
+
+A definition that uses `answer` pushes the data field address itself and calls
+the does-body, which cannot tell the difference: the stack is the same, and it
+returns to the definition.
 
 ## Word Reference
 
@@ -235,7 +276,8 @@ compiled code (aligned to 8 bytes).
 
 ### CONSTANT ( x "name" -- )
 Pop value, parse name, build dictionary header, compile code that pushes
-the value at runtime. No data field — value is embedded in the code.
+the value at runtime. No data field — value is embedded in the code, and in
+every definition that uses the word.
 
 ### VARIABLE ( "name" -- )
 Defined in core.fs. Equivalent to `CREATE 1 CELLS ALLOT`. The word
@@ -279,8 +321,8 @@ my-var counter
 42 counter !
 counter @ .   \ prints 42
 
-\ Sized buffer
-: buffer:  create allot does> + ;
-256 buffer: line
+\ Array of bytes
+: bytes:  create allot does> + ;
+256 bytes: line
 0 line c@ .   \ access first byte
 ```

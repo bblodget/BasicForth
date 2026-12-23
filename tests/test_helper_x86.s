@@ -77,6 +77,16 @@ platform_key:
     xor %edi, %edi
     ret
 
+.global platform_key_or_eof
+platform_key_or_eof:
+    mov $-1, %rdi
+    ret
+
+.global repl_refill
+repl_refill:
+    xor %eax, %eax
+    ret
+
 .global platform_raw_mode
 platform_raw_mode:
     ret
@@ -336,6 +346,26 @@ test_to_r_r_fetch_r_from:
     call forth_r_from           # return->data
     ret
 
+# test_two_r_forms: ( x1 x2 -- r1 r2 r3 r4 y1 y2 z1 z2 )
+# 2>R, then 2R@, then R@ R> R> and again with 2R>: what the pair words leave
+# where the single ones can see it, and the other way round.
+.global test_two_r_forms
+test_two_r_forms:
+    call forth_two_to_r         # ( ) ( R: x1 x2 )
+    call forth_two_r_fetch      # x1 x2
+    call forth_r_from           # x2
+    call forth_r_from           # x1
+    sub $16, %r15               # and x1 x2 again, by >R >R this time
+    mov 40(%r15), %rax
+    mov %rax, (%r15)            # ( ... x1 on top )
+    mov 32(%r15), %rax
+    mov %rax, 8(%r15)           # ( ... x2 x1 ), so >R >R puts x2 on top
+    call forth_to_r
+    call forth_to_r
+    call forth_two_r_fetch      # x1 x2
+    call forth_two_r_from       # x1 x2
+    ret
+
 # --- CATCH/THROW test xts ---
 # Only caught throws are unit-testable: an uncaught throw jumps to the
 # repl_loop stub with an unwound stack. Uncaught behavior is covered by
@@ -347,6 +377,26 @@ test_throw7:
     sub $8, %r15
     movq $7, (%r15)
     jmp forth_throw
+
+# Two words laid out as DEFER lays one out, in memory that can be written: a
+# call, the action's cell at +5, and a jump, which must go to forth_execute.
+# The second one's goes somewhere else.
+.data
+.global test_defer_word
+test_defer_word:
+    .byte 0xE8
+    .long forth_lit - . - 4
+    .quad 11
+    .byte 0xE9
+    .long forth_execute - . - 4
+.global test_not_defer_word
+test_not_defer_word:
+    .byte 0xE8
+    .long forth_lit - . - 4
+    .quad 11
+    .byte 0xE9
+    .long forth_dup - . - 4
+.text
 
 # test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —
 # CATCH must restore the pre-CATCH stack depth.
@@ -408,6 +458,11 @@ forth_version_str:
 # stores to it — and never read, since this harness has no terminal.
 .data
 .balign 8
+# THROW checks whether a saved source line lies in here (main.s).
+.global refill_bufs, refill_bufs_end
+refill_bufs: .quad 0
+refill_bufs_end:
+
 .global pending_nl
 pending_nl: .quad 0
 # forth_bye reads it (main.s owns the real one): never a command-line script here.

@@ -17,8 +17,10 @@ At a glance:
     defer           ( "name" -- )      a word whose action comes later
     is              ( xt "name" -- )   install a deferred word's action
     defer@          ( xt1 -- xt2 )     fetch a deferred action (raw)
+    defer!          ( xt2 xt1 -- )     install an action, given both xts
     action-of       ( "name" -- xt )   fetch a deferred action, checked
     create          ( "name" -- )      name pushes the address after it
+    buffer:         ( u "name" -- )    name pushes the address of u bytes
     does>           ( -- )             run-time action for created words
     marker          ( "name" -- )      restore point; run name to forget
     '               ( "name" -- xt )   "tick": a word's execution token
@@ -158,6 +160,16 @@ Fetch a deferred word's current action from its xt — the raw form of
 `action-of`. Applying it to a non-deferred xt reads garbage; prefer `action-of`,
 which checks.
 
+## defer! ( xt2 xt1 -- )
+Install `xt2` as the action of the deferred word whose xt is `xt1`. It is `is`
+for a program that has the deferred word's xt and not its name. Anything but a
+deferred word is refused: `defer!: not a deferred word`.
+
+    defer greet   : hi ." hi" ;
+    ' hi ' greet defer!   greet     \ hi
+
+Unlike a direct `is` at the prompt, it is not kept by `save`.
+
 ## action-of ( "name" -- xt )
 A deferred word's current action, by name — checked (`x: not a deferred word`
 for anything else). With `see`, the way to ask "what does this seam do right
@@ -169,13 +181,21 @@ now?":
                                    \ \ currently set by: :noname ." hi" ; is greet
 
 ## create ( "name" -- )   →   name: ( -- addr )
-Create a named entry whose run-time behaviour is to push the address of the space
+Create a named entry whose run-time behavior is to push the address of the space
 that follows it — the basis for arrays and buffers. Reserve space after it with
 `allot` (and fill with `,` / `c,`).
 
     create grades  3 cells allot
     90 grades !   85 grades cell+ !
     grades @ .        \ 90
+
+## buffer: ( u "name" -- )   →   name: ( -- a-addr )
+Reserve `u` bytes and name them: `create name u allot` in one word. The address
+is cell-aligned. The contents are not cleared, so `erase` a buffer that has to
+start out as zeros.
+
+    80 buffer: line
+    line 80 erase   65 line c!   line c@ .   \ 65
 
 ## does> ( -- )
 Used inside a defining word to give the words it creates a custom run-time

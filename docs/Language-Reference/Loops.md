@@ -1,6 +1,6 @@
 # Loops
 
-Repetition comes in two flavours: **indefinite** loops (`begin …`) that run until
+Repetition comes in two flavors: **indefinite** loops (`begin …`) that run until
 a condition says stop, and **counted** loops (`do …`) that run over a range. All
 of these are **compile-only** structure words — use them inside a `:` definition.
 Examples wrap each in a short word you then run.
@@ -43,6 +43,21 @@ The body between `while` and `repeat` may run zero times.
 
     : whilecd  5 begin dup 0> while dup . 1- repeat drop ;
     whilecd           \ 5 4 3 2 1
+
+A loop can have more than one `while`. `repeat` is where the last of them jumps
+to. Each one before it needs a `then` of its own after the loop, or an
+`else … then` to tell the ways out apart:
+
+    : seek  begin dup 9 < while dup 5 <> while 1+ repeat
+            ." found " else ." passed " then . ;
+    2 seek            \ found 5
+    7 seek            \ passed 9
+
+`until` or `again` can close such a loop too. Then every `while` needs a `then`:
+
+    : halve  begin dup 1 and 0= while 2/ dup 4 = until drop ." four" else . then ;
+    40 halve          \ 5
+    32 halve          \ four
 
 ## do … loop ( limit start -- )
 Counted loop from `start` up to but not including `limit`, stepping by one. The
@@ -94,6 +109,9 @@ It is counted-loop-only: inside a plain `begin` loop it is a compile error
 loop it compiles and ends the **`do`** loop, abandoning the rest of the
 `begin` body — to leave just the inner loop, use its own exit test.
 
+A loop can have up to 32, counting those in the loops around it. One more is a
+compile error: `too many pending (limit 32): leave`.
+
 ## unloop ( -- )
 Counted loops only, and only before `exit`. `do`/`?do` park their control
 parameters on the return stack. `loop` and `leave` clear those themselves, but
@@ -117,6 +135,9 @@ problems that divide naturally.
 
     : fact  dup 1 > if dup 1- recurse * then ;
     5 fact .          \ 120
+
+A `recurse` that is the last thing the word does uses no return stack (see
+`help return-stack`).
 
 ## See Also
 

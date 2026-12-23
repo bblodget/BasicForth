@@ -27,6 +27,125 @@ the benefit with 10% of the effort.
 **Makefile integration** — A target like `make app SRC=snake.fs ENTRY=snake`
 that produces a standalone binary.
 
+**Option D: Write the compiled dictionary out as an ELF** (2026-12-21).
+Unlike Option B, nothing is compiled at startup: the file holds the words
+as already compiled. The order talked through:
+
+1. *Everything in, no engine changes.* The ELF carries the whole
+   dictionary in one writable and executable segment, plus the engine's own
+   `.data`/`.bss` and the thread-local variables such as `base` and `seed`.
+   Heap memory, open files and SDL windows cannot be saved, so `on-start`
+   hooks set them up again.
+2. *Headers in their own region, then left out.* About as large an engine
+   change as the code/data split, since `'`, `find`, `see`, `marker` and
+   error messages all use headers. Measure first how much a real program
+   needs headers at run time (`evaluate`, word names in errors).
+3. *Remove unused words.* A later project. Cutting them out of the
+   compiled image is the hard way: it means telling an address from a
+   number, and fixing calls after code moves. Compiling again from source
+   avoids both; see "A compact ELF from source" below.
+
+With code and data split (`docs/TODO.md`, the split under "Windows and
+macOS"), the ELF gets an ordinary read-only executable segment and a
+writable data segment. The binary is not position-independent and the
+dictionary is in `.bss`, so addresses can stay fixed, the second choice in
+section 4 of the "Sections" paper (`docs/Papers/Sections.md`).
+
+What it buys: the engine and the compiled code always match, which removes
+the stale-binary mismatch listed in `docs/TODO.md`; nothing to set up on the
+other machine beyond the same architecture, libc, and SDL if used; no
+source shipped, which is privacy and not protection; it runs as an
+ordinary command; and with steps 2 and 3 it gets small. Startup time is not
+the reason: `basicforth` with `bye` takes about 10 ms.
+
+**A compact ELF from source** (2026-12-21). A way to do step 3 of Option D:
+compile only the words the program needs, in place of cutting the others
+out. The compiler lays everything out at its final address, so nothing is
+relocated, and it fits `save`, which already replays source.
+
+- *Steps.* Load the program as usual while recording uses; mark everything
+  reachable from `on-start`; replay the source for the marked words only;
+  write the ELF.
+- *Recording.* The compiler notes which word each name resolved to during
+  the load, which is surer than scanning source text. `'` records its use
+  too, so `' foo ,` keeps `foo`.
+- *Load-time code stays when its result is needed.* In
+  `create squares fill-squares` the replay needs `fill-squares`, though the
+  program never calls it.
+- *Simple version first:* keep the words used only while compiling. Leaving
+  them out takes a cross-compiler, which the J1 target needs anyway.
+- *Words that need the compiler or names at run time* (`evaluate`,
+  `included`, `quit`, `find`, `'`, `:`, `create`, `constant` and the like)
+  get a flag; `docs/Dictionary.md` lists bits 4 to 7 of Flags2 as reserved.
+  If one is reachable from `on-start`, stop and show the path, such as
+  `on-start -> run-menu -> evaluate`, and offer the full ELF. Using them
+  while loading is fine.
+- *Open:* how to drop unused assembly primitives, which are linked as one
+  block, and how much trimming would really save on a PC.
+
+**Flattening before the compact ELF** (2026-12-21). A step in that build
+which expands small words into their callers before compiling.
+
+- It works on the record of resolved words, not on text. Pasted text
+  breaks on redefined names, locals, `exit` and return stack use.
+- The whole program is known at that point, so uses can be counted. A word
+  called exactly once can be inlined and its own copy dropped, unless its
+  xt is also used. An interactive compiler cannot know that at the first
+  use.
+- It stays selective: words used once, and words smaller than a call.
+  Inlining nearly everything would have taken Gforth's native code from
+  200 KB to 7 MB (`docs/Papers/Inlining-in-Gforth-Early-Experiences.md`).
+- The interactive compiler stays as it is, since this runs only when the
+  ELF is built.
+
+**Lists as the record** (2026-12-21). One record can serve the compact
+ELF, the flattening and any later inlining: a list per colon word of what
+was compiled into it (calls, literals and branches, with names already
+looked up), saved while the program loads
+(`docs/Papers/The-Structure-of-a-Forth-Native-Code-Compiler.md`).
+
+1. Load the program as usual and save the lists.
+2. Start from the main word, follow the lists to everything it needs, and
+   count the uses of each word.
+3. Generate code: run a word's list in place where the word is used once
+   or is very short, otherwise compile a call.
+
+- A word whose xt is ticked, or stored in a table or a deferred word,
+  needs its own copy even if it is called once. An xt stored in data has
+  to be found too, or the word is left out of the ELF.
+- A word that reaches its caller through the return stack (`r> drop`)
+  cannot be inlined. `exit` in an inlined word becomes a jump to its end.
+- Words with locals stay as calls at first.
+- Immediate words have already run, so the list holds what they compiled,
+  such as the branches from `if`. Compiled code is laid down by a short
+  list of emitters in `core.s`, and `compile,` and `postpone` go through
+  them, so recording there would catch what compiling words produce.
+  Machine code laid down by hand with `c,` is what it would miss.
+
+## A J1 Target
+
+Idea, 2026-12-21. A target for the J1, the small Forth processor for FPGAs:
+a cross-compiler (Option C above) that emits only the application's image,
+with no interpreter, small enough for one or two block RAMs.
+
+- The J1 is close to subroutine-threaded code in hardware: call, return and
+  jump are instructions, and an ALU instruction can also return. Primitives
+  would map to single instructions and many words would be inlined.
+- Cells are 16 bits against BasicForth's 64, and a literal instruction
+  holds 15 bits.
+- Dropping headers and removing unused words (Option D, steps 2 and 3)
+  stop being optional.
+- The host dictionary and the target image are separate regions, the
+  "Sections" idea again.
+- The suites would need an emulator to check target images. From the
+  reading notes, not checked: Swapforth and j1eforth each come with a
+  simulator, and Mecrisp-Ice is the later J1 fork with inlining and tail
+  calls. Writing one is the other choice, possibly in BasicForth.
+
+To read: Bowman, "J1: a small Forth CPU Core for FPGAs", EuroForth 2010,
+four pages; and Pelc, "Compiling to Flash", EuroForth 2014, on a similar
+target.
+
 ## Growing the dictionary at runtime
 
 The mmap-backed data heap (ANS MEMORY wordset: `ALLOCATE`/`FREE`/`RESIZE`) is
@@ -83,7 +202,7 @@ Staging:
 
 - **Stage A — `SEE <word>`**: print the last captured source for a word.
   Read-only; lands with / just after SAVE since it reuses the log. **Done** (and
-  since generalised to any word via dictionary source metadata — see above).
+  since generalized to any word via dictionary source metadata — see above).
 - **Stage B — line editor + history**: **Done.** The REPL prompt is now an
   in-line editor (left/right arrows, Ctrl-A/Ctrl-E, mid-line insert/delete) with
   an up/down command-history ring. Implemented in Forth in `core.fs` behind a
@@ -265,7 +384,7 @@ missing is a second trampoline with a *different signature*, stacks that live
 across many calls rather than one per thread, and an FFI that can hand an
 address out as well as take one.
 
-**The reason to want it is a synthesiser, not fades.** Today every sound must
+**The reason to want it is a synthesizer, not fades.** Today every sound must
 have a length known before it starts: `tone` renders the whole thing up front
 (176 KB allocated, filled, queued, freed for two seconds at 44100). That is
 fine for a beep and useless for an instrument. SDL's
@@ -322,7 +441,7 @@ to call from any thread; **it does not say whether a callback already in flight
 finishes first**, so that cannot be assumed. Removing the timer as the first
 line of `snd-close` is necessary and not obviously sufficient.
 
-That is a point in the plain pump thread's favour, though a smaller one than
+That is a point in the plain pump thread's favor, though a smaller one than
 it first looks. With `thread` and `join` the ordering is at least *ours*: clear
 a stop flag, `join` the pump, then destroy the streams. But `join` is
 `( t -- result status )` and **it can fail** — a bad handle, or a pthread error
@@ -345,7 +464,7 @@ to test.
 `snd-pump` on another thread with identical races against `ch-fade` / `ch-put`
 / `ch-stop` on the main thread. A Forth pump thread needs no new assembly at
 all, since `thread` already ships. So: do fades that way if fades are the
-goal, and build `(c-callback)` when the synthesiser is.
+goal, and build `(c-callback)` when the synthesizer is.
 
 **The discipline a callback word must keep:** no `allocate`, no blocking, no
 dictionary writes, and no overstaying — it runs on someone else's real-time

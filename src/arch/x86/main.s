@@ -118,6 +118,18 @@ _start:
     movq $2, editor_env(%rip)
 .Leenv_done:
 
+    # BASICFORTH_OPTIMIZE — '0' compiles every word as a plain call. Read before
+    # core.fs loads, so core.fs is compiled the same way.
+    lea opt_name(%rip), %rdi
+    mov $opt_name_len, %esi
+    call platform_getenv
+    test %rax, %rax
+    jz .Loenv_done
+    cmpb $'0', (%rax)
+    jne .Loenv_done
+    movq $0, optimize(%rip)         # core.s starts it on
+.Loenv_done:
+
     # BASICFORTH_DOCS — colon-separated docs directories for help / tutorials
     # / apropos.
     lea docs_name(%rip), %rdi
@@ -134,7 +146,7 @@ _start:
     mov %rdx, home_len(%rip)
 
     # Fall back to the install tree for anything the environment did not set.
-    # Must run after all four getenv calls above and before core.fs is loaded.
+    # Must run after all the getenv calls above and before core.fs is loaded.
     call derive_install_paths
 
     # Capture the absolute startup directory, so `cd` with no argument can return
@@ -345,6 +357,7 @@ repl_loop:
     call platform_unbuffered            # BUFFERED lasts until the prompt
     movq $0, cur_source_id(%rip)        # no file either: a load that faulted
                                         #   never put this back
+    movq $0, walk_base(%rip)            # nor this, which REFILL reads from
     # If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED
     # propagate) threw out of a nested load, recovery lands here with
     # script_running still set — the clean-completion path clears it first.
@@ -445,7 +458,9 @@ repl_loop:
     mov %rax, cap_line_len(%rip)    # remember raw line length for session capture
     lea input_buf(%rip), %rax
     mov %rax, source_addr(%rip)
+    mov %rax, cap_line_addr(%rip)
     movq $0, to_in(%rip)
+    incq input_lines(%rip)
 
     # Drop count
     add $CELL, %r15
@@ -463,9 +478,9 @@ repl_loop:
     mov session_hooks+8(%rip), %rax    # [1] = capture-line
     test %rax, %rax
     jz .Lno_cap_line
-    lea input_buf(%rip), %rdx
+    mov cap_line_addr(%rip), %rdx
     sub $CELL, %r15
-    mov %rdx, (%r15)                    # push c-addr = input_buf
+    mov %rdx, (%r15)                    # push c-addr = the line, or REFILL's last
     mov cap_line_len(%rip), %rdx
     sub $CELL, %r15
     mov %rdx, (%r15)                    # push u = line length
@@ -524,6 +539,84 @@ repl_broken:
     movq $0, do_depth(%rip)
     movq $0, leave_count(%rip)
     jmp repl_loop
+
+# ---------- repl_refill ----------
+# REFILL at the prompt or on a pipe: read another line, under the prompt that
+# says there is more to come, and make it the current one. Returns RAX = -1, or
+# 0 at the end of the input with the source as it was.
+#
+# The line goes into whichever of two buffers the current line is not in, so
+# that a read that comes to nothing leaves the current line alone. The line
+# typed at the prompt keeps its own buffer throughout.
+.global repl_refill
+repl_refill:
+    push %rbx
+    lea cont_prompt_msg(%rip), %rsi
+    mov $cont_prompt_len, %rdx
+    call platform_write
+    incq term_reads(%rip)
+    lea refill_bufs(%rip), %rbx     # RBX = the buffer to read into
+    cmp %rbx, source_addr(%rip)
+    jne 1f
+    add $INPUT_BUF_SIZE, %rbx
+1:  sub $2*CELL, %r15
+    mov %rbx, CELL(%r15)            # ( c-addr max )
+    movq $INPUT_BUF_SIZE, (%r15)
+    cmpq $0, input_interactive(%rip)
+    je 2f
+    mov session_hooks+32(%rip), %rax   # [4] = refill-line
+    test %rax, %rax
+    jz 2f
+    push %rbx                       # Forth code may use it
+    call *%rax                      # ( c-addr max -- count | -1 )
+    pop %rbx
+    mov (%r15), %rax
+    add $CELL, %r15
+    jmp 3f
+2:  call accept_line                # RAX = count, RDX = the input ended
+    test %rdx, %rdx
+    jz 3f
+    test %rax, %rax                 # text with no newline after it is a line
+    jnz 3f
+    mov $-1, %rax
+3:  movq $1, pending_nl(%rip)       # Enter printed no newline: one is owed
+    cmpq $0, prompt_broken(%rip)    # Ctrl-C while the REPL's own work ran this
+    jne 5f                          #   (:e's reload running ON-START)
+    test %rax, %rax
+    js 4f
+    # The line being replaced goes to the capture log now; the REPL hands over
+    # only the last line of the group.
+    push %rax                       # the new line's length
+    cmpq $0, session_active(%rip)
+    je 6f
+    mov session_hooks+40(%rip), %rax   # [5] = capture-refill
+    test %rax, %rax
+    jz 6f
+    mov cap_line_addr(%rip), %rdx
+    test %rdx, %rdx                 # no line typed yet: ON-START at startup
+    jz 6f
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov cap_line_len(%rip), %rdx
+    mov %rdx, (%r15)
+    push %rbx
+    call *%rax                      # ( c-addr u -- )
+    pop %rbx
+6:  pop %rax
+    mov %rbx, source_addr(%rip)
+    mov %rax, source_len(%rip)
+    movq $0, to_in(%rip)
+    incq input_lines(%rip)
+    mov %rbx, cap_line_addr(%rip)
+    mov %rax, cap_line_len(%rip)
+    mov $-1, %rax
+    pop %rbx
+    ret
+4:  xor %eax, %eax
+    pop %rbx
+    ret
+5:  movq $0, prompt_broken(%rip)
+    jmp break_entry
 
 repl_bye:
     add $CELL, %r15                 # drop 0 count
@@ -791,6 +884,8 @@ sess_name:      .ascii "BASICFORTH_SESSION"
 .equ sess_name_len, . - sess_name
 edit_name:      .ascii "BASICFORTH_EDITOR"
 .equ edit_name_len, . - edit_name
+opt_name:       .ascii "BASICFORTH_OPTIMIZE"
+.equ opt_name_len, . - opt_name
 docs_name:      .ascii "BASICFORTH_DOCS"
 .equ docs_name_len, . - docs_name
 home_name:      .ascii "HOME"
@@ -816,7 +911,8 @@ start_argv1:
     .quad 0
 # Interactive-session state. session_env: 0=unset, 1=force on, 2=force off (from
 # BASICFORTH_SESSION). session_active: resolved on/off for this run. cap_line_len:
-# length of the current REPL line, saved for the capture hook.
+# length of the current REPL line, saved for the capture hook, and
+# cap_line_addr: where it is. After a REFILL both describe the line it read.
 session_env:
     .quad 0
 # Line-editor override: 0=unset (default isatty gate), 1=force on, 2=force off
@@ -827,6 +923,8 @@ editor_env:
 session_active:
     .quad 0
 cap_line_len:
+    .quad 0
+cap_line_addr:
     .quad 0
 # Non-zero while the startup script (argv[1]) is executing; an error during that
 # window exits non-zero instead of dropping into the REPL. Only main.s uses it.
@@ -880,6 +978,12 @@ start_envp:
 .align 8
 input_buf:
     .space INPUT_BUF_SIZE
+# The lines REFILL reads, by turns (repl_refill; THROW checks the bounds).
+.global refill_bufs
+refill_bufs:
+    .space 2*INPUT_BUF_SIZE
+.global refill_bufs_end
+refill_bufs_end:
 # Absolute startup directory, captured once at boot (NUL-terminated by getcwd).
 .global startup_dir
 startup_dir:

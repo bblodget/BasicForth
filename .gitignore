@@ -23,3 +23,6 @@ pumpkin-scripts/
 testing/
 __pycache__/
 
+
+# Worker worktrees made by the conductor session
+.claude/worktrees/

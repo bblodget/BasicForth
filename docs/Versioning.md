@@ -53,10 +53,11 @@ release**, since the banner comes from `git describe`.
 
 ### On every push: CI
 
-`.github/workflows/ci.yml` runs the four suites on GitHub's runners for every
+`.github/workflows/ci.yml` runs the five suites on GitHub's runners for every
 push to `staging` and `main`, and for a pull request: once on x86-64 and once
 on ARM64, each built and run natively. `tests/ci-gates.sh` is what it runs:
-`make gates`, then a check that the only tests that skipped are the ones
+`make gates`, which runs the integration and lessons suites a second time with
+the compiler's optimizations off, then a check that the only tests that skipped are the ones
 listed in `tests/ci-skips.txt`, so a package missing from the runner fails
 the run instead of quietly switching a section off.
 
@@ -70,8 +71,8 @@ a change to the workflow, or to show that a broken commit fails it.
 
 ### Before the tag: run the suites on real ARM64
 
-All four suites (`run-test`, `run-integration`, `run-lessons`, `run-pty`) on
-**both** architectures, at the commit being released.
+All five suites (`run-test`, `run-integration`, `run-pty`, `run-lessons`,
+`run-standard`) on **both** architectures, at the commit being released.
 
 **qemu does not substitute for hardware.** It models neither weak memory
 ordering nor an incoherent I-cache, which is where hand-mirrored assembly

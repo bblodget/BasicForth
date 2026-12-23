@@ -20,6 +20,7 @@ At a glance:
     nip        ( x1 x2 -- x2 )             drop the second item
     tuck       ( x1 x2 -- x2 x1 x2 )       copy the top under the second
     pick       ( ... u -- ... xu )         copy the u-th item to the top
+    roll       ( ... u -- ... xu )         move the u-th item to the top
     depth      ( -- +n )                   how many items on the stack
     clearstack ( ... -- )                  discard everything
     2dup       ( x1 x2 -- x1 x2 x1 x2 )    duplicate the top pair
@@ -79,6 +80,13 @@ Copy the u-th item to the top, counting from 0. `0 pick` is `dup`, `1 pick` is
 `over`.
 
     10 20 30 2 pick .s    \ <4> 10 20 30 10
+
+## roll       ( xu xu-1 ... x0 u -- xu-1 ... x0 xu )
+Move the u-th item to the top, counting from 0; the items above it move down.
+`0 roll` does nothing, `1 roll` is `swap`, `2 roll` is `rot`. The deeper the
+item, the more there is to move.
+
+    10 20 30 40 3 roll .s \ <4> 20 30 40 10
 
 ## depth      ( -- +n )
 Push the number of items currently on the stack (before `depth` ran).

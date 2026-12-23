@@ -130,7 +130,32 @@ A string longer than 256 characters aborts with
 `interpreted string too long`. **ABORT"** is STATE-smart the same way, and
 for the same reason — ANS leaves its interpretation semantics undefined, but
 `allocate abort" out of memory" value buf` at the top of a file is worth more
-than the licence to refuse it. Interpreted, it tests the flag there and then.
+than the license to refuse it. Interpreted, it tests the flag there and then.
+
+A postponed S", S\", ." or ABORT" compiles whatever STATE is when it runs, which is
+0 between `[` and `]`. Each has a compiling half, `(s",)`, `(s\",)`, `(.",)`
+and `(abort",)`, that does not look at STATE, and `postpone` in core.fs compiles a
+call to that half in place of the word. A half that runs with no definition
+open is refused with `no definition is open`.
+
+## S\" and C"
+
+Both are in core.fs, over the primitive `(string,) ( c-addr u -- )`, which
+compiles a string that is already in memory: the second half of what S" does
+with the text it parsed. So the compiled code is the same as for S", and `dis`
+knows it.
+
+**S\"** cannot use PARSE, since the `\"` in its text is not the end of it. It
+takes one character at a time and translates the escapes as it goes.
+Interpreting, the text goes into one of the two S" buffers. Compiling, it is put
+together in the free space 32 bytes above HERE, and `(string,)` copies it down
+into the definition. An escape that is not in the standard's list is refused
+with `bad escape: \d`.
+
+**C"** puts the count and the text together in the same place and compiles them
+as one string, followed by DROP: what is left is the address of the count. It
+does not look at STATE, so a postponed one needs no compiling half. A text of
+more than 255 characters aborts with `counted string too long`.
 
 ## COUNT
 

@@ -5,6 +5,9 @@ Integer maths on the data stack. Operands go on first, operator last (see
 says otherwise. Division **truncates toward zero**: `-7 2 /` is `-3`, and `mod`
 takes the sign of the dividend (`-7 2 mod` is `-1`).
 
+No division stops a program. Dividing by zero gives 0, and a remainder of 0. A
+quotient too big for a cell keeps its low 64 bits, as `*` does.
+
 At a glance:
 
     +       ( n1 n2 -- n3 )         add
@@ -72,14 +75,16 @@ Remainder and quotient together.
 
 ## */ ( n1 n2 n3 -- n4 )
 `n1 * n2 / n3`, computing the product in double precision so it doesn't overflow
-midway. Useful for scaling.
+midway. Rounds toward zero, as `/` does. Useful for scaling.
 
     10 3 4 */ .       \ 7   (30/4)
+    -10 3 4 */ .      \ -7
 
 ## */mod ( n1 n2 n3 -- rem quot )
-Like `*/`, but leaves the remainder too.
+Like `*/`, but leaves the remainder too. It has the sign of the product.
 
     10 3 4 */mod .s   \ <2> 2 7
+    -10 3 4 */mod .s  \ <2> -2 -7
 
 ## 1+ ( n -- n+1 )
 Add one.

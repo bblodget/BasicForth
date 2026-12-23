@@ -160,10 +160,11 @@ permanent instead, `help installing`.
     make run-test           # unit tests (C harness, native arch)
     make run-integration    # integration suite — expect 0 failures
 
-Two further suites need `python3`:
+Three further suites need `python3`:
 
-    make run-pty            # terminal/line-editor behaviour
+    make run-pty            # terminal/line-editor behavior
     make run-lessons        # replays every docs/Tutorials lesson
+    make run-standard       # the standard core tests
 
 The suites set their own environment, so they pass in a bare shell without
 `setup.sh` having been sourced. Lessons and integration checks that need a
@@ -200,7 +201,7 @@ What lands where, under `PREFIX`:
     share/basicforth/docs/            the pages help and tutorial read
 
 `make uninstall` removes exactly those (use the same `PREFIX`). `DESTDIR` is
-honoured for package builds.
+honored for package builds.
 
 **If `basicforth` is not found afterwards**, the install's `bin` directory is
 not on your `PATH` — likely with `PREFIX=~/.local`, where `~/.local/bin` often
@@ -485,7 +486,7 @@ it can give you is where to look:
   (`pip show piper-tts`).
 - each **voice model** has a card at
   `huggingface.co/rhasspy/piper-voices`, naming the training dataset, that
-  dataset's licence, and what the model was trained *from*. Read both of the
+  dataset's license, and what the model was trained *from*. Read both of the
   last two: many piper voices are fine-tuned from a research-only model, which
   a permissive dataset line on its own will not reveal. `download_voices`
   fetches the model without its card.

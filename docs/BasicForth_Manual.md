@@ -764,8 +764,8 @@ the REPL like `abort`. `abort` and `abort"` are throws themselves (-1/-2), so
 
 `see` shows a word's source; `dis` shows the machine code it compiled to,
 decoded by the system's `objdump`. Colon words are listed from the
-dictionary with every `call` annotated with the word it targets — a readable
-view of what `:` actually built — and primitives are listed from the binary
+dictionary with every `call` annotated with the word it targets, and every short
+primitive that was copied in place with its name — a readable view of what `:` actually built — and primitives are listed from the binary
 itself:
 
 ```
@@ -774,12 +774,21 @@ itself:
 > : sq dup * ;
  ok
 > dis sq
-sq: 11 bytes at 0043AEE4 (dictionary)
-  43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
-  43aee9:  e8 df 68 fc ff    call   0x4017cd  \ *
-  43aeee:  c3                ret
+sq: 24 bytes at 0045E37C (dictionary)
+  45e37c:  49 8b 07          mov    (%r15),%rax  \ dup
+  45e37f:  49 83 ef 08       sub    $0x8,%r15
+  45e383:  49 89 07          mov    %rax,(%r15)
+  45e386:  49 8b 07          mov    (%r15),%rax  \ *
+  45e389:  49 83 c7 08       add    $0x8,%r15
+  45e38d:  49 f7 2f          imulq  (%r15)
+  45e390:  49 89 07          mov    %rax,(%r15)
+  45e393:  c3                ret
  ok
 ```
+
+`dup` and `*` are short, so `sq` has their instructions in it. A longer word, or
+one of your own, is called. If it comes last it is jumped to, and returns
+straight to whoever called the definition.
 
 Works on both architectures (objdump does the decoding). `dis` also knows
 the compiler's inline-data idioms — the 8 bytes after a `call lit`, a
@@ -789,7 +798,9 @@ as data instead of letting the decoder chew them into garbage:
 A plain number needs none of that: it compiles to an immediate, so the
 value is legible in the instruction itself. The `call lit` form is left
 where the cell is storage — a `constant`, a `value`, a `create` body, a
-deferred word. See `docs/Disassembler.md`, or take the interactive lesson:
+deferred word. A definition that uses one of those does not call it: the
+number or address is built in, and `dis` puts the word's name beside the
+address. See `docs/Disassembler.md`, or take the interactive lesson:
 `tutorial machine-code`.
 
 ## How Fast Is It (time)
@@ -801,17 +812,16 @@ half of "look under the hood" is one line away:
 > : bench 1000000000 0 do loop ;
  ok
 > time bench
-0.419 s
+0.392 s
  ok
 ```
 
-A billion iterations in 0.42 s — `do`/`loop` compiles fully inline, with
+A billion iterations in 0.39 s — `do`/`loop` compiles fully inline, with
 zero subroutine calls per iteration, so counted loops run at the speed of
-unoptimized C and about 2.5× gforth-fast. Put one word in the body and it
-costs 1.02 s: under subroutine-threaded code every word in a hot loop is a
-`call`/`ret`, and `dis` shows you exactly that. Loop *shape* is the biggest
-lever — the same count written `begin 1+ dup ... = until` takes 3.7 s,
-because four words per iteration become four calls.
+unoptimized C and about 2.5× gforth-fast. Put one `1+` in the body
+and it is 0.40 s: a short primitive is copied into the loop and not called, and
+`dis` shows you exactly that. A word of your own is called, which adds a few
+tenths of a nanosecond each time.
 
 `time` leaves the stack as it found it, so words that take arguments work
 (`50000000 time spin`) and results come back normally. Its resolution is
@@ -861,7 +871,7 @@ Snake (Tutorials)
   entries opens with a `<Topic>:` header naming the page it came from —
   the place to `help` for the related words.
 - `apropos <keyword>` lists the topics whose file contains `<keyword>`
-  (case-insensitive substring match), each labelled with its section.
+  (case-insensitive substring match), each labeled with its section.
 - Long output pages a screenful at a time — space for the next page, `q` to stop.
 - On a terminal the pages are rendered: headings and `**bold**` come out bold,
   `*italic*` italic, `` `code` `` and the indented examples cyan. Piped output stays plain text,
@@ -1161,12 +1171,11 @@ local, following the same resolution order as reading one.
 
 A reference is **open-coded** — a memory load written into your word, never a
 call — which is what makes locals worth having at all: a call there would have
-made them slower than the juggling they replace. They cost more code, though:
-four instructions on x86-64 and six on ARM64 against a stack operation's single
-call, so a small word compiles several times larger. Whether that is also
-slower depends on the machine; locals win on x86-64 and lose by a similar margin
-on ARM64, where locating the locals pointer is dearer. `dis` shows both, and
-`tests/bench-locals.fs` measures them.
+made them far slower than the juggling they replace. They do cost something: four
+instructions on x86-64 and six on ARM64, where `dup` is three and two, and the
+frame has to be built and released. So a small word is larger with locals, and
+somewhat slower: a word of three arguments took 3.5 ns against 2.2 ns on a laptop.
+`dis` shows both, and `tests/bench-locals.fs` measures them.
 
 Locals live on their own per-thread stack, so they neither use nor disturb the
 return stack, and a worker cannot reach another thread's frames. `{:` may appear

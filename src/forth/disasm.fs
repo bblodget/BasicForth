@@ -15,10 +15,13 @@
 \    compiler's two inline-data idioms (call lit + value:8, and the s"
 \    runtime + len:8 + chars), then decoded as alternating code spans
 \    (objdump -D -b binary over a temp file) and data spans printed as
-\    what they are (\ literal: 5, \ s" hi", \ xt: dup). Call targets
-\    matching dictionary words are annotated with the word's name --
+\    what they are (\ literal: 5, \ s" hi", \ xt: dup). An address that
+\    belongs to a dictionary word -- its code, a variable's body, the cell
+\    of a value or a deferred word -- is annotated with the word's name,
+\    and one further into a body with how far:
 \    the readable half no external tool can do alone. The idiom
-\    addresses are self-calibrated from :noname probes at load time.
+\    addresses are self-calibrated from :noname probes at load time. A
+\    primitive copied in place has its name on the first line of the copy.
 \  - primitives (CodeLen == 0): the code sits in the (unstripped,
 \    no-pie) binary itself; `objdump -d --start-address` finds it and
 \    the symbol table both bounds it and labels its call targets.
@@ -100,14 +103,17 @@ variable (d0x-a)  variable (d0x-u)
 0 value (d-x86?)    0 value (d-lit)    0 value (d-sq)
 : (sext32) ( u -- n ) dup $80000000 and if $100000000 - then ;
 : (sext26) ( u -- n ) dup $2000000 and if $4000000 - then ;
-: (d-call@) ( addr -- target true | false ) \ decode a CALL/BL at addr
+: (d-rel@) ( addr x86-op arm-op -- target true | false )
     (d-x86?) if
-        dup c@ $E8 <> if drop false exit then
+        drop  over c@ <> if drop false exit then
         dup 1+ l@ (sext32)  swap 5 + +  true
     else
-        dup l@ dup $FC000000 and $94000000 <> if 2drop false exit then
+        nip  over l@ tuck $FC000000 and <> if 2drop false exit then
         $3FFFFFF and (sext26) 4 *  +  true
     then ;
+: (d-call@) ( addr -- target true | false ) $E8 $94000000 (d-rel@) ;  \ CALL/BL
+: (d-jump@) ( addr -- target true | false ) $E9 $14000000 (d-rel@) ;  \ JMP/B
+: (d-step) ( -- u ) (d-x86?) if 1 else 4 then ;  \ to the next place to look
 : (d-cs) ( -- u ) (d-x86?) if 5 else 4 then ;   \ CALL/BL size
 : (d-lit?) ( p -- f )       \ (calibration failure -> 0 -> never matches)
     (d-lit) 0= if drop false exit then
@@ -179,27 +185,106 @@ create (d-od) 64 allot     variable (d-od#)     \ which objdump to run
     then
     1 to (d-ready)  true ;
 
+\ --- naming an address compiled in place ---
+\ A compiled reference to a variable, a value or a deferred word holds an
+\ address and not a call to the word (docs/Compiler.md). Nothing records which
+\ word it was, so the dictionary is searched for the one that owns the address.
+\ A constant leaves only its number, which is shown as that.
+variable (d-xt)                             \ the listed word's code start
+: (nt>cell) ( nt -- a-addr )                \ the cell in a data word's stub
+    (nt>xt)  (d-x86?) if 5 else 8 then + ;
+: (d-owns?) ( addr nt -- f )                \ its body, or a cell to/is write?
+    dup (nt-type) case
+        1 of (nt>cell) = endof              \ deferred word
+        2 of (nt>cell) = endof              \ value
+        5 of (nt>cell) @ = endof            \ create, variable: body address
+        6 of (nt>cell) @ = endof            \ a does> word: the same
+        >r 2drop false r>
+    endcase ;
+: (d-addr>nt) ( addr -- nt | 0 )
+    (latest@)
+    begin dup while  2dup (d-owns?) if nip exit then  @  repeat nip ;
+\ The compiler works out `buf 16 +`, so what is compiled can be an address past
+\ the start of a body. A body ends where the next header starts.
+variable (d-newer)
+: (d-near>nt) ( addr -- n nt | 0 )          \ whose body it is in, and how far
+    here (d-newer) !  (latest@)
+    begin dup while
+        dup (nt-type) 5 7 within if
+            2dup (nt>cell) @ (d-newer) @ within if
+                swap over (nt>cell) @ - swap exit then
+        then
+        dup (d-newer) !  @
+    repeat nip ;
+\ Only where the line holds data and not a place to go: objdump writes `$0x` or
+\ `# 0x` on x86-64, and a second operand, `, 0x`, on ARM64.
+: (d-data?) ( -- f )
+    (d0x-a) @ 3 - c@ [char] $ =
+    (d0x-a) @ 4 - c@ dup [char] # = swap [char] , = or  or ;
+\ The code after does> has no header of its own: it is inside the defining
+\ word. The word being listed is left out, since what points into that is its
+\ own branches.
+: (d-inside?) ( addr nt -- f )
+    dup (nt>xt) (d-xt) @ =  over (nt>clen) 0= or if 2drop false exit then
+    dup (nt>xt) 1+  swap dup (nt>xt) swap (nt>clen) +  within ;
+: (d-code>nt) ( addr -- nt | 0 )
+    (latest@)
+    begin dup while  2dup (d-inside?) if nip exit then  @  repeat nip ;
+
+: (d-n.) ( u -- )  base @ >r decimal  0 <# #s #> type  r> base ! ;
+
 \ --- output: filter to code lines, annotate call targets ---
 : (d-code-line?) ( a u -- f )               \ instruction/symbol lines start
     (d-lead-bl) dup 0= if 2drop false exit then   \ with a hex address
     drop c@ (hex-digit?) ;
-: (d-annotate) ( a u -- )   \ print the line; name the address it targets
+: (d-name.) ( addr -- )     \ "  \ name" for an address a word owns
+    dup (dis-xt>nt) ?dup if  nip ."   \ " (nt>name) type exit then
+    dup (d-sq) = if         \ the string runtime has no entry, but the
+        drop ."   \ (s" [char] " emit ." )" exit then  \ scanner knows it
+    dup (d-addr>nt) ?dup if  nip ."   \ " (nt>name) type exit then
+    dup (d-code>nt) ?dup if  nip ."   \ does> of " (nt>name) type exit then
+    (d-data?) 0= if drop exit then
+    (d-near>nt) ?dup if  ."   \ " (nt>name) type ."  + " (d-n.) then ;
+: (d-annotate) ( a u -- )   \ print the line; name the address it holds
     2dup type
-    (d-last-0x) if
-        (d-hexnum) if
-            dup (dis-xt>nt) ?dup if
-                nip ."   \ " (nt>name) type
-            else                        \ the string runtime has no entry,
-                (d-sq) = if             \ but the scanner knows its address
-                    ."   \ (s" [char] " emit ." )"
-                then
-            then
-        then
-    then cr ;
+    (d-last-0x) if (d-hexnum) if (d-name.) then then cr ;
+
+\ --- naming a primitive copied in place ---
+\ A reference to a short primitive is a copy of its instructions (docs/Compiler.md)
+\ and there is no call to name. Nothing records it, but the bytes are the
+\ primitive's own: where an instruction starts, look for the longest one that is
+\ laid down there. Its header says how long it is.
+variable (d-lim)                            \ the listed word's end
+variable (d-past)                           \ lines before this are named already
+variable (d-best)
+: (nt>copy) ( nt -- u )                     \ bytes a reference copies, or 0
+    (nt>xtf) dup 12 + w@ $FFFF = if 18 + c@ else drop 0 then ;
+: (nt>form) ( nt -- addr )                  \ where the bytes to copy start
+    dup (nt>xt) swap (nt>xtf) 19 + c@ + ;
+\ On x86-64 `if` starts as `drop` does, and goes on to test %rax.
+: (d-if?) ( addr -- f )  (d-x86?) if l@ $FFFFFF and $C08548 = else drop false then ;
+: (d-copy?) ( addr nt -- f )                \ is this primitive laid down here?
+    dup (nt>copy) ?dup 0= if 2drop false exit then
+    swap (nt>form) swap >r                  ( addr form ) ( R: u )
+    over r@ + dup (d-lim) @ >  swap (d-if?) or if 2drop r> drop false exit then
+    r@ swap r> compare 0= ;
+: (d-copy>nt) ( addr -- nt | 0 )
+    0 (d-best) !  (latest@)
+    begin dup while
+        2dup (d-copy?) if
+            dup (nt>copy)  (d-best) @ dup if (nt>copy) then  > if dup (d-best) ! then
+        then @
+    repeat 2drop (d-best) @ ;
+: (d-line) ( a u -- )       \ one line of a dictionary word
+    2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
+    dup (d-past) @ < if drop type cr exit then
+    dup (d-copy>nt) ?dup 0= if drop (d-annotate) exit then
+    tuck (nt>copy) + (d-past) !                                 ( a u nt )
+    -rot type ."   \ " (nt>name) 2dup type
+    s" r@" compare 0= if ."  or i" then cr ;    \ in a loop, the index is there
 
 \ --- dictionary words: split into code spans (objdump) + data spans ---
 : (d-rm-tmp) ( -- ) (d-tmp) (d-tmp#) @ (sh-rm) ;
-variable (d-xt)                             \ the word's code start (for vma)
 : (d-objdump) ( start end -- )              \ decode one code span
     (cmd0) (d-od) (d-od#) @ (cmd+)
     s"  -D -b binary -m " (cmd+)  (d-arch) (d-arch#) @ (cmd+)
@@ -213,7 +298,7 @@ variable (d-xt)                             \ the word's code start (for vma)
         \ section", the synthetic <.data> label) are objdump boilerplate
         (cmd-ln) swap
         2dup (d-code-line?) if
-            over c@ bl = if (d-annotate) else 2drop then
+            over c@ bl = if (d-line) else 2drop then
         else 2drop then
     repeat (cmd-close) ;
 : (d-data.) ( a u -- )      \ synthetic-line prefix: addr + capped hex column
@@ -225,8 +310,18 @@ variable (d-xt)                             \ the word's code start (for vma)
         over i + c@ dup 32 < over 126 > or if drop [char] . then emit
     loop
     40 > if ." ..." then  drop ;
+\ Postpone lays down a header, then a call to compile it. As the last thing in a
+\ definition that call is a jump, with the code that releases the locals before
+\ it, and on ARM64 the LDP: no more than 32 bytes, and no other literal.
+: (d-nt-lit?) ( a -- f )
+    8 +  dup (d-call@) if nip ['] (compile-name) = exit then
+    dup 32 + swap do
+        i (d-lit?) if unloop false exit then
+        i (d-jump@) if ['] (compile-name) = if unloop true exit then then
+    (d-step) +loop false ;
 : (d-lit-line) ( a -- )     \ a = the 8 inline bytes of a literal
     dup 8 (d-data.)
+    dup (d-nt-lit?) if @ ." \ nt: " (nt>name) type cr exit then
     @ dup (dis-xt>nt) ?dup if nip ." \ xt: " (nt>name) type cr exit then
     ." \ literal: "
     dup -65536 65536 within if . else ." 0x" (d-h.) then cr ;
@@ -249,12 +344,12 @@ variable (d-p)  variable (d-span)  variable (d-end)
             (d-p) @ (d-sq-size)  2dup (d-sq-line)
             +  dup (d-span) !  (d-p) !
         else
-            (d-p) @  (d-x86?) if 1+ else 4 + then  (d-p) !
+            (d-step) (d-p) +!
         then then
     repeat
     (d-end) @ (d-flush) ;
 : (d-dict) ( xt len -- )
-    over (d-xt) !
+    over (d-xt) !  2dup + (d-lim) !  0 (d-past) !
     s" basicforth-dis" (sh-mktemp) 0= if
         2drop ." dis: cannot create a temp file (TMPDIR too long?)" cr exit then
     (cmd-ln) swap (d-tmp) (d-tmp#) (d-keep)

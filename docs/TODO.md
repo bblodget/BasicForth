@@ -54,6 +54,298 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **`[ENGINE]` Engine plan, step 7: short primitives copied in
+      place. DONE 2026-12-22.** A reference to one of 62 short
+      primitives (`dup` `drop` `+` `@` `!` `>r` `r>` and the like, up to
+      24 bytes or 6 instructions) is the primitive's own instructions
+      and not a call. Against step 6 on the laptop: `matrix` 0.31x,
+      `fib` 0.32x, `siev` 0.40x, `mandel` 0.41x, `cd16sim` 0.48x, `fcp`
+      0.53x, `bubble` 0.74x. On the Pi 400: `fib` 0.79x, `siev` 0.89x,
+      the rest within 3%, and `cd16sim` 1.03x (slower). `core.fs` takes
+      171 KB of the dictionary, was 157 (ARM64 170, was 150).
+      `make gates-all` and the Pi passed with the switch on and off.
+
+- [ ] **`[ENGINE]` After step 7: what the Pi 400 showed.** Step 7 moved
+      `fib` and `siev` there and little else; `i 1+ 1+ 1+ 1+ drop` is
+      13.4 ns with the calls and without. `docs/Engine_Plan.md`, step 7,
+      has the table and the reading: the time is in loading and storing
+      the top of the stack. Step 8 starts from that. `cd16sim` was 3%
+      slower on the Pi after step 7 (673 ms against 652). Since the
+      ARM64 change below it has measured 637, 638 and 678 ms; why it
+      slowed was not found.
+
+- [ ] **`[ENGINE]` Step 8: top of the stack in a register, measured.**
+      Branch `scratch/tos-experiment` (not merged) has nine kernels
+      built by hand both ways, a harness and `scratch/tos/REPORT.md`.
+      With the register, on the Pi 400: 0.53x to 0.61x on `fib`,
+      `bubble` and the sieve, 0.27x on `i 1+ 1+ 1+ 1+ drop`, none
+      slower. On the laptop: about 0.9x on those three, 0.55x on the
+      `1+` row, two kernels slower (1.08x and 1.19x). One more load per
+      word that leaves a result keeps underflow exact and costs 2 to 10
+      points on the Pi. Whether to build it is Brandon's.
+
+- [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
+      are colon words. `base`, `>in` and `state` push the address of a
+      variable and could compile as one. `?dup` has a branch. The `over`
+      and `=` that `of` lays down, and what `endcase` lays down, are
+      calls the assembly compiles itself.
+
+- [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
+      512 KB used after step 7, 43 KB left. The total may be raised
+      (*decided 2026-12-22*). How it divides was measured 2026-12-23
+      (`docs/Engine_Plan.md`, the split track; `tests/bench/dictsize.fs`):
+      `cd16sim` is 311 KB of data, 262 KB of it two arrays; code has
+      stayed under 200 KB and headers under 75 KB with everything
+      loaded. **Decided 2026-12-23:** the split gives code 512 KB,
+      headers 256 KB and data 1 MB, and ARM64 reaches data with `ADRP`
+      and a second instruction.
+
+- [x] **`[ENGINE]` Engine plan, step 6: compare and branch as one. DONE
+      2026-12-22.** A comparison directly in front of `if`, `while` or
+      `until` is one compare and one conditional jump: 451 of the 813
+      such branches in `core.fs`. Against step 5: laptop `bubble` 0.70x,
+      `fib` 0.94x; Pi 400 `bubble` 0.82x, `fib` 0.87x, `fcp` 0.96x.
+
+- [ ] **`[ENGINE]` More tests that could be one compare and jump.**
+      `u>` in front of `if` (9 places in `core.fs`; `u>` is a colon
+      word, so it becomes a primitive first), `and if` (18), and a
+      comparison in front of `0= if` (18). `fcp` is mostly `and if`,
+      which is why step 6 moved it little.
+
+- [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
+      DONE 2026-12-22.** A number, a constant or a variable's address
+      waits for the next word: `1024 4 *` is one number, `4 +` one add,
+      `v @` one load, `x v !` one store. With step 4, against step 3:
+      laptop `mandel` 0.50x, `fcp` 0.68x, `fib` 0.80x, `cd16sim` 0.81x;
+      Pi 400 `fcp` 0.87x, `matrix` 0.88x, `fib` 0.90x, `cd16sim` 0.92x.
+      Left for later, in `docs/Engine_Plan.md`: `cells` and `cell+` are
+      colon words and still called; a `value` is not an operand yet.
+      Built in a cloud session. With it, every x86-64 primitive starts
+      on a 16-byte boundary.
+
+- [x] **The eleven CORE EXT words that were missing. DONE 2026-12-22.**
+      `2>r` `2r>` `2r@` `buffer:` `c"` `defer!` `roll` `s\"`
+      `[compile]` `save-input` `restore-input`. `make coverage`: CORE
+      EXT 49 of 49, 242 of the standard's 435 names. Built in a cloud
+      session.
+
+- [x] **Six fixes the cloud workers found. DONE 2026-12-22.** x86-64
+      divides without dying when the quotient does not fit; `s"` `."`
+      `abort"` and `.(` drop only the space that ends their name; ARM64
+      `quit` drops an open definition; `find` does not find an empty
+      name; `help` no longer reads its pages a character at a time (20 s
+      for one page under qemu, enough to fail a test); the Ctrl-C test waits for what it
+      needs; the suite runs as root.
+
+- [ ] **Start-up time.** 14.7 ms after step 3, about 18 ms now on the
+      laptop (77 to 83 on the Pi 400). `postpone` became a Forth word
+      and `core.fs` grew by the CORE EXT words. Measure where loading
+      `core.fs` spends its time before it grows further.
+
+- [ ] **Seen by the workers and left.** `word` drops a space or a tab
+      after a name where `s"` drops only a space. `(nt-by-name)` answers
+      true for an empty name (`action-of` does not check first). A
+      Ctrl-C that lands when the prompt is up but not yet reading takes
+      the next key with it. Three `help` tests are skipped under qemu as
+      too slow and may be affordable now. `help find` does not say that
+      `find` answers -2 for a compile-only word. `save` does not record
+      what `defer!` did. A return stack that overflows kills the
+      process with a segmentation fault where the data stack reports and
+      returns to the prompt: `: t 1 2 begin dup >r again ; t`. So does
+      `0 @`.
+
+- [x] **`[ENGINE]` Engine plan, step 4: tail calls. DONE 2026-12-22.**
+      A definition whose last thing is a call ends in a jump, by the
+      five decisions in `docs/Engine_Plan.md`. Tail recursion runs in
+      constant return stack with the optimizations on. Laptop against
+      step 3: `mandel` 0.75x, `fcp` 0.89x, `cd16sim` 0.91x, `tail3` 0.31x. Pi 400: `fcp` 0.93x, `cd16sim` 0.96x, the rest
+      within spread, and `tail3` 1.44x (slower). `make gates-all` and
+      the Pi passed with the switch on and off. Built in a cloud
+      session.
+
+- [x] **`[ENGINE]` ARM64: no saved return address in a word that makes
+      no call. DONE 2026-12-23.** A clean definition with no call left
+      in it has NOPs where it saved and reloaded X29 and X30
+      (`docs/Compiler.md`). Pi 400 against step 7: `tail3` 9.7 to about
+      3.1 ns, `matrix` and `mandel` 0.92x, `fcp` 0.97x. `make gates-all`
+      and the Pi passed with the switch on and off.
+
+- [x] **The standard core tests: all pass but `find`. DONE 2026-12-22.**
+      822 of 824 on both architectures, both modes. `*/` and `*/mod`
+      round toward zero; a postponed `;`, `s"`, `."` or `abort"` does
+      its compiling whatever STATE is; `word` keeps a space that is
+      text. Left then, and fixed since in `fix/worker-findings`: x86-64 dies on a
+      quotient that does not fit a cell; `s"` `."` `abort"` drop one
+      leading space when run twice by one word. Not planned: `to`, `is`,
+      `+to` and `'` postponed and run between `[` and `]` act at once
+      (the standard leaves that open).
+
+- [x] **`[ENGINE]` Engine plan, step 3: constants, variables and their
+      kin compiled in place. DONE 2026-12-22.** A compiled reference to
+      a constant, a `create`d word, a value, a `does>` child or a
+      deferred word no longer calls the word's stub. Laptop: `bubble`
+      0.12x of v0.24.0, `fcp` 0.31x, `cd16sim` 0.35x, `matrix` 0.47x. Pi
+      400: 0.48x, 0.58x, 0.56x, 0.72x. `make gates-all` and the Pi
+      passed with the switch on and off. The table, the costs and what
+      was left are in `docs/Engine_Plan.md`.
+
+- [x] **`[ENGINE]` Engine plan, step 2: the compiler groundwork. DONE
+      2026-12-21.** One place compiles a word reference
+      (`compile_word`), type codes for constants, `create`d words and
+      `does>` words, the off switch, and the compiler's state in one
+      block. Compiled code is byte for byte what it was; `make gates-all`
+      and the Pi 400 passed with the switch on and off. Detail in
+      `docs/Engine_Plan.md`.
+      The off switch is the environment variable
+      `BASICFORTH_OPTIMIZE=0` (*decided 2026-12-22*), described in
+      `help optimizing`; `(optimize)` is the internal flag.
+
+- [x] **`[ENGINE]` Engine plan, step 1: the small wins. DONE
+      2026-12-21.** `2@`, `2!` and `+!` are primitives on both
+      architectures, and nine x86-64 comparison primitives (`=` `<` `>`
+      `<=` `>=` `0=` `u<` `u<=` `u>=`) make their flag with no jump.
+      `make gates-all` and the Pi 400 passed. `bubble` 0.59x on the
+      laptop and 0.55x on the Pi, `pair 2@ 2drop` 0.53x and 0.57x,
+      `1 var +!` 0.75x and 0.52x. One laptop row rose, `var @ drop` at
+      1.40x: where a variable lands decides its cost there (6 to 12 ns
+      over eight positions, before and after), and removing three
+      definitions moved every address. The table and that finding are in
+      `docs/Engine_Plan.md`.
+
+- [x] **`min`, `max` and the Forth-defined comparisons. DONE
+      2026-12-22.** On x86-64 `min` and `max` pick their result with a
+      conditional move, and `<>`, `0<>` and `0>` are primitives on both
+      architectures. `cd16sim`, which uses `0<>` most, runs in 0.97 of
+      its time on the laptop; no other row moved beyond its spread on
+      either machine. `make gates-all` and the Pi passed. Still defined
+      in Forth: `u>`, `d0=`, `d0<`, `d=`, `d<` and `within`.
+
+- [x] **The standard Forth test suite. DONE 2026-12-21.** `make
+      run-standard` loads the standard core tests and the `postpone`
+      tests (`tests/standard/`, copied unedited) and is in `gates` and
+      `gates-all`: 775 of 824 test lines pass on x86-64, 774 on ARM64
+      (qemu and the Pi 400). The 49 and 50 that do not are in
+      `tests/standard/expected-failures.txt`, each with its reason; a
+      failure not on the list fails the run, and so does a listed one
+      that starts passing. The five bracket words are in `core.fs`. The
+      eight causes are the next item, and the item as it was planned
+      follows that.
+
+- [ ] **What the standard tests found: eight causes, 2026-12-21.**
+      **Causes 2, 4 and 5 were fixed 2026-12-22;** 12 lines remain on
+      the list on both architectures (`find` 2, `*/` 4, `;` 2, `abort"`
+      1, `s"` 3), and 812 of 824 pass. Of `word`: it now parses up to
+      its delimiter, but drops one leading space or tab the standard
+      would keep, because the interpreter leaves `>in` on the space
+      after a name; and text over 255 characters does not fit its count
+      byte. Each
+      is a line or more in `tests/standard/expected-failures.txt`; fixing
+      one means taking its lines off that list.
+      1. *Deliberate, stays:* `find` takes an address and a length
+         (2 lines).
+      2. *A second `while` in one loop* (36 lines; Known Bugs has it).
+         Assembly, both architectures.
+      3. *`*/` and `*/mod` round toward minus infinity while `/` and
+         `/mod` round toward zero* (4 lines). `*/mod` uses `fm/mod`;
+         `sm/rem` would match `/`. It changes answers for negative
+         numbers, so it is Brandon's to decide.
+      4. *`word` ignores its delimiter* (1 line), though its help page
+         says it uses it. `core.fs`.
+      5. *ARM64 only: `um/mod` is wrong for a divisor above 2^63*
+         (1 line): `-1 -1 um* -1 um/mod` gives 0 0. The division loop
+         drops the remainder's top bit as it shifts. Seen under qemu and
+         on the Pi 400.
+      6. *`;` does nothing while STATE is 0,* so a postponed `;` run
+         between `[` and `]` leaves the definition open (2 lines). The
+         present check is a deliberate guard.
+      7. *`abort"` acts on STATE when it runs* (1 line), so `postpone
+         abort"` does not do what the standard says.
+      8. *`s"` likewise* (3 lines); `."` is written the same way.
+      Also seen and not on the list: a stack underflow cannot be caught,
+      so one in a test ends the load, and `find` answers true for an
+      empty name.
+
+- [x] **(as planned) The standard Forth test suite, before step 2 of the engine plan.**
+      The core tests written by John Hayes, which most Forth systems run.
+      Two uses: a safety net for the engine work, since the results have to
+      be the same with optimizations on and off on both architectures; and
+      a fuller list of where BasicForth differs from the standard than the
+      two ported benchmark programs gave (the item under Future /
+      Usability). Tried 2026-12-21 with Gforth 0.7.3's copies: the tester
+      stops at its first `[IF]`, and the core tests stop at once for want
+      of the tester.
+      In order:
+      1. *A coverage list.* **Done 2026-12-21:** `make coverage`
+         (`tests/standard_coverage.py`, names in
+         `tests/standard-words.txt`). v0.24.0 defines 225 of the
+         standard's 435 names: all 133 of CORE, 37 of CORE EXT's 49
+         (missing `2>R` `2R>` `2R@` `BUFFER:` `C"` `DEFER!` `REFILL`
+         `RESTORE-INPUT` `ROLL` `SAVE-INPUT` `S\"` `[COMPILE]`), 18 of
+         FILE's 21, 11 of DOUBLE's 20, and none of FLOATING, which is 79
+         of the 210 missing. Gforth 0.7.3 scores 413.
+      2. *`refill`, then `[if]` `[else]` `[then]` `[defined]`
+         `[undefined]`,* which the tester needs and portable programs
+         use. The tester also asks `environment?` about floating point.
+         `[if]` has to skip across lines, and no word can fetch the next
+         line of a file being loaded: `forth_included` keeps its place in
+         registers. So `refill` is assembly on both architectures, an
+         `[ENGINE]` job: the loader's position moves into globals that
+         nested includes and `catch` save and restore, and `see` gets
+         the end of a definition that closes on a refilled line. For a
+         file and for `evaluate` (always false) it is contained. At the
+         prompt it also has to feed the capture log, and replaying a
+         captured line goes through `evaluate`, where it is false; on a
+         pipe, end of input exits the process today. **Decided
+         2026-12-21: `refill` is to be standard for every input source,**
+         so the prompt reads another line (with a continuation prompt),
+         a pipe returns false at its end, and the capture log keeps the
+         refilled lines with the line that started them so a replay
+         works. With `refill` in place the five bracket words are Forth
+         in `core.fs`.
+         **Design agreed 2026-12-21, in work on `engine/refill`:** a file
+         refills its next line, empty ones included; `evaluate` and a
+         worker thread get false; the keyboard reads another line under
+         the `... ` prompt, and Ctrl-C there abandons the group; a pipe
+         returns false at its end without exiting. A typed line is
+         appended to the pending capture group before `refill` replaces
+         it. Replay (`redo`, `:e`) runs over the same line loop as the
+         file loader, so `refill` hands out the next captured line.
+         `(` is left as it is (the item under Future / Usability).
+         **`refill` DONE 2026-12-21** on both architectures, as designed
+         with two changes: `evaluate` turns the line walk off around its
+         string (an interpreted `s"` in a file returns text inside the
+         file, so testing the address would have answered true), and a
+         refilled typed line goes into one of two buffers of its own, so
+         a throw caught after a refill resumes on text that is still
+         there. `make gates-all` and the Pi 400 passed; CORE EXT is 38
+         of 49. Left open, each small:
+         - With the line editor forced on over a pipe
+           (`BASICFORTH_EDITOR=1`), the end of input during a refill
+           still exits the process, because the editor reads with `key`.
+         - Ctrl-C during a refill made by an `on-start` word while `:e`
+           reloads has handling code and no test.
+         - A captured group that throws past a refill and catches it can
+           replay differently from how it ran: a file hands the refilled
+           lines out again, and typed lines cannot be.
+         - Ctrl-C during a refill clears the data stack, as for any
+           interrupted program; at the plain prompt it keeps it.
+         The five bracket words are what remains of this part.
+      3. *The tester and the core tests loading,* with each change they
+         needed written down.
+      4. *In the normal test run,* both architectures, with a list of
+         expected failures that gives a reason for each. A difference that
+         is deliberate (`'` being immediate, `find` taking an address and
+         a length) goes on that list and stays.
+      The files: the tester is public domain, and the core tests and the
+      `postpone` tests may be distributed freely with their copyright
+      notice kept. Gforth's own additions beside them (`coreext`,
+      `dbltest`, `string`, `search`) are under Gforth's license, so they
+      are read from an installed Gforth as the benchmarks are, or left out.
+      Which differences get fixed is decided item by item, not here.
+      Done when: `make gates` runs the core tests on x86-64 and
+      `make gates-all` on ARM64, every failure is either fixed or on the
+      list with its reason, and the coverage list prints.
+
 - [x] **Ctrl-C returns to the prompt — DONE 2026-12-16.** It is `-28 throw`,
       so a program can catch it; uncaught it prints `interrupted`. How it works
       and what it cannot stop: `docs/Exceptions.md` §Ctrl-C.
@@ -91,7 +383,7 @@ carry no such limit and run in parallel freely.
       Decided along the way:
       - The buffer grew from 68 to 136 bytes. A double takes up to 128 binary
         digits, and the old size let `<# #s #>` write over `hld` and its
-        neighbours.
+        neighbors.
       - A `base` below 2 gives one `0` and a zero quotient. Base 1 used to run
         `#s` for ever.
       - Tests compare the primitives with the Forth definition they replaced,
@@ -242,7 +534,7 @@ carry no such limit and run in parallel freely.
       **MET** — unit 123/0, integration 1257/0, lessons 32/0, PTY 36/0.
 
       "The release binary" was the wrong phrase and is dropped. The suites do
-      not all run one artefact:
+      not all run one artifact:
 
       - `run-test` builds a **separate** binary — `test_basicforth.c` plus
         `test_helper_arm64.s` linked against `core.o`. It never runs
@@ -252,7 +544,7 @@ carry no such limit and run in parallel freely.
         files — all at the tag here.
 
       So what is verified is **the v0.17.0 tree on real ARM64, minus one test
-      file**, not a single shipped artefact. That is narrower than the original
+      file**, not a single shipped artifact. That is narrower than the original
       gate, which would have proven the tag good as shipped, tests included.
       It is the most that can be shown once the tag's own tests are the fault,
       and it is the part that decides whether the release is sound.
@@ -438,7 +730,7 @@ carry no such limit and run in parallel freely.
       Question 8 for the decoy measurement behind that.
 
       **Deletion is bounded TWICE, and a path must satisfy both.** (1) The
-      `installed` manifest authorises it — `install` recorded creating it and
+      `installed` manifest authorizes it — `install` recorded creating it and
       it still looks like what was recorded. (2) Its SHAPE permits it — one of
       the five forms `install` can ever produce for that package name. Neither
       is sufficient alone, and each looks adequate in isolation: the manifest
@@ -702,7 +994,7 @@ carry no such limit and run in parallel freely.
       Tagged `[ENGINE]` because it is **not** a documentation rename:
 
           src/forth/core.fs         4x  `s" Tutorial"` basename switches --
-                                        BEHAVIOURAL. A directory is recognised as
+                                        BEHAVIORAL. A directory is recognized as
                                         holding lessons by that exact name; miss
                                         one and lessons silently stop being found
           src/arch/*/main.s         the tmpl_docs template a derived install path
@@ -853,7 +1145,7 @@ carry no such limit and run in parallel freely.
       **Known gaps:** a word from the 65th file onward is stamped `SrcId` 0
       and looks typed, so redefining it is quiet. Loading two copies of one
       library from different paths gives a line per word. Private
-      `(parenthesised)` names are not exempt, on purpose.
+      `(parenthesized)` names are not exempt, on purpose.
 
 - [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Not scheduled;
       measured 2026-12-14 to answer whether a name filter was worth building.
@@ -1056,7 +1348,7 @@ carry no such limit and run in parallel freely.
       Related but NOT settled, and deliberately not queued: whether the file
       words should be strict about extensions. Today `deps sdl3` works and
       `require sdl3` does not, which is an inconsistency — but the fix removes
-      working behaviour, so it wants a deliberate decision rather than a drive-by.
+      working behavior, so it wants a deliberate decision rather than a drive-by.
       The argument for strictness is one rule with no exceptions (`include`,
       `require`, `required`, `deps` all take a filename; extensions always;
       paths allowed), with package *names* living one layer up in
@@ -1104,6 +1396,155 @@ carry no such limit and run in parallel freely.
 Real features that need a design conversation before they are task-sized —
 parked here so they stay visible without pretending to be queue items.
 
+- **Windows and macOS. RESEARCH 2026-12-19, nothing agreed, nothing tested.**
+  The reason is reach: more people could try BasicForth. The cost is a
+  second platform to keep up with every `[ENGINE]` change. What was read from
+  the code: every syscall is in `platform_linux.s` (none in `core.s` or
+  `main.s`), about 53 entry points and 2,500 lines per architecture. The
+  rest below is from discussion and is not checked on either system.
+
+  **Windows, first step: try the Linux binary under WSL2.** Brandon has a
+  Windows machine. `wsl --install`, then the quickstart from `help install`.
+  Check in order: the prompt in Windows Terminal (line editing, arrows,
+  Ctrl-C, `tutorial Terminal`), `make gates`, an SDL window, sound and `say`,
+  a gamepad (expected to need extra USB setup). If it holds, a short Guide
+  page for `help` is the whole Windows story for now.
+
+  **Windows, native.** A `platform_win32.s` is a bounded job. The cost is
+  outside it: a different calling convention for the FFI call path, the
+  thread trampoline and callbacks; Windows equivalents for pthreads and
+  `dlopen`; Ctrl-C arrives on a separate thread, not as a signal; the
+  libraries that run Unix commands (`pkg.fs`, `shellutil.fs`, `edit`,
+  `voice.fs`); and the suites are bash and Python PTY, so a port would have
+  no gates. One x86-64 build would cover ARM64 Windows too, which runs
+  x86-64 programs under emulation.
+
+  **macOS.** ARM64 only; Intel Macs are at the end of their support. The
+  platform layer is the easy half, since macOS is POSIX: termios, pthreads
+  and `dlopen` carry over, and bash and Python run the suites. The hard
+  parts:
+  - *The dictionary.* It is `.bss` made readable, writable and executable
+    with `mprotect`, and it holds code and data side by side. macOS on ARM64
+    does not allow memory that is writable and executable at once, so a
+    word could not store into a variable that sits in the same region it
+    runs from. That means splitting code space from data space, or mapping
+    the dictionary twice. Either is a change to the engine, not to the
+    platform layer.
+  - *No raw syscalls.* Apple supports only calls through its system
+    library, so the layer would call C functions where Linux uses `SVC`.
+    Variadic C functions take their extra arguments on the stack there,
+    which touches the FFI as well.
+  - *The assembler.* Mach-O, not ELF, built with Apple's tools: symbol
+    names, `:lo12:` and the TLS sequences (`TPIDR_EL0` plus `:tprel:`) are
+    written differently, across all three `.s` files.
+  - Smaller: `/proc/self/exe` has no equivalent path, libraries are
+    `.dylib`, SDL wants its window on the main thread. `X18`, which Apple
+    reserves, is not used anywhere in the ARM64 source.
+  - It needs a Mac to test on; qemu on Linux cannot run a macOS program.
+
+  The order, if it leaves research: (1) split code from data on Linux,
+  where `mprotect` can enforce the same rule and the gates already run;
+  (2) build and run the suites on GitHub's ARM64 Mac runners, free for a
+  public repo; (3) hardware only when the port needs daily debugging: a
+  borrowed Mac first, then perhaps a used Mac mini.
+
+  Step 1 pays on Linux whether or not a Mac ever follows:
+  - *Speed.* A store into a cell in the same cache line as code that just
+    ran costs about 30 ns on x86 (`docs/Performance.md`, "Storing into a
+    `value` vs a `variable`"; the inline-constants item under Performance).
+    Measured again 2026-12-19, 200 million stores: `i v !` 6.4 s, the same
+    store with the address as a literal 0.27 s, `i w 0 + !` 6.0 s against
+    `i w 128 + !` 1.35 s. With data in its own region no variable sits
+    beside code. **x86 only.** On the Pi 400 (Cortex-A72), 50 million
+    stores the same day: `i w 0 + !` and `i w 128 + !` both 1.05 s, so
+    there is no such penalty to remove. `i v !` took 0.94 s against 0.33 s
+    with a literal address, and that 12 ns is the call to the variable's
+    stub, which the inline-constants item removes and the split does not.
+    Counters on 2026-12-20 put the x86 cost at two causes, false sharing
+    (about 125 cycles) and a return misprediction in the stub (20 to 55);
+    the split removes only the first. A `value` read and written in one
+    loop pays the first too, since its cell is inside its stub. See
+    `docs/Papers/How-to-Implement-Words-Efficiently.md`.
+  - *Errors caught at the store.* A write past the end of a buffer lands on
+    other data, and with code read-only outside of compiling a stray store
+    into code faults at once, where today it breaks a word that fails later.
+  - *Code in ROM.* A bare-metal or microcontroller target wants code in
+    flash and data in RAM, which is the same split.
+  - *Hardening.* Systems that refuse writable-and-executable memory stop
+    being out of reach. `ld -N` is already gone (see that item under
+    Future / Hardening); this is the part of it that remains.
+
+  The cost: `here`, `,`, `create`, `does>`, `>body`, `marker`, `save` and
+  `see` all assume a body that follows its code. An `[ENGINE]` job on both
+  architectures, and a design conversation first.
+
+  A way to do it in three steps, from the "Sections" paper, read
+  2026-12-21, nothing agreed or tried (`docs/Papers/Sections.md`):
+  - *Pad first.* Give each `create`d body its own 64-byte line, before and
+    after. No split, up to about 126 bytes per variable, and it should
+    remove the false sharing on its own.
+  - *Then `s"` text out of line.* A string area, with `s"` compiled as two
+    literals in place of the runtime that moves its return address (28.5
+    cycles for `s" abc" 2drop`). Strings are never written, so this does
+    not wait for the split.
+  - *Then the split, with data staying put.* Code moves to its own region
+    and data stays in the dictionary, so `here`, `,`, `allot` and `create`
+    keep their meaning and only the compiler uses the second pointer.
+    `>body` looks the body up.
+
+- **Quotations, `[: ... ;]`. IDEA 2026-12-21, nothing agreed.** The
+  Forth-2012 form for a nameless definition inside another, leaving its xt.
+  Inside one dictionary the inner code has to be jumped over. With a code
+  section it has somewhere to go, and nested quotations need a stack of
+  sections (`docs/Papers/Sections.md`).
+  - *Closures build on them* (`docs/Papers/Closures-the-Forth-Way.md`): a
+    quotation that takes named values from the stack when it is made, so
+    it can outlive the word that made it. Quotations first, then closures
+    kept in the dictionary, then on the heap if games or callbacks need
+    them. Their open question is what a closure's xt is, since each needs
+    its own callable address while sharing code.
+  - *To allow for in the engine work before either exists:* the compiler
+    being able to pause a definition, compile another inside it and
+    resume (its locals, control flow, waiting constants and code start
+    saved and restored); and `see`, `dis` and the compact ELF not assuming
+    that every xt has a name or code of its own.
+
+- **Terminal words for terminal games. DISCUSSED 2026-12-18, nothing agreed
+  or built.** What a game that plays in the terminal runs into today, found
+  while writing `tutorial Terminal`. Not needed for the first video. Each is
+  small alone; the order and the names are the design conversation. An
+  asteroids-type game is the target to judge them against.
+
+  1. **Cleanup after an abrupt stop.** Ctrl-C in the middle of a game leaves
+     the cursor hidden and the colors set. The prompt could put back
+     `cursor-on` and `normal` whenever it takes over.
+  2. **Characters above 127.** `emit` sends one byte, so `9608 emit` sends
+     0x88 and not a full block. The prompt, typed or piped, also drops any
+     character above 127, so `." ┌──┐"` works from a loaded file and not when
+     typed. Wanted: a word that sends a code point as UTF-8, and a prompt that
+     keeps what was typed. This is what opens up box drawing, block and
+     shade characters, and Braille.
+  3. **Color names.** `color` and `background` take 0 to 15 and nothing names
+     them. `graphics.fs` already defines `black white red green blue yellow
+     cyan magenta` as `$RRGGBB`, so the same names cannot simply be reused.
+  4. **More than 16 colors.** 256-color and true-color escapes.
+  5. **More named keys.** Only the arrows (129 to 132) and Escape (27) have
+     codes now. Missing: Home, End, Page Up and Down, Insert, Delete, the
+     function keys. A terminal does not report a key being let go, so
+     held-key steering needs a gamepad or a window; whether `pad.fs` works
+     with no window open is not checked.
+  6. **The alternate screen.** So a game leaves the scrollback as it found it.
+  7. **Frame pacing.** A word that waits out the rest of a frame, in place
+     of a fixed `ms` that ignores how long the drawing took.
+  8. **Notice of a resize.** `screen-width` and `screen-height` are right when
+     asked, but nothing tells a running program the window changed.
+  9. **The mouse.**
+  10. **Half-block pixels.** With item 2 and item 4, `▀` gives two pixels per
+      character cell: foreground is the upper one, background the lower. An
+      off-screen grid drawn to the screen once per frame makes a small
+      sprite display, moving by half a row vertically and still a whole
+      column sideways. Braille gives 2 by 4 dots per cell in one color.
+
 - **Package scopes: system-wide, and per-project.** Decided 2026-08-22 to ship
   **per-user only** for now, and to make the layering a deliberate design
   conversation rather than something that accretes. Nothing built today is
@@ -1141,7 +1582,7 @@ parked here so they stay visible without pretending to be queue items.
     as unbounded growth; a small fixed number of roots is a different thing, but
     the limits want re-measuring rather than inheriting.
 
-  Executables generalise cleanly and need no new rule: per-scope bin — system
+  Executables generalize cleanly and need no new rule: per-scope bin — system
   to `/usr/local/bin`, user to `~/.local/bin`, project to a `bin/` the project
   puts on PATH. Note the per-user choice does **not** follow BasicForth's own
   install prefix, and must not: a `/usr/local` install is shared by every user
@@ -1215,20 +1656,72 @@ parked here so they stay visible without pretending to be queue items.
   definition in `help`, and warning on a cross-file redefinition — would inform
   that decision without committing to any of this.
 
+  **A section per module. IDEA 2026-12-21, nothing agreed.** Sections do not
+  give namespaces; wordlists handle names and visibility. A section per
+  module would make a module a unit in memory: one module could be unloaded
+  or reloaded without `marker` dropping everything defined after it, and
+  its size would show. The catch is the modules that call into it, which
+  would be left calling code that is gone. That needs one of: tracking who
+  depends on whom, refusing the unload, or reloading the dependents.
+  Depends on the code/data split above (`docs/Papers/Sections.md`).
+
 - **Sockets.**
 - **The GPU backend.** The stated ceiling of the project; SDL is the chosen
   path to it.
 
 ### Parked
 
-- **The optimizer.** Closed deliberately on 2026-07-25 because the base under it
-  was still moving; that reasoning has not changed. §Performance / Optimizer.
 - **A `defer`/`is` lesson.** After `Files` — the two would overlap on file
   loading, and shipping them together doubles the review.
 
 ---
 
 ## Known Bugs
+
+- [x] **More than 8 pending `leave`s in one definition overwrite other
+      state. FIXED 2026-12-22:** the table holds 32, and one more is
+      refused with `too many pending (limit 32): leave`. *As found:* Found 2026-12-21 during step 2 of the engine plan. `leave`
+      never checks `MAX_LEAVES` (8): with 30 or 70 pending in one
+      definition, v0.24.0 crashed or printed nothing. Since step 2 the
+      table is last in the compiler's state block with padding after it,
+      so the same probes happen to work; the check is still missing.
+      Assembly, both architectures.
+      Done when: the ninth is either refused with a message or the limit
+      is gone, and a test compiles a definition with more.
+
+- [x] **`deps` refused a file whose path was longer than 63 characters.
+      FIXED 2026-12-21.** Found running the suites in a worktree:
+      `(dp-nmax)` in `core.fs`, the width of one slot in the queue of
+      files to scan, was 64, so `deps /a/long/path/disasm.fs` answered
+      `deps: name too long` and `word-deps` could not finish. It is 256
+      now, which is what a count byte holds: a finished name of 255
+      characters is taken and 256 is refused, with or without the `.fs`
+      typed. The queue costs 12 KB more of the dictionary. Seven tests,
+      and `make gates` passes from a worktree under `.claude/worktrees/`,
+      so a worker's gates run where the worker is.
+
+- [x] **`begin ... while ... until ... then` is rejected. FIXED
+      2026-12-22:** `while` puts its branch under the loop's start, as
+      the standard has it, so a loop takes any number of `while`s and
+      `until` or `again` can close it. Two forms that used to compile
+      are refused now, because the loop is still open where they close
+      something else: `begin … while … else … repeat` and
+      `begin … while … then … until`. Nothing in `src/forth`, the
+      examples, the docs or the packages used either. *As found:* Found 2026-12-21
+      porting a chess program for the benchmarks. The standard allows it:
+      `while` leaves its forward branch under the loop's start, `until`
+      closes the loop, and `then` resolves the branch.
+
+          : b begin 1 while 1 until then ;
+          mismatched control flow: until
+
+      A second `while` is refused the same way:
+
+          : c begin 1 while 0 while 1 . repeat then ;
+          mismatched control flow: while
+
+      Done when: both lines compile and run on both architectures, with
+      integration tests, and an `until` with no `begin` is still refused.
 
 - [x] **`]` at the prompt compiles into nowhere, silently.** FIXED 2026-12-14
       (decision: refuse). Found 2026-08-22
@@ -1250,7 +1743,7 @@ parked here so they stay visible without pretending to be queue items.
       already fixed: the system can already tell the difference (`(def-open?)`
       exists and other paths gate on it), so a warning when `]` opens compile
       state with no definition would cost little. Deliberately NOT auto-fixed:
-      `]` is a standard word and someone may rely on the current behaviour.
+      `]` is a standard word and someone may rely on the current behavior.
       **Decided 2026-12-14: refuse.** `]` tests LATEST's `F_HIDDEN`, and with
       no definition open raises an interpret-mode error, `no definition is
       open: ]`, leaving the dictionary and the data stack as they were. Both
@@ -1343,7 +1836,7 @@ parked here so they stay visible without pretending to be queue items.
 - [x] **Crash sweep before v0.15.1 (2026-08-10).** Ran malformed and
   accidental-mistake inputs through both a file load and the prompt, asserting
   on signal rather than output. Three crash, all of them standard-UNDEFINED
-  behaviour where the fault comes from the CPU or libc, not from us:
+  behavior where the fault comes from the CPU or libc, not from us:
   `0 execute` (an integer as an xt), `0 @` (null dereference), `12345 free`
   (a pointer libc never allocated). None is reachable from well-formed code.
   Recorded so nobody re-investigates them as bugs. **Nothing was found in the
@@ -1458,7 +1951,7 @@ parked here so they stay visible without pretending to be queue items.
   2026-07-26 (below). The remaining "stack underflow" half was a
   MISDIAGNOSIS: `: v :noname 42 ; drop 5 ;` compiles `:noname` as a call (it
   is not immediate), `;` closes `v`, and the underflow is the following `drop`
-  on an empty stack — correct behaviour. `: v :noname 42 ;` alone leaves depth
+  on an empty stack — correct behavior. `: v :noname 42 ;` alone leaves depth
   0 and no error.
 
   What the entry was really masking: **`include` of any file that leaves items
@@ -1638,7 +2131,7 @@ parked here so they stay visible without pretending to be queue items.
   FIXED 2026-07-24 (branch require-cycle), as designed below: a "currently
   loading" list separate from the loaded sentinel, so a file already in progress
   is skipped and only becomes "loaded" on completion — the retry-after-failure
-  behaviour is untouched. Almost entirely core.fs (one primitive, below).
+  behavior is untouched. Almost entirely core.fs (one primitive, below).
   **The skip prints `require: <name> is already loading — skipped`**, against
   the original "clean no-op" plan: Brandon's live test showed why. The skip
   leaves the library's words undefined, so silence surfaces as an unexplained
@@ -1679,7 +2172,7 @@ parked here so they stay visible without pretending to be queue items.
     that a startup file requiring itself runs its body once, and the
     too-deep abort. They fail
     against the old core.fs (stack overflow), so they pin the bug, not just the
-    behaviour.
+    behavior.
 
   Original report:
 
@@ -1693,7 +2186,7 @@ parked here so they stay visible without pretending to be queue items.
   "currently loading" set distinct from "loaded" — if asked to load something
   already mid-load, skip it (a clean no-op), then promote to "loaded" on
   completion. Turns the stack overflow into, at worst, a plain `? word` for an
-  undefined name. Keep the retry-after-failure behaviour (a *failed* load must
+  undefined name. Keep the retry-after-failure behavior (a *failed* load must
   still be retryable), so track "loading" separately, do not just pre-mark
   "loaded". Own branch — this is `require` robustness, not a font issue.
   Mitigated meanwhile by naming libraries so they are unlikely to be shadowed
@@ -1723,7 +2216,7 @@ parked here so they stay visible without pretending to be queue items.
     stream and any fileid held in a library value. So the goal isn't
     "reload must preserve everything" — it's that reload shouldn't strand a
     resource with no way to reach or release it.
-  - Fix candidates: have `sdl3.fs`/`sound.fs` initialise handles only when
+  - Fix candidates: have `sdl3.fs`/`sound.fs` initialize handles only when
     unset, so a re-include doesn't clobber a live one (smallest, but per
     library); give `require` a "loaded, do not re-run" mark that survives
     rollback; or have reload carry forward pre-existing `value`s. Worth
@@ -1755,7 +2248,7 @@ parked here so they stay visible without pretending to be queue items.
     rule is easier to explain and to predict.
   - Fallout, all handled: the integration test asserting a bare `100 allot`
     is NOT captured was inverted (it is now, correctly); PTY block 8b, which
-    deliberately pinned the broken behaviour, now pins the fix; and the
+    deliberately pinned the broken behavior, now pins the fix; and the
     Sprites/Bitmaps lessons no longer justify the colon-word art idiom by
     "loose rows would vanish" — they justify it by the real remaining reason,
     that a named word can be retyped with `:e`. Bitmaps now teaches the loose
@@ -2107,7 +2600,7 @@ parked here so they stay visible without pretending to be queue items.
     (assembly)*; `0` (typed at the REPL, no file) falls back to the session
     capture log. New primitives `(find-meta)`/`(source-path)`; `platform_getcwd`
     + `make_absolute` keep paths re-openable after a CWD change. This supersedes
-    and retired the old post-load seeded text-parser (which recognised
+    and retired the old post-load seeded text-parser (which recognized
     definitions by defining word and so missed custom-defining-word words and had
     a rare redefinition wrong-source edge — both now gone). See
     docs/See_Metadata.md. Shipped v0.6.0.
@@ -2379,7 +2872,7 @@ docs/Graphics.md for the API.
   The "open-coding beats a call" claim held — a reference is 0.62 ns against
   2.24 ns for the `dup` it replaces — but the measurement found the FRAME
   costing 28 ns a call, flat in the number of locals, because its cell count
-  travelled as a `LITERAL`. Fixed (staging `115f09d`), and the literal itself
+  traveled as a `LITERAL`. Fixed (staging `115f09d`), and the literal itself
   the day after. A reference is still six instructions on ARM64 to x86's four,
   since finding LP takes four instructions there and one on x86; that is the
   one gap left, it is explained rather than open, and an X20 experiment to
@@ -2444,7 +2937,7 @@ docs/Graphics.md for the API.
     to Concurrency.md so `help threads` reaches the word, not the page.
   - [x] **Worker stack fences DONE 2026-08-01:** PROT_NONE pages below the
     data stack, between the stacks, and above the return stack, via a new
-    `(prot-none)` primitive. Unfenced the stacks were neighbours and an
+    `(prot-none)` primitive. Unfenced the stacks were neighbors and an
     overrun corrupted the other one silently.
   - Still to settle: **channels** (`chan`/`ch!`/`ch@`/`ch?`) as the blessed
     communication path — step 2; a thread-aware SIGSEGV handler (wanted for a
@@ -2538,6 +3031,33 @@ docs/Graphics.md for the API.
 
 ## Future / Usability
 
+- [ ] **`(` across lines in a file. DECIDED 2026-12-21: not now.** The
+  standard's File word set has `(` carry on to the next line of a file
+  when no `)` closes it, and `refill` makes that a few lines of work.
+  Here `(` ends at the end of its line everywhere, so a forgotten `)`
+  costs one line and not the rest of the file, which then loads silently
+  short. A program ported from another Forth with a comment spanning
+  lines meets this. If it is taken up, the open question is what an
+  unclosed `(` at the end of a file says.
+
+- [ ] **Words a standard program expects, and two places we differ. FOUND
+  2026-12-21, nothing agreed.** Porting two outside programs for the
+  benchmarks (a CPU simulator and a chess program) needed these.
+  - *Missing, most useful first:* `[if]` `[else]` `[then]` `[defined]`
+    `[undefined]`, which portable programs use to adapt to each system;
+    then `2>r` `2r>` `2r@`, `defer!`, `sliteral`, `d2*` `d2/`, and
+    `time&date`.
+  - *`'` is immediate here.* `: ~ ' , ;` compiles the xt of `,`, where the
+    standard reads a name when `~` runs. The program compiled with no
+    message and dumped core later. The behavior is deliberate, and
+    `docs/Deferred_Words.md` relies on it (`: switch ' word is name ;`),
+    so this is a decision and not a fix. What could be done short of
+    changing it: a message when `'` inside a definition is followed by
+    `,` or `;`, or a standard-conforming word under another name.
+  - *`find` takes an address and a length,* not a counted string.
+  The bug it also found, `begin ... while ... until ... then`, is under
+  Known Bugs.
+
 - [x] **`help <word>` missed 53 names across six libraries — DONE 2026-08-11**
   (branch helpcov). The reference audit swept the core dictionary, the
   wav/audio tree and `speech.fs`, but no further — and a library this audit
@@ -2556,7 +3076,7 @@ docs/Graphics.md for the API.
     proxy, `help <word>` is the contract.
   - **12 raw SDL names** (11 in `sdl3.fs`, plus `SDL_INIT_GAMEPAD` in
     `pad.fs`), split by the rule below. Documented: `sdl-width`,
-    `sdl-height`, `sdl-event`, `sdl-error`. Parenthesised: `(sdl-win)`,
+    `sdl-height`, `sdl-event`, `sdl-error`. Parenthesized: `(sdl-win)`,
     `(sdl-ren)`, `(sdl-tex)` and the five raw SDL enums.
   - **10 more the estimate never counted**, found by measuring every library
     rather than the two named: 3 in `fontcore.fs`, 5 in `threads.fs`, and the
@@ -2582,7 +3102,7 @@ docs/Graphics.md for the API.
 
   The rule applied, unchanged from the `snd-dev`/`snd-stream` case: a name a
   user is expected to pass to something is API and needs a `##` entry; a
-  handle or an internal enum is `(parenthesised)`.
+  handle or an internal enum is `(parenthesized)`.
 
   An earlier bug from the same session was already fixed: four entries used a
   `## a ( eff ) / b ( eff )` heading, so `help pad-closeall`,
@@ -2735,7 +3255,7 @@ docs/Graphics.md for the API.
   files` now documents the search order. Maintenance cost: the skip table
   needs an entry when a new lesson step blocks on a key.
 
-- **KNOWN BEHAVIOUR (recorded 2026-07-25, not a bug):** a multi-line
+- **KNOWN BEHAVIOR (recorded 2026-07-25, not a bug):** a multi-line
   definition whose FIRST line aborts leaves the following lines to be
   **interpreted**, not compiled — the abort ended compile state, so the body
   runs as commands. Usually that just prints `stack underflow`; found during
@@ -2917,7 +3437,7 @@ docs/Graphics.md for the API.
     filing.
   - Two shapes, roughly equal work: pass the reason in — `on-start ( boot? -- )`
     or a richer reason code (boot / load / reload) — or add a separate
-    `on-boot` that only fires from `(session-init)`. The flag generalises
+    `on-boot` that only fires from `(session-init)`. The flag generalizes
     better (a module can branch); the second name is easier to explain and
     keeps `on-start` zero-stack. Leaning **flag**, since `on-stop` may
     eventually want the same treatment (tearing down for an edit vs for `bye`).
@@ -3103,7 +3623,7 @@ docs/Graphics.md for the API.
   - Default stays "BasicForth"; sticky across `sdl-close` like `sdl-scale`.
     Then `examples/bounce.fs` and the lesson windows can title themselves.
 
-- [x] **Binary (1-bit) sprites + a draw colour — `stamp`.** Designed with
+- [x] **Binary (1-bit) sprites + a draw color — `stamp`.** Designed with
   Brandon 2026-07-20, SHIPPED in v0.12.0 (branch `binary-sprites`); this box
   was left unchecked by mistake and closed 2026-07-23. `stamp`, `row,` and the
   Bitmaps lesson are all live; `glyph`/`text` in `font-terminus-8x16.fs` now build on it. The
@@ -3112,10 +3632,10 @@ docs/Graphics.md for the API.
   as a word taking `n`, not a sticky value, so the two-composing-scales
   worry below never materialized for sprites). A sprite is a **monochrome
   bitmap** and
-  the colour is supplied at draw time: `stamp ( color src x y w h -- )`, with
+  the color is supplied at draw time: `stamp ( color src x y w h -- )`, with
   0-bits transparent. This is the TI-99/4A model — TMS9918 sprites are 1-bit
-  patterns with a per-sprite colour attribute — and TurboForth exposes it as
-  `SPRITE ( sprite# y x pattern colour -- )` with `SPRCOL`/`SPRPAT` to change
+  patterns with a per-sprite color attribute — and TurboForth exposes it as
+  `SPRITE ( sprite# y x pattern color -- )` with `SPRCOL`/`SPRPAT` to change
   either half independently.
   - **The authoring half already works, no new syntax needed.** `%` binary
     literals and `c,` give you the graph paper directly in the source:
@@ -3132,7 +3652,7 @@ docs/Graphics.md for the API.
     Row stride is `ceil(w/8)` bytes. Rows in plain reading order: do NOT copy
     TI's 16x16-from-four-8x8-characters column-major quirk, that's a VDP
     artifact. Since `stamp` takes `w h`, any size works.
-  - **Memory:** a 16x16 sprite is 32 bytes mono vs 1024 full-colour, 32x
+  - **Memory:** a 16x16 sprite is 32 bytes mono vs 1024 full-color, 32x
     smaller — a real win against a fixed dictionary, and it means art can
     live in the dictionary instead of needing `allocate`.
   - **Decided: no per-sprite scale initially.** TI's `CALL MAGNIFY` was a
@@ -3145,7 +3665,7 @@ docs/Graphics.md for the API.
     **non-breaking** addition later (a `value` defaulting to 1).
     **Trigger to add it: fonts** — re-authoring a whole font at 2x is not
     cheap, so if `text` wants big/small sizes, that is when it arrives.
-  - **Biggest payoff is fonts.** A 1-bit bitmap plus a colour IS a glyph; a
+  - **Biggest payoff is fonts.** A 1-bit bitmap plus a color IS a glyph; a
     96-char 8x8 font is 768 bytes. If this lands first, text rendering is a
     thin loop over `stamp` rather than a separate subsystem — worth doing
     before the font item below.
@@ -3617,14 +4137,14 @@ accumulating redefinitions. The original Steps 2–4 were re-planned as the
   `score.fs`. Writing it paid for itself twice: reading the replay
   transcript (not the pass/fail) caught a step that defined `on-start` and
   reloaded WITHOUT saving — the hook vanished, so the lesson would have
-  taught behaviour BasicForth does not have — and a step printing a
-  reloaded variable exposed the uninitialised-`variable` bug, fixed on its
+  taught behavior BasicForth does not have — and a step printing a
+  reloaded variable exposed the uninitialized-`variable` bug, fixed on its
   own branch (merge `3fe7970`).
   **`tutorial Printing` DONE 2026-07-26** (branch printing-lesson): 13 steps
   — `.`/`cr`/`space`/`spaces`/`emit`, `.r` columns, `u.0r` as a clock, the
   base gotcha, then pictured output introduced one word at a time (`<# #>`,
   `#s`, `hold`, `#`, `sign`, `holds`) building up to a `money` word printing
-  `$12.34`. Scoped against two neighbours: text (`."`, `type`) belongs to
+  `$12.34`. Scoped against two neighbors: text (`."`, `type`) belongs to
   `tutorial Strings`, bases to `help numbers`. Caught while replaying:
   **`[char]` is compile-only**, so the prompt-level examples need plain
   `char` — which turned into a teaching point, since the lesson already
@@ -3665,7 +4185,7 @@ accumulating redefinitions. The original Steps 2–4 were re-planned as the
   installs a DSP, its own stacks, and a `CATCH` wrapper. What is missing is a
   trampoline with a second signature, stacks that persist across many calls
   rather than one per thread, and an FFI that can hand an address *out*.
-  **The reason to want it is a synthesiser, not fades.** Every sound today must
+  **The reason to want it is a synthesizer, not fades.** Every sound today must
   have a length known before it starts, because `tone` renders the whole thing
   up front. `SDL_SetAudioStreamGetCallback` inverts that: SDL asks for bytes,
   you supply them from one small reused buffer — which makes endless notes,
@@ -3815,7 +4335,22 @@ length.
   work* (counter-only 0.36 s vs accumulator 0.47 s — at `-O2` the loop is
   deleted and the benchmark reports 0.00 s), and the per-word tax is
   linear and easy to measure by growing the body with `1+ 1-` pairs.
-### DEFERRED — the optimizer path is closed for now (decided 2026-07-25)
+### REOPENED 2026-12-21 — the order is in `docs/Engine_Plan.md`
+
+**The optimizer path is open.** Brandon reopened it on 2026-12-21: the
+module and editing interface has settled, and the benchmarks in
+`tests/bench/` stand in for the profile of a real program that condition 2
+below asked for. `docs/Engine_Plan.md` gives the steps, their order and
+the measurements behind them; the items in this section are its detail,
+and the "Deferred" tags on them mean "not started". The first step is the
+small wins (`2@`, `2!`, `+!`, jump-free x86 comparisons), not the
+registerized `loop` named further down, which now waits for the plan's
+last step.
+
+What follows, down to the first item, is why the path was closed from
+2026-07-25 to 2026-12-21. It is kept for the reasoning about ambiguous
+debugging, which is why the plan has an off switch and ships one step at
+a time.
 
 **Nothing in this section gets built yet.** Not because the work is wrong,
 but because the base underneath it is still moving. Eleven features landed
@@ -3832,7 +4367,7 @@ the hunt starts in the feature, not the compiler. Optimizers want a stable,
 well-covered base underneath precisely so a regression tells you which
 layer moved. Building one now taxes the debugging of everything else.
 
-**The intent is a dedicated optimisation pass once the feature set settles**
+**The intent is a dedicated optimization pass once the feature set settles**
 (confirmed 2026-08-16), not a series of opportunistic tweaks. Two consequences
 worth acting on when it opens: start by reading what other Forths already do —
 see the Mecrisp item at the end of this section — and expect the items here to
@@ -3872,6 +4407,13 @@ smaller risk surface.
       reading a `value`            16 ns
       `5 v !`, v a variable        25 ns
 
+  Taken apart with hardware counters on 2026-12-20: the stub call costs a
+  return misprediction every time (20 to 55 cycles, depending on the bytes
+  in the stub's cell), separate from the false sharing a store beside code
+  pays (about 125). The numbers, and what
+  the paper behind them recommends, are in
+  `docs/Papers/How-to-Implement-Words-Efficiently.md`.
+
   These still compile as a call to a stub that calls `forth_lit`, the form
   that was removed for plain numbers on 2026-08-16. A reference would compile
   instead to an immediate: the constant's value, the variable's address, or a
@@ -3886,7 +4428,7 @@ smaller risk surface.
   - A store stays slow when the cell is in the same cache line as code that is
     running (`docs/Performance.md`, "Storing into a `value` vs a
     `variable`"). Inlining removes the stub from the picture but not a
-    neighbouring definition; 25 ns was measured that way.
+    neighboring definition; 25 ns was measured that way.
 
   The evidence is a microbenchmark and a hello-world loop, so re-entry
   condition 2 above is not met.
@@ -3969,17 +4511,186 @@ smaller risk surface.
     the same "what did I just compile" state, so whichever lands first should
     put that state somewhere the other can use rather than growing its own.
 
-- [ ] **Read other Forths' optimisers before starting the pass.**
+- [ ] **Read other Forths' optimizers before starting the pass.**
   **Mecrisp** (<https://mecrisp.sourceforge.net/>, Matthias Koch) is the one to
   study first: it compiles to native code on small targets and does constant
-  folding and peephole optimisation in a compiler that stays remarkably small,
-  which is the shape this project wants — not a separate optimising pass over an
+  folding and peephole optimization in a compiler that stays remarkably small,
+  which is the shape this project wants — not a separate optimizing pass over an
   IR, but a compiler that emits better code as it goes. Worth understanding what
   it folds, what it refuses to fold, and how it decides, before designing ours.
   Note the target difference when reading: Mecrisp-Stellaris is Cortex-M, where
   code size and flash matter more than branch prediction, so its trade-offs are
-  not automatically ours. gforth's `compile,`-time behaviour and CMForth are the
+  not automatically ours. gforth's `compile,`-time behavior and CMForth are the
   other obvious references.
+
+  **Read 2026-12-21: how Mecrisp folds.** From an article by its author
+  (Koch, "Flags, Konstantenfaltung und Optimierungen", *Vierte Dimension*,
+  ARM special issue 2015). Nothing agreed or tried here.
+  - *How it decides.* A flag on each word, set by hand, says how many
+    constants the word needs before it can be folded: 0 for a constant or a
+    variable (its address is constant), 1 for `dup` or `1+`, 2 for `+` or
+    `nip`, and so on. Only inputs are declared; the results are whatever is
+    on the stack afterward.
+  - *How it works.* A literal is not compiled when it is read. It waits on
+    the data stack, with a pointer marking where the waiting ones start. A
+    foldable word with enough of them waiting is run, and its results wait
+    in turn. Any other word first has the waiting constants compiled, then
+    is handled as usual.
+  - *Against the folding item above.* That plan compiles each literal and
+    moves `HERE` back when a fold follows. Mecrisp emits nothing early, so
+    there is nothing to rewind. The waiting constants are written out
+    before any immediate word runs, and `if`, `begin`, `then` and `[` are
+    immediate, so no branch target or `[` can land between a literal and
+    the word that folds it. That covers most of the "Boundaries" worry.
+  - *Its second step.* Words such as `+`, `!` and `and` have their own code
+    generator for the case of one constant input: `6 +` becomes one add
+    instruction. Folding is the same on every processor; these are not.
+  - *What still needs care.* The foldable list is made by hand and a wrong
+    entry miscompiles without a sound. A folded word runs while compiling,
+    so `1 0 /` would fail then. Either leave division off the list, or do
+    not fold when the divisor is zero and compile it as usual, so the error
+    still comes at run time.
+    Control-flow words keep their own items on the data stack while
+    compiling, so every path that emits code has to write the waiting
+    constants out first. Folded code no longer matches its source in `dis`.
+  - *A possible order.* Folding alone for a short list (`+ - * and or xor
+    lshift rshift cells`); then constants and variable addresses as
+    0-foldable, so `foo cells` folds; then the one-constant generators,
+    probably the larger gain and separate work on each architecture.
+  - *Likely priority, not measured.* One known input (`4 +` as a single
+    add) and known addresses (`var @`, `9 to b` as a single load or store)
+    should gain more than expressions that are constant throughout, such as
+    `4 2 -`.
+  - *A design suggestion.* Keep each waiting item as an entry with a type
+    (constant, address), not as a plain number, so later steps can extend
+    the first (`docs/Papers/Inside-the-MPE-VFX-Code-Generator.md`).
+  - *Measure first* how often real BasicForth code has literals in front of
+    foldable words.
+  Gforth does the same job differently: a separate literal stack, with each
+  word's own `compile,` doing the folding in place of a flag
+  (`docs/Papers/The-New-Gforth-Header.md`).
+
+- [ ] **Tail calls: a definition that ends in a call ends in a jump.
+  IDEA 2026-12-21, nothing agreed or tried.** `;` always compiles a return
+  today. Where the last thing compiled is a call, x86 can emit `jmp foo`
+  in place of `call foo` and `ret`; ARM64 restores the return address
+  first, so `bl foo; ldp; ret` becomes `ldp; b foo`. One instruction and
+  one return fewer, and less return stack. In the paper that prompted it,
+  48% of returns came directly after a call
+  (`docs/Papers/Inlining-in-Gforth-Early-Experiences.md`). Independent of
+  the code and data split.
+  - The compiler has to track that the last thing compiled was a call, not
+    read the bytes back.
+  - Not when the called word uses its return address: `forth_lit`, the
+    `s"` runtime, the `does>` runtime, or a word that does `r> drop` to
+    skip its caller.
+  - A word with locals can still do it, by releasing its frame and then
+    jumping: the called word takes its arguments from the data stack, and
+    `{: ... :}` locals give out no addresses. The release is compiled
+    after the last call today, so `;` would take that call back, compile
+    the release, then the jump. A first version can leave these words
+    alone (`docs/Papers/Automatic-Scoping-of-Local-Variables.md`).
+  - Where a branch lands on the return (`if ... then ;`), the return stays.
+  - `dis` and `see` have to cope with a definition that ends in a jump.
+  - *First step:* count how many definitions in `core.fs` and the libraries
+    end in a call that qualifies.
+
+- [ ] **Compare and branch as one. IDEA 2026-12-21, nothing agreed or
+  tried.** `=` leaves a true or false value in memory, and the code `if`
+  compiles loads it, pops it and tests it. On x86-64, `=` and `<` each
+  contain a conditional jump of their own, so `= if` runs two where one
+  would do (`docs/Papers/Compiling-Forth-for-Performance.md`).
+  - The comparison compiles nothing and is recorded as waiting. `if`,
+    `while` and `until` take it and compile a compare and a conditional
+    jump; `0=` flips it; anything else first compiles the usual call.
+  - It is an exception to the rule for waiting constants in the folding
+    notes above, which writes out whatever is waiting before every
+    immediate word. These three immediate words have to see a waiting
+    comparison first. Allow for it when the waiting entries are designed,
+    even if this is built later.
+  - A constant waiting under the comparison (`5 < if`) can become an
+    immediate operand.
+  - x86-64: an `add` to the data stack pointer overwrites the flags, so pop
+    before comparing or move the pointer with `lea`.
+  - ARM64 gains less, since its comparisons have no jump; the call and the
+    memory accesses still go, and `cbz` and `tbnz` can do `0= if` and
+    `0< if`.
+  - `dis` would show a compare and a jump where the source names a word.
+
+- [x] **x86-64: comparisons that make their flag with no jump. DONE
+  2026-12-21 as step 1 of `docs/Engine_Plan.md`.** Was: IDEA
+  2026-12-21, not tried.** Six comparison primitives (`forth_equal`,
+  `forth_less`, `forth_greater`, `forth_le`, `forth_ge` and
+  `forth_zero_equal`) build the flag with a conditional jump over a `dec`. The ARM64 ones use
+  `csetm` and have none. `setcc` and `neg` would do the same on x86-64.
+  Small, x86-64 only, and independent of everything above.
+  Done when: no comparison primitive in `src/arch/x86/core.s` contains a
+  conditional jump, the suites pass, and `tests/bench/run.py --compare`
+  shows `bubble` no slower than the v0.24.0 baseline.
+
+- [x] **`2@` and `2!` as primitives. DONE 2026-12-21 as step 1 of
+  `docs/Engine_Plan.md`, with `+!`.** Was: IDEA 2026-12-21.
+  Both are Forth words in `core.fs` that make five calls each
+  (`: 2@ dup cell+ @ swap @ ;`). In the `bubble` benchmark, hand-assembled
+  x86 versions took the inner loop from 148 cycles to 94, and from 74 to
+  26 once the loop's constant was a literal as well
+  (`docs/Papers/Stack-Caching-in-Forth.md`). Small, both architectures,
+  and independent of the stub and split work.
+  Done when: both are assembly on x86-64 and ARM64, the suites pass, and
+  `tests/bench/run.py --compare` shows the `pair 2@ 2drop` row and `bubble`
+  faster than the v0.24.0 baseline.
+
+- [ ] **ARM64: smaller stubs, and three lesser points. IDEAS 2026-12-21,
+  nothing agreed or tried.** From `docs/Papers/Forth-for-ARM-64-CPUs.md`,
+  likely best first.
+  - *Stubs with no call.* A constant or a `create`d word saves its return
+    address, calls `forth_lit`, holds 8 bytes of data, restores and
+    returns. It could be `movz x9, #42; str x9, [x19, #-8]!; ret`, up to
+    four moves for a large value. The source puts a `forth_lit` literal at
+    10.6 ns on the Pi 400 against 1.94 ns for a plain call. This is the
+    ARM64 side of the stub change in
+    `docs/Papers/How-to-Implement-Words-Efficiently.md`, and it goes with
+    the inline-constants item above. Whatever reads or patches the stub's
+    cell (`>body`, `to`, `is`, `does>`) needs a new home for it.
+  - *`[']` and `postpone` with the immediate literal.* They use
+    `compile_literal` so that `dis` can name the xt. If `dis` learned the
+    immediate form they could use `compile_literal_imm`. x86 too.
+  - *No save and restore in a word that makes no calls.* Of little use
+    until short primitives are inlined.
+  - *`2dup` as one `ldp` and one `stp`.* Small.
+
+- [ ] **Top of stack in a register, again. IDEA 2026-12-21, nothing agreed
+  or tried.** Words that use the top item and leave a new one would touch
+  memory less. Accesses per word on ARM64, now and with the register:
+  `1+` 2 and 0, `@` 3 and 1, `+` 3 and 1, `swap` 4 and 2, `dup` 2 and 1;
+  a literal, `drop` and `!` do not change. `docs/Performance.md` puts the
+  0.84 ns per added word against gforth-fast's 0.45 down to the memory
+  stack, and the `to <local>` entry below names this register as one of
+  its two fixes.
+  - *It was here before.* Until 2026-04-06 the top was in R14 and X20.
+    With the stack empty the register held a stale value: `+` on an empty
+    stack added it, `.s` showed the wrong depth, and underflow was caught
+    in some words and not others. The pure memory stack replaced it.
+  - *To settle first:* what the register means when the stack is empty;
+    how the guard page catches underflow when `1+` no longer touches
+    memory; `.s`, `depth`, `catch`, error recovery and calls to C. Nearly
+    every primitive changes, on both architectures.
+  - *One item, no more.* A 1995 study of Forth programs found one item in
+    a register best: loads and stores fell from about 1.5 to 0.7 per
+    instruction, and two items cost more in moves between registers than
+    they saved (`docs/Papers/Stack-Caching-for-Interpreters.md`).
+  - *A layout for the empty stack, reasoned out and not tried.* The first
+    push saves the meaningless register value to memory like any other
+    push, so the depth is still the base minus the pointer. `drop` on an
+    empty stack still faults. `1+` on an empty stack and `+` with one item
+    would not, unless each word loads from the slot of the deepest item it
+    needs (`[DSP]` for `1+`, `[DSP + CELL]` for `+`), which is in the guard
+    page exactly when the stack is too short.
+  - *A test before deciding:* convert `1+`, `+`, `dup`, `drop` and `@` in
+    a scratch copy, with those loads and without, and time both machines.
+  - *When.* After stubs, folding and inlining, then measure again: calls
+    and returns hide part of the gain while every short word is a call.
+  The table and the history are in `docs/Papers/Forth-for-ARM-64-CPUs.md`.
 
 ### Measured 2026-08-15 on the Pi 400 — the literal is the engine's slowest step
 
@@ -4067,7 +4778,7 @@ spread, so nothing below needs revisiting.
   word: every number, `[']`, `postpone literal`. `forth_lit` finds its operand
   through its own return address and returns past it, so **every literal
   mispredicts the return-stack predictor** — that is where the 19 cycles go.
-  Emitting "materialise the immediate, bump DSP, store" instead removes the call
+  Emitting "materialize the immediate, bump DSP, store" instead removes the call
   entirely. **This is not the `lit`-cannot-be-inlined case noted above**: that
   rules out copying `lit`'s BODY into the caller, which really is impossible
   since the body depends on the return-address trick. Emitting a different
@@ -4077,7 +4788,7 @@ spread, so nothing below needs revisiting.
   value fitting a signed 32-bit immediate gets *smaller*, and only full 64-bit
   values grow ~4 bytes.
   **Scope the readers of compiled code FIRST.** `dis` decodes the current shape
-  by recognising `call lit` plus payload (it prints `\ literal: 3`), and
+  by recognizing `call lit` plus payload (it prints `\ literal: 3`), and
   anything else that walks compiled code will too — find them all before
   touching the emitter, or every word in the system decompiles wrongly. Same
   class as a message change breaking a consumer keyed to the old format.
@@ -4134,7 +4845,7 @@ spread, so nothing below needs revisiting.
   reference alone shows only 6x. Either the ARM64 store emitter has a
   pathological sequence (a redundant TLS read? a needless dependency chain?), or
   the row is an artifact of being the one measurement with no `drop` in it and
-  so no serialising call between iterations. Not diagnosed — the number is
+  so no serializing call between iterations. Not diagnosed — the number is
   recorded here rather than explained. Check the emitted bytes first, and
   re-measure with a `drop` in the loop to separate the two hypotheses before
   changing anything.
@@ -4151,11 +4862,11 @@ spread, so nothing below needs revisiting.
   fails by name if a library is not swept — see the `help`-coverage item for
   why asserting transitive coverage in a comment was not enough.
   The rule applied: a name a user is expected to pass to something is API and
-  needs a `##` entry; a handle or an internal SDL enum is `(parenthesised)`.
+  needs a `##` entry; a handle or an internal SDL enum is `(parenthesized)`.
 
 - [x] ~~**Sweep for `STATE`-only tests that mean "is a definition open".**~~
   DONE 2026-08-16. Every `state` read on both arches was classified. Most are
-  legitimate — an IMMEDIATE word choosing compile-vs-interpret behaviour is
+  legitimate — an IMMEDIATE word choosing compile-vs-interpret behavior is
   exactly what STATE is for, and so is the locals lookup, since a local does not
   exist at compile time and must NOT resolve inside `[ ]`.
   **Two were bugs, both in error paths that decide whether to abandon a
@@ -4175,7 +4886,7 @@ spread, so nothing below needs revisiting.
   **Considered and deliberately kept:** the continuation prompt is STATE-only,
   so `: foo [ ` shows `> ` rather than `... `. That is arguably correct — you
   really are interpreting — and the line editor's scroll margin tracks STATE the
-  same way, so changing one would desynchronise the pair.
+  same way, so changing one would desynchronize the pair.
   Original report follows.
 
 - [ ] ~~Sweep for `STATE`-only tests that mean "is a definition open".~~ Three
@@ -4208,7 +4919,7 @@ spread, so nothing below needs revisiting.
   `EVALUATE` should abort the whole line the way one at the top level does, and
   that means `EVALUATE` (and the `INCLUDED` path beside it) passing the status
   up rather than dropping it. Pinned by a test in the meantime, so the current
-  behaviour cannot change without someone noticing.
+  behavior cannot change without someone noticing.
 
   **The same nesting flaw exists on the compiling arm, and is older.** When
   `STATE` is non-zero the abort is not gated at all, so an error inside a
@@ -4232,7 +4943,7 @@ spread, so nothing below needs revisiting.
   `forth_included`'s unclosed-definition path compares LATEST against
   `incl_entry_latest` before dropping a partial header, so it never unlinks a
   definition inherited from the caller — a case that once segfaulted. Deleting
-  that comparison changes no observable behaviour, because the equality test at
+  that comparison changes no observable behavior, because the equality test at
   the top of `.Lincl_err_tail` short-circuits first, and it always can: since
   `build_header` refuses the included file's own `:` while a definition is
   open, the file cannot create a header of its own, so LATEST cannot diverge by
@@ -4263,7 +4974,7 @@ spread, so nothing below needs revisiting.
   file load, so it cannot distinguish the two, which is most of what the word
   is for. Forth 2012 says SOURCE-ID is 0 for the user input device, -1 for
   EVALUATE, and a file id when INCLUDED-ing.
-  Nothing depends on the broken behaviour today — both the `redefined` and the
+  Nothing depends on the broken behavior today — both the `redefined` and the
   locals shadow warning gate on the internal `cur_source_id`, now reachable
   from Forth as `(loading?)`. So this is a conformance gap rather than a live
   bug, but it is a trap: the obvious word for "am I loading a file" silently
@@ -4471,7 +5182,7 @@ spread, so nothing below needs revisiting.
 
   Reproduced exactly by pairing **main's binary with staging's core.fs**, so
   the diagnosis is certain. Cause: the owed-newline change (2026-07-28) split
-  one behaviour across both halves — `core.fs`'s line editor stopped emitting
+  one behavior across both halves — `core.fs`'s line editor stopped emitting
   the newline on Enter, and the binary took over paying it in `platform_emit`
   / `platform_write_fd`. Neither half is wrong alone; mixed versions mean
   *nobody* emits it.
@@ -4501,6 +5212,12 @@ spread, so nothing below needs revisiting.
   differ harmlessly all the time (dirty trees, different tags).
 
 - [ ] Replace `ld -N` with `mprotect` on dict_space at startup
+  - **Half done (noted 2026-12-19).** `ld -N` went when the FFI made the
+    binary dynamically linked, and the dictionary is now made executable by
+    `mprotect` at startup. It is still writable and executable at once, with
+    code and data side by side, so the performance argument below stands.
+    What remains is splitting code from data: see "Windows and macOS" under
+    Bigger than a week.
   - Currently we use OMAGIC (`ld -N`) to make all segments RWX so compiled
     code in dict_space can execute.  The proper approach is to keep normal
     segment permissions and call `SYS_mprotect` on just the dict_space pages

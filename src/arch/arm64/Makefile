@@ -108,6 +108,9 @@ run-pty: $(BIN) core-copy
 run-lessons: $(BIN) core-copy
 	python3 $(TEST_DIR)/test_lessons.py $(QEMU) ./$(BIN)
 
+run-standard: $(BIN) core-copy
+	python3 $(TEST_DIR)/test_standard.py $(QEMU) ./$(BIN)
+
 clean:
 	rm -f $(OBJS) $(BIN) $(TEST_BIN) version.inc core.fs
 
@@ -122,6 +125,7 @@ help:
 	@echo "  make run-integration Run integration tests"
 	@echo "  make run-pty         Run line-editor PTY tests (scrolling)"
 	@echo "  make run-lessons     Replay the docs/Tutorials lessons and examples"
+	@echo "  make run-standard    Run the standard core tests"
 	@echo "  make clean           Remove build artifacts"
 	@echo "  make help            Show this help"
 	@echo ""

@@ -14,6 +14,7 @@ At a glance:
     BASICFORTH_BIN        where pkg-install puts a package's command
     BASICFORTH_SESSION    force the interactive session on or off
     BASICFORTH_EDITOR     force the line editor on or off
+    BASICFORTH_OPTIMIZE   0 turns the compiler's optimizations off
     VOICE_ENGINE_CMD      the command `voice` shells out to
     VISUAL / EDITOR       which editor `edit` opens
     HOME                  `cd ~`, and the default package directory
@@ -25,6 +26,7 @@ The sections — each of these is `help <topic>`:
     packagedir      your own package directory
     session         forcing the interactive session on or off
     editing         which editor `edit` opens, and the line editor
+    optimizing      turning the compiler's optimizations off
     speaking        the command `voice` shells out to
     display         SDL: running with no window, and the ibus hang
     system          HOME and PATH
@@ -87,7 +89,7 @@ an empty one, forces it on**; unset keeps the default, which is "on when stdin
 is a terminal".
 
 Useful when driving BasicForth from a script or a test harness that wants REPL
-behaviour without a terminal attached.
+behavior without a terminal attached.
 
 ## editing
 
@@ -98,6 +100,30 @@ what keeps piped input and script loading behaving like plain reads.
 
 **`VISUAL`, then `EDITOR`, then `vi`** — which external editor `edit` and `:e`
 open, in that order. Set `VISUAL` if you have both and they disagree.
+
+## optimizing
+
+**`BASICFORTH_OPTIMIZE`** — `0` turns the compiler's optimizations off;
+any other value, or unset, leaves them on. It is read before `core.fs`
+loads, so the whole system is compiled that way, not only your words:
+
+    BASICFORTH_OPTIMIZE=0 basicforth
+
+With them off every word in a definition is compiled as a plain call:
+no number is folded into the word that uses it, no short word is copied
+in place, and every definition ends in a return. The same program runs
+slower, and its code is a little smaller.
+
+Two uses. `dis` then shows a definition one call per word, which is
+the easiest listing to read (`tutorial Machine-Code`). And a program
+that behaves differently with them off points at the compiler, which is
+worth a bug report.
+
+One difference is expected. With them on, a definition that ends by
+calling a word jumps to it and uses no return-stack space, so a word
+that ends by calling itself can repeat without limit. With them off
+each of those calls takes a cell of the return stack, and a deep enough
+run of them overflows it.
 
 ## speaking
 

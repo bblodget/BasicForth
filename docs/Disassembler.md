@@ -9,10 +9,28 @@ on-demand Linux dev module:
 > : sq dup * ;
  ok
 > dis sq
-sq: 11 bytes at 0043AEE4 (dictionary)
-  43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
-  43aee9:  e8 df 68 fc ff    call   0x4017cd  \ *
-  43aeee:  c3                ret
+sq: 24 bytes at 0045E37C (dictionary)
+  45e37c:  49 8b 07          mov    (%r15),%rax  \ dup
+  45e37f:  49 83 ef 08       sub    $0x8,%r15
+  45e383:  49 89 07          mov    %rax,(%r15)
+  45e386:  49 8b 07          mov    (%r15),%rax  \ *
+  45e389:  49 83 c7 08       add    $0x8,%r15
+  45e38d:  49 f7 2f          imulq  (%r15)
+  45e390:  49 89 07          mov    %rax,(%r15)
+  45e393:  c3                ret
+> : cube dup sq * ;
+ ok
+> dis cube
+cube: 29 bytes at 0045E3BC (dictionary)
+  45e3bc:  49 8b 07          mov    (%r15),%rax  \ dup
+  45e3bf:  49 83 ef 08       sub    $0x8,%r15
+  45e3c3:  49 89 07          mov    %rax,(%r15)
+  45e3c6:  e8 b1 ff ff ff    call   0x45e37c  \ sq
+  45e3cb:  49 8b 07          mov    (%r15),%rax  \ *
+  45e3ce:  49 83 c7 08       add    $0x8,%r15
+  45e3d2:  49 f7 2f          imulq  (%r15)
+  45e3d5:  49 89 07          mov    %rax,(%r15)
+  45e3d8:  c3                ret
 > dis dup
 dup: primitive at 004016E4 (in the binary)
 00000000004016e4 <forth_dup>:
@@ -53,16 +71,115 @@ which (the `CodeLen` field — see docs/Defining_Words.md):
 
 ## Annotation — the STC payoff
 
-Compiled code under Subroutine Threaded Code is mostly `call` instructions,
+Compiled code under Subroutine Threaded Code calls one word after another,
 but a raw listing shows only target addresses. `dis` reverse-maps each
 line's target through the dictionary (walking the `LATEST` chain, matching
 the header `CodePtr` fields) and appends the word's name:
 
 ```
-  43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
+  45e3c6:  e8 b1 ff ff ff    call   0x45e37c  \ sq
 ```
 
 That turns the listing into a readable decompile of the definition.
+
+**A short primitive is not called but copied** (see docs/Compiler.md, "Primitives
+Copied in Place"). The first instruction of the copy has the primitive's name
+beside it, and the rest of it follows with none, as `dup` and `*` do above. The
+compiler keeps no record of a copy: `dis` compares the bytes of the listing with
+every primitive that may be copied and takes the longest that matches. Three
+things follow from that:
+
+- **Other code with the same bytes gets the name.** `1 +` compiles to the one
+  instruction that `1+` is, and is shown as `\ 1+`.
+- **`i` and `r@` are the same instructions,** since the index of a loop is on top of
+  the return stack. Both are shown as `\ r@ or i`.
+- **The code of an `if` starts like a `drop`** on x86-64. The `test` that comes
+  after it tells them apart, so an `if` has no name.
+
+**A definition may end in a jump, with no return.** A call in the last place is
+compiled as a jump to the word (see docs/Compiler.md, "Tail Calls"), and the
+listing names it as it does a call. There is a `ret` when the last thing is not
+such a call. With `BASICFORTH_OPTIMIZE=0` every definition ends in one. The
+listing stops where the header's `CodeLen` says, not at a `ret`. After a
+`recurse exit` that became a jump there is one `ret` that nothing reaches.
+
+**A word that holds data leaves an address, not a call.** A reference to a
+variable, a value, a deferred word or a `does>` word is compiled in place (see
+docs/Compiler.md), and nothing records which word it was. `dis` looks for the
+word that owns the address:
+
+```
+> variable hits   5 value lives   defer brain
+ ok
+> : t hits @ lives brain ;
+ ok
+> dis t
+t: 35 bytes at 00459D84 (dictionary)
+  459d84:  48 8b 05 45 ff ff ff  mov    -0xbb(%rip),%rax        # 0x459cd0  \ hits
+  459d8b:  49 83 ef 08           sub    $0x8,%r15
+  459d8f:  49 89 07              mov    %rax,(%r15)
+  459d92:  48 8b 05 68 ff ff ff  mov    -0x98(%rip),%rax        # 0x459d01  \ lives
+  459d99:  49 83 ef 08           sub    $0x8,%r15
+  459d9d:  49 89 07              mov    %rax,(%r15)
+  459da0:  ff 15 93 ff ff ff     call   *-0x6d(%rip)        # 0x459d39  \ brain
+  459da6:  c3                    ret
+```
+
+| Address found | Shown as |
+|---|---|
+| a word's code | `\ name` |
+| the body of a `create`d or `does>` word | `\ name` |
+| the cell of a value or a deferred word | `\ name` |
+| further into the body of a `create`d word | `\ name + 16`, in bytes |
+| the middle of another word: the code after its `does>` | `\ does> of name` |
+
+A constant leaves only its number, so its name is not shown. A number that
+happens to equal one of these addresses is named as if it were one. The body of a
+word ends where the next header starts, so an address past the last byte that was
+allotted may still be named for it, if nothing has been defined since.
+
+**A primitive may leave neither a call nor a copy.** With a number or an address in front of
+it, it is compiled as the instructions that do its work (see "Waiting Items" in
+docs/Compiler.md), and there is no name to show for it. What it works on is named:
+
+```
+> variable v   create buf 40 allot
+ ok
+> : t 4 + v @ 5 v ! buf 16 + c@ ;
+ ok
+> dis t
+t: 44 bytes at 00459C6C (dictionary)
+  459c6c:  49 83 07 04           addq   $0x4,(%r15)
+  459c70:  48 8b 05 69 ff ff ff  mov    -0x97(%rip),%rax        # 0x459be0  \ v
+  459c77:  49 83 ef 08           sub    $0x8,%r15
+  459c7b:  49 89 07              mov    %rax,(%r15)
+  459c7e:  48 c7 05 57 ff ff ff  movq   $0x5,-0xa9(%rip)        # 0x459be0  \ v
+  459c85:  05 00 00 00
+  459c89:  0f b6 05 a0 ff ff ff  movzbl -0x60(%rip),%eax        # 0x459c30  \ buf + 16
+  459c90:  49 83 ef 08           sub    $0x8,%r15
+  459c94:  49 89 07              mov    %rax,(%r15)
+  459c97:  c3                    ret
+```
+
+**A comparison in front of `if`, `while` or `until` has no name either.** The two are a
+compare and a jump, and the jump is the opposite of the comparison, since it is
+taken when the answer is false:
+
+```
+> : t 5 < if 1 else 2 then ;
+ ok
+> dis t
+t: 42 bytes at 00459C6C (dictionary)
+  459c6c:  49 83 3f 05           cmpq   $0x5,(%r15)
+  459c70:  4d 8d 7f 08           lea    0x8(%r15),%r15
+  459c74:  0f 8d 10 00 00 00     jge    0x459c8a
+  459c7a:  49 83 ef 08           sub    $0x8,%r15
+  459c7e:  49 c7 07 01 00 00 00  movq   $0x1,(%r15)
+  459c85:  e9 0b 00 00 00        jmp    0x459c95
+  459c8a:  49 83 ef 08           sub    $0x8,%r15
+  459c8e:  49 c7 07 02 00 00 00  movq   $0x2,(%r15)
+  459c95:  c3                    ret
+```
 
 ## Idiom-aware listings
 
@@ -79,7 +196,7 @@ inline cell — so there is nothing to split and nothing to annotate; the value
 is legible in the instruction itself. The `call lit` shape survives only where
 the cell is *storage* someone reads or patches later: a `constant`, a `value`,
 a `create` body, a deferred word, and `[']`/`postpone`, which keep it so the
-xt can still be named. Those are what the splitting below is for.
+word can still be named. Those are what the splitting below is for.
 
 `dis` knows both idioms. The dict path *scans* the word first, splitting
 it into code spans (each decoded by objdump with `--start/--stop-address`
@@ -93,11 +210,13 @@ are — hex column intact, meaning in the margin:
 ```
 
 A literal that matches a word's `CodePtr` is named (`['] dup` reads as
-`\ xt: dup`); the string runtime's own call is annotated `\ (s")` even
+`\ xt: dup`), and so is the header that `postpone` leaves in front of a call to
+`(compile-name)` (`\ nt: dup`), or of the jump to it that ends a definition; the
+string runtime's own call is annotated `\ (s")` even
 though it has no dictionary entry.
 
 The idiom addresses are **self-calibrated**: at load time the module
-compiles two `:noname` probes (`0` and `s" x"`) and reads the call targets
+compiles two probes (a constant and a `:noname` holding `s" x"`) and reads the call targets
 back out of its own compiled bytes. No dependence on internal names, and
 if the core ever moves those helpers, `dis` recalibrates on the next
 load. If calibration fails, the addresses stay 0, no call ever matches,
@@ -155,6 +274,9 @@ recover when you install binutils mid-session, and the declaration is what lets
   though the annotator still names them when they are call targets.
 - A **stripped or PIE build** would break the primitive path (no symbols /
   shifted addresses). The stock build is neither.
+- **With `BASICFORTH_OPTIMIZE=0`, on ARM64, the cell a compiled `to` or `is`
+  writes is not named.** Its address is built by two instructions, and `dis` looks
+  up one line at a time.
 - Long strings show their first 40 characters (and 16 hex bytes) with an
   ellipsis; unprintable bytes display as dots, like `dump`.
 

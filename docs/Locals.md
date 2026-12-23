@@ -27,7 +27,7 @@ and what the building of it corrected.
 `x`); the shadow note when a local hides an existing word; `is` refused on a
 local; and the rest of the declaration, `|` and `--`.
 
-`|` needs no new primitive: uninitialised locals got one compiled `0` push
+`|` needs no new primitive: uninitialized locals got one compiled `0` push
 each, immediately before the frame build. The last-declared local sits at the
 top of the stack, so the zeros land exactly on those slots — the same trick the
 `0 {: n acc :}` workaround used, moved into the compiler where it cannot leak
@@ -258,7 +258,7 @@ figures. The rest of the table still holds.*
 **The open-coding decision holds.** A reference is cheaper than the `dup` it
 replaces and cheaper than a call, on both architectures, even at ARM64's six
 instructions to x86's four. Had it been a `create`/`does>` word it would have
-cost 15 ns and locals would have been a pessimisation, exactly as predicted.
+cost 15 ns and locals would have been a pessimization, exactly as predicted.
 
 **The frame was the mistake.** "Once per invocation rather than once per
 mention" is true and was the wrong conclusion, because it was never the *call*
@@ -266,7 +266,7 @@ that cost — it was the `LITERAL` in front of it. The cell count is known while
 `{:` is running, yet it was pushed at run time by `forth_lit`, which reaches
 its operand through its own return address and returns past it, mispredicting
 the return-stack predictor every time. Two per invocation, plus one per
-uninitialised val.
+uninitialized val.
 
 **The tell was flatness.** A frame of 1 cost the same 28 ns as a frame of 3.
 Frame cost that ignores frame size is not frame work.
@@ -431,8 +431,9 @@ and there are eight.
 > the design below got wrong" at the top.
 
 **Normal return.** `forth_semicolon` and `forth_exit` emit an `lp` restore
-before the `RET`, in definitions that declared locals. `compile_ret` has seven
-callers, but the other five (`forth_value`, `forth_defer`, `forth_create`,
+before the `RET`, or before the jump that takes its place, in definitions that
+declared locals. Both go through `compile_return`, one of the six callers of
+`compile_ret`; the other five (`forth_value`, `forth_defer`, `forth_create`,
 `forth_constant`, `forth_does`) emit `RET` for compiler-generated stubs that
 cannot contain locals.
 
@@ -555,7 +556,7 @@ wrong.
 offsets and cost nothing at runtime. It needs the compiler to know the exact
 data-stack depth at every point in a definition, which this compiler does not
 track, and it constrains the feature (assignment and control-flow merges both
-get awkward). It is a later optimisation, alongside the peephole inliner
+get awkward). It is a later optimization, alongside the peephole inliner
 already in the TODO.
 
 The syntax is identical either way, so this can be swapped in later with no

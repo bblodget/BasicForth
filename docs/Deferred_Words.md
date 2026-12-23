@@ -89,10 +89,21 @@ that slot. A freshly deferred word's cell points at a small per-word stub compil
 after the body, which reports `<name>: uninitialized deferred word` and aborts
 (`is` overwrites the cell, after which the stub is dead code).
 
+The action runs in the deferred word's place: the word jumps to it, so the
+action finds the caller's return address on top of the return stack, as it would
+if the caller had named it directly. An action that ends with `r> drop` leaves
+the caller. This is the same whether the deferred word was compiled into a
+definition, run with `execute`, or typed.
+
+A definition that uses the deferred word calls through that cell directly. It
+reads the cell each time it runs, so a later `is` reaches it.
+
 ## Introspection: `action-of`, `defer@`, and `see`
 
 `action-of <name>` pushes a deferred word's current action (checked); `defer@`
-is its raw ( xt1 -- xt2 ) form. `see <name>` on a deferred word appends what it
+is its raw ( xt1 -- xt2 ) form. `defer!` ( xt2 xt1 -- ) is `is` by xt. It has no
+header to check, so it looks at the code: only a deferred word has a jump to
+`execute` right after its cell, and anything else is refused. `see <name>` on a deferred word appends what it
 currently does:
 
 ```

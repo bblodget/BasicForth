@@ -170,6 +170,15 @@ case "$smoke_out" in
         printf "         BASICFORTH_PATH is set to %s\n\n" "$FORTH_LIB" ;;
 esac
 
+# The gates run this suite with the compiler's optimizations on and again with
+# them off (BASICFORTH_OPTIMIZE=0). Ask the binary which this is.
+case "$(printf '(optimize) @ 7 + . bye\n' | timeout 10 $FORTH 2>/dev/null | sed '/^> /d')" in
+    *6*) OPT_MODE="on" ;;
+    *7*) OPT_MODE="off" ;;
+    *)   OPT_MODE="unknown" ;;
+esac
+echo "Compiler optimizations: $OPT_MODE"
+
 # elapsed_ms: compute milliseconds between two %s.%N timestamps
 elapsed_ms() {
     local start="$1" end="$2"
@@ -369,6 +378,15 @@ assert_contains "abs positive"       "42 abs ."            "42  ok"
 assert_contains "abs negative"       "-42 abs ."           "42  ok"
 assert_contains "min"                "3 7 min ."           "3  ok"
 assert_contains "max"                "3 7 max ."           "7  ok"
+assert_result "min negative"        "-3 -7 min ."         "-7  ok"
+assert_result "max negative"        "-3 -7 max ."         "-3  ok"
+assert_result "min mixed signs"     "-1 1 min ."          "-1  ok"
+assert_result "max mixed signs"     "2 . -1 1 max ."      "2 1  ok"
+assert_result "min equal"           "9 -4 -4 min . ."     "-4 9  ok"
+assert_result "max equal"           "9 -4 -4 max . ."     "-4 9  ok"
+# The ends of the range: their difference overflows a signed cell.
+assert_result "min range ends"      "-1 1 rshift 1 63 lshift 2dup min -rot swap min = . -1 1 rshift 1 63 lshift min ." "-1 -9223372036854775808  ok"
+assert_result "max range ends"      "1 63 lshift -1 1 rshift 2dup max -rot swap max = . 1 63 lshift -1 1 rshift max ." "-1 9223372036854775807  ok"
 assert_contains "1+"                 "41 1+ ."             "42  ok"
 assert_contains "1-"                 "43 1- ."             "42  ok"
 
@@ -415,6 +433,39 @@ assert_contains "0= non-zero"        "42 0= ."             "0  ok"
 assert_contains "0< negative"        "-7 0< ."             "-1  ok"
 assert_contains "0< positive"        "7 0< ."              "0  ok"
 assert_contains "0< zero"            "0 0< ."              "0  ok"
+# Negative operands and the ends of the signed range: MIN = 1 63 lshift,
+# MAX = -1 1 rshift. MIN - MAX overflows a cell, so a comparison that
+# subtracts and tests the sign fails here.
+assert_result "= less, negative"       '-5 -4 = .'                            "0  ok"
+assert_result "= equal, negative"      '-5 -5 = .'                            "-1  ok"
+assert_result "= greater, negative"    '-4 -5 = .'                            "0  ok"
+assert_result "= zero cross"           '-1 0 = .'                             "0  ok"
+assert_result "= min/max"              '1 63 lshift -1 1 rshift = .'          "0  ok"
+assert_result "= max/min"              '-1 1 rshift 1 63 lshift = .'          "0  ok"
+assert_result "= min/min"              '1 63 lshift dup = .'                  "-1  ok"
+assert_result "= max/max"              '-1 1 rshift dup = .'                  "-1  ok"
+assert_result "< less, negative"       '-5 -4 < .'                            "-1  ok"
+assert_result "< equal, negative"      '-5 -5 < .'                            "0  ok"
+assert_result "< greater, negative"    '-4 -5 < .'                            "0  ok"
+assert_result "< zero cross"           '-1 0 < .'                             "-1  ok"
+assert_result "< min/max"              '1 63 lshift -1 1 rshift < .'          "-1  ok"
+assert_result "< max/min"              '-1 1 rshift 1 63 lshift < .'          "0  ok"
+assert_result "< min/min"              '1 63 lshift dup < .'                  "0  ok"
+assert_result "< max/max"              '-1 1 rshift dup < .'                  "0  ok"
+assert_result "> less, negative"       '-5 -4 > .'                            "0  ok"
+assert_result "> equal, negative"      '-5 -5 > .'                            "0  ok"
+assert_result "> greater, negative"    '-4 -5 > .'                            "-1  ok"
+assert_result "> zero cross"           '-1 0 > .'                             "0  ok"
+assert_result "> min/max"              '1 63 lshift -1 1 rshift > .'          "0  ok"
+assert_result "> max/min"              '-1 1 rshift 1 63 lshift > .'          "-1  ok"
+assert_result "> min/min"              '1 63 lshift dup > .'                  "0  ok"
+assert_result "> max/max"              '-1 1 rshift dup > .'                  "0  ok"
+assert_result "0= negative"            '-1 0= .'                              "0  ok"
+assert_result "0= min"                 '1 63 lshift 0= .'                     "0  ok"
+assert_result "0= max"                 '-1 1 rshift 0= .'                     "0  ok"
+assert_result "0= high half only"      '1 32 lshift 0= .'                     "0  ok"
+assert_result "0< min"                 '1 63 lshift 0< .'                     "-1  ok"
+assert_result "0< max"                 '-1 1 rshift 0< .'                     "0  ok"
 
 # =========================================================================
 section "Boolean Logic"
@@ -754,6 +805,23 @@ assert_contains "stray ; aborts the line, stack untouched" "1 2 ; + .
 # and it is still perfectly good at the end of a definition
 assert_contains "; still ends a definition"    ": sq dup * ; 5 sq ."          "25"
 assert_result "; still ends a :noname"       ":noname 9 ; execute ."        "9"
+# A word that postpones `;` ends the definition from between [ and ] too, where
+# STATE is 0. With nothing open it still does nothing.
+assert_result "a postponed ; ends a definition between [ and ]" \
+': p; postpone ; ;
+: a 42 [ p;
+a . ." st=" state @ . : b 7 ; a b + .'                      "42 st=0 49"
+assert_result "...a :noname, and one with locals and a loop" \
+': p; postpone ; ;
+:noname 9 [ p; execute .
+: s {: n | t :} n 0 ?do i t + to t loop t [ p;
+5 s . depth .'                                              "10 0"
+assert_error "...but not with control flow still open" \
+': p; postpone ; ;
+: a if [ p;'                                                "unresolved control flow: a"
+assert_result "...and with nothing open does nothing" \
+': p; postpone ; ;
+: a 1 ;  here p; here = . a .'                              "-1 1"
 # The same rejection inside EVALUATE, which runs the same outer interpreter.
 # UPDATED 2026-08-17 with the propagation fix: EVALUATE no longer swallows the
 # report, so the error prints AND stops the caller. This assertion used to
@@ -816,7 +884,7 @@ assert_result "a successful evaluate is untouched" \
 # and reloaded for the rest of the session — the edit-fix-reload cycle, broken
 # silently. The wrapper now pops that stack, declines to record a failed load,
 # and throws last of all.
-# Counted, not substring-matched: the wrong behaviour reports the error ONCE
+# Counted, not substring-matched: the wrong behavior reports the error ONCE
 # and then goes quiet, which a "does the message appear" test cannot see.
 rtr_dir="$(mktemp -d)"
 printf 'nosuchword\n'  > "$rtr_dir/broken.fs"
@@ -896,6 +964,57 @@ assert_contains "countdown" \
     ': countdown 3 begin dup 0 > while dup . 1- repeat drop ; countdown'      "3 2 1"
 assert_contains "begin again (via while)" \
     ": test 5 begin dup while dup . 1- repeat drop ; test"                    "5 4 3 2 1"
+# More than one `while` in a loop. `repeat` resolves the last; each one before it
+# needs a `then`, or an `else ... then`, after the loop. The numbers printed
+# say which way the loop was left.
+assert_result "two whiles, else: both ways out" \
+    ": t begin dup 2 > while dup 5 < while 1+ repeat 123 else 345 then . . ;
+1 t 3 t 7 t"                                                    "345 1 123 5 123 7"
+assert_result "two whiles, then: both ways out" \
+    ": t 0 swap begin dup while dup 5 <> while 1- swap 1+ swap repeat 100 + then . . ;
+3 t 8 t"                                                        "0 3 105 3"
+assert_result "three whiles in one loop" \
+    ": t begin 1+ dup 10 < while dup 7 <> while dup 4 <> while repeat 1 else 2 then else 3 then . . ;
+0 t 4 t 7 t"                                                    "1 4 2 7 3 10"
+assert_result "while closed by until: both ways out" \
+    ": t begin dup while 1- dup 5 = until 1 else 2 then . . ;
+9 t 3 t"                                                        "1 5 2 0"
+assert_result "while closed by again" \
+    ": t begin dup while dup . 1- again then . ; 3 t"           "3 2 1 0"
+assert_result "two whiles inside if and else" \
+    ": t if begin dup while dup 3 <> while 1- repeat 1 else 2 then else 9 then . . ;
+5 1 t 2 1 t 6 0 t"                                              "1 3 2 0 9 6"
+assert_result "two whiles inside a do loop" \
+    ": t 4 0 do i begin dup while dup 2 <> while 1- repeat 7 else 8 then . . loop ; t" \
+    "8 0 8 0 7 2 7 2"
+assert_result "do loop, if and a one-while loop between two whiles" \
+    ": t begin dup while 2 0 do i . loop dup 3 = if 33 . then dup 2 <> while
+dup begin dup while 1- repeat drop 1- repeat 7 else 8 then . . ; 3 t"  "0 1 33 0 1 7 2"
+assert_result "leave from a two-while loop in a do loop" \
+    ": t 5 0 do i begin dup while dup 3 = if leave then dup 2 <> while 1- repeat then . loop 99 . ;
+t ."                                                            "0 0 2 99 3"
+assert_result "exit from a two-while loop" \
+    ": t begin dup while dup 3 = if exit then dup 6 <> while 1- repeat 100 + then ;
+5 t . 2 t . 8 t ."                                              "3 0 106"
+# What must still be refused: every `while` resolved once, by a closer of its own.
+assert_error  "two whiles, no then"      ": q begin 1 while 1 while repeat ;"  "unresolved control flow: q"
+assert_error  "while until, no then"     ": q begin 1 while 1 until ;"         "unresolved control flow: q"
+assert_error  "while, loop not closed"   ": q begin 1 while ;"                 "unresolved control flow: q"
+assert_error  "one while, a then too many" ": q begin 1 while repeat then ;"   "mismatched control flow: then"
+assert_error  "then before the loop is closed" ": q begin 1 while then ;"      "mismatched control flow: then"
+assert_error  "else before the loop is closed" ": q begin 1 while else repeat ;" "mismatched control flow: else"
+assert_error  "repeat with no while"     ": q begin repeat ;"                  "mismatched control flow: repeat"
+assert_error  "if closed by repeat"      ": q if repeat ;"                     "mismatched control flow: repeat"
+assert_error  "repeat does not take an if from outside" \
+    ": q if begin repeat ;"                                    "mismatched control flow: repeat"
+assert_error  "repeat does not take an earlier loop's while" \
+    ": q begin 1 while 1 until begin repeat ;"                 "mismatched control flow: repeat"
+assert_error  "while under an open if"   ": q begin if while ;"                "mismatched control flow: while"
+assert_error  "until over an open if"    ": q begin 1 while if until ;"        "mismatched control flow: until"
+assert_error  "do loop with a while"     ": q do 1 while loop ;"               "mismatched control flow: loop"
+assert_error  "while closed by endcase"  ": q begin 1 while 1 until endcase ;" "mismatched control flow: endcase"
+assert_result "define after a mismatched while" ": q begin 1 while then ;
+: ok4 44 . ; ok4"                                              "44"
 
 # =========================================================================
 section "RECURSE"
@@ -927,6 +1046,51 @@ assert_contains "leave nested outer" \
     ": test 3 0 do i 1 = if leave then 3 0 do i . loop 32 emit loop ; test"  "0 1 2"
 assert_contains "leave +loop"        ": test 20 0 do i 10 > if leave then i . 3 +loop ; test"  "0 3 6 9"
 assert_error  "leave outside do"  ": test leave ;"                                         "mismatched control flow: leave"
+# A `leave` is pending until its loop ends, and 32 can be. `leaves 0 31` is the
+# source for 32 of them, where the one numbered n is taken when both the loop
+# index and `k` are n. The words add 1 for each pass, so what they answer says
+# which pass each `leave` ended and that it went to the end of its own loop:
+# with `k` running from 0 to 39 over 40 passes, 1 + 2 + ... + 32 and 8 * 40.
+leaves() {  # leaves FIRST LAST, four to a line
+    local i
+    for ((i = $1; i <= $2; i++)); do
+        printf 'i %d = k @ %d = and if leave then ' "$i" "$i"
+        (( i % 4 == 3 )) && printf '\n'
+    done
+}
+lv_run=': all  0  40 0 do  i k !  t +  loop . ; all'
+assert_result "32 leaves in one loop, each taken" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 31)loop ;
+$lv_run"                                                        "848"
+assert_error  "33 leaves in one loop" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 32)loop ;"                                           "too many pending (limit 32): leave"
+# LATEST is what it was before the refused one, and the next one compiles.
+assert_result "define after a leave too many" "variable k  (latest@)
+: t 0 40 0 do 1+
+$(leaves 0 32)
+(latest@) = .
+: ok5 45 . ; ok5"                                               "-1  ok
+45"
+# The limit is on what is pending, so loops one after another do not add up...
+assert_result "32 leaves in each of two loops" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 31)loop 40 0 do 1+
+$(leaves 0 31)loop ;
+$lv_run"                                                        "1696"
+# ...and loops inside one another do, until the inner one ends.
+assert_result "nested loops, 16 and 16 and 16 leaves" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 15)40 0 do 1+
+$(leaves 16 31)loop
+$(leaves 32 39)
+$(leaves 0 7)loop ;
+9 k ! t . 20 k ! t . 35 k ! t ."                                "370 880 1476"
+assert_error  "nested loops, 20 and 13 leaves" "variable k
+: t 0 40 0 do 1+
+$(leaves 0 19)40 0 do 1+
+$(leaves 0 12)loop loop ;"                                      "too many pending (limit 32): leave"
 
 # =========================================================================
 section "Defining Words"
@@ -1182,7 +1346,7 @@ create art2 11 l, 22 l, 33 l, 44 l,
 assert_contains "gr l, blit-key on a typed table" "$GRP
 create art3 11 l, 22 l, 33 l, 44 l,
 : g s 22 art3 0 0 2 2 blit-key 0 0 p 1 0 p 1 1 p ; g"  "11 0 44"
-# stamp — 1-bit sprites drawn in a colour supplied at draw time. The bit
+# stamp — 1-bit sprites drawn in a color supplied at draw time. The bit
 # order is the thing most likely to be wrong, so the asymmetric pattern
 # %10000000 pins that column 0 is the HIGH bit (a mirrored implementation
 # would light column 7 instead). 0-bits must leave the background alone.
@@ -1193,7 +1357,7 @@ assert_contains "gr stamp 0-bits are transparent" "$GRP
 create bs2 %10100000 c,
 : g s blue 0 0 8 1 fill-rect  red bs2 0 0 8 1 stamp
   0 0 p 1 0 p 2 0 p ; g"                                   "16711680 255 16711680"
-assert_contains "gr stamp colour is per-call" "$GRP
+assert_contains "gr stamp color is per-call" "$GRP
 create bs3 %11000000 c,
 : g s red bs3 0 0 2 1 stamp  green bs3 0 1 2 1 stamp  0 0 p 0 1 p ; g" \
     "16711680 65280"
@@ -1267,7 +1431,7 @@ section "Fonts (text on a surface)"
 # and the data file selects itself. Rendering is verified by reading pixels
 # back -- no display.
 # Probe glyph is $DB (full block, all 128 bits set), so it fills its whole 8x16
-# cell in the draw colour -- lets us assert exact pixels without depending on
+# cell in the draw color -- lets us assert exact pixels without depending on
 # any letter's shape. Space (32) is all-zero, so it draws nothing.
 # Surface: 32x32, stride 128; helper p prints the pixel at (x,y).
 FNT="include $FORTH_LIB/font-terminus-8x16.fs
@@ -1278,8 +1442,8 @@ FNT="include $FORTH_LIB/font-terminus-8x16.fs
 # geometry constants
 assert_contains "font cell is 8x16"     "$FNT
 : g font-w . font-h . ; g"                             "8 16"
-# glyph draws in the given colour: the full block fills its cell top-left..bottom-right
-assert_contains "font glyph fills cell in colour" "$FNT
+# glyph draws in the given color: the full block fills its cell top-left..bottom-right
+assert_contains "font glyph fills cell in color" "$FNT
 : g s red \$DB 0 0 glyph  0 0 p  7 15 p ; g"           "16711680 16711680"
 # 0-bits are transparent: a space leaves the background untouched
 assert_contains "font space is transparent" "$FNT
@@ -1302,8 +1466,8 @@ assert_contains "font glyph clips off-screen" "$FNT
 # >glyph: consecutive characters are font-h bytes apart in the table
 assert_result "font >glyph stride is font-h" "$FNT
 : g [char] B >glyph  [char] A >glyph  - . ; g"         "16"
-# text with colour chosen per call: same bytes, two colours
-assert_contains "font colour is per call" "$FNT
+# text with color chosen per call: same bytes, two colors
+assert_contains "font color is per call" "$FNT
 create one \$DB c,
 : g s red one 1 0 0 text  green one 1 0 16 text  0 0 p  0 16 p ; g"  "16711680 65280"
 # font-scale (sticky, default 1): at 2x a full-block glyph fills a 16x32 cell,
@@ -1574,7 +1738,7 @@ if [[ "$FORTH" == *qemu* ]]; then
 elif ! "$LDCONFIG" -p 2>/dev/null | grep -q libSDL3; then
     printf "  ${YELLOW}SKIP${NC}  gamepad pad.fs (libSDL3 not installed)\n"
 else
-    # Dead zone: |n| < pad-dead is centre, |n| >= pad-dead is a direction. The
+    # Dead zone: |n| < pad-dead is center, |n| >= pad-dead is a direction. The
     # boundary pair 7999/8000 is the whole point — an off-by-one here makes a
     # pad feel subtly dead or subtly twitchy and no other test would notice.
     pad_dz=$(printf 'require pad.fs\n-32768 (dz) . -8001 (dz) . -8000 (dz) . -7999 (dz) . 0 (dz) . 7999 (dz) . 8000 (dz) . 32767 (dz) .\nbye\n' \
@@ -1586,7 +1750,7 @@ else
     fi
 
     # The d-pad wins over a contradicting stick. Order: dpad-left + stick hard
-    # right must be -1, NOT 0 and NOT +1 — a worn stick resting off centre must
+    # right must be -1, NOT 0 and NOT +1 — a worn stick resting off center must
     # never cancel a deliberate d-pad press. Both d-pad buttons down is 0.
     pad_mg=$(printf 'require pad.fs\n-1 0 30000 (merge) . 0 -1 -30000 (merge) . -1 -1 0 (merge) . 0 0 -30000 (merge) . 0 0 30000 (merge) . 0 0 100 (merge) .\nbye\n' \
         | SDL_VIDEODRIVER=dummy BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
@@ -2055,7 +2219,7 @@ else
         printf "  ${RED}FAIL${NC}  queueing during a running fade\n    Got: %q\n" "$ch_overlap"; ((failed++))
     fi
 
-    # A fade cancelled by ch-stop must not still be pending: if it is, the next
+    # A fade canceled by ch-stop must not still be pending: if it is, the next
     # sound played on that channel gets stopped by the stale deadline. ch-vol@
     # cannot see this -- a fade moves the GAIN, never the recorded volume -- so
     # the observable is whether a NEW sound survives being pumped past the old
@@ -2573,6 +2737,95 @@ assert_contains "um/mod"             "42 0 10 um/mod . ."               "4 2"
 assert_contains "fm/mod positive"    "7 s>d 2 fm/mod . ."               "3 1"
 assert_contains "fm/mod negative"    ": test 7 s>d -2 fm/mod . . ; test"  "-4 -1"
 assert_contains "sm/rem"             ": test 7 s>d -2 sm/rem . . ; test"  "-3 1"
+# */ and */mod round toward zero, as / and /mod do. Each line is the three
+# operands, the quotient and the remainder, the ends of the range among them.
+smd_cases='variable smd-bad  variable smd-n
+: smd ( n1 n2 n3 quot rem -- )  {: a b c q r :}
+    1 smd-n +!
+    a b c */ q <>  a b c */mod q <> swap r <> or  or
+    if 1 smd-bad +! smd-n @ . then ;
+7 2 -3 -4 2 smd
+-7 2 3 -4 -2 smd
+-7 -2 3 4 2 smd
+-7 2 -3 4 -2 smd
+0 -5 3 0 0 smd
+5 0 -3 0 0 smd
+-1 1 2 0 -1 smd
+1 1 -2 0 1 smd
+9223372036854775807 9223372036854775807 9223372036854775807 9223372036854775807 0 smd
+-9223372036854775808 -9223372036854775808 -9223372036854775808 -9223372036854775808 0 smd
+9223372036854775807 2 -3 -6148914691236517204 2 smd
+-9223372036854775808 2 3 -6148914691236517205 -1 smd
+-9223372036854775808 9223372036854775807 -9223372036854775808 9223372036854775807 0 smd
+9223372036854775807 -9223372036854775808 9223372036854775807 -9223372036854775808 0 smd
+9223372036854775807 -1 1 -9223372036854775807 0 smd
+-9223372036854775808 1 1 -9223372036854775808 0 smd
+-9223372036854775808 -1 3 3074457345618258602 2 smd
+9223372036854775807 9223372036854775807 -9223372036854775808 -9223372036854775806 1 smd
+.( bad=) smd-bad @ . .( of=) smd-n @ .'
+assert_result "*/ and */mod: round toward zero" "$smd_cases" "bad=0 of=18"
+assert_result "*/ and */mod: with a factor of 1 they are / and /mod" \
+"variable bad
+: same ( n d -- )  {: n d :}  n 1 d */ n d / <>  if 1 bad +! then
+    n 1 d */mod  n d /mod  rot <> -rot <> or  if 1 bad +! then ;
+: all  21 -20 do  8 -7 do  i if j i same then  loop loop ;
+all .( bad=) bad @ ."                                           "bad=0"
+# A divisor above 2^63 lets the partial remainder reach 65 bits. ARM64 divides
+# in a loop and has to keep the 65th; x86-64 has an instruction. Each line is a
+# dividend (low cell, high cell), a divisor, and the quotient and remainder.
+umd_cases='variable umd-bad  variable umd-n
+: umd ( lo hi u quot rem -- )
+    >r >r um/mod r> = swap r> = and
+    1 umd-n +!  0= if 1 umd-bad +! umd-n @ . then ;
+1 18446744073709551614 18446744073709551615 18446744073709551615 0 umd
+18446744073709551615 18446744073709551614 18446744073709551615 18446744073709551615 18446744073709551614 umd
+0 18446744073709551614 18446744073709551615 18446744073709551614 18446744073709551614 umd
+18446744073709551615 9223372036854775807 9223372036854775808 18446744073709551615 9223372036854775807 umd
+9223372036854775807 4611686018427387904 9223372036854775808 9223372036854775808 9223372036854775807 umd
+18446744073709551615 9223372036854775808 9223372036854775809 18446744073709551615 9223372036854775808 umd
+9223372036854775809 4611686018427387905 9223372036854775809 9223372036854775809 9223372036854775808 umd
+3122306864379792077 6172839450617283946 9223372036854775809 12345678901234567890 9223372036854775803 umd
+18446744073709551607 3 18446744073709551614 3 18446744073709551613 umd
+9223372036854775808 13835058055282163711 13835058055282163712 18446744073709551615 4611686018427387904 umd
+.( bad=) umd-bad @ . .( of=) umd-n @ .'
+assert_result "um/mod: divisors of 2^63 and up" "$umd_cases" "bad=0 of=10"
+# The same by multiplying back: a quotient, divisor and remainder make the
+# dividend, over 1000 divisors above 2^63 and 1000 of every size.
+umd_back='variable sd 1 sd !  variable bad
+: rn ( -- u )  sd @ 6364136223846793005 * 1442695040888963407 + dup sd ! ;
+: rt ( quot u -- )  {: q d | r :}  rn 0 d um/mod drop to r
+    q d um* r 0 d+ d um/mod  q = swap r = and 0= if 1 bad +! then ;
+: big   1000 0 do  rn rn 1 63 lshift or rt  loop ;
+: any   1000 0 do  rn rn i 63 and rshift 1 or rt  loop ;
+big .( big=) bad @ .  0 bad !  any .( any=) bad @ .'
+assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0 any=0"
+
+# A quotient that does not fit a cell comes out as its low 64 bits, with the
+# true remainder, and a zero divisor gives 0 0. Neither ends the process.
+assert_result "a quotient that does not fit a cell: */ and */mod" \
+"-9223372036854775808 1 -1 */ .
+9223372036854775807 2 1 */mod . .
+9223372036854775807 9223372036854775807 -3 */mod . .
+-9223372036854775808 -9223372036854775808 -1 */ ."              "-9223372036854775808  ok
+-2 0  ok
+0 1  ok
+0  ok"
+assert_result "a quotient that does not fit a cell: um/mod sm/rem fm/mod" \
+"5 7 3 um/mod . .
+-1 -1 -1 um/mod . .
+-1 1 2 sm/rem . .
+0 -9223372036854775808 -1 sm/rem . .
+5 9223372036854775807 -3 fm/mod . .
+5 9223372036854775807 -9223372036854775808 fm/mod . ."          "6148914691236517207 0  ok
+1 0  ok
+-1 1  ok
+0 0  ok
+-6148914691236517207 0  ok
+1 -9223372036854775803  ok"
+assert_result "a zero divisor gives zeros" \
+"7 0 / . 7 0 mod . 7 0 /mod . . 7 3 0 */ . 7 3 0 */mod . .
+7 0 0 um/mod . . 7 0 0 sm/rem . . -7 -1 0 fm/mod . ."            "0 0 0 0 0 0 0  ok
+0 0 0 0 0 0  ok"
 
 # =========================================================================
 section "Pictured Numeric Output"
@@ -2667,8 +2920,10 @@ assert_result "2/ -1"             '-1 2/ .'                             "-1"
 # U<
 assert_contains "u< true"           '3 10 u< .'                          "-1"
 assert_result "u< false"          '10 3 u< .'                          "0"
-assert_contains "u< equal"          '5 5 u< .'                           "0"
-assert_contains "u< unsigned"       '-1 1 u< .'                          "0"
+assert_result "u< equal"          '5 5 u< .'                           "0  ok"
+assert_result "u< unsigned"       '-1 1 u< .'                          "0  ok"
+assert_result "u< wrap other"     '1 -1 u< .'                          "-1  ok"
+assert_result "u>= less"          '4 5 u>= .'                          "0  ok"
 
 # <= / >= / U<= / U>=  (extensions, not Forth 2012 CORE)
 # The interesting cases are the ones a naive `a b - 0<` would get wrong:
@@ -2696,6 +2951,22 @@ assert_result "u<= equal"         '5 5 u<= .'                          "-1"
 assert_result "u<= greater"       '5 4 u<= .'                          "0"
 assert_result "u>= equal"         '5 5 u>= .'                          "-1"
 assert_result "u>= greater"       '5 4 u>= .'                          "-1"
+assert_result "<> negative"       '-4 -5 <> .'                         "-1  ok"
+assert_result "<> negative equal" '9 -5 -5 <> . .'                     "0 9  ok"
+assert_result "<> max/min"        '-1 1 rshift 1 63 lshift <> .'       "-1  ok"
+assert_result "<> min/min"        '1 63 lshift dup <> .'               "0  ok"
+assert_result "<> underflow"      '5 <>'                               "underflow"
+assert_result "0<> negative"      '-42 0<> .'                          "-1  ok"
+assert_result "0<> min"           '1 63 lshift 0<> .'                  "-1  ok"
+assert_result "0<> max"           '-1 1 rshift 0<> .'                  "-1  ok"
+assert_result "0<> underflow"     '0<>'                                "underflow"
+assert_result "0> min"            '1 63 lshift 0> .'                   "0  ok"
+assert_result "0> max"            '-1 1 rshift 0> .'                   "-1  ok"
+assert_result "0> leaves the rest" '9 7 0> . .'                        "-1 9  ok"
+assert_result "0> underflow"      '0>'                                 "underflow"
+# Compiled into a definition, where core.fs and user code meet them.
+assert_result "<> 0<> 0> compiled" \
+    ': t 2dup <> . drop dup 0<> . 0> . ;  -3 4 t 0 0 t 6 6 t'          "-1 -1 0 0 0 0 0 -1 -1  ok"
 # -1 is the largest unsigned value, so u<= and <= must disagree here.
 assert_result "<= vs u<= signed"  '-1 1 <= .'                          "-1"
 assert_result "u<= unsigned"      '-1 1 u<= .'                         "0"
@@ -2717,9 +2988,18 @@ assert_result "cmp differential" \
 
 # +!
 assert_contains "+!"                'variable x 10 x ! 5 x +! x @ .'    "15"
+assert_result "+! negative"       'variable x 10 x ! -15 x +! x @ .'   "-5  ok"
+assert_result "+! leaves the rest" '7 variable x 10 x ! 5 x +! .s'     "<1> 7"
+assert_result "+! underflow"      'variable x x +!'                    "underflow"
 
 # 2! / 2@
 assert_contains "2! 2@"             'variable p 8 allot 10 20 p 2! p 2@ . .' "20 10"
+# Each half against plain @ and !, so an order wrong in both cannot cancel out.
+assert_result "2! cell order"     'create p 2 cells allot 10 20 p 2! p @ . p cell+ @ .' "20 10"
+assert_result "2@ cell order"     'create p 10 , 20 , p 2@ .s'         "<2> 20 10"
+assert_result "2! leaves the rest" 'create p 2 cells allot 7 10 20 p 2! .s' "<1> 7"
+assert_result "2! underflow"      'create p 2 cells allot 1 p 2!'      "underflow"
+assert_result "2@ underflow"      '2@'                                 "underflow"
 
 # CHAR+ / CHARS
 assert_contains "char+"             '100 char+ .'                         "101"
@@ -2948,6 +3228,14 @@ assert_result "case default"      ': test case 1 of 10 endof 2 of 20 endof 0 swa
 
 # .(
 assert_result   "dot-paren"         '.( hello)'                         "hello"
+assert_result ".(: one space ends the name, a second is text" \
+"7 . .( hello)
+7 . .(  hello)
+: t 1 .( now) drop ; .( )
+: two ['] .( execute ['] .( execute ; two a) b)"                "7 hello ok
+7  hello ok
+now ok
+a b ok"
 
 # =========================================================================
 section "Batch 1: Core Extension Words"
@@ -2958,6 +3246,53 @@ assert_result "parse-name"           'parse-name hello type'              "hello
 
 # PARSE
 assert_result "parse delim"          '41 parse hello) type'               "hello"
+# WORD takes its delimiter: it skips the ones in front, stops at the next one,
+# and leaves >IN past it. `[...]` shows where the counted string ends.
+wd=': [w] ( c-addr -- )  [char] [ emit count type [char] ] emit ;'
+assert_result "word: a quote, with spaces inside" "$wd
+char \" word GS3 GOODBYE\" [w]"                                "[GS3 GOODBYE]"
+assert_result "word: one space ends the name, a second is text" "$wd
+char \" word  two\" [w]"                                        "[ two]"
+assert_result "word: in a word whose name ends in the delimiter" "$wd
+: z\" [char] \" word [w] ;
+z\" one two\" 6 ."                                               "[one two]6"
+assert_result "word: skips leading delimiters, then the next word" "$wd
+: w2 [char] , word [w] ;
+w2 ,,,a b, w2 d,w2 ,,e"                                         "[a b][d][e]"
+assert_result "word: called twice by one word" "$wd
+: w3 2 0 do [char] , word [w] loop ; w3 a b,,c d,5 ."           "[a b][c d]5"
+assert_result "word: the rest of the line goes on" "$wd
+char , word a,5 . [w]"                                          "5 [a]"
+assert_result "word: no closing delimiter" "$wd
+: w2 [char] , word [w] ; w2 a b c"                              "[a b c]"
+assert_result "word: nothing left on the line" "$wd
+: w2 [char] , word [w] ; w2"                                    "[]"
+assert_result "word: only delimiters left" "$wd
+: w2 [char] , word [w] ; w2 ,,,"                                "[]"
+assert_result "word: a space after the first delimiter is text" "$wd
+: w3 2 0 do [char] , word [w] loop ; w3 a b, c d,5 ."          "[a b][ c d]5"
+assert_result "word: so is one that >IN was moved to" "$wd
+: w4 3 >in +! [char] , word [w] ; w4 ab cd,"                    "[ cd]"
+assert_result "word: the space that ends a name parse-word read is not" "$wd
+: w5 parse-word type [char] , word [w] ; w5 ab  cd,"            "ab[ cd]"
+assert_result "word: nor the one after its own name, after an evaluate" "$wd
+: w6 s\" 1 drop\" evaluate [char] , word [w] ; w6  ab,"         "[ ab]"
+assert_result "word: ...or a throw out of one" "$wd
+: x9 9 throw ;  : ev s\" x9\" evaluate ;
+: w7 ['] ev catch . [char] , word [w] ; w7  ab,"                "9 [ ab]"
+wd_inc="$(mktemp)"
+printf '1 drop\n\n2 drop\n' > "$wd_inc"
+assert_result "word: ...or a file it loads" "$wd
+: w8 s\" $wd_inc\" included [char] , word [w] ; w8  ab,"        "[ ab]"
+rm -f "$wd_inc"
+assert_result "word: ...or a buffer of lines it runs" "$wd
+: w9 s\" 1 drop\" (evaluate-lines) [char] , word [w] ; w9  ab,"  "[ ab]"
+# From a file, because a tab typed at the prompt asks for completion.
+wd_file="$(mktemp)"
+printf '%s\nbl word\t \tfoo\t7 . [w]\n: w2 [char] , word [w] ;\nw2\ta b, w2\n8 .\n' "$wd" > "$wd_file"
+assert_result "word: tabs, and the end of a line, in a file" \
+    "s\" $wd_file\" included"                                    "7 [foo][a b][]8"
+rm -f "$wd_file"
 # The contrast with parse-name directly above: parse-name SKIPS leading spaces,
 # PARSE does not. So a space-delimited PARSE stops on the space that separates
 # the calling word from what follows, and takes nothing -- the `42` here is text
@@ -3115,12 +3450,12 @@ rd_run '.( rd-booted)'
 rd_expect "core.fs at boot redefines built-in words without a note" ''  'rd-booted'
 rd_run 'include quiet.fs
 include quiet.fs'
-rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2  quiet-loaded'
+rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2 quiet-loaded'
 rd_run ': q1 9 ;
 include quiet.fs'
-rd_expect "a file redefining a word typed at the prompt stays silent" '' '2  quiet-loaded'
+rd_expect "a file redefining a word typed at the prompt stays silent" '' '2 quiet-loaded'
 rd_run 'include meant.fs'
-rd_expect "(redef-quiet) is honoured inside a file"                 ''  'meant-loaded'
+rd_expect "(redef-quiet) is honored inside a file"                 ''  'meant-loaded'
 # Saving typed work to a module and loading it back: every word in the file
 # already exists, and none of it is news.
 rd_session=1
@@ -3276,10 +3611,18 @@ assert_contains "is re-vector"         'defer p : c p . ; :noname 1 ; is p c :no
 assert_result "is compile-mode"      'defer p : c p . ; : two 2 ; : sw '\'' two is p ; sw c'  "2"
 assert_error  "defer uninitialized names the word"       'defer p p'          "p: uninitialized deferred word"
 assert_error  "defer uninitialized names the right word" 'defer p defer q q'  "q: uninitialized deferred word"
-# Flags2 (header offset 9) carries a word-type code: 1 = defer, 0 = ordinary,
-# 2 = value.
+# A deferred word runs its action in its own place: the action finds the
+# caller's return address on top, however the deferred word was reached. So an
+# action that drops it leaves the CALLER, and the three ways of reaching it
+# agree -- compiled, EXECUTEd, and with the optimizations off (this suite runs
+# both ways). `Z` after the action would mean the stub was a frame of its own.
+assert_result "a deferred action runs in the deferred word's place" \
+    'defer dq : act 81 emit r> drop ; '"'"' act is dq : t1 dq 90 emit ; : t2 ['"'"'] dq execute 90 emit ; t1 t2 88 emit' \
+    "QQX ok"
+# Flags2 (header offset 9) carries a word-type code: 0 = ordinary, 1 = defer,
+# 2 = value. "The Compile Path" has the rest.
 assert_contains "Flags2 tags a defer as type 1"     'defer p (latest@) 9 + c@ .'  "1"
-assert_contains "Flags2 leaves a colon word type 0" ': c 1 ; (latest@) 9 + c@ .'  "0"
+assert_result "Flags2 leaves a colon word type 0" ': c 1 ; (latest@) 9 + c@ 15 and 100 + .'  "100"
 assert_contains "Flags2 tags a value as type 2"     '5 value v (latest@) 9 + c@ .'  "2"
 # to/is are type-checked against Flags2: is wants a defer; to takes a value or
 # a defer; anything else is refused (the store used to corrupt compiled code).
@@ -4349,7 +4692,7 @@ nd_abs=$(nd_load     "/nowhere"    abs.fs)
 nd_absmiss=$(nd_load "$nd_dir/bin" absmiss.fs)
 
 # An EMPTY PATH element means the current directory, in every position — this
-# is measured behaviour of /bin/sh, not a reading of the spec, and it matters
+# is measured behavior of /bin/sh, not a reading of the spec, and it matters
 # because the shell is what will actually run the command. PATH holds one more
 # element than it has colons, so "a:" and ":" and "" all end in an empty one
 # and a walk that stops when the characters run out never sees it.
@@ -5373,6 +5716,21 @@ assert_result "a compile-only word inside [ ] abandons it as well" \
     ": foo [ if
 : bar 1 ;
 bar ."                                                                    "1"
+# QUIT leaves by the same door: the definition it was typed in is gone, with its
+# space, and the next one compiles.
+assert_result "quit inside [ ] abandons the definition too" \
+    "align here
+: foo [ quit
+here = . (latest@) 8 + c@ 64 and .
+: bar 1 ;
+bar . state @ ."                                                          "-1 0  ok
+1 0  ok"
+assert_result "...and so does one that an immediate word runs, lines later" \
+    ": out quit ; immediate
+: foo 1
+  2 out
+: bar 3 ;
+bar . depth . foo"                                                        "3 0 ? foo"
 # The other direction: with NO definition open, an error must leave the
 # dictionary and the stack alone. Aborting here would be the opposite bug.
 assert_result "a prompt-level error keeps the stack" '1 2 3 nosuchword
@@ -5380,7 +5738,7 @@ assert_result "a prompt-level error keeps the stack" '1 2 3 nosuchword
 assert_result "a prompt-level compile-only error keeps the stack" '1 2 if
 .s'                                                                       "<2> 1 2"
 assert_result "[ ] at compile time still works" ": c9 [ 6 7 * ] literal ; c9 ."  "42"
-# These four pinned the pre-propagation behaviour: an error inside a nested
+# These four pinned the pre-propagation behavior: an error inside a nested
 # EVALUATE was swallowed, the outer line carried on, and `foo` got defined from
 # whatever survived. EVALUATE now throws, so the outer line aborts and `foo`
 # does not exist -- three of them flip from EXISTS to MISSING.
@@ -5391,12 +5749,12 @@ assert_result "[ ] at compile time still works" ": c9 [ 6 7 * ] literal ; c9 ." 
 # observation, opposite mechanism. On its own it would have read as confirmation
 # while proving nothing, so it now asserts the REPORT as well -- silence was
 # always the real symptom, and the dictionary probe alone cannot see it.
-# NOTE: the anchor behaviour it used to pin is NOT fixed, only made
+# NOTE: the anchor behavior it used to pin is NOT fixed, only made
 # unobservable. Do not read this passing as evidence that it changed.
 # The reported error is the definition-open guard, not the undefined word: with
 # `foo` open, the evaluated `: inner` cannot build a header and is refused
 # first, so `nosuchword` is never reached. What matters is that SOMETHING is
-# reported where the old behaviour printed ` ok` and moved on.
+# reported where the old behavior printed ` ok` and moved on.
 assert_result "a nested error while compiling aborts the line (and is reported)" \
     ': probe parse-name find if drop ." EXISTS" else 2drop ." MISSING" then cr ;
 : foo 1 [ s" : inner nosuchword" evaluate ] 2 + . ;
@@ -5759,7 +6117,7 @@ see_live=$( cd "$see_dir" && printf ': v 1 ;\nmarker -m\n: v 2 ;\n-m\nsee v\nbye
 # SEE of the earlier word reported "not found"). m1 is the non-last definition.
 see_multi=$( cd "$see_dir" && printf ': m1 1 ;  : m2 2 ;\nsee m1\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth 2>/dev/null | grep '^: m1' )
-# An assembly primitive (no source span in its metadata) is labelled as such,
+# An assembly primitive (no source span in its metadata) is labeled as such,
 # distinct from "not found".
 see_prim=$( cd "$see_dir" && printf 'see dup\nbye\n' \
     | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth 2>/dev/null )
@@ -6122,6 +6480,62 @@ if [ -n "$wh_path" ] && printf '%s' "$wh_deps" | grep -q "requirement"; then
 else
     printf "  ${RED}FAIL${NC}  deps did not accept the path where printed\n    path: %q\n" "$wh_path"; ((failed++))
 fi
+
+# A long path, as an install under a deep prefix or a checkout in a worktree
+# has. The directory name alone is 200 characters, so the file's path is past
+# any 64-byte slot. Two files, so that both the name typed and a name queued
+# from a REQUIRE line have to fit.
+dl_dir="$(mktemp -d)"
+dl_long="$dl_dir/$(printf 'd%.0s' $(seq 200))"
+mkdir "$dl_long"
+printf 'require dl-b.fs\n: dl-a ;\n' > "$dl_long/dl-a.fs"
+printf ': dl-b ;\n' > "$dl_long/dl-b.fs"
+dl_out=$(printf 'deps %s\nbye\n' "$dl_long/dl-a.fs" \
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
+if [ "${#dl_long}" -ge 200 ] && [[ "$dl_long" != *[[:space:]]* ]] \
+   && printf '%s' "$dl_out" | grep -q "dl-a.fs: all 1 requirement met"; then
+    printf "  ${GREEN}PASS${NC}  deps takes a path of 200 characters and more\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  deps did not take a long path\n    Got:      %s\n" \
+        "$(printf '%s' "$dl_out" | head -3)"; ((failed++))
+fi
+dl_out=$(printf 'require %s\nword-deps dl-a\nbye\n' "$dl_long/dl-a.fs" \
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
+if printf '%s' "$dl_out" | grep -q "dl-a.fs: all 1 requirement met"; then
+    printf "  ${GREEN}PASS${NC}  word-deps answers for a word from a long path\n"; ((passed++))
+else
+    printf "  ${RED}FAIL${NC}  word-deps did not answer for a long path\n    Got:      %s\n" \
+        "$(printf '%s' "$dl_out" | head -3)"; ((failed++))
+fi
+# The limit itself: a finished name of 255 characters is taken and one of 256
+# is refused, whether the ".fs" was typed or had to be added. A typed line
+# stops at 256 bytes, so each command is a line of a loaded file.
+dl_try() {  # $1 = length of the finished path, $2 = "bare" to leave off ".fs"
+    local pad=$(( $1 - ${#dl_dir} - 9 )) d typed
+    d="$dl_dir/$(printf 'e%.0s' $(seq "$pad"))"
+    mkdir -p "$d"
+    printf 'require dl-b.fs\n: dl-a ;\n' > "$d/dl-a.fs"
+    printf ': dl-b ;\n' > "$d/dl-b.fs"
+    typed="$d/dl-a.fs"; [ "$2" = bare ] && typed="$d/dl-a"
+    printf 'deps %s\n' "$typed" > "$dl_dir/go.fs"
+    printf 'include %s\nbye\n' "$dl_dir/go.fs" \
+        | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1
+    rm -rf "$d"
+}
+dl_check() {  # $1 = label, $2 = output, $3 = text it must contain
+    if printf '%s' "$2" | grep -q -- "$3"; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Got:      %s\n" "$1" \
+            "$(printf '%s' "$2" | tail -3 | cut -c1-60)"; ((failed++))
+    fi
+}
+dl_check "deps takes a path of 253 characters" "$(dl_try 253)"      "all 1 requirement met"
+dl_check "deps takes a path of 255 characters" "$(dl_try 255)"      "all 1 requirement met"
+dl_check "deps takes 252 characters and adds .fs" "$(dl_try 255 bare)" "all 1 requirement met"
+dl_check "deps refuses a path of 256 characters" "$(dl_try 256)"    "deps: name too long"
+dl_check "deps refuses 253 characters needing .fs" "$(dl_try 256 bare)" "deps: name too long"
+rm -rf "$dl_dir"
 
 section "REDO (recompile a captured word from its source)"
 # =========================================================================
@@ -7241,7 +7655,7 @@ fi
 # The same audit for the LIBRARY words, which the core sweep above cannot see:
 # they exist only after a `require`, so any library could add a public name
 # with no help entry and nothing would notice. Found that way -- snd-dev and
-# snd-stream were public-looking names for raw SDL handles. Parenthesised names
+# snd-stream were public-looking names for raw SDL handles. Parenthesized names
 # are internal by convention and skipped, as above.
 #
 # Both checks need libSDL3, since most of the libraries will not load without
@@ -7331,7 +7745,7 @@ fi
 
 # Markdown lint: a bare intraword asterisk in help prose is emphasis, not
 # multiplication — CommonMark (and our pager) turn "w*h*4" into "w<i>h</i>4",
-# eating the asterisks, and a lone "w*4" italicises the rest of the line.
+# eating the asterisks, and a lone "w*4" italicizes the rest of the line.
 # `help grab` shipped reading "(wh4 bytes)" until 2026-07-20. Wrap such text
 # in backticks. Skipped: indented lines (code blocks) and "#" headings, both
 # of which the renderer passes through verbatim; `...` spans are stripped
@@ -7535,7 +7949,7 @@ assert_contains "Sprites lesson frame-picking idiom" \
     "0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1"
 
 # The shipped Bitmaps lesson: opens with 19 steps, and its examples run. The
-# art and the colour-per-call payoff are pure Forth over an off-screen
+# art and the color-per-call payoff are pure Forth over an off-screen
 # surface, so they run everywhere (incl. QEMU) without SDL.
 bitmaps_out=$(printf 'tutorial Bitmaps\n' | BASICFORTH_PATH="$FORTH_LIB" \
     BASICFORTH_DOCS="$REPO_ROOT/docs/Tutorials" timeout 10 $FORTH 2>&1)
@@ -7545,8 +7959,8 @@ else
     printf "  ${RED}FAIL${NC}  Bitmaps lesson opens with 19 steps\n"
     printf "    Got:      %s\n" "$(echo "$bitmaps_out" | head -4)"; ((failed++))
 fi
-# The lesson's alien, stamped in two colours from one piece of art.
-assert_contains "Bitmaps lesson one shape two colours" "$GRP
+# The lesson's alien, stamped in two colors from one piece of art.
+assert_contains "Bitmaps lesson one shape two colors" "$GRP
 : a-art %11000000 c, %01100000 c, ;
 create a a-art
 : g s red a 0 0 2 2 stamp  green a 0 3 2 2 stamp
@@ -8369,12 +8783,16 @@ fi
 # Clearing the old output can itself FAIL — a read-only directory, or a path
 # that is a directory — and (sh-rm) drops the shell's status, so nothing says
 # so. A surviving stale file must not then be counted as this render's work.
+# Root may delete from a read-only directory, but nobody may from /proc.
 mkdir -p "$vc_dir/ro" && printf 'previous take' > "$vc_dir/ro/old.txt"
 chmod 555 "$vc_dir/ro"
+vc_old="ro/old.txt"
+if [ "$(id -u)" = 0 ]; then vc_old="/proc/version"; fi
+vc_was=$(cd "$vc_dir" && cat "$vc_old")
 vc_o=$(vc_run 's" ./silent %t %o" voice-cmd!
-s" new phrase" s" ro/old.txt" voice-render . voice-why type')
+s" new phrase" s" '"$vc_old"'" voice-render . voice-why type')
 if printf '%s' "$vc_o" | grep -q "^5 could not clear the previous output" \
-   && [ "$(cat "$vc_dir/ro/old.txt" 2>/dev/null)" = "previous take" ]; then
+   && [ -n "$vc_was" ] && [ "$(cd "$vc_dir" && cat "$vc_old" 2>/dev/null)" = "$vc_was" ]; then
     printf "  ${GREEN}PASS${NC}  voice-render reports a clearance it could not make\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  undeletable stale output\n    Got: %q\n" "$vc_o"; ((failed++))
@@ -8496,7 +8914,24 @@ else
     assert_contains "dis colon word: call targets annotated" \
         "$(printf '%s\n: sq dup * ;\ndis sq' "$dis_pre")"  '\ dup'
     assert_contains "dis colon word: ends at ret" \
-        "$(printf '%s\n: sq dup * ;\ndis sq' "$dis_pre")"  "ret"
+        "$(printf '%s\n: sq dup 5 ;\ndis sq' "$dis_pre")"  "ret"
+    # `two` ends in a jump to `depth`, or in a call to it and a return.
+    dis_two=$(run_forth "$dis_pre
+: two dup depth ;
+dis two" | grep -F '\ ')
+    if [ "$OPT_MODE" = "off" ]; then dis_exp='call|bl'; else dis_exp='jmp|b'; fi
+    hw_check "dis colon word: a last call is a jump, and named" \
+        "$(echo "$dis_two" | tail -1 | grep -cE "[[:space:]]($dis_exp)[[:space:]].*[\] depth$")"  "1"
+    # A primitive copied in place is no call: its first instruction has its name,
+    # once, and the others have none. With the switch off they are calls, and named.
+    dis_names() { run_forth "$dis_pre
+variable v : q ; : t $1 ;
+dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
+    hw_check "dis names each primitive that was copied" \
+        "$(dis_names "dup swap over nip q rot 2drop @ * + 1+ = drop v")"  \
+        '\ dup \ swap \ over \ nip \ q \ rot \ 2drop \ @ \ * \ + \ 1+ \ = \ drop \ v '
+    hw_check "dis does not take an if for a drop" \
+        "$(dis_names "if drop then v")"  '\ drop \ v '
     assert_contains "dis primitive: bounded by symbol" \
         "$(printf '%s\ndis dup' "$dis_pre")"  "<forth_dup>:"
     assert_contains "dis primitive: banner" \
@@ -8520,6 +8955,49 @@ else
         "$(printf '%s\n: greet ." hi there" ;\ndis greet' "$dis_pre")"  's" hi there"'
     assert_contains "dis names an xt literal" \
         "$(printf "%s\n: runner ['] dup execute ;\ndis runner" "$dis_pre")"  "xt: dup"
+    # An address compiled in place has the word's name looked up for it. The
+    # calls these replace were named too, so this holds in both modes.
+    dis_kinds="$dis_pre
+42 constant kk variable vv 5 value uu defer dd : mk create , does> @ ; 6 mk ww"
+    dis_in() { run_forth "$dis_kinds
+: t $1 ;
+dis t" | sed '/^> /d'; }
+    for dis_w in vv uu dd ww; do
+        hw_check "dis names $dis_w where it is compiled"  "$(dis_in $dis_w)"  "\\ $dis_w"
+    done
+    # With the switch off, ARM64 builds the cell `to` writes in two instructions, and
+    # that has no name (docs/Disassembler.md), so those two turn it on.
+    dis_on='[ true (optimize) ! ]'
+    for dis_w in 'vv @' '5 vv !' 'vv +!' 'vv c@' '1 vv c!' 'vv +' \
+                 "$dis_on 3 to uu" "$dis_on to uu" 'uu 1+'; do
+        dis_n=vv; [[ $dis_w == *uu* ]] && dis_n=uu
+        hw_check "dis names what an instruction works on: ${dis_w#"$dis_on "}"  "$(dis_in "$dis_w")"  "\\ $dis_n"
+    done
+    dis_buf="create buf 40 allot create nx 1 , : t"
+    if [ "$OPT_MODE" = "off" ]; then dis_exp='\ buf'; else dis_exp='\ buf + 16'; fi
+    hw_check "dis names a place inside a buffer" \
+        "$(run_forth "$dis_pre
+$dis_buf buf 16 + c@ ;
+dis t" | sed '/^> /d')"  "$dis_exp"
+    hw_check "dis: past the end of a buffer is not in it" \
+        "$(run_forth "$dis_pre
+$dis_buf buf 40 + ;
+dis t" | sed '/^> /d' | grep -c 'buf + ')"  "0"
+    dis_calls=$(dis_in "kk vv uu ww" | grep -cE "(call|bl)[[:space:]].*[\\] (kk|vv|uu|ww)")
+    dis_num=$(dis_in kk | grep -c "0x2a")
+    if [ "$OPT_MODE" = "off" ]; then dis_exp="4 0"; else dis_exp="0 1"; fi
+    hw_check "dis: calls to a data word's stub, and a constant's number"  "$dis_calls $dis_num"  "$dis_exp"
+    [ "$OPT_MODE" = "off" ] || hw_check "dis names the code after does>"  "$(dis_in ww)"  '\ does> of mk'
+    hw_check "dis leaves small numbers and branches unnamed" \
+        "$(dis_in "if 5 else 8 then" | grep -c '[\] ')"  "0"
+    hw_check "dis names what postpone holds" \
+        "$(dis_in "postpone vv 5 drop")"  '\ nt: vv'
+    hw_check "dis names what a last postpone holds" \
+        "$(dis_in "postpone vv 5 0= drop" | grep -c '[\] nt: vv') $(dis_in "postpone vv" | grep -c '[\] nt: vv') $(dis_in "{: a b :} postpone vv" | grep -c '[\] nt: vv')"  "1 1 1"
+    hw_check "dis reads a word of every kind to its end" \
+        "$(run_forth "$dis_kinds
+: t kk vv uu dd ww s\" xyz\" 2drop 5 ;
+dis t" | sed '/^> /d' | grep -E 'bytes at|s" xyz|ret' | wc -l)"  "3"
     assert_error  "dis unknown word" \
         "$(printf '%s\ndis nosuchword' "$dis_pre")"  "? nosuchword"
     assert_contains "dis without a name" \
@@ -8748,7 +9226,7 @@ fi
 # with a broken chain (it segfaulted). The file is included twice on purpose:
 # the second load adds no require sentinel, so LATEST is not shifted and
 # saved_latest lands squarely on the caller's open definition.
-# REWRITTEN 2026-08-16, and honestly labelled: the version before this one used
+# REWRITTEN 2026-08-16, and honestly labeled: the version before this one used
 # `include` for both loads, and `include` is the FORTH wrapper, which refuses
 # outright when a definition is open ("load it before, or after, the
 # definition"). The asm forth_included was therefore never reached from inside
@@ -8826,6 +9304,15 @@ variable d
 : go     ['"'"'] probe thread drop join 2drop  d @ . ;
 go' \
 "0"
+
+thr_check "code compiled before sees a value a worker sets, and the reverse" \
+'require threads.fs
+5 value u  variable got
+: shown  u 100 + . ;
+: work   u got !  7 to u ;
+: go     6 to u  ['"'"'] work thread drop join 2drop  got @ 100 + . shown ;
+go' \
+"106 107"
 
 thr_check "BASE is per-thread: a worker going hex leaves the REPL decimal" \
 'require threads.fs
@@ -8941,7 +9428,7 @@ go' \
 
 # A worker's stacks are fenced with PROT_NONE pages below the data stack,
 # between the two stacks, and above the return stack. Without them the two
-# stacks are neighbours: a return stack that overflows walks into the data
+# stacks are neighbors: a return stack that overflows walks into the data
 # stack, and a data stack popped past empty reads the return stack -- wrong
 # answers with no crash. Popping an empty stack and touching it must now die
 # loudly. Verified: unfenced, the line below prints SURVIVED-SILENTLY.
@@ -8954,7 +9441,7 @@ thr_status=$?
 # The REPL echoes its input, so a marker string appears in the output either
 # way -- the exit status is what distinguishes a fenced fault from surviving.
 if [ "$thr_status" -ne 0 ]; then
-    printf "  ${GREEN}PASS${NC}  a worker stack overrun faults instead of corrupting its neighbour\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  a worker stack overrun faults instead of corrupting its neighbor\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  worker stack overrun was not fenced (exit %s)\n" "$thr_status"; ((failed++))
 fi
@@ -9188,16 +9675,16 @@ assert_result "locals: is still works on a real defer" \
 d"                                                                             "42"
 
 # --- stage 3: | and -- , the rest of the Forth 2012 declaration ------------
-# `|` separates names taken from the stack from UNINITIALISED locals; `--`
+# `|` separates names taken from the stack from UNINITIALIZED locals; `--`
 # starts a stack comment ignored to `:}`. Without `|` an accumulator had to be
 # faked by pushing a 0 before `{:`, which reads like idiom but is really a
 # workaround -- and made the documented stack comment wrong, since the word
 # then took an argument it did not want.
-assert_result "locals: | gives an uninitialised local" \
+assert_result "locals: | gives an uninitialized local" \
               ": running ( n -- sum )  {: n | acc :}
     n 0 do  acc i +  to acc  loop  acc ;
 5 running . 10 running ."                                                      "10 45"
-assert_result "locals: an uninitialised local starts at zero" ": z {: | q :} q . ; z"  "0"
+assert_result "locals: an uninitialized local starts at zero" ": z {: | q :} q . ; z"  "0"
 assert_result "locals: -- is a comment inside the declaration" ": c {: a b -- sum :} a b + . ; 3 4 c"  "7"
 assert_result "locals: | and -- together"  ": d {: n | acc -- sum :} n acc + . ; 6 d"  "6"
 # The names after `--` are documentation, NOT locals: referring to one must
@@ -9697,7 +10184,7 @@ section "PKG (pkg-install / pkg-remove)"
 # =========================================================================
 # pkg.fs links a package checkout into the package root and records every
 # link it made, with its target, in <root>/installed. pkg-remove deletes only
-# what that record authorises AND what still looks like it -- a symlink, in
+# what that record authorizes AND what still looks like it -- a symlink, in
 # the directory install uses, pointing where the record says. Each of those
 # three conditions is broken deliberately below, because the manifest is a
 # plain text file and the shape rule alone would claim links made by hand.
@@ -10451,10 +10938,14 @@ if [[ "$pks_out" == *"upgrade: could not link"* && "$pks_out2" == *"gx rolled ba
     pkgi_pass "an upgrade that fails partway, begun from stale links, still leaves a package rollback can put right"
 else pkgi_fail "upgrade failing partway from stale links" "$pks_out $pks_out2 $pks_man"; fi
 else
+# Root writes to any directory, so nothing makes the upgrade fail. Do it whole:
+# after the rollback, what the tests below start from is the same.
+pks_manifest "$pks_sha1"
 pks_run "$pkgi_yes
+refresh
 upgrade gx
-rollback gx" >/dev/null; pks_manifest "$pks_sha1"
-pkgi_pass "an upgrade that fails partway (skipped as root: needs an unwritable directory)"
+rollback gx" >/dev/null
+printf "  ${YELLOW}SKIP${NC}  an upgrade that fails partway (needs a directory this user cannot write to, and root can write to any)\n"
 fi
 rm -rf "$pks_c1"
 pks_out=$(pks_run "$pkgi_yes
@@ -10552,7 +11043,7 @@ else pkgi_fail "chip without a terminal" "$pks_out $pks_out2"; fi
 pks_out="$(pks_chip install gx --yes)|$(pks_chip -y install gx)|$(pks_chip remove nosuch)|$(pks_chip rollback gx)|$(pks_chip upgrade)|$(pks_chip packages gx)"
 if [[ "$pks_out" == *"gx installed."*"to use it in basicforth"*"[rc=0]|chip install: gx is already installed, from source test"*"chip upgrade moves it to a newer commit; chip remove takes it out"*"[rc=1]|chip remove: nosuch is not installed"*"[rc=1]|chip rollback: gx has no earlier version kept"*"[rc=1]|Nothing to upgrade.  (chip refresh fetches the latest lists.)"*"[rc=0]|gx                  test"*"  installed"*"[rc=0]" ]] \
    && [ "$(readlink "$pks_root/lib/gx")" = "$pks_root/packages/gx/$pks_sha1/src" ]; then
-    pkgi_pass "chip install and its neighbours: messages name chip commands, and a refusal exits 1"
+    pkgi_pass "chip install and its neighbors: messages name chip commands, and a refusal exits 1"
 else pkgi_fail "chip install" "$pks_out"; fi
 # an argument is data: it reaches the word as a string and is never run
 pks_out="$(pks_chip packages 'gx 6 7 * .')|$(pks_chip install 'gx 6 7 * .' --yes)"
@@ -10669,6 +11160,731 @@ bes_assert "2variable zero-inits, and round-trips" "$bes_cwd" \
     '2variable bes-v  bes-v 2@ . .  33 44 bes-v 2!  bes-v 2@ . .' "0 0 44 33"
 
 rm -rf "$bes_pkg" "$bes_cwd"
+
+# =========================================================================
+section "REFILL (the next line of the input source)"
+# =========================================================================
+
+# skip-to-end is the shape every line-spanning word has: read words, and call
+# refill each time a line runs out.
+rf_dir=$(mktemp -d)
+cat > "$rf_dir/skip.fs" <<'RF'
+: skip-to-end ( "... end-skip" -- )
+    begin
+        parse-word dup 0= if
+            2drop refill 0= if  ." [unended]" cr exit  then
+        else
+            s" end-skip" compare 0= if  exit  then
+        then
+    again ; immediate
+: next-line ( -- )
+    refill if  ." [" source type ." ]" source nip dup . >in !  else  ." [none]"  then ;
+RF
+# rf_file NAME: write stdin to a file that starts by loading the words above.
+# Their include is line 1, so the text begins on line 2.
+rf_file() { { printf 'include %s/skip.fs\n' "$rf_dir"; cat; } > "$rf_dir/$1"; }
+# rf_load NAME [LINES]: load it, then type LINES at the prompt. Only what was
+# printed comes back, on one line, with the prompts' echoes dropped.
+rf_load() {
+    printf '%s\n' "${2:-bye}" |
+        BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$rf_dir/$1" 2>&1 |
+        sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~'
+}
+
+rf_file lines.fs <<'RF'
+next-line
+nosuchword one
+." after " next-line
+
+." after " next-line
+last nosuchword
+." end " next-line
+RF
+hw_check "a file: refill takes the next line, an empty one too, and none at the end" \
+    "$(rf_load lines.fs)" \
+    '[nosuchword one]14 after []0 after [last nosuchword]15 end [none]'
+printf 'include %s/skip.fs\nnext-line\nnosuchword' "$rf_dir" > "$rf_dir/nonl.fs"
+hw_check "a file: refill takes a last line that has no newline" \
+    "$(rf_load nonl.fs)" '[nosuchword]10 '
+rf_file keeps.fs <<'RF'
+: t  source refill 0= >r source d= if ." same " then r> . >in @ . ;   t
+RF
+hw_check "a file: a refill that fails leaves the source alone" \
+    "$(rf_load keeps.fs)" 'same -1 71 '
+
+rf_file span.fs <<'RF'
+: before 1 ;
+: spans ( -- n )  40 skip-to-end
+    nosuchword here
+    or here end-skip 2 +
+    ;
+: closes ( -- n )  70 skip-to-end
+    nosuchword end-skip 7 + ;
+: after 3 ;
+." sum " before spans + closes + after + . cr
+RF
+rf_out=$(rf_load span.fs "see closes
+where closes
+see after
+where after
+bye")
+hw_check "a file: a definition may cross lines a word skips" "$rf_out" 'sum 123 '
+hw_check "a file: SEE shows all of a definition that closes on a refilled line" "$rf_out" \
+    ': closes ( -- n )  70 skip-to-end~    nosuchword end-skip 7 + ;~'
+hw_check "a file: WHERE is right for it" "$rf_out" 'span.fs:7'
+hw_check "a file: SEE shows the next definition alone" "$rf_out" '~: after 3 ;~'
+hw_check "a file: and WHERE is right for that" "$rf_out" 'span.fs:9'
+
+rf_file err.fs <<'RF'
+skip-to-end
+two
+three end-skip rf-bad-word
+RF
+hw_check "a file: an error on a refilled line names that line" \
+    "$(rf_load err.fs)" 'err.fs:4: ? rf-bad-word'
+rf_file err2.fs <<'RF'
+skip-to-end
+two
+three end-skip
+
+rf-bad-word
+RF
+hw_check "a file: and one after it names its own" \
+    "$(rf_load err2.fs)" 'err2.fs:6: ? rf-bad-word'
+
+printf 'skip-to-end\nx x\nx end-skip ." child " next-line\nchild text\n." child-end "\n' > "$rf_dir/child.fs"
+printf 'skip-to-end\nx\nx end-skip rf-bad-child\n' > "$rf_dir/badchild.fs"
+rf_file parent.fs <<RF
+skip-to-end
+x end-skip include $rf_dir/child.fs next-line
+parent text
+." parent " skip-to-end
+x end-skip ." done " rf-bad-word
+RF
+hw_check "a file: a nested include refills from its own text, and the parent goes on from its place" \
+    "$(rf_load parent.fs)" \
+    "child [child text]10 child-end [parent text]11 parent done $rf_dir/parent.fs:6: ? rf-bad-word"
+rf_file parent2.fs <<RF
+skip-to-end
+x end-skip : try s" $rf_dir/badchild.fs" included ;
+' try catch . next-line
+parent text
+rf-bad-word
+RF
+hw_check "a file: an error in the nested file, caught, leaves the parent's place" \
+    "$(rf_load parent2.fs)" \
+    "badchild.fs:3: ? rf-bad-child~-260 [parent text]11 $rf_dir/parent2.fs:6: ? rf-bad-word"
+
+# The input source is part of what THROW restores, so loading goes on after
+# the line CATCH was on, and the lines refill took are read again.
+rf_file catch.fs <<'RF'
+: t  refill drop refill drop 77 throw ;
+' t catch . ." rest "
+." two "
+." three "
+rf-bad-word
+RF
+hw_check "a file: a throw after refill puts the source back to where catch was" \
+    "$(rf_load catch.fs)" "77 rest two three $rf_dir/catch.fs:6: ? rf-bad-word"
+rf_file catch2.fs <<'RF'
+: t  refill drop ;
+' t catch . ." skipped "
+." two " .
+rf-bad-word
+RF
+hw_check "a file: a refill inside a catch that does not throw stands" \
+    "$(rf_load catch2.fs)" "two 0 $rf_dir/catch2.fs:5: ? rf-bad-word"
+
+# An evaluated string has no next line, whether or not a file is loading, and
+# whether or not its text lies in that file.
+rf_file eval.fs <<'RF'
+: compiled  s" refill . source type" evaluate ;
+compiled ." / "
+s" refill . source type" evaluate ." / " next-line
+the next line
+RF
+hw_check "evaluate: refill is false and changes nothing, in a file too" \
+    "$(rf_load eval.fs)" \
+    '0 refill . source type/ 0 refill . source type/ [the next line]13 '
+assert_result "evaluate: refill is false at the prompt" \
+    's" refill ." evaluate ." eval-done"' '0 eval-done'
+rf_file evalinc.fs <<RF
+: t  s" include $rf_dir/child.fs refill ." evaluate ;
+t next-line
+parent text
+RF
+hw_check "evaluate: a file included from a string refills, the string still does not" \
+    "$(rf_load evalinc.fs)" 'child [child text]10 child-end 0 [parent text]11 '
+
+# --- a pipe -------------------------------------------------------------
+# What a pipe is fed is echoed, so expect text the input cannot contain: a
+# count beside it, or a sum. rf_pipe strips the prompts' echoes like rf_load.
+rf_pipe() {
+    printf "$1" | env $2 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1
+    printf 'status %s' "$?"
+}
+rf_strip() { sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~'; }
+rf_words=$(cat "$rf_dir/skip.fs")
+hw_check "a pipe: refill takes the next line, an empty one too, and does not interpret it" \
+    "$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\nnosuchword\nnext-line\n\n." alive" 1 2 + .\n' | rf_strip)" \
+    '[nosuchword]10  ok~[]0  ok~alive3  ok~'
+hw_check "a pipe: a skipped group, and the rest of its last line runs" \
+    "$(rf_pipe "$rf_words"'\nskip-to-end one\nnosuchword two\nx end-skip 40 2 + .\n' | rf_strip)" '42  ok~'
+rf_out=$(rf_pipe "$rf_words"'\nnext-line 40 2 + .' )
+hw_check "a pipe: input that ends without a newline still ends the process as before" "$rf_out" 'status 0'
+rf_out=$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\n')
+hw_check "a pipe: refill is false at the end of the input, and the line goes on" "$(rf_strip <<< "$rf_out")" '[none]42  ok~'
+hw_check "a pipe: and then the process ends with status 0" "$rf_out" 'status 0'
+hw_check "a pipe: refill takes a last line that has no newline" \
+    "$(rf_pipe "$rf_words"'\nnext-line\nlast one' | rf_strip)" '[last one]8  ok~'
+
+# THROW goes back to the line CATCH was on: the typed one is always intact.
+hw_check "a pipe: a throw after refills returns to the typed line" \
+    "$(rf_pipe ': t refill drop refill drop refill drop 77 throw ;\n'"' t catch . 40 2 + .\na\nb\nc\n50 3 + .\n" | rf_strip)" \
+    '77 42  ok~53  ok~'
+# A refilled line is intact after one more refill; after two its buffer has
+# been used again, and the rest of it is skipped rather than misread.
+hw_check "a pipe: and to a refilled line, one refill on" \
+    "$(rf_pipe ': n refill drop ;\n: t n 77 throw ;\nn\n'"' t catch . 40 2 + .\nnosuchword nosuchword nosuchword\n50 3 + .\n" | rf_strip)" \
+    '77 42  ok~53  ok~'
+hw_check "a pipe: but skips what is left of it when it has been read over" \
+    "<$(rf_pipe ': n refill drop ;\n: t n n 77 throw ;\nn\n'"' t catch . 40 2 + .\na\nnosuchword nosuchword nosuchword\n.\" n=\" . 50 3 + .\n" | rf_strip)" \
+    '<n=77 53  ok~'
+
+# --- the capture log -----------------------------------------------------
+# Forced on over a pipe, with the plain reader and with the line editor. The
+# group holds every line, SEE shows it, and SAVE writes a file that loads to
+# the same word.
+{ cat "$rf_dir/skip.fs"
+  printf '%s\n' ': spans ( -- n )  40 skip-to-end' '    nosuchword here' '    or here end-skip 2 +' '    ;' \
+      ': one 1 ; skip-to-end' 'x' '' 'end-skip : two 2 ;' ; } > "$rf_dir/want.fs"
+for rf_ed in 0 1; do
+    rm -f "$rf_dir/saved.fs"
+    rf_out=$( { cat "$rf_dir/want.fs"
+                printf 'next-line 7 .\nnosuchword transient\n'
+                printf 'skip-to-end\nx end-skip rf-bad-word\n'
+                printf ': three 3 ;\nsee spans\nsee two\nsave %s/saved.fs\n' "$rf_dir"; printf 'bye\n'; } |
+        BASICFORTH_SESSION=1 BASICFORTH_EDITOR=$rf_ed BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+        sed 's/\r//g' | tr '\n' '~' )
+    hw_check "capture (editor=$rf_ed): SEE shows every line of a typed group" "$rf_out" \
+        'see spans~: spans ( -- n )  40 skip-to-end~    nosuchword here~    or here end-skip 2 +~    ;~'
+    hw_check "capture (editor=$rf_ed): and of one that defines two words" "$rf_out" \
+        'see two~: one 1 ; skip-to-end~x~~end-skip : two 2 ;~'
+    if diff <(cat "$rf_dir/want.fs"; echo ': three 3 ;') "$rf_dir/saved.fs" > "$rf_dir/diff" 2>&1; then
+        printf "  ${GREEN}PASS${NC}  capture (editor=$rf_ed): SAVE writes the lines in order, without a transient or a failed group\n"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  capture (editor=$rf_ed): the saved file\n%s\n" "$(head -20 "$rf_dir/diff")"; ((failed++))
+    fi
+    hw_check "capture (editor=$rf_ed): the saved file loads to the same words" \
+        "$(rf_load saved.fs 'spans one + two + three + .')" '48  ok'
+done
+# Ctrl-D on an empty line is the end of the input for the line editor.
+hw_check "the line editor: Ctrl-D ends refill, not the session" \
+    "$(rf_pipe "$rf_words"'\nnext-line 40 2 + .\n\004next-line\n50 3 + .\n1 2 + .\nbye\n' BASICFORTH_EDITOR=1 | sed 's/\r//g' | rf_strip)" \
+    '[none]42  ok~[50 3 + .]8  ok~3  ok~'
+
+# --- replay --------------------------------------------------------------
+# REDO and DEFINE run captured source through the loop a file is loaded with,
+# so refill hands out the group's own next line.
+rf_out=$( { cat "$rf_dir/skip.fs"
+            printf '%s\n' ': leaf 1 ;' ': caller ( -- n )  40 skip-to-end   \ comment' '    nosuchword here' \
+                'end-skip leaf +   \ and another' '    ;' ': leaf 5 ;' 'redo caller' 'caller .' 'see caller' 'where caller' \
+                's" caller" (find-meta) . . . . drop' \
+                'variable more  0 more !' ': maybe  more @ if next-line then ;' ': last 6 ; maybe' \
+                '1 more !' 'redo last' 'last 60 + .' bye; } |
+    BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~' )
+hw_check "redo: a group with refilled lines is compiled again from all of them" "$rf_out" '> caller .~45  ok~'
+hw_check "redo: SEE still shows the whole group" "$rf_out" \
+    'see caller~: caller ( -- n )  40 skip-to-end   \ comment~    nosuchword here~end-skip leaf +   \ and another~    ;~'
+hw_check "redo: WHERE still says it was typed" "$rf_out" "$(
+    printf ': caller 1 ;\nwhere caller\n' | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+    sed -n '/^> where/{n;p;}')"
+hw_check "redo: and the word has no file metadata" "$rf_out" 'drop~-1 0 0 0  ok~'
+hw_check "redo: refill is false past the end of the group, and takes nothing from the prompt" \
+    "$rf_out" 'redefined last [none] ok~> last 60 + .~66  ok~'
+printf ': dfn 40 skip-to-end\nnosuchword \\ x\nend-skip 3 + ;\n' > "$rf_dir/def.fs"
+rf_out=$( { cat "$rf_dir/skip.fs"; printf 'define dfn\ndfn .\nsee dfn\nbye\n'; } |
+    EDITOR="cp $rf_dir/def.fs" BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~' )
+hw_check "define: text with refilled lines compiles" "$rf_out" '> dfn .~43  ok~'
+hw_check "define: and SEE shows it" "$rf_out" 'see dfn~: dfn 40 skip-to-end~nosuchword \ x~end-skip 3 + ;~'
+# An error in replayed text is reported once and thrown, as EVALUATE does, and
+# leaves nothing being walked.
+rf_out=$( { cat "$rf_dir/skip.fs"
+            printf '%s\n' 'create rf-t 10 allot  10 constant nl' ': t,  over + swap ?do i c@ c, loop ;' \
+                'create rf-s  s" 40 2 + . " t, nl c, s" skip-to-end" t, nl c, s" x end-skip rf-bad" t, nl c, s" 1 . " t,' \
+                'here rf-s - constant rf-n' ': go rf-s rf-n (evaluate-lines) ;' "' go catch . source-id ." 'next-line' 'typed text' bye; } |
+    BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | rf_strip )
+hw_check "replay: an error on a refilled line is reported and thrown" "$rf_out" \
+    '42 ? rf-bad~-260 0  ok~[typed text]10  ok~'
+
+# After a load that ended in a throw or a fault, nothing is being walked.
+printf ': t refill drop 5 throw ;\nt\nx\nx\n' > "$rf_dir/throws.fs"
+printf ': t refill drop drop drop drop ;\nt\nx\nx\n' > "$rf_dir/faults.fs"
+for rf_how in throws faults; do
+    assert_absent "a load that $rf_how leaves no lines for a later refill" \
+        "include $rf_dir/$rf_how.fs
+: t2 refill if .\" got[\" source type .\" ]\" then ;  t2
+\\ the next line" 'got[x]'
+done
+
+# A worker has no input source of its own, and must not take the loader's.
+rf_file thread.fs <<'RF'
+require threads.fs
+variable rf-w  7 rf-w !
+: rf-work  refill rf-w ! ;
+: go  ['] rf-work thread drop join 2drop ;
+go rf-w @ . next-line
+the line after
+RF
+hw_check "a worker thread: refill is false, and the file being loaded keeps its place" \
+    "$(rf_load thread.fs)" '0 [the line after]14 '
+rm -rf "$rf_dir"
+
+# =========================================================================
+section "CORE EXT: the return stack pair, roll, strings with escapes, save-input and the rest"
+# =========================================================================
+
+# --- 2>r 2r> 2r@ ---------------------------------------------------------
+assert_result "2>r puts x2 on top: r> brings it back first" \
+    ': t 1 2 2>r r> r> ; t . . depth . ." end"'                "1 2 0 end"
+assert_result "2>r is swap >r >r, 2r> is r> r> swap" \
+    ': a 1 2 2>r r> r> swap ; : b 1 2 swap >r >r 2r> ; a . . b . . ." end"'  "2 1 2 1 end"
+assert_result "2r@ copies the pair and leaves it" \
+    ': t 1 2 2>r 2r@ 2r> depth . ; t . . . . depth . ." end"'  "4 2 1 2 1 0 end"
+assert_result "r@ after 2>r is x2" \
+    ': t 1 2 2>r r@ 2r> 2drop ; t . ." end"'                   "2 end"
+assert_result "a pair and a single item nest either way" \
+    ': t 7 >r 1 2 2>r 8 >r r> 2r> r> ; t . . . . depth . ." end"'  "7 2 1 8 0 end"
+assert_result "two pairs nest" \
+    ': t 1 2 3 4 2>r 2>r 2r@ 2r> 2r> ; t . . . . . . ." end"'  "4 3 2 1 2 1 end"
+assert_result "a pair across a do loop, and one inside each pass" \
+    ': t 5 6 2>r 3 0 do i dup 10 * 2>r 2r@ + . 2r> 2drop loop 2r> . . ; t ." end"' \
+    "0 11 22 6 5 end"
+assert_result "a pair across nested loops with i, j and leave" \
+    ': t 5 6 2>r 2 0 do 9 0 do i 2 = if leave then i j 2>r 2r> . . loop loop 2r> . . ; t ." end"' \
+    "0 0 0 1 1 0 1 1 6 5 end"
+assert_result "a pair beside locals, and an exit with them" \
+    ': t {: a b | c :} a b 2>r 5 to c b a c 2r@ 2r> a 1 = if exit then 99 ; 1 2 t . . . . . . . ." end"' \
+    "2 1 2 1 5 1 2 end"
+assert_result "a pair across calls, a catch and a throw" \
+    ": x 3 4 2>r 9 throw ; : w 10 20 2>r 2r> + ; : t 1 2 2>r w ['] x catch 2r> ; t . . . . depth . .\" end\"" \
+    "2 1 9 30 0 end"
+assert_result "a pair as the last thing before ; in a word that is called last" \
+    ': p 2>r 2r@ 2r> ; : q p ; : r q ; 3 4 r . . . . depth . ." end"'  "4 3 4 3 0 end"
+# Return addresses, taken two at a time: the same as r> r> 2drop, and the same
+# whether or not calls at the end of a word become jumps.
+assert_result "2r> 2drop returns past two callers, as r> r> 2drop does" \
+    ': a 2r> 2drop ; : b a 66 emit ; : c b 67 emit ; : d c 68 emit ;
+: e r> r> 2drop ; : f e 70 emit ; : g f 71 emit ; : h g 72 emit ; d h'     "DH"
+assert_result "...and when each call is the last in its word" \
+    ': a 2r> 2drop ; : b a ; : c b ; : d c 68 emit ; : e d 69 emit ; e'      "DE"
+for cext_w in '2>r' '2r>' '2r@'; do
+    assert_error "$cext_w is compile-only" "1 2 $cext_w"           "compile only: $cext_w"
+done
+
+# --- roll ----------------------------------------------------------------
+assert_result "0 roll does nothing"     '5 6 0 roll . . depth . ." end"'                "6 5 0 end"
+assert_result "1 roll is swap"          '5 6 7 1 roll . . . depth . ." end"'            "6 7 5 0 end"
+assert_result "2 roll is rot"           '4 5 6 7 2 roll . . . . depth . ." end"'        "5 7 6 4 0 end"
+assert_result "3 roll, compiled"        ': t 3 roll ; 4 5 6 7 8 t . . . . . ." end"'    "5 8 7 6 4 end"
+assert_result "roll of the bottom item" '9 0 roll . 8 9 1 roll . . depth . ." end"'     "9 8 9 0 end"
+assert_error  "roll with nothing to roll is an underflow"   '0 roll'                    "stack underflow"
+assert_error  "roll from under the stack is an underflow"   '1 2 5 roll'                "stack underflow"
+assert_error  "...from far under it, too"                   '1 2 600 roll'              "stack underflow"
+assert_error  "...and by a negative count"                  '1 2 -1 roll'               "stack underflow"
+
+# --- s\" -----------------------------------------------------------------
+cext_bytes=': .bytes ( c-addr u -- ) base @ >r decimal dup . ." : " bounds ?do i c@ . loop ." end" r> base ! ;'
+cext_all='\a\b\e\f\l\m\n\q\r\t\v\z\"\x4a\xfF\\ok'
+cext_want='19 : 7 8 27 12 10 13 10 10 34 13 9 11 0 34 74 255 92 111 107 end'
+assert_result 's\": every escape, interpreting'  "$cext_bytes"$'\n'"s\\\" $cext_all\" .bytes"             "$cext_want"
+assert_result 's\": every escape, compiled'      "$cext_bytes"$'\n'": t s\\\" $cext_all\" .bytes ; t"     "$cext_want"
+assert_result 's\": every escape, postponed' "$cext_bytes
+: ps postpone s\\\" ; immediate
+: t ps $cext_all\" .bytes ; t"                                                                         "$cext_want"
+assert_result 's\": postponed, between [ and ]' "$cext_bytes
+: ps postpone s\\\" ;
+: t [ ps $cext_all\" ] .bytes ; t"                                                                     "$cext_want"
+assert_error  's\": postponed, with no definition open' ': ps postpone s\" ;
+ps x"'                                                         "no definition is open: ps"
+assert_result 's\": the text after an escaped quote is text, after the last one is not' \
+    's\" a\"b" type 5 . ." end"'                               'a"b5 end'
+assert_result 's\": the space after it is not text, a second one is' \
+    "$cext_bytes"$'\n''s\"  \x20" .bytes : t s\"  x" .bytes ; t' "2 : 32 32 end2 : 32 120 end"
+assert_result 's\": an empty string, both ways' ': t s\" " nip ; s\" " nip . t . ." end"'  "0 0 end"
+assert_result 's\": text with no escape is what s" gives' \
+    ': t s\" plain" s" plain" compare ; t . s\" plain" s" plain" compare . ." end"'  "0 0 end"
+assert_result 's\": \x is hex in any base, and leaves it alone' "$cext_bytes
+binary s\\\" \\x7e\" .bytes base @ decimal . hex : t s\\\" \\x10\" ; decimal t .bytes .\" stop\""    "1 : 126 end2 1 : 16 endstop"
+assert_error  's\": an unknown escape is refused'              's\" ab\d"'            'bad escape: \d'
+assert_error  's\": ...in a definition too'                    ': t s\" ab\d" ;'      'bad escape: \d'
+assert_result 's\": ...which is given up'                      ': t 1 ;
+: t 2 s\" ab\d" ;
+t . depth . ." end"'                                           "1 0 end"
+assert_result 's\": the letters are lower case'                's\" \N"'              'bad escape: \N'
+assert_result 's\": \x takes two digits, and BASE survives without them' 's\" \x4"
+10 . ." a "
+s\" \x4g"
+10 . ." b"'                                                    'bad escape: \x
+10 a  ok
+bad escape: \x
+10 b'
+assert_error  's\": a compiled one has to end'                 ': t s\" abc'          "? unterminated string"
+assert_error  's\": ...and a quote after a backslash is no end' ': t s\" abc\"'       "? unterminated string"
+assert_error  's\": ...nor is a backslash at the end of a line' ': t s\" abc\'        "? unterminated string"
+assert_result 's\": an interpreted one takes the rest of the line, like s"' 's\" a\tb
+type s" cd
+type'                                                          $'a\tb ok\ncd'
+assert_result 's\": it and s" take turns with two buffers'     's" one" s\" t\x77o" type type'  "twoone"
+assert_result 's\" and c": compiling leaves those buffers alone' \
+    's" one" s\" two" : t s\" x\n" c" y" ; : u s\" x\n" c" y" ; type type'            "twoone"
+assert_result 's\": it does not write over what WORD returned' \
+    'bl word abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz s\" 012345678901234567890" 2drop count type ." |"' \
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz|"
+assert_error  's\": no room left for the text' 'unused 100 - allot
+: t s\" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;'  "dictionary full"
+# The space above HERE holds the start of the text, but not the whole of it.
+for cext_w in 's\"' 'c"'; do
+    assert_result "$cext_w: ...and nothing is written past the end" \
+        ": past 0 here unused + 24 over + swap do  i c@ [char] Q = +  loop ;
+: t [ unused 60 - allot ] $cext_w QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\" ;
+past ."                                                        "dictionary full
+0 "
+done
+
+# --- c" ------------------------------------------------------------------
+assert_result 'c": a counted string'                           ': t c" abc" ; t c@ . t count type ." |" depth .'  "3 abc|0"
+assert_result 'c": an empty one'                               ': t c" " ; t c@ . ." end"'       "0 end"
+assert_result 'c": the space after it is not text, a second one is' ': t c"  x" ; t count type ." |"'  " x|"
+assert_result 'c": in the middle of a definition with locals'  ': t {: a :} a c" pq" count a + ; 5 t . drop . ." end"'  "7 5 end"
+assert_result 'c": a backslash is text'                        ': t c" a\n" ; t count type ." |"'   'a\n|'
+assert_error  'c" is compile-only'                             'c" abc"'                            'compile only: c"'
+assert_error  'c": it has to end'                              ': t c" abc'                         "? unterminated string"
+assert_result 'c": postponed, between [ and ] and in a word a definition runs' ': pc postpone c" ;
+: t [ pc xy" ] count type ;
+: qc postpone c" ; immediate : u qc zw" count type ; t u'      "xyzw"
+assert_error  'c": postponed, with no definition open'         ': pc postpone c" ;
+pc x"'                                                         "no definition is open: pc"
+
+# --- buffer: -------------------------------------------------------------
+assert_result "buffer: reserves its bytes and no more"         '100 buffer: b here b - . depth . ." end"'  "100 0 end"
+assert_result "buffer: gives an aligned address"               '3 allot 5 buffer: b 1 buffer: c b 7 and c 7 and + . ." end"'  "0 end"
+assert_result "buffer: holds what is stored, beside another"   '16 buffer: b 8 buffer: c 1 b ! 2 b cell+ ! 3 c !
+: t b @ . b cell+ @ . c @ . ; t ." end"'                       "1 2 3 end"
+assert_result "buffer: of nothing is a name"                   '0 buffer: b b here = . ." end"'      "-1 end"
+
+# --- defer! --------------------------------------------------------------
+assert_result "defer! installs an action, for callers compiled before too" \
+    ": h 72 emit ; : g 71 emit ; defer d : u d ; ' h ' d defer! u d ' g ' d defer! u d depth ."      "HHGG0"
+assert_result "defer@ gives back what defer! put there"        "defer d ' dup ' d defer! ' d defer@ ' dup = . .\" end\""  "-1 end"
+assert_result "defer! in a definition, with xts from the stack" \
+    ": set ( xt xt -- ) defer! ; defer d ' 1+ ' d set 5 d . .\" end\""                                "6 end"
+cext_i=0
+for cext_def in ': d 42 ;' '42 value d' '42 constant d' 'variable d 42 d !' "' dup value d"; do
+    cext_i=$((cext_i + 1))
+    assert_error "defer! refuses what is not a deferred word ($cext_i)" "$cext_def"$'\n'"' dup ' d defer!"  "defer!: not a deferred word"
+done
+assert_result "...and leaves it as it was"                     ": d 42 ; ' dup ' d ' defer! catch drop
+' dup ' drop defer!
+d . 1 2 drop . .\" end\""                                      "42 1 end"
+
+# --- [compile] -----------------------------------------------------------
+assert_result "[compile] of an immediate word compiles it" \
+    ': endif [compile] then ; immediate : t if 1 . endif 2 . ; 0 t -1 t ." end"'                      "2 1 2 end"
+assert_result "[compile] of an ordinary word is that word" \
+    '5 constant k 6 value v variable w 7 w ! defer d : e 8 ; '"' e ' d defer!"'
+: t [compile] k [compile] v [compile] w [compile] @ [compile] d [compile] e ; t . . . . . depth . ." end"'  "8 8 7 6 5 0 end"
+assert_result "[compile] of a return stack word"               ': t 1 2 [compile] >r 3 [compile] r> ; t . . . ." end"'   "2 3 1 end"
+assert_result '[compile] of s" and s\" compiles a string, between [ and ] too' \
+    ': cs [compile] s" ; : ce [compile] s\" ; : t [ cs ab" ce c\x64" ] type type ; t'                "cdab"
+assert_error  "[compile] is compile-only"                      '[compile] dup'          "compile only: [compile]"
+assert_error  "[compile] names a word it cannot find"          ': t [compile] nosuchword ;'  "? nosuchword"
+
+# --- save-input and restore-input ----------------------------------------
+# rs-save and rs-back keep the cells in memory, so one place can be gone back to
+# more than once and nothing is on the stack in between.
+cext_dir=$(mktemp -d)
+cat > "$cext_dir/place.fs" <<'CE'
+create rs-cells 40 cells allot
+: rs-save ( -- )  save-input  dup 1+ 0 do  rs-cells i cells + !  loop ;
+: rs-back ( -- flag )  0 rs-cells @ do  rs-cells i cells + @  -1 +loop  restore-input ;
+variable rs-n
+: rs-again ( u -- flag )  1 rs-n +!  rs-n @ > ;
+CE
+# cext_load NAME [LINES]: load a file whose first line loads the words above, then
+# type LINES. Only what was printed comes back, on one line, with runs of spaces as one.
+cext_file() { { printf 'include %s/place.fs\n' "$cext_dir"; cat; } > "$cext_dir/$1"; }
+cext_load() {
+    printf '%s\n' "${2:-bye}" |
+        BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$cext_dir/$1" 2>&1 |
+        sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~' | tr -s ' '
+}
+cext_words=$(cat "$cext_dir/place.fs")
+
+assert_result "save-input leaves a count and that many cells"  'depth save-input depth over - 2 - . n'      "0 "
+assert_result "restore-input takes them and answers false"     ': t 7 save-input restore-input ; t . . depth . ." end"'  "0 7 0 end"
+assert_result "a typed line: back on the same line" "$cext_words
+rs-save .\" a\" 3 rs-again [if] rs-back [then] .\" b\" depth ."                                      "aaab2"
+assert_result "a typed line: with the flag, false each time" "$cext_words
+rs-save rs-n @ 0= [if] 1 rs-n ! rs-back [then] . .\" end\""                                          "0 end"
+assert_result "a typed line: the place is as it was after a name, for WORD" "$cext_words
+: t rs-save parse-word 2drop 2 rs-again if rs-back drop then [char] ) word .\" |\" count type .\" |\" ;
+t   x y)"                                                      "|  x y|"
+assert_result "the prompt: another line, even one as long, cannot be gone back from" "$cext_words
+rs-save      99 . .\" one\"
+rs-back    . 98 . .\" two\""                                   "99 one ok
+-1 98 two"
+hw_check "a pipe: a refilled line cannot either, and stays as it is" \
+    "$(run_forth "$cext_words
+: t rs-save refill drop rs-back . ;
+t 1 .
+.\" \" 40 2 + ." | sed '/^> /d; /^\.\.\. /d' | tr '\n' '~')"   "-1 42  ok~"
+hw_check "a pipe: a refill that finds nothing leaves the way back open" \
+    "$(printf '%s\n: t rs-save refill . 2 rs-again if rs-back . then ;\nt 40 2 + .\n' "$cext_words" |
+       BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | sed '/^> /d' | tr '\n' '~')"  "0 0 42  ok"
+
+cext_file lines.fs <<'CE'
+rs-save .( one )
+: ce-a 1 ; .( two )
+
+: ce-b
+  2 ; .( three )
+3 rs-again [if] rs-back .( not this) [then] .( four )
+rs-bad-word
+CE
+cext_out=$(cext_load lines.fs 'see ce-a
+see ce-b
+where ce-b
+ce-a ce-b + .
+bye')
+hw_check "a file: back over several lines, more than once"     "$cext_out" 'one two three one two three one two three four '
+hw_check "a file: errors after it name the right line"         "$cext_out" "lines.fs:8: ? rs-bad-word"
+sed -i '$d' "$cext_dir/lines.fs"
+cext_out=$(cext_load lines.fs 'see ce-a
+see ce-b
+where ce-b
+ce-a ce-b + .
+bye')
+hw_check "a file: SEE shows a definition that was read again"  "$cext_out" '~: ce-a 1 ; .( two )~'
+hw_check "a file: ...on two lines, too"                        "$cext_out" '~: ce-b~ 2 ; .( three )~'
+hw_check "a file: WHERE is right for it"                       "$cext_out" 'lines.fs:5'
+hw_check "a file: and it runs"                                 "$cext_out" '~3 ok~'
+# The line restore-input leaves holds a definition of its own.
+cext_file ends.fs <<'CE'
+rs-save
+: ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]
+CE
+hw_check "a file: SEE of a definition on the line that was left" \
+    "$(cext_load ends.fs 'see ce-e')"                            ': ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]~'
+cext_file early.fs <<'CE'
+rs-save
+
+: ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]
+.( end )
+CE
+hw_check "a file: ...and when that is several lines further on" \
+    "$(cext_load early.fs 'see ce-e')"                           ': ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]~ ok'
+cext_file again.fs <<'CE'
+rs-save : ce-f 1 ;
+2 rs-again [if] rs-back [then]
+CE
+hw_check "a file: SEE of a definition on the line that was gone back to" \
+    "$(cext_load again.fs 'see ce-f')"                           'rs-save : ce-f 1 ;~'
+cext_file fwd.fs <<'CE'
+rs-save .( a )
+: ce-next refill drop refill drop ;
+2 rs-again 0= [if] .( b ) [else] ce-next
+nosuchword nosuchword
+.( c ) rs-back [then]
+.( d )
+CE
+hw_check "a file: back from a line that refill took"           "$(cext_load fwd.fs)" 'a c a b d '
+printf 'rs-save .( in )\n2 rs-again [if] rs-back [then]\n' > "$cext_dir/child.fs"
+printf 'rs-back . .( child )\n' > "$cext_dir/other.fs"
+cext_file nest.fs <<CE
+include $cext_dir/child.fs .( out )
+0 rs-n ! rs-save .( x )
+include $cext_dir/other.fs
+s" rs-back . .( string )" evaluate
+s" 1 drop" evaluate 2 rs-again [if] rs-back . [then] .( y )
+CE
+hw_check "a file: a nested one goes back in itself, and not from inside another source" \
+    "$(cext_load nest.fs)"                                       'in in out x -1 child -1 string x -1 child -1 string y '
+cext_file eval.fs <<'CE'
+s" rs-save .( a ) 3 rs-again [if] rs-back [then] .( b )" evaluate .( c )
+rs-back .
+: ce-s s" .( d ) rs-back ." ; ce-s evaluate
+: ce-t 0 rs-n ! s" rs-save .( e ) 2 rs-again [if] rs-back [then] .( f )" evaluate .( g ) ; ce-t
+CE
+hw_check "a string: back in the same one, and not in another or after it" \
+    "$(cext_load eval.fs)"                                       'a a a b c -1 d -1 g e e f '
+# Captured source is replayed through the line walk with SOURCE-ID -1.
+hw_check "a replayed group: back over its lines" \
+    "$( { cat "$cext_dir/place.fs"
+          printf '%s\n' ': t, over + swap ?do i c@ c, loop ; create rs-t' \
+            's" rs-save 1 . " t, 10 c, s" 2 . " t, 10 c, s" 2 rs-again [if] rs-back [then] 3 . " t, here rs-t -' \
+            ': go rs-t swap (evaluate-lines) ;' 'go .( end)' bye; } |
+        BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | sed '/^> /d' | tr '\n' '~')"  '1 2 1 2 3 end'
+cext_file thread.fs <<'CE'
+require threads.fs
+: ce-work  save-input restore-input rs-n ! ;
+: go  ['] ce-work thread drop join 2drop ;
+7 rs-n ! go rs-n @ . .( and on )
+CE
+hw_check "a worker thread: true, and the file being loaded keeps its place" \
+    "$(cext_load thread.fs)"                                     '-1 and on '
+
+# --- how long a string can be --------------------------------------------
+# From a file, since a typed line is shorter than these.
+cext_250=$(printf '%0250d' 0); cext_n=$(printf '\\n%.0s' $(seq 200))
+cext_long() { printf '%s\n' "$1" > "$cext_dir/long.fs"; cext_load long.fs; }
+hw_check 's\": 256 characters fit an interpreted one'      "$(cext_long "s\\\" ${cext_250}12345\\n\" . 255 + c@ .")"   "256 10 "
+hw_check 's\": and 257 do not'                             "$(cext_long "s\\\" ${cext_250}123456\\n\" . drop")"        "interpreted string too long"
+hw_check 's\": what counts is the text, not how it is written'  "$(cext_long "s\\\" $cext_n\" . drop")"                "200 "
+hw_check 's\": a compiled one can be longer'               "$(cext_long ": t s\\\" ${cext_250}${cext_250}\\n\" ; t . drop t + 1- c@ .")"  "501 10 "
+hw_check 'c": 255 characters'                              "$(cext_long ": t c\" ${cext_250}12345\" ; t c@ . t count + 1- c@ .")"       "255 53 "
+hw_check 'c": and 256 are refused'                         "$(cext_long ": t c\" ${cext_250}123456\" ;")"              "counted string too long"
+rm -rf "$cext_dir"
+
+# =========================================================================
+section "[IF] [ELSE] [THEN] [DEFINED] [UNDEFINED]"
+# =========================================================================
+
+# A file's text is not echoed, so what comes back is only what it printed. The
+# skipped parts hold words that do not exist: reading one stops the load.
+bi_dir=$(mktemp -d)
+# bi_load: load standard input as a file with nothing typed after it, and give
+# its output on one line, then the exit status, 1 when the load hit an error.
+bi_load() {
+    cat > "$bi_dir/t.fs"
+    BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$bi_dir/t.fs" 2>&1 < /dev/null | tr '\n' '~'
+    printf 'status %s' "${PIPESTATUS[0]}"
+}
+hw_check "[if]: true reads the first branch, false the second" "<$(bi_load <<'BI'
+-1 [if] 1 . [else] nosuchword [then] 2 .
+0 [if] nosuchword [else] 3 . [then] 4 .
+5 [if] 5 . [then] 0 [if] nosuchword [then] 6 . depth . bye
+BI
+)" '<1 2 3 4 5 6 0 status 0'
+hw_check "[if]: skips across lines, empty ones too" "<$(bi_load <<'BI'
+0 [if] nosuchword
+
+  nosuchword " ( \
+[else] 1 .
+
+2 . [then] 3 .
+1 [if]
+  4 .
+[else]
+  nosuchword
+
+[then] 5 . bye
+BI
+)" '<1 2 3 4 5 '
+hw_check "[if]: nested two deep, a skipped [else] belongs to its own [if]" "<$(bi_load <<'BI'
+0 [if]
+  x [if] x [if] x [else] x [then] x [else] x [then] nosuchword
+  x [if] x [then] nosuchword
+[else] 1 . [then]
+1 [if] 0 [if] x [if] x [else] x [then] x [else] 2 . 1 [if] 3 . [else] x [if] x [then] x [then] 4 . [then] 5 .
+[else] x [if] x [else] x [then] nosuchword [then] 6 . bye
+BI
+)" '<1 2 3 4 5 6 '
+hw_check "[if]: the words match in any case" "<$(bi_load <<'BI'
+0 [IF] x [If] x [ELSE] x [Then] nosuchword [Else] 1 . [THEN] 2 . bye
+BI
+)" '<1 2 '
+hw_check "[if]: they count in a skipped comment and a skipped string, as whole words" "<$(bi_load <<'BI'
+0 [if] nosuchword \ [then] 1 .
+0 [if] s" [else] 2 . [then] 3 .
+0 [if] x[then] [then]x ( [then] 4 . bye
+BI
+)" '<1 2 3 4 '
+hw_check "[if]: inside a definition, picks what is compiled" "<$(bi_load <<'BI'
+: a  10 [ 0 ] [if] nosuchword [else] 1 + [then] ;
+: b  20 [ 1 ] [if] 2 + [else]
+     nosuchword
+     [then] 3 + ;
+: c  [ 0 ] [if] nosuchword
+     nosuchword [then] 7 ;
+a . b . c . bye
+BI
+)" '<11 25 7 '
+hw_check "[defined] and [undefined]: a present name and an absent one" "<$(bi_load <<'BI'
+[defined] DUP . [defined] nosuchword . [undefined] dup . [undefined] nosuchword . ." | "
+[defined] bi-later . : bi-later ; [defined] bi-later . ." | "
+: t [defined] dup [if] 1 [else] nosuchword [then] [undefined] dup [if] nosuchword [else] 2 [then] ; t . .
+." | " depth . bye
+BI
+)" '<-1 0 0 -1 | 0 -1 | 2 1 | 0 '
+assert_result "find: an empty name is not found, with a :noname about or not" \
+'s" " find . . drop depth .
+:noname 77 ; s" " find . . drop execute . depth .'              "0 0 0  ok
+0 0 77 0  ok"
+assert_result "a word that wants a name, at the end of the line, says there is none" \
+": before 1 ;
+:noname 77 ; drop
+'
+.s before ."                                                    "? 
+<0> 1  ok"
+hw_check "[defined]: with no name on the line it is false" "<$(bi_load <<'BI'
+[defined]
+. [undefined]
+. depth . bye
+BI
+)" '<0 -1 0 '
+printf '." before "\n0 [if] nosuchword\nx [if] x [then] nosuchword\n' > "$bi_dir/open.fs"
+hw_check "[if]: a skip that runs off the end of a file ends there, without an error" \
+    "$(printf 'include %s/open.fs 40 2 + .\n[then] 50 3 + .\n' "$bi_dir" |
+       BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | sed '/^> /d' | tr '\n' '~')" \
+    'before 42  ok~53  ok~'
+hw_check "[if]: and the process ends as after any load" \
+    "$(bi_load < "$bi_dir/open.fs" | tr -d '>~ ')" 'beforestatus0'
+hw_check "[if]: an evaluated string ends a skip" "<$(bi_load <<'BI'
+s" 1 . 0 [if] nosuchword" evaluate 2 .
+: t s" 0 [if] nosuchword [else] 3 ." evaluate ; t 4 . bye
+BI
+)" '<1 2 3 4 '
+
+# On a pipe the skipped lines are echoed, so look only at what is printed.
+bi_pipe='0 [if] nosuchword
+nosuchword [else] 40 2 + .
+[then] 50 3 + .
+0 [if] nosuchword
+nosuchword
+[then] 7 6 + .'
+assert_result "[if]: on a pipe, skips lines and runs the rest of the last" "$bi_pipe" '42  ok
+53  ok
+13  ok'
+assert_absent "[if]: and interprets none of what it skips" "$bi_pipe" '?'
+hw_check "[if]: a pipe that ends inside a skip ends the process with status 0" \
+    "<$(printf '0 [if]\nnosuchword\n' | BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 |
+       sed '/^> /d; /^\.\.\. /d' | tr '\n' '~'; printf 'status %s' "${PIPESTATUS[1]}")" '<status 0'
+
+# A typed group with a skip in it is kept whole, and compiled again from all
+# of its lines.
+bi_out=$(printf '%s\n' ': leaf 1 ;' ': pick-one 40 [ 0 ] [if]' 'nosuchword' '[else] leaf + [then] ;' ': leaf 5 ;' \
+             'redo pick-one' 'pick-one .' bye |
+    BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~')
+hw_check "[if]: a typed definition with a skip in it can be redone" "$bi_out" '> pick-one .~45  ok~'
+
+# HELP reads a page 4096 bytes at a time, and shows up to 256 of a line. Lines
+# across a chunk's end, lines of 256 and more, CR LF, empty lines, and a last
+# line with no newline all have to come out as they are in the file.
+hr_dir="$(mktemp -d)"
+hr_x() { printf "%$1s" "" | tr ' ' "$2"; }
+{ hr_x 4094 p; printf '\n## hrw ( -- )\nacross a chunk\r\n\n%s\n%s\r\n%s\n' "$(hr_x 256 a)" "$(hr_x 255 b)" "$(hr_x 5000 c)"
+  printf 'the last line'; } > "$hr_dir/Page.md"
+hr_want=$(printf '## hrw ( -- )\nacross a chunk\n\n%s\n%s\n%s\nthe last line\n' "$(hr_x 256 a)" "$(hr_x 255 b)" "$(hr_x 256 c)")
+hw_check "help: lines across a chunk, over-long, CR LF, empty, and unended" \
+    "$(printf 'help hrw\n' | BASICFORTH_DOCS="$hr_dir" BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1)" \
+    "$hr_want"
+rm -rf "$hr_dir"
+
+hw_check "help [if] prints its entry" \
+    "$(printf 'help [if]\n' | BASICFORTH_DOCS="$REPO_ROOT/docs/Language-Reference" BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1)" \
+    '## [if] ( flag -- )'
+rm -rf "$bi_dir"
 
 # =========================================================================
 section "BYE"
@@ -10892,13 +12108,1432 @@ else
 fi
 
 # =========================================================================
+section "The Compile Path"
+# =========================================================================
+# Every reference to a word compiles through compile_word, which picks a routine
+# by the type code in the word's header (Flags2, offset 9). 100 is added so that
+# no answer can be found in the input.
+
+# The bits above it are other flags.
+nt='(latest@) 9 + c@ 15 and 100 + .'
+assert_result "type code: a colon word is 0"      ": w 1 ; $nt"               "100"
+assert_result "type code: a deferred word is 1"   "defer w $nt"               "101"
+assert_result "type code: a value is 2"           "5 value w $nt"             "102"
+assert_result "type code: a :noname is 3"         ":noname 1 ; $nt"           "103"
+assert_result "type code: a constant is 4"        "5 constant w $nt"          "104"
+assert_result "type code: a created word is 5"    "create w $nt"              "105"
+assert_result "type code: a variable is 5"        "variable w $nt"            "105"
+assert_result "type code: does> makes it 6"       ": mk create , does> @ ; 5 mk w $nt"  "106"
+assert_result "type code: a 2constant is 6"       "1 2 2constant w $nt"       "106"
+assert_result "type code: does> on a constant"    ": d does> 1+ ; 5 constant w d $nt"   "106"
+# does> on a colon definition overwrites the middle of it: still plain code.
+assert_result "type code: does> leaves a colon word 0" \
+    ": d does> 1+ ; : w 1 2 3 4 5 ; d $nt"  "100"
+# A marker run between create and does> leaves LATEST at an older word, which is
+# not the word being patched and must keep its own code.
+assert_result "type code: does> spares an unrelated word" \
+    "5 constant k marker gone : mk create gone does> ; mk w $nt"  "104"
+# Nothing that reads the code may take a new one for a value or a deferred word.
+assert_error  "to refuses a variable"       'variable w 5 to w'     "w: not a value or deferred word"
+assert_error  "to refuses a does> word"     ': mk create , does> @ ; 5 mk w 6 to w'  "w: not a value or deferred word"
+assert_error  "is refuses a created word"   'create w '\'' + is w'  "w: not a deferred word"
+assert_error  "action-of refuses a constant" '5 constant w action-of w'  "w: not a deferred word"
+
+assert_result "a word of each kind, compiled" \
+'5 constant k variable v 7 value u defer d : one 1 ; '\'' one is d
+: mk create , does> @ ; 9 mk w create c 11 ,
+: t k v ! v @ u d w c @ + + + + ; t . 30 to u t .'  "33 56"
+
+# The table has an entry for every code the four bits can hold. The ones that
+# belong to a data word read its stub, so a colon word can only try the others.
+assert_result "every other type code compiles a reference that runs" \
+': w 3 ; (latest@) 9 + constant f2
+variable sum 0 sum !
+: try ( hi lo -- ) do i f2 c! s" : x w ; x sum +!" evaluate loop ;
+1 0 try 4 3 try 16 7 try 0 f2 c! sum @ .'  "33"
+
+# --- compiled in place ---
+# How many bytes a definition holding one reference takes, plus 100: the only
+# sign, without a disassembler, that the reference is not a call to the word.
+cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create w 4 , patch
+: sz here swap - 100 + . ;'
+cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
+case "$OPT_MODE $(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    "on 101"*)   cp_want="112 112 115 107 116" cp_onoff="106 112 106" ;;
+    "on 112"*)   cp_want="120 120 120 120 120" cp_onoff="116 120 116" ;;
+    "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 112 106" ;;
+    "off 112"*)  cp_want="116 116 116 116 116" cp_onoff="116 120 116" ;;
+    *)           cp_want="unknown"             cp_onoff="unknown" ;;
+esac
+assert_result "in place: constant, create, value, defer, does>" \
+    "$cp_kinds
+$cp_sizes"  "$cp_want"
+assert_result "in place: the same through postpone" \
+    "$cp_kinds
+: pk postpone k ; immediate : pc postpone c ; immediate : pu postpone u ; immediate
+: pd postpone d ; immediate : pw postpone w ; immediate
+$(echo "$cp_sizes" | sed 's/: \(t.\) \(.\) ;/: \1 p\2 ;/g')"  "$cp_want"
+assert_result "postpone asks for the kind when it runs, not before" \
+    ": patch does> @ 100 + ; create w 5 , : pw postpone w ; immediate
+$cp_kinds
+: t pw ; t @ ."  "5"
+assert_result "(optimize) off makes the next reference a call, and only that" \
+    "$cp_kinds
+0 (optimize) ! : t1 k ; ' t1 sz  true (optimize) ! : t2 k ; ' t2 sz  0 (optimize) ! : t3 k ; ' t3 sz"  "$cp_onoff"
+
+# A number too wide for one short immediate, on both sides of zero.
+assert_result "in place: constants of every width" \
+'5000000000 constant a -5000000000 constant b -7 constant c 2147483648 constant d -2147483648 constant e
+-1 1 rshift constant f f negate 1- constant g 0 constant z 65536 constant h
+: t a . b . c . d . e . f . g . z . h . ; t' \
+"5000000000 -5000000000 -7 2147483648 -2147483648 9223372036854775807 -9223372036854775808 0 65536"
+
+# does> changes the kind of the word it patches, and only LATEST can be patched.
+# Inside a definition LATEST is that definition. `-1 state !` is the one way to
+# compile a reference to LATEST itself, and that has to be a call, or the does>
+# that follows would leave it stale. The size of a bare compile, says which.
+assert_result "a reference to LATEST is a call" \
+'create w 5 , here -1 state ! w [ here swap - here '\'' w compile, here swap - = 100 + .'  "99"
+assert_result "a reference compiled after does> runs the does> code" \
+': patch does> @ 1+ ; create w 41 , patch : t w ; t .'  "42"
+assert_result "does> after a later definition leaves a compiled reference alone" \
+': patch does> 1+ ; create w 41 , : t w @ ; create x patch t . : t2 w @ 1+ ; t2 . x x - .'  "41 42 0"
+assert_error  "create is refused while a definition is open" \
+    ': t [ create w ] w ;'  "still open"
+assert_result "in place through evaluate, and [ ... ]" \
+': w@, s" w @ k +" evaluate ; immediate 40 constant k create w 2 , : t w@, ; t . : t2 [ k 1+ ] literal k + ; t2 .'  "42 81"
+assert_result "in place inside :noname" \
+'40 constant k variable v 2 v ! :noname k v @ + ; execute .'  "42"
+
+# A value and a deferred word are read when the code runs.
+assert_result "a compiled value sees a later to" \
+'5 value u : t u 100 + . ; : s to u ; t 6 to u t 7 s t'  "105 106 107"
+assert_result "a value on both sides of its own to" \
+'5 value u : t u 1+ to u u 100 + . ; t t'  "106 107"
+assert_result "a compiled deferred word sees a later is" \
+'defer d : a 101 . ; : b 102 . ; : t d ; : s is d ; '\'' a is d t '\'' b is d t '\'' a s t'  "101 102 101"
+assert_result "a deferred word takes and leaves its arguments" \
+'defer d : t 40 2 d 100 + ; '\'' + is d t . '\'' - is d t .'  "142 138"
+assert_result "a deferred word that calls itself" \
+'defer d : f dup if 1- d 1+ then ; '\'' f is d : t 50 d 100 + ; t . depth 100 + .'  "150 100"
+assert_result "an uninitialized deferred word names itself" \
+'defer dd : t 1 dd 2 ; t
+depth 100 + .'  "dd: uninitialized deferred word"
+assert_result "...with the word it was given before is" \
+'defer dd : t dd ; '\'' dd defer@ : one 101 . ; '\'' one is dd t is dd t'  "101 dd: uninitialized deferred word"
+
+# does> children: the body address, then the shared code.
+assert_result "a does> child, one cell" \
+': konst create , does> @ ; 42 konst a : t a a + ; t .'  "84"
+assert_result "a does> child that takes an index" \
+': arr create cells allot does> swap cells + ; 5 arr a : put 5 0 do i 10 * i a ! loop ; : t 5 0 do i a @ . loop ; put t'  "0 10 20 30 40"
+assert_result "a does> child and its >body agree" \
+': mk create , does> ; 7 mk a : t a ; t '\'' a >body - 100 + . '\'' a execute t - 100 + . t @ 100 + .'  "100 100 107"
+assert_result "does> code that calls another child" \
+': konst create , does> @ ; 40 konst a : add create , does> @ a + ; 2 add b : t b ; t . b .'  "42 42"
+assert_result "a 2constant and a 2variable" \
+'40 2 2constant tw 2variable tv : t tw + . tw tv 2! tv 2@ - . ; t'  "42 38"
+
+# A compiled reference keeps the word it was compiled against.
+assert_result "a redefinition leaves compiled references alone" \
+'1 constant k variable v 2 v ! 3 value u : f 4 ; defer d '\'' f is d
+: t k . v @ . u . d . ; 11 constant k variable v 12 v ! 13 value u defer d t 103 to u t'  "1 2 3 4 1 2 3 4"
+assert_result "marker leaves older references alone" \
+'41 constant k variable v 1 v ! 5 value u : t k v @ + . u . ; marker m 9 constant k create v 9 , 9 value u : t k ; m
+6 to u t : t2 k u + . ; t2'  "42 6 47"
+assert_result "...and what replaces the forgotten words is right" \
+'marker m 9 constant k : t k ; m marker m 8 constant k 7 value u : t k . u . ; t 6 to u t'  "8 7 8 6"
+
+# What does not go through the table.
+assert_result "in place next to locals, recurse, control flow and strings" \
+'3 constant k variable v 2 value u
+: a {: x :} x k + u * ; : f dup k > if k - recurse then ; : g k 0 do i v +! loop v @ ;
+: h k case 2 of ." two" endof 3 of ." three" endof endcase ; : s s" abc" nip k + ; : e u if k exit then 9 ;
+0 v ! 4 a . 11 f . g . h s . e .'  "14 2 3 three6 3"
+assert_result "in place inside begin while repeat and ?do" \
+'5 constant k variable v 0 value u : t 0 v ! begin v @ k < while 1 v +! u 2 + to u repeat u . v @ . k k ?do 9 . loop ; t'  "10 5"
+
+# Every routine stops at the end of the dictionary, and the line is rolled back.
+for cp_w in k c u d w; do
+    assert_result "dictionary full in a run of: $cp_w" \
+        "$cp_kinds
+: many 60 0 do s\" $cp_w\" evaluate loop ; immediate
+unused 200 - allot
+: t many ;
+unused 100 + .
+: t2 k 100 + . ; t2"  "dictionary full
+300  ok
+105"
+done
+
+assert_result "compile, compiles a call"    ': c+ ['\''] + compile, ; immediate : t 2 40 c+ ; t .'  "42"
+assert_result "compile, takes any kind"     '42 constant k : ck ['\''] k compile, ; immediate : t ck ; t .'  "42"
+assert_result "(compile-name) compiles from a header" \
+    '42 constant k (latest@) : t [ dup (compile-name) ] ; t . drop'  "42"
+assert_result "postpone in a defining word" ': plus: ( n -- ) >r : r> postpone literal postpone + postpone ; ;
+40 plus: more 2 more .'  "42"
+assert_result "postpone of a constant and a variable" \
+'6 constant k variable v 7 v ! : body postpone k postpone v postpone @ postpone * ; immediate
+: t body ; t .'  "42"
+assert_result "postpone of an immediate constant" '42 constant k immediate : t postpone k ; t .'  "42"
+# s" ." and abort" choose by STATE when they are typed. A postponed one compiles
+# whatever STATE is, so it works from between [ and ] too.
+# One space ends the name that is read, and is not text. When a word runs one of
+# them again, no name was read, so a space in front of that text is text.
+assert_result 's" twice in one word: the second text keeps its space' \
+': two postpone s" postpone s" ; immediate
+: g two a" b" ." [" type ." ][" type ." ]" ; g
+: g2 two  a"  b" ." [" type ." ][" type ." ]" ; g2'            "[ b][a] ok
+[  b][ a] ok"
+assert_result '." twice in one word: the same' \
+': two postpone ." postpone ." ; immediate
+: g two a" b" ; g
+: g2 two  a"  b" ; g2'                                          "a b ok
+ a  b ok"
+assert_result 'abort" twice in one word: the same' \
+': two postpone abort" postpone abort" ; immediate
+: g two a" b" ; 0 1 g
+1 0 g'                                                         "a
+ b"
+assert_result 'interpreted s" ." and abort" twice in one word: the same' \
+': s2 ['\''] s" execute ['\''] s" execute ;  s2 a" b" ." [" type ." ][" type ." ]"
+: p2 ['\''] ." execute ['\''] ." execute ;  p2 a" b"
+: a2 0 ['\''] abort" execute 1 ['\''] abort" execute ;
+a2 a" b"'                                                      "[ b][a] ok
+a b ok
+ b"
+assert_result 's" after a word that read a name, and after an evaluate' \
+': n" parse-word type postpone s" ; immediate  : e" s" 1 drop" evaluate postpone s" ; immediate
+: g n" ab  cd" ." [" type ." ]" ;  : g2 e"  cd" ." [" type ." ]" ; g g2'  "[ cd][ cd]"
+assert_result 'a postponed s" compiles between [ and ]' \
+': ps postpone s" ;
+: t [ ps two words" ] type ; ." <" t ." >" depth .'            "<two words>0"
+assert_result 'a postponed ." compiles between [ and ]' \
+': pd postpone ." ;
+: t 1 . [ pd later" ] 2 . ; ." <" t ." >"'                    "<1 later2 >"
+assert_result 'a postponed abort" compiles between [ and ]' \
+": pa postpone abort\" ;
+: t [ pa boom\" ] 7 . ;
+0 t  1 ' t catch . depth ."                                    "7 boom
+-2 1"
+assert_result "...and all three as a word a definition runs" \
+': ps postpone s" postpone type ; immediate
+: pd postpone ." ; immediate
+: pa postpone abort" ; immediate
+: t ps a" pd b" 0 pa c" ; t'                                   "ab ok"
+assert_result "...in a definition that is all on the way out of [" \
+': p; postpone ; ;  : ps postpone s" ;
+: t [ ps xy" p; t type state @ .'                              "xy0"
+assert_error 'a postponed s" with no definition open is refused' \
+': ps postpone s" ;
+ps x"'                                                         "no definition is open: ps"
+assert_result "...and compiles nothing, abort\" included" \
+': pa postpone abort" ; : pd postpone ." ;
+here 5
+pa x"
+pd x"
+. here = .'                                                    "5 -1"
+assert_result "typed ones still interpret" \
+'s" one" type ." two" 0 abort" three" : t s" 1" type ." 2" 0 abort" 3" ; t' "onetwo12"
+assert_result "...between [ and ] too" \
+': t [ ." now " s" xy" type ] 5 ; t .'                         "now xy5"
+assert_error "postpone is compile-only" 'postpone dup'          "compile only: postpone"
+assert_error "postpone names a word it cannot find" \
+    ': t postpone nosuchword ;'                                "? nosuchword"
+
+# The off switch. Set here, whichever way the suite itself is being run.
+opt_run() { printf '%s\n' "$1" | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | sed '/^> /d'; }
+opt_src='(optimize) @ 100 + . : t 6 7 * ; t . bye'
+hw_check "BASICFORTH_OPTIMIZE unset: on"  "$(unset BASICFORTH_OPTIMIZE; opt_run "$opt_src")"       "99 42"
+hw_check "BASICFORTH_OPTIMIZE=0: off"     "$(export BASICFORTH_OPTIMIZE=0; opt_run "$opt_src")"    "100 42"
+hw_check "BASICFORTH_OPTIMIZE=1: on"      "$(export BASICFORTH_OPTIMIZE=1; opt_run "$opt_src")"    "99 42"
+assert_result "(optimize) can be changed while running" \
+'42 constant k 0 (optimize) ! : a k ; true (optimize) ! : b k ; a b + .'  "84"
+
+# =========================================================================
+section "Tail Calls: What a Program Can See"
+# =========================================================================
+# With the optimizations on, a definition that ends in a call ends in a jump, and
+# the word it jumps to finds its caller's return address gone. Everything here
+# has to print the same with them off, so none of it says which was compiled.
+# Each word named p and a letter prints that letter: a letter missing is a word
+# that was returned past.
+tc_p=': pa 65 emit ; : pb 66 emit ; : pc 67 emit ; : pd 68 emit ; : pe 69 emit ; : pf 70 emit ; : [[ 91 emit ; : ]] 93 emit cr ;'
+tc() { assert_result "$1" "$tc_p
+$2"  "$3"; }
+# The size of an empty definition says which architecture this is.
+case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    101*) tc_arch=x86 ;;
+    112*) tc_arch=arm64 ;;
+    *)    tc_arch=unknown ;;
+esac
+
+# --- words that drop return addresses ---
+# The first two are what a rule must get right that looks at the callee alone, or
+# only at the callee's own body: each of those printed one letter less.
+tc "a callee that returns past its caller" \
+    ': a1 65 emit r> drop ; : a2 a1 ; : a3 a2 66 emit ; : a4 a3 67 emit ; [[ a4 ]]'  "[ABC]"
+tc "a callee that returns past two callers" \
+    ': b1 r> r> 2drop ; : b2 b1 68 emit ; : b3 b2 ; : b4 b3 69 emit ; : b5 b4 70 emit ; [[ b5 ]]'  "[EF]"
+tc_t=': t1 pa c ; : t2 t1 ; : t3 t2 ;'
+tc "r> drop one tail call down" \
+    ": c r> drop ; : t1 c ; : u t1 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[BCD]"
+tc "r> drop, reached through two tail calls" \
+    ": c r> drop ; $tc_t : u t2 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "r> drop, reached through three tail calls" \
+    ": c r> drop ; $tc_t : u t3 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "two dropped, one tail call down" \
+    ": c r> r> 2drop ; : t1 pa c ; : u t1 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ACD]"
+tc "two dropped, reached through two tail calls" \
+    ": c r> r> 2drop ; $tc_t : u t2 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "two dropped, reached through three tail calls" \
+    ": c r> r> 2drop ; $tc_t : u t3 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "three dropped, reached through three tail calls" \
+    ": c r> r> r> 2drop drop ; $tc_t : u t3 pb ; : v u pc ; : w v pd ; [[ w ]]"  "[ABCD]"
+tc "a tail call at exit to a word that returns past it" \
+    ": c r> drop ; : t1 pa if c exit then pe ; : u t1 pb ; : v u pc ; [[ 1 v 0 v ]]"  "[ABCAEBC]"
+tc "r> drop under a word that calls it in the middle" \
+    ": c r> drop ; : t1 c pe ; : t2 t1 ; : u t2 pb ; : v u pc ; [[ v ]]"  "[BC]"
+tc "a word that keeps its caller's address and puts it back" \
+    ": c r> pa >r ; : t1 c ; : t2 t1 ; : u t2 pb ; [[ u ]]"  "$([ $tc_arch = x86 ] && echo '[AB]' || echo '[A')"
+tc "a balanced >r r> is not in the way" \
+    ": c >r pa r> ; : t1 c ; : t2 t1 1+ ; : u 5 t2 r@ drop 100 + ; [[ u . ]]"  "[A106 ]"
+# >r puts back one cell and an ARM64 frame is two, so the usual rdrop is a word
+# only x86-64 can have.
+if [ $tc_arch = x86 ]; then
+    tc "a word of the program's own that drops for its caller" \
+        ': rdrop r> r> drop >r ; : t1 pa rdrop ; : t2 t1 ; : u t2 pb ; : v u pc ; [[ v ]]'  "[ABC]"
+    tc "...and one more caller up" \
+        ': rdrop r> r> drop >r ; : r2 rdrop ; : t1 5 >r pa rdrop pb ; : t2 t1 ; : v t2 pc ; [[ v ]]'  "[ABC]"
+    tc "a word that pushes for its caller" \
+        ': to-r r> swap >r >r ; : from-r r> r> swap >r ; : t1 7 to-r pa from-r ; : t2 t1 100 + ; [[ t2 . ]]'  "[A107 ]"
+fi
+
+# --- a word reached by its xt ---
+tc_d=': act pd r> drop ; : act2 pd r> r> 2drop ;'
+tc "a deferred action that ends in r> drop" \
+    "$tc_d defer d ' act is d : w pa d ; : v w pb ; : u v pc ; [[ u ]]"  "[ADBC]"
+tc "a deferred action that drops two" \
+    "$tc_d defer d ' act2 is d : w pa d ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "a deferred action, in the middle of a word" \
+    "$tc_d defer d ' act2 is d : w pa d pe ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "an executed word that ends in r> drop" \
+    "$tc_d : w pa ['] act execute ; : v w pb ; : u v pc ; [[ u ]]"  "[ADBC]"
+tc "an executed word that drops two" \
+    "$tc_d : w pa ['] act2 execute ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "the same through compile," \
+    "$tc_d : w pa [ ' act2 compile, ] ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "the same through postpone" \
+    "$tc_d : pact postpone act2 ; immediate : w pa pact ; : v w ; : u v pb ; : t u pc ; [[ t ]]"  "[ADBC]"
+tc "a deferred word that takes on a new action" \
+    "$tc_d defer d : w pa d ; : v w pb ; : u v pc ; ' pe is d [[ u ' act is d u ' pf is d u ]]"  "[AEBCADBCAFBC]"
+
+# --- loops ---
+# What is past the open loop on the return stack is the way back, and how much
+# of it a pair of cells covers depends on the machine.
+tc "unloop exit, with a call before it" \
+    ': t 5 0 do i 2 = if unloop pa exit then pb loop pc ; [[ t pd ]]'  "[BBAD]"
+tc "unloop unloop exit out of two loops" \
+    ': t 2 0 do 2 0 do i j + 2 = if unloop unloop pa exit then pb loop loop pc ; : u t pd ; [[ u ]]'  "[BBBAD]"
+tc "unloop in each arm" \
+    ': t 3 0 do i 1 = if unloop pa exit else i 2 = if unloop pb exit then then pc loop pd ; : u t pe ; [[ u ]]'  "[CAE]"
+tc "leave, and a tail call after the loop" \
+    ': t 5 0 do i 2 = if leave then pb loop pa ; : u t pc ; [[ u ]]'  "[BBAC]"
+tc_u=': u1 q ; : u2 u1 pb ; : u3 u2 pc ; : u4 u3 pd ; : u5 u4 pe ; : u6 u5 pf ; [[ u6 ]]'
+if [ $tc_arch = x86 ]; then tc_w="CDEF" tc_w3="EF"; else tc_w="BCDEF" tc_w3="CDEF"; fi
+tc "unloop unloop exit out of one loop" \
+    ": q 1 0 do pa unloop unloop exit loop ; $tc_u"  "[A$tc_w]"
+tc "three unloops out of one loop" \
+    ": q 1 0 do pa unloop unloop unloop exit loop ; $tc_u"  "[A$tc_w3]"
+tc "one unloop too many, past an exit that was not taken" \
+    ": q 1 0 do pa unloop 0 if exit then unloop exit loop ; $tc_u"  "[A$tc_w]"
+tc "one unloop too many, on one path of two" \
+    ": q 1 0 do pa 1 if unloop then unloop exit loop ; $tc_u"  "[A$tc_w]"
+tc "unloop with no loop open" \
+    ": q pa unloop ; $tc_u"  "[A$tc_w]"
+tc "unloop after its loop has ended" \
+    ": q 1 0 do pa loop unloop ; $tc_u"  "[A$tc_w]"
+# A loop's index is where the return address is when no loop is open: x86-64 has
+# the address itself there.
+if [ $tc_arch = x86 ]; then
+    tc_in=": in-k1 ['] k1 dup 8 + within if pa else pb then ;"
+    tc "i with no loop open reads a return address" \
+        ": q i ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+    tc "j in one loop reads a return address" \
+        ": q 0 1 0 do drop j loop ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+    tc "i after unloop reads a return address" \
+        ": q 1 0 do unloop i exit loop ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+    tc "r@ reads a return address" \
+        ": q r@ ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
+fi
+
+# --- machine code by hand ---
+# One instruction that drops a return address: pop %rax, and ldp x29, x30.
+if [ $tc_arch = x86 ]; then tc_pop='$58 c,'; else tc_pop='$fd c, $7b c, $c1 c, $a8 c,'; fi
+if [ $tc_arch = x86 ]; then tc_nop='$90 c,'; else tc_nop='$1f c, $20 c, $03 c, $d5 c,'; fi
+tc "a return address dropped by hand-laid code" \
+    ": h pa [ $tc_pop ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...laid down by a word" \
+    ": pop, $tc_pop ; : h pa [ pop, ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...by an immediate word" \
+    ": pop, $tc_pop ; immediate : h pa pop, ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...with allot" \
+    ": h pa [ here $([ $tc_arch = x86 ] && echo '1 allot $58 swap c!' || echo '4 allot $a8c17bfd swap l!') ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "hand-laid code around calls" \
+    ": h [ $tc_nop ] pa [ $tc_nop ] pb ; : h1 h ; : h2 h1 pc ; [[ h2 ]]"  "[ABC]"
+tc "hand-laid code between a call and the end" \
+    ": h pa [ $tc_nop ] ; : h1 h pb ; [[ h1 ]]"  "[AB]"
+tc "data laid down inside a definition, and jumped over" \
+    ": h 0 if [ 1234 , 5678 , ] then pa ; : h1 h ; : h2 h1 pb ; [[ h2 ]]"  "[AB]"
+
+# --- does> ---
+tc "a does> child in tail position" \
+    ': mk create , does> @ ; 5 mk five : t five ; : t2 t ; : u t2 100 + ; [[ u . ]]'  "[105 ]"
+tc "a does> child that returns past its caller" \
+    ': mk create does> drop pa r> drop ; mk ch : c1 ch ; : c2 c1 pb ; : c3 c2 pc ; [[ c3 ]]'  "[ABC]"
+tc "a does> child that calls such a word" \
+    ': c pa r> r> 2drop ; : mk create does> drop c ; mk ch : c1 ch ; : c2 c1 pb ; : c3 c2 pc ; [[ c3 ]]'  "[ABC]"
+tc "a does> body that ends in a tail call" \
+    ': mk create , does> @ 100 + . ; 5 mk ch : c1 ch ; : c2 c1 pb ; [[ c2 ]]'  "[105 B]"
+tc "a defining word in tail position" \
+    ': mk create , does> @ ; : mk5 5 mk ; : mk5b mk5 ; mk5 v1 mk5b v2 : t v1 v2 + 100 + . ; [[ t ]]'  "[110 ]"
+tc "create and constant in tail position" \
+    ': con constant ; : arr create cells allot ; : var 7 create , ; 5 con c5 3 arr a3 var v7 [[ c5 v7 @ 100 + + . ]]'  "[112 ]"
+tc "a word that uses does> through postpone" \
+    ': mk create , postpone does> ; immediate : dd create , does> @ pa ; 9 dd x : t x ; : u t 100 + . ; [[ u ]]'  "[A109 ]"
+tc "does> with nothing after it" \
+    ': mk create , does> ; 6 mk x : t x ; [[ t @ 100 + . ]]'  "[106 ]"
+
+# --- locals ---
+tc "a word with locals ends in a call" \
+    ': t {: a b :} b a - 100 + . ; : u t pb ; [[ 3 9 u (lp@) (lp0@) = . ]]'  "[106 B-1 ]"
+tc "locals released before each way out" \
+    ': t {: a :} a 0= if pa exit then a 1 = if pb exit then a 100 + . ; [[ 0 t 1 t 7 t (lp@) (lp0@) = . ]]'  "[AB107 -1 ]"
+tc "a word with locals calls another in tail position" \
+    ': s {: x y :} x y * 100 + . ; : t {: a b c :} a b + c s ; : u {: q :} q q q t ; [[ 3 u (lp@) (lp0@) = . ]]'  "[118 -1 ]"
+tc "a word with locals calls itself at exit" \
+    ': t {: n acc :} n if n 1- acc n + recurse exit then acc 100 + . ; [[ 10 0 t (lp@) (lp0@) = . ]]'  "[155 -1 ]"
+tc "a word with locals calls itself at the end" \
+    ': t {: n acc :} n 0= if acc 100 + . exit then n 1- acc n + recurse ; [[ 10 0 t (lp@) (lp0@) = . ]]'  "[155 -1 ]"
+tc "locals and a word that returns past its caller" \
+    ': c pa r> drop ; : t {: x :} x . c ; : u 7 t pb ; : v u pc ; [[ v ]]'  "[7 ABC]"
+
+# --- catch and throw ---
+tc "throw through tail calls" \
+    ": t 105 throw ; : t1 t ; : t2 pa t1 ; [[ ' t2 catch . depth . ]]"  "[A105 0 ]"
+tc "throw itself in tail position" \
+    ": t throw ; : t1 pa t ; : c ['] t1 catch ; : c1 105 c ; [[ c1 . drop ]]"  "[A105 ]"
+tc "catch in tail position" \
+    ": t pa 105 throw ; : c ['] t catch ; : c1 c ; : c2 c1 . pb ; [[ c2 ]]"  "[A105 B]"
+tc "catch in tail position, and nothing thrown" \
+    ": c ['] pa catch ; : c1 c ; : c2 c1 . pb ; [[ c2 ]]"  "[A0 B]"
+tc "throw out of tail calls that hold locals" \
+    ": t {: a :} a throw ; : t1 {: b c :} b t ; : t2 {: d :} d 9 t1 ; [[ 105 ' t2 catch . drop (lp@) (lp0@) = . ]]"  "[105 -1 ]"
+tc "catch inside a tail-called word, twice over" \
+    ": t 105 throw ; : c ['] t catch 100 + throw ; : d c ; [[ ' d catch . ]]"  "[205 ]"
+tc "abort in tail position goes to the prompt" \
+    ': t pa abort ; : u t pb ;
+u
+[[ pc ]]'  "[C]"
+
+# --- exit ---
+tc "a tail call at exit in an if" \
+    ': t if pa exit then pb ; : u t pc ; [[ 1 u 0 u ]]'  "[ACBC]"
+tc "a tail call at exit in an else" \
+    ': t if pa else pb exit then pc ; : u t pd ; [[ 1 u 0 u ]]'  "[ACDBD]"
+tc "a tail call in both arms, and one return" \
+    ': t if pa else pb then ; : u t pd ; [[ 1 u 0 u ]]'  "[ADBD]"
+tc "a tail call before then" \
+    ': t if pa then ; : u t pd ; [[ 1 u 0 u ]]'  "[ADD]"
+tc "a tail call at exit in begin again" \
+    ': t begin 1- dup 0= if drop pa exit then pb again ; : u t pc ; [[ 3 u ]]'  "[BBAC]"
+tc "a tail call at exit in begin while repeat" \
+    ': t begin dup while 1- dup 1 = if drop pa exit then pb repeat drop pc ; : u t pd ; [[ 3 u 0 u ]]'  "[BADCD]"
+tc "a tail call after begin until" \
+    ': t begin pb 1- dup 0= until pa drop ; : u t pd ; [[ 2 u ]]'  "[BBAD]"
+tc "a call, then begin: the loop comes back to the exit" \
+    ': t pa begin exit again ; : u t pb ; [[ u ]]'  "[AB]"
+tc "a tail call at exit in do" \
+    ': t 3 0 do i 1 = if unloop pa exit then pb loop pc ; : u t pd ; [[ u ]]'  "[BAD]"
+tc "a tail call at exit in case" \
+    ': t case 1 of pa exit endof 2 of pb endof 3 of pc exit endof pd endcase ; : u t pe ; [[ 1 u 2 u 3 u 4 u ]]'  "[AEBECEDE]"
+tc "exit and then the end" \
+    ': t pa exit ; : u t pb ; [[ u ]]'  "[AB]"
+tc "two exits in a row" \
+    ': t pa exit exit ; : u t pb ; [[ u ]]'  "[AB]"
+tc "a :noname that ends in a call" \
+    ':noname pa pb ; constant x : t x execute pc ; [[ t x execute ]]'  "[ABCAB]"
+
+# --- what the compiler lays down itself ---
+tc "strings, to and postpone at the end of a definition" \
+    ': s ." xy" ; : s1 s ; 5 value v : sv to v ; : sv1 sv ; : dup, postpone dup ; immediate : t 4 dup, + ;
+[[ s1 107 sv1 v . t 100 + . ]]'  "[xy107 108 ]"
+tc 's" at the end of a definition' \
+    ': s s" xyz" ; : s1 s ; : s2 s1 type ; [[ s2 ]]'  "[xyz]"
+tc "a constant, a variable and a value at the end" \
+    '105 constant k variable v 106 value u : c1 k ; : c2 v ; : c3 u ; 107 v ! [[ c1 . c2 @ . c3 . ]]'  "[105 107 106 ]"
+tc "a word redefined over itself" \
+    ': pa pa pb ; : pa pa pc ; [[ pa ]]'  "[ABC]"
+
+# --- recursion ---
+tc "recurse at the end" \
+    ': t dup 0= if drop pb exit then pa 1- recurse ; : u t pc ; [[ 3 u ]]'  "[AAABC]"
+tc "recurse at exit" \
+    ': t dup if pa 1- recurse exit then drop pb ; : u t pc ; [[ 3 u ]]'  "[AAABC]"
+tc "recurse before then" \
+    ': t dup if pa 1- recurse then ; : u t drop pc ; [[ 3 u ]]'  "[AAAC]"
+tc "recurse that is not last" \
+    ': t dup if 1- recurse pa then ; : u t drop pc ; [[ 3 u ]]'  "[AAAC]"
+tc "recurse at more exits than are noted" \
+    "$(printf ': t dup 40 > if drop pb exit then '; for tc_i in $(seq 0 40); do printf 'dup %d = if 1+ recurse exit then\n' $tc_i; done; echo 'pc ; : u t pd ; [[ 0 u 7 u 39 u ]]')"  "[BDBDBD]"
+# In a definition that touches return addresses the depth it is at is something
+# it can see, whichever side of the recurse the r> is on.
+tc "recurse at the end of a word that returns past its caller" \
+    ': t dup 0= if drop pb r> drop exit then pa 1- recurse ; : u t pc ; : v u pd ; [[ 0 v 2 v ]]'  "[BDAABCD]"
+tc "recurse at exit in a word that returns past its caller" \
+    ': t dup if pa 1- recurse exit then drop pb r> drop ; : u t pc ; : v u pd ; [[ 0 v 2 v ]]'  "[BDAABCD]"
+tc "recurse at exit, with hand-laid code after it" \
+    ": t dup if pa 1- recurse exit then drop pb [ $tc_pop ] ; : u t pc ; : v u pd ; [[ 0 v 2 v ]]"  "[BDAABCD]"
+tc "recurse in a does> body calls the defining word" \
+    ': mk dup 0= if drop pb exit then create , does> pa @ recurse ; 0 mk 5 mk x : t 0 [ '\'' x drop ] mk ; [[ t ]]'  "[B]"
+
+# --- a colon word that does> patches afterwards ---
+# (On x86-64 the patch lands inside an instruction of such a word, which then
+# cannot be run at all; its clean bit is looked at below.)
+[ $tc_arch = arm64 ] && tc "a patched word that returns past its caller" \
+    ': pt does> drop r> drop ; : w 1 2 3 4 2drop 2drop ; pt : t pa w ; : u t pb ; : v u pc ; [[ v ]]'  "[ABC]"
+
+# --- the switch, moved while running ---
+tc "a word compiled with the switch off keeps its rules" \
+    '0 (optimize) ! : a1 pa r> drop ; true (optimize) ! : a2 a1 ; : a3 a2 pb ; : a4 a3 pc ; [[ a4 ]]'  "[ABC]"
+tc "...through one that was compiled with it on" \
+    ': a1 pa r> r> 2drop ; 0 (optimize) ! : a2 a1 pd ; true (optimize) ! : a3 a2 ; : a4 a3 pb ; : a5 a4 pc ; [[ a5 ]]'  "[ABC]"
+tc "the switch turned inside a definition" \
+    ': t [ 0 (optimize) ! ] dup if 1- recurse exit then [ true (optimize) ! ] drop pa ; : u t pb ; [[ 3 u ]]'  "[AB]"
+
+# --- a definition given up ---
+tc "an abandoned definition leaves nothing for the next" \
+    ': bad r> [ 1 c, ] 2 0 do unloop unloop nosuchword
+: t pa ; : u t pb ; [[ u ]]'  "[AB]"
+tc "a word that returns past its caller, after an abandoned one" \
+    ': bad pa pb nosuchword
+: a1 65 emit r> drop ; : a2 a1 ; : a3 a2 66 emit ; : a4 a3 67 emit ; [[ a4 ]]'  "[ABC]"
+tc "a loop left open by abort is not open in the next definition" \
+    ": bad 2 0 do [ abort
+: q pa unloop ; $tc_u"  "[A$tc_w]"
+
+# =========================================================================
+section "Tail Calls: What Gets Compiled"
+# =========================================================================
+# Each body is compiled twice, with the switch off and then on, and the answer is
+# how many of its ways out became jumps: every one saves the return after the
+# call, 1 byte on x86-64 and 4 on ARM64. The definitions set the switch
+# themselves, so these hold in both modes, and the answers are the same on both
+# architectures. The words p and r are clean and not clean. (A comparison in front
+# of an if would change the size as well, and so would a primitive that is copied
+# in place, so there are none here: iv, du, mi and dr are words that call them.)
+tj_pre=': p 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
+: iv invert ; : du dup ; : mi 1- ; : dr drop ;
+: mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
+: u1 ; here '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
+tj() {  # <name> <body> <ways out that are jumps> [<lines to run first>]
+    assert_result "$1" "$tj_pre
+$4
+0 (optimize) ! : t1 $2 ; here ' t1 -
+true (optimize) ! : t2 $2 ; here ' t2 - - unit / 100 + ."  "$((100 + $3))"
+}
+tj "a colon word"                          'p'                 1
+tj "a primitive"                           'depth'             1
+tj "a word that is not clean"              'r'                 0
+tj "a word that calls one that is not"     'q'                 0
+tj "execute"                               "['] p execute"     0
+tj "a primitive that has to be called"     "1 [ ' >r compile, ' r> compile, ]"  0
+tj "a word compiled by its xt"             "[ ' p compile, ]"  0
+tj "nothing, after a call"                 'p 5'               0
+tj "an empty definition"                   ''                  0
+tj "a string after its call"               's" abc"'           0
+tj "type, after a string"                  '." abc"'           1
+tj "exit in an if, and the end"            'iv if p exit then p'  2
+tj "exit twice"                            'du if p exit then du if p exit then p'  3
+tj "a return that then lands on"           'iv if p then'      0
+tj "a return that else and then land on"   'iv if p else p then'  0
+tj "a call after then"                     'iv if du dr then p'  1
+tj "exit in a begin"                       'begin du if p exit then mi again'  1
+tj "after until"                           'begin du until p'  1
+tj "a return that until falls to"          'begin p du until'  0
+tj "after a loop"                          '5 0 do p loop p'   1
+tj "a return that leave lands on"          '5 0 do p leave loop'  0
+tj "exit in a loop, unlooped"              '5 0 do unloop p exit loop'  1
+tj "exit in a loop, not unlooped"          '5 0 do p exit loop'  1
+tj "after endcase"                         'case 1 of p endof endcase p'  1
+tj "one word with locals"                  '{: a :} a p'       1
+tj "exit and end with locals"              '{: a :} a if p exit then p'  2
+tj "recurse at the end"                    'du if mi recurse then p'  1
+tj "recurse, in the word's last place"     'mi recurse'        1
+tj "recurse in a word that is not clean"   'r recurse'   0
+tj "code laid by hand"                     'p [ here 0 c, -1 allot drop ] p'  0
+tj "c, once the definition is closed"      'p'                 1  ': x p ; 5 c, 5 , here drop'
+tj "a does> child is no word to jump to by its xt" "[ ' w compile, ]"  0
+# (does>) is followed by a return that does> compiles, and children enter behind
+# it: the call must stay a call. What follows does> is a way out like another.
+tj "a defining word"                       'create , does> p'  1
+tj "a defining word called last"           '5 mk'              1
+
+# A reference to a deferred word is not a call to it, so its size is asked another
+# way: the second of two takes as much room as the first.
+tj_two() {  # <name> <word> <0: the last is a call too, 1: a jump>
+    assert_result "$1" "$tj_pre
+true (optimize) ! : t0 ; here ' t0 -  : t1 $2 ; here ' t1 -  : t2 $2 $2 ; here ' t2 -
+swap 2* - + unit / 100 + ."  "$((100 + $3))"
+}
+tj_two "a deferred word last"              'd'                 0
+tj_two "a colon word last"                 'p'                 1
+
+# The newest word may still be patched by does>, which can only be reached with no
+# definition open: the first of these calls it, the second calls it once it is
+# not the newest any more. The marker makes it the newest again after another.
+assert_result "no jump to a word that does> may still patch" "$tj_pre
+true (optimize) ! : t0 1 drop ;  marker gone : t1 ; gone
+here -1 state ! t0 exit [ here swap - : t1 ;
+here -1 state ! t0 exit [ here swap - - unit / 100 + ."  "101"
+
+# A definition given up leaves nothing for the next one to inherit.
+tj "after an abandoned definition with hand-laid code"  'p'  1  ': bad [ 1 c, ] nosuchword'
+tj "after an abandoned definition that was not clean"   'p'  1  ': bad r> nosuchword'
+tj "after an abandoned definition with loops open"      'p'  1  ': bad 2 0 do unloop unloop nosuchword'
+tj "after a definition left by abort"                   'p'  1  ': bad r> [ 1 c, abort'
+
+# The same question asked of the header: is this word clean? The bit is kept with
+# the switch on and off, since the switch may be turned for the next definition.
+tb() {  # <name> <definition> <y|n>
+    assert_result "clean bit: $1" \
+        ": p 1 drop ; : r r> drop ; : pb postpone p ; defer d
+: ?clean (latest@) 9 + c@ 16 and if .\" y\" else .\" n\" then ;
+$2 58 emit ?clean"  ":$3"
+}
+tb "a colon word"                      ': t 1 p ;'                          y
+tb "a :noname"                         ':noname 1 p ;'                      y
+tb "r>"                                ': t r> drop ;'                      n
+tb ">r r> in balance"                  ': t 1 >r 2 r> 2drop ;'              n
+tb "r@"                                ': t 1 r@ drop ;'                    n
+tb "a call to a word that is not"      ': t p r p ;'                        n
+tb "a deferred word"                   ': t d ;'                            n
+tb "execute"                           ": t ['] p execute ;"                n
+tb "compile,"                          ": t [ ' p compile, ] ;"             n
+tb "a loop"                            ': t 3 0 do i drop loop ;'           y
+tb "loops, i and j"                    ': t 3 0 do 3 0 do i j 2drop loop loop ;'  y
+tb "unloop exit"                       ': t 3 0 do unloop exit loop ;'      y
+tb "unloop unloop exit from two"       ': t 3 0 do 3 0 do unloop unloop exit loop loop ;'  y
+tb "unloop exit in an if"              ': t 3 0 do i if unloop exit then loop ;'  y
+tb "an unloop too many"                ': t 3 0 do unloop unloop exit loop ;'  n
+tb "unloop with no loop"               ': t unloop ;'                       n
+tb "exit with a loop still open"       ': t 3 0 do exit loop ;'             n
+tb "unloop, and on round the loop"     ': t 3 0 do unloop loop ;'           n
+tb "i with no loop"                    ': t i drop ;'                       n
+tb "j in one loop"                     ': t 3 0 do j drop loop ;'           n
+tb "i after unloop"                    ': t 3 0 do unloop i drop exit loop ;'  n
+tb "code laid by hand, with c,"        ': t [ 0 c, ] ;'                     n
+tb "code laid by hand, with ,"         ': t [ 0 , ] ;'                      n
+tb "room made by allot"                ': t [ 8 allot ] ;'                  n
+tb "bytes laid down after it"          ': t p ; 5 c, 5 ,'                   y
+tb "recurse"                           ': t 1- recurse ;'                   y
+tb "locals"                            ': t {: a b :} a b 2drop ;'          y
+tb "a word does> has patched"          ': pt does> drop ; : t 1 2 3 4 2drop 2drop ; pt'  n
+tb "a word after an abandoned one"     ': bad r> [ 1 c, ] nosuchword
+: t p ;'                               y
+
+# --- constant return stack ---
+# Ten million deep: a frame each would take a hundred times the stack there is.
+assert_result "recurse at the end, ten million deep" \
+    'true (optimize) ! : t dup if 1- recurse else drop 65 emit then ; : u ;
+: t dup 0= if drop 65 emit exit then 1- recurse ; 10000000 t'  "A"
+assert_result "recurse exit, ten million deep" \
+    'true (optimize) ! : t begin dup if 1- recurse exit then drop 65 emit exit again ; 10000000 t'  "A"
+assert_result "recurse with locals, a million deep" \
+    'true (optimize) ! : t {: a :} a 0= if 65 emit exit then a 1- recurse ; 1000000 t : v {: a b :} a b - . ; 9 2 v'  "A7"
+assert_result "two words that call each other last, by way of a loop" \
+    'true (optimize) ! : s1 1- ; : s2 s1 ; : s3 s2 ; : t 0 1000000 0 do s3 loop ; t .'  "-1000000"
+
+# --- which primitives have to be called ---
+# F2_CALLED in a primitive's header says it depends on having been called. This
+# reads core.s, both of them, and finds the ones that do from what they do to the
+# return stack: one left unmarked fails here and may fail nowhere else.
+for ck_arch in x86 arm64; do
+    ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
+        "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
+    hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
+        "$ck_status $ck_out"  "0 248 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+done
+
+# =========================================================================
+section "Waiting Constants: Results"
+# =========================================================================
+# With the optimizations on, a number or an address waits to be compiled so that
+# the next word can use it (docs/Compiler.md, "Waiting Items"). tests/waiting.fs
+# compiles each word that does with its operands on the stack, with one known,
+# and with both known, over the ends of every range, and counts the times the
+# three disagree. Nothing in this section or the next two says what was compiled,
+# so all of it has to print the same with the switch off.
+# Everything printed, on one line, has to be what is expected and nothing more: a
+# number that landed in the wrong place can easily leave the right one inside a
+# wrong line.
+wx() {
+    local out; out=$(run_forth "$2" | sed '/^> /d; /^>$/d; /^\.\.\. /d; s/^> //; s/ *ok$//;
+        s/redefined [^ ]* //g' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Input:    %s\n    Expected: %s\n    Got:      %s\n" \
+            "$1" "$2" "$3" "$out"; ((failed++))
+    fi
+}
+wk_pre="include $REPO_ROOT/tests/waiting.fs"
+wk() {  # <runner> <how many cases each> <words...>
+    local runner="$1" cases="$2" w src="$wk_pre" out; shift 2
+    for w in "$@"; do src="$src
+s\" $w\" $runner"; done
+    out=$(run_forth "$src" | sed '/^> /d')
+    for w in "$@"; do
+        hw_check "$w: the same ${wk_when:-with its operands known} ($cases cases)" \
+            "$(awk -v w="$w: " 'index($0, w) == 1' <<< "$out")"  "$w: 0 wrong of $cases"
+    done
+}
+wk two 2738      + - '*'
+wk two 2738      and or xor
+wk two 2738      lshift rshift =
+wk two 2738      '<>' '<' '>'
+wk two 2738      '<=' '>=' 'u<'
+wk two 2738      'u<=' 'u>=' min
+wk two 2738      max 'um*' 'm*'
+wk two 2738      swap over nip
+wk two 2738      tuck 2dup 2drop
+wk one 37        negate 1+ 1- abs 0= '0<>' '0<' '0>' invert popcount 2/ 's>d' dup '?dup' drop
+wk fetches 24    @ c@ w@ l@
+wk stores 666    ! c! w! l! +!
+wx "the same through a variable and a value"  "$wk_pre
+names"  "named: 0 wrong of 185"
+wx "pick with a known index, at every depth"  "$wk_pre
+picks"  "pick: 0 wrong of 19"
+
+wx "a chain of operations on known numbers" \
+': t 1 2 3 4 5 6 7 8 9 10 11 12 + + + + + + + + + + + ; t . : u 1 2 3 4 5 6 7 8 9 10 11 12 13 ; u depth . clearstack : w 1 2dup 2dup 2dup 2dup 2dup 2dup 2dup ; 0 w depth . '  "78 13 16"
+wx "known numbers from every kind of name" \
+'6 constant six 7 constant seven create c 5 , 40 c 8 + ! 3 allot variable v 9 v !
+: t six seven * . c @ six + . c 8 + @ 2 + . c 8 + c - . v @ seven - . six v +! v @ . ; t'  "42 11 42 8 2 15"
+wx "an address far away, and one computed from another" \
+'create far 300000 allot far 299992 + constant end : t 77 end ! end @ . 78 far 299992 + ! end @ . far 299992 + @ . far end - . ; t'  \
+"77 78 78 -299992"
+# Memory from the system is beyond the reach of an address relative to the code.
+wx "an address out of reach of the code, in every word that takes one" \
+'100 allocate drop constant m : t 5 m ! 1 m +! m @ . 7 m +! m @ . 5000000000 m ! m l@ . m w@ . 300 m c! m c@ .
+70000 m w! m w@ . -1 m l! m @ . 9 m ! m +! m @ . m ! m @ . m c! m c@ . m w! m w@ . m l! m l@ . ; 14 13 12 11 10 t'  \
+"6 13 705032704 61952 44 4464 8589934591 19 11 12 13 14"
+# The same wrong address in all of them would agree with itself, so the plain call
+# writes what a known address reads, and reads what it writes.
+wx "...and it is that address"  '100 allocate drop constant m : x! ! ; : x@ @ ;
+: t 5 m x! m @ . m c@ . m w@ . m l@ . 6 m ! m x@ . 1 m +! m x@ . 8 m c! m x@ . 9 m w! m x@ . 10 m l! m x@ . m ! m x@ . m +! m x@ . ; 3 11 t'  \
+"5 5 5 5 6 7 8 9 10 11 14"
+wx "division is not worked out while compiling, by zero or not" \
+': t 7 0 / . 7 0 /mod . . -9 4 mod . 1 63 lshift -1 / . 0 1 0 um/mod . . ; t'  "0 0 0 -1 -9223372036854775808 0 0"
+
+# --- a stack underflow has to stay one ---
+# Each line runs a definition with one item too few under it. A word compiled in
+# place has to touch the item it misses, as the primitive does.
+wu_words=('4 +' '0 +' '0 -' '1 *' '0 *' '0 or' '0 xor' '0 and' '4000000 +' '5000000000 +' '4 -' '5000000000 -' '3 *' '1000 *' '5000000000 *' '7 and'
+    '10 and' '5000000000 and' '-1 and' '1 or' '10 or' '1 xor' '10 xor' '0 lshift' '3 lshift' '0 rshift' '3 rshift'
+    '4 =' '4 <>' '4 <' '4 >' '4 <=' '4 >=' '4 u<' '4 u<=' '4 u>=' '-4 =' '5000000000 =' '4 min' '4 max'
+    '0 pick' '9 pick' 'v !' 'v c!' 'v w!' 'v l!' 'v +!' '$10 !' 'to u' 'v +' 'k +' 'k or')
+wu_src='variable v 5 value u 12345 constant k'
+for w in "${wu_words[@]}"; do wu_src="$wu_src
+: t $w ; t 1 .\" not caught: $w \"
+depth ."; done
+wu_out=$(run_forth "$wu_src" | sed '/^> /d')
+hw_check "one item too few underflows, in ${#wu_words[@]} forms" \
+    "$(grep -c 'stack underflow' <<< "$wu_out") $(grep -c '^0 ' <<< "$wu_out") $(grep 'not caught' <<< "$wu_out")" \
+    "${#wu_words[@]} ${#wu_words[@]} "
+for w in '4 +' 'v !' '3 lshift' '4 =' 'v +!' 'to u' '2 pick'; do
+    wx "...and in the middle of a definition: $w" \
+        "variable v 5 value u : p ; : t 65 emit p $w 66 emit ; t
+7 ."  "Astack underflow 7"
+done
+
+# =========================================================================
+section "Waiting Constants: Written Out in Time"
+# =========================================================================
+# What waits has to be compiled before anything that calls, branches, is branched
+# to, or looks at the end of the code. Each of these goes wrong if it is not: the
+# number lands after the thing it was for, or on one side only of a branch.
+ww() { wx "written out before $1" ": sq dup * ; : p. 100 + . ; variable v 3 value u defer d ' sq is d
+: mk create , does> @ + ; 40 mk ch 9 constant k
+$2"  "$3"; }
+ww "a call to a colon word"      ': t 5 sq 6 + . ; t'                              "31"
+ww "a call to a primitive"       ': t 17 5 / . 17 5 /mod . . ; t'                  "3 3 2"
+ww "a deferred word"             ': t 5 d . ; t'                                   "25"
+ww "a value"                     ': t 10 u - . 10 u . . ; t'                       "7 3 10"
+ww "a does> child"               ': t 2 ch . ; t'                                  "42"
+ww "a word compiled by its xt"   ": t 5 [ ' sq compile, ] . ; t"                   "25"
+ww "the newest word, which does> may still change" \
+   ': q p. ; here -1 state ! 7 q [ c@ here -1 state ! 7 [ c@ = .'                  "-1"
+ww "the last word, as a jump"    ': t 5 sq ; t .'                                  "25"
+ww "a local"                     ': t {: a :} 10 a - . 10 a . . ; 4 t'             "6 4 10"
+ww "to a local"                  ': t {: a :} 1 9 to a a . . ; 4 t'                "9 1"
+ww "the locals themselves"       ': t 3 4 {: a b :} a . b . ; t'                   "3 4"
+ww "i and j"                     ': t 2 0 do 2 0 do 10 i - . 20 j - . loop loop ; t'  "10 20 9 20 10 19 9 19"
+ww "if"                          ': t 0 if 1 . else 2 . then 5 if 3 . then ; t'    "2 3"
+ww "else and then"               ': t if 5 else 6 then . ; 1 t 0 t'                "5 6"
+ww "then, with a number before the if" ': t 7 swap if 1 + then . ; 1 t 0 t'        "8 7"
+ww "if, with a number for each side" ': t 10 over if 1 + else 2 + then . drop ; 1 t 0 t'  "11 12"
+ww "begin"                       ': t 0 begin 1 + dup 3 = until . ; t'             "3"
+ww "while and repeat"            ': t 3 begin dup while dup . 1 - repeat drop 9 . ; t'  "3 2 1 9"
+ww "until"                       ': t begin 65 emit 1 until 66 emit ; t'           "AB"
+ww "again"                       ': t begin + dup 5 > if . exit then 1 again ; 0 1 t'  "6"
+ww "do"                          ': t 3 0 do i . loop ; t'                         "0 1 2"
+ww "?do"                         ': t 0 0 ?do i . loop 2 0 ?do i . loop 8 . ; t'   "0 1 8"
+ww "loop"                        ': t 3 0 do i 5 loop . . . . . . ; t'             "5 2 5 1 5 0"
+ww "+loop"                       ': t 6 0 do i . 2 +loop ; t'                      "0 2 4"
+ww "leave"                       ': t 5 0 do i 2 = if 77 leave then loop . ; t'    "77"
+ww "unloop and exit"             ': t 5 0 do i 2 = if 77 unloop exit then loop 1 ; t .'  "77"
+ww "exit"                        ': t if 5 exit then 6 ; 1 t . 0 t .'              "5 6"
+ww "the end"                     ': t 5 ; : t2 6 ; t . t2 .'                       "5 6"
+ww "[, for here"                 ': t 5 [ here ] 6 + . [ here < p. ] ; t'          "99 11"
+ww "[, and literal after it"     ': t 5 [ 2 3 + ] literal - . ; t'                 "0"
+ww "[ ... ] with code in it"     ': t 5 [ 6 ] literal [ 7 ] literal . . . ; t'     "7 6 5"
+ww "literal in a word that compiles"  ': l+ postpone literal postpone + ; immediate : t 5 [ 6 ] l+ . ; t'  "11"
+ww "' and [']"                   ": t 5 ['] sq execute . 6 ' sq execute . ; t"     "25 36"
+ww "a string"                    ': t 5 s" ab" type . 6 ." cd" . ; t'              "ab5 cd6"
+ww 'abort"'                      ': t 5 0 abort" no" . 1 abort" yes" ; t'          "5 yes"
+ww "case, of, endof and endcase" ': t case 1 of 10 endof 2 of 20 endof 30 swap endcase . ; 1 t 2 t 3 t'  "10 20 30"
+ww "recurse"                     ': t dup if . 0 recurse 5 . else 9 . drop then ; 1 t'  "1 9 5"
+ww "postpone"                    ': c 5 postpone sq . ; immediate : t 3 c . ; t'   "5 9"
+ww "postpone of an immediate word" ': i5 5 . ; immediate : c 3 postpone i5 . ; c'  "5 3"
+ww "does>"                       ': mk2 create 5 , 6 does> @ 1 + . ; mk2 x . x'    "6 6"
+ww "a macro that reads here"     ': m here ; immediate : t 5 m [ here = p. ] . ; t'  "99 5"
+ww "code that runs after literal"  ': m 5 postpone literal here ; immediate : t m [ here = p. ] . ; t'  "99 5"
+ww "code that runs after postpone" ': m postpone k here ; immediate : t m [ here = p. ] . ; t'  "99 9"
+ww "code that runs after compile,"  ": m [ ' k ] literal compile, here ; immediate : t m [ here = p. ] . ; t"  "99 9"
+ww "code that runs after a caught to" \
+   ": ev s\" to v\" evaluate ; : m ['] ev catch drop 5 postpone literal here ; immediate : t m [ here = p. ] . ; t"  \
+   "v: not a value or deferred word 99 5"
+ww "a macro that lays down bytes, and removes them" \
+   ': m 1 c, -1 allot ; immediate : t 5 m 6 m + . ; t'                             "11"
+ww "a word that evaluates"       ': m s" 5 +" evaluate ; immediate : t 4 m 3 m . . ; t'  "8 9"
+ww "...and stops with a number"  ': m s" 5" evaluate ; immediate : t m 4 m + . . ; t'  "9 5"
+ww "...in front of code"         ': m s" 5" evaluate here ; immediate : t m [ here = p. ] . ; t'  "99 5"
+ww "the end of a line" ': t 5
+6 +
+[ here ] 7
+[ here < p. ] . . ; t'  "99 7 11"
+ww "a file's line"               ': t 5 \ five
+6 ( six ) + ( eleven )
+. ; t'  "11"
+ww "is"                          ": t 5 ['] negate is d d . ; t"                   "-5"
+ww "to, with more than it needs" ': t 5 6 to u u . . ; t'                          "6 5"
+ww "+to"                         ': t 5 4 +to u u . . ; t'                         "7 5"
+ww "!, with more than it needs"  ': t 5 6 7 v ! v @ . . . ; t'                     "7 6 5"
+ww "@, with more than it needs"  '8 v ! : t 5 6 v @ . . . ; t'                     "8 6 5"
+ww "throw and catch"             ": t 5 ['] sq catch . . 7 throw ; ' t catch ."    "0 25 7"
+ww "[char] and the word after"   ': t [char] A [char] B emit emit [char] C 1 + emit ; t'  "BAD"
+
+# --- one definition's items never reach the next ---
+wf() {
+    local out; out=$(run_forth ": boom -9 throw ; immediate : ab abort ; immediate variable v
+$2
+here clearstack : t 3 . ; t depth . here -1 state ! [ here = 100 + .
+: t2 2 + ; 40 t2 . depth ." | sed '/^> /d; /^>$/d; /^\.\.\. /d')
+    hw_check "nothing left waiting by $1" "$(tail -3 <<< "$out" | tr '\n' '|')"  "3 0 99  ok|42 0  ok|"
+}
+wf "an unknown word"             ': bad 5 6 nosuchword'
+wf "abort"                       ': bad 5 6 ab'
+wf "a throw"                     ': bad 5 6 boom'
+wf "a stack underflow"           ': bad 5 6 [ drop drop drop ] ;'
+wf "literal with nothing to take" ': bad 5 6 literal ;'
+wf "to with no such name"        ': bad 5 6 to nosuchword'
+wf "to a word that is no value"  ': bad 5 6 to v'
+wf "an unfinished if"            ': bad 5 if 6 ;'
+wf "a definition inside another" ': bad 5 : bad2 6 ;'
+wf "a caught error"              ': ev s" : bad 5 6 to v" evaluate ; '\'' ev catch drop [ ;'
+# A definition that survives a caught error keeps what it had, as it does when
+# nothing waits.
+wx "an error caught in the middle keeps the numbers before it" \
+"variable v : ev s\" 5 to v\" evaluate ; : m ['] ev catch drop ; immediate
+: t 4 m . . ; t"  "v: not a value or deferred word 5 4"
+
+# --- and what waits is not the last call ---
+wt() { wx "$1" ': pa 65 emit ; : pb 66 emit ; : [[ 91 emit ; : ]] 93 emit cr ;'"
+$2"  "$3"; }
+wt "a number after a call: the call is not a jump" ': t pa 7 ; [[ t ]] .'  "[A] 7"
+wt "a number used up after a call"        ': a1 pa r> drop ; : t a1 7 drop ; : u t pb ; [[ u ]]'  "[AB]"
+wt "a sum after a call"                   ': g 40 ; : t pa g 2 + ; [[ t ]] .'  "[A] 42"
+wt "a sum before a call"                  ': t 60 5 + emit ; : u t pb ; [[ u ]]'  "[AB]"
+wt "a store after a call"                 'variable v : t pa 5 v ! ; [[ t ]] v @ .'  "[A] 5"
+wt "a number after exit"                  ': t if pa 1 exit then pb 2 ; [[ 1 t 0 t ]] . .'  "[AB] 2 1"
+wt "a number that a then follows"         ': t if pa 5 else 6 then pb ; [[ 1 t 0 t ]] . .'  "[ABB] 6 5"
+wt "a sum with locals"                    ': t {: a :} a 2 + 3 * pa ; [[ 5 t ]] .'  "[A] 21"
+
+# =========================================================================
+section "Waiting Constants: What Gets Compiled"
+# =========================================================================
+# The switch is set by the definitions themselves, so these hold in both modes.
+# A size says which instructions were chosen: the same body with the switch off
+# holds a push and a call, and no other shape has these sizes.
+wz_pre=': sz ( xt -- n ) here swap - ; true (optimize) ! : t0 ; here '\'' t0 - constant empty
+variable v 5 value u 7 constant k'
+# Folded: the code is the code for the answer alone.
+wfold() { wx "worked out while compiling: $1" "$wz_pre
+: t1 $1 ; here ' t1 - : t2 $2 ; here ' t2 - - 100 + . t1 t2 - ."  "100 0"; }
+for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 xor:6' '1 4 lshift:16' '256 4 rshift:16' \
+         '3 3 =:-1' '3 3 <>:0' '3 4 <:-1' '3 4 >:0' '3 4 <=:-1' '3 4 >=:0' '3 -4 u<:-1' '3 4 u<=:-1' '3 4 u>=:0' \
+         '3 4 min:3' '3 4 max:4' '5 negate:-5' '5 1+:6' '5 1-:4' '-5 abs:5' '5 0=:0' '5 0<>:-1' '5 0<:0' '5 0>:-1' \
+         '5 invert:-6' '255 popcount:8' '-9 2/:-5' '9 4 nip:4' '0 ?dup:0' '1 2 3 * +:7' 'k 6 *:42' \
+         '[char] A 1+:66' '[ 6 ] literal k *:42' '6 ( six ) 7 *:42' '4 5 drop:4' '1 2 2drop 3:3' '10 3 swap -:-7'; do
+    wfold "${w%:*}" "${w##*:}"
+done
+wx "not worked out while compiling: division" "$wz_pre
+: t1 12 4 / ; here ' t1 - : t2 3 ; here ' t2 - - 0 > 100 + . t1 t2 - ."  "99 0"
+wx "not worked out while compiling: /mod and um/mod" "$wk_pre
+: t1 17 5 /mod u ; here ' t1 - : t2 2 3 u ; here ' t2 - - 0 > 100 + .
+: t3 17 0 5 um/mod u ; here ' t3 - : t4 2 3 u ; here ' t4 - - 0 > 100 + . t1 drop t2 drop d= t3 drop t4 drop d= and ."  "99 99 -1"
+wx "a number that is dropped leaves no code"  "$wz_pre
+: t 5 drop 6 7 2drop ; here ' t - empty - 100 + ."  "100"
+# One operand known. The first size is x86-64's, the second ARM64's.
+case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    112*) wk_arch=arm64 ;;
+    *)    wk_arch=x86 ;;
+esac
+wsz() {
+    local want="$2"; [ $wk_arch = arm64 ] && want="$3"
+    wx "one operand known: $1" "$wz_pre
+: t $1 ; here ' t - empty - 100 + ."  "$((100 + want))"
+}
+wsz '4 +'               4 12
+wsz '-4 +'              4 12
+wsz '127 +'             4 12
+wsz '128 +'             7 12
+wsz '-128 +'            4 12
+wsz '4095 +'            7 12
+wsz '4096 +'            7 12
+wsz '4097 +'            7 16
+wsz '$FFF000 +'         7 12
+wsz '$1000000 +'        7 16
+wsz '5000000000 +'     13 24
+wsz '4 -'               4 12
+wsz '4096 -'            7 12
+wsz 'v +'               7 16
+wsz '3 *'               7 16
+wsz '1000 *'           10 16
+wsz '5000000000 *'     17 24
+wsz '7 and'             4 12
+wsz '-8 and'            4 12
+wsz '$FF0 and'          7 12
+wsz '10 and'            4 16
+wsz '1 or'              4 12
+wsz '$F0 xor'           7 12
+wsz '3 lshift'          4 12
+wsz '3 rshift'          4 12
+for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 15 16; done
+wsz '-4 ='             15 16
+wsz '1000 ='           18 16
+wsz '5000 ='           18 20
+wsz 'v @'              14 8
+wsz 'v c@'             14 12
+wsz 'v w@'             14 12
+wsz 'v l@'             13 8
+wsz 'v !'              14 12
+wsz 'v c!'             13 12
+wsz 'v w!'             14 12
+wsz 'v l!'             13 12
+wsz '5 v !'            11 12
+wsz '5 v c!'            7 12
+wsz '5 v w!'            9 12
+wsz '5 v l!'           10 12
+wsz '5000000000 v !'   17 20
+wsz 'v v !'            11 12
+wsz '2 pick'           11 8
+wsz '300 pick'         14 8
+wx "one operand known: to is a store"  "$wz_pre
+: t1 9 to u ; here ' t1 - : t2 9 v ! ; here ' t2 - - 100 + . : t3 to u ; here ' t3 - : t4 v ! ; here ' t4 - - 100 + ."  "100 100"
+wx "one operand known: k is as good as 7"  "$wz_pre
+: t1 k + k v ! ; here ' t1 - : t2 7 + 7 v ! ; here ' t2 - - 100 + ."  "100"
+# With the switch off nothing waits: a push and a call each.
+wx "with the switch off, nothing waits" "$wz_pre
+0 (optimize) ! : e ; here ' e - constant e#
+: t1 5 ; here ' t1 - e# - constant lit#
+: t2 dup ; here ' t2 - e# - constant call#
+: t3 3 5 + ; here ' t3 - e# - lit# 2* call# + - 100 + . : t4 5 + ; here ' t4 - e# - lit# call# + - 100 + ."  "100 100"
+wx "the switch, turned while something waits" "$wz_pre
+: t 5 [ 0 (optimize) ! ] 6 + [ true (optimize) ! ] 7 + ; t ."  "18"
+
+# --- the flags ---
+# Which primitives may be worked out while compiling, from what their code does,
+# and whether both architectures say the same of each.
+ck_out=$(python3 "$REPO_ROOT/tests/check_known_primitives.py" \
+    "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
+hw_check "the primitives that can be worked out are marked, the same on both architectures" \
+    "$ck_status $ck_out"  "0 43 are pure, 31 have a short form, 9 see to what waits"
+
+# =========================================================================
+section "Compare And Branch: Results"
+# =========================================================================
+# With the optimizations on, a comparison right in front of if, while or until
+# leaves no flag: the two become one compare and jump (docs/Compiler.md, "A
+# Comparison and Its Branch"). tests/waiting.fs asks each comparison in front of
+# each of the three words, with its operands on the stack, one known and both
+# known, and compares the answer with the flag the word leaves by itself. As
+# above, all of it prints the same with the switch off.
+wk branches 8325       '=' '<>' '<' '>'
+wk branches 8325       '<=' '>=' 'u<' 'u>'
+wk branches 8325       'u<=' 'u>='
+wk zero-branches 222   0= '0<>' '0<' '0>'
+
+# In each of these y or n is printed for one question after another.
+wb() { wx "a comparison and a branch: $1" ": y 121 emit ; : n 110 emit ; : yn if y else n then ; variable v
+create buf 64 allot  buf 32 + constant mid  12 value u  defer d ' 0= is d
+$2"  "$3"; }
+wb "an address known"            ': t dup v = if y else n then v u< if y else n then ; v t v 1- t v 1+ t'  "ynnynn"
+wb "an address computed"         ': t dup buf 32 + = if y else n then mid u>= if y else n then ; mid t mid 1- t'  "yynn"
+wb "two addresses on the stack"  ': t < if y else n then ; buf mid t mid buf t v v t'  "ynn"
+wb "an address compared with 0"  ': t v 0= if y else n then v 0<> if y else n then v if y else n then ; t'  "nyy"
+wb "a constant and a value"      ': t mid = if y else n then u < if y else n then u 12 = if y else n then ; 11 mid t 12 mid t'  "yyyyny"
+wb "an address out of reach"     '100 allocate drop constant m : t m = if y else n then ; m t m 1+ t'  "yn"
+wb "what is under the operands stays" ': t < if 1 else 2 then ; 7 8 3 4 t . . . : t2 4 < if 1 else 2 then ; 7 8 3 t2 . . . : t3 0= if 1 else 2 then ; 7 8 3 t3 . . .'  \
+   "1 8 7 1 8 7 2 8 7"
+wb "one inside another"          ': t {: a b e f :} a b < if e f = if 1 else 2 then else e f <> if 3 else 4 then then . ; 1 2 3 3 t 1 2 3 4 t 2 1 3 4 t 2 1 3 3 t'  "1 2 3 4"
+wb "nested, operands on the stack" ': t < if = if 1 else 2 then else = if 3 else 4 then then . ; 5 5 1 2 t 5 6 1 2 t 5 5 2 1 t 5 6 2 1 t'  "1 2 3 4"
+wb "one after another"           ': t dup 0< if drop -1 else dup 0= if else 0> if 1 else 99 then then then . ; -7 t 0 t 7 t'  "-1 0 1"
+wb "else if, down a list"        ': t dup 10 < if drop 1 else dup 100 < if drop 2 else 1000 < if 3 else 4 then then then . ; 9 t 10 t 99 t 100 t 999 t 1000 t'  "1 2 2 3 3 4"
+wb "a flag tested twice"         ': t < dup if y else n then if y else n then ; 1 2 t 2 1 t'  "yynn"
+wb "a loop with while"           ': t begin dup 0> while dup . 1- repeat . ; 3 t 0 t'  "3 2 1 0 0"
+wb "a loop with until"           ': t begin dup . 1+ dup 4 >= until . ; 1 t 9 t'  "1 2 3 4 9 10"
+wb "a loop with both, and two whiles" \
+   ': t begin dup 20 < while 3 + dup 11 <> while dup 17 = until 100 + then 1000 + then . ; 0 t 2 t 14 t 25 t'  "21 1011 1117 25"
+wb "a loop in a loop"            ': t 0 begin dup 3 < while 0 begin dup 2 <> while 2dup + . 1+ repeat drop 1+ repeat drop ; t'  "0 1 1 2 2 3"
+wb "until, operands on the stack" ': t begin 1+ 2dup = until . . ; 5 0 t'          "5 5"
+wb "the flag kept"               ': t 5 < ; 4 t . 5 t . : t2 < ; 4 5 t2 . 5 4 t2 . : t3 0= ; 0 t3 . 1 t3 .'  "-1 0 -1 0 -1 0"
+wb "the flag used by other words" ': t 5 < 1+ . ; 4 t 5 t : t2 2dup < -rot = or . ; 1 2 t2 2 2 t2 3 2 t2 : t3 0= negate . ; 0 t3 1 t3'  "0 1 -1 -1 0 1 0"
+wb "the flag stored"             ': t 5 < v ! v @ . ; 4 t 5 t : t2 < to u u . ; 4 5 t2 5 4 t2'  "-1 0 -1 0"
+wb "a number after it"           ': t 5 < 3 swap if . else drop then ; 4 t 6 t : t2 < 3 if y then . ; 1 2 t2'  "3 y-1"
+wb "a sum after it"              ': t 5 < 3 4 + + . ; 4 t 5 t'                     "6 7"
+wb "a comparison of a flag"      ': t 5 < 0= if y else n then ; 4 t 5 t : t2 < 0= 0= if y else n then ; 1 2 t2 2 1 t2 : t3 0= 0< if y else n then ; 0 t3 1 t3'  "nyynyn"
+wb "a comparison with a flag"    ': t 5 < = if y else n then ; -1 4 t 0 4 t 0 5 t' "yny"
+wb "drop after it"               ': t 5 < drop y ; 4 t : t2 5 = if then n ; 5 t2 6 t2'  "ynn"
+wb "a call after it"             ': t 5 < yn ; 4 t 5 t : t2 < d yn ; 1 2 t2 2 1 t2'  "ynny"
+wb "a call before it"            ': three 3 ; : t three 3 = if y then three < if n then ; 1 t 4 t'  "yny"
+wb "exit after it"               ': t dup 5 < exit y ; 4 t . . 5 t . .'            "-1 4 0 5"
+wb "exit in it"                  ': t 5 < if y exit then n ; 4 t 5 t : t2 = if exit then n ; 1 1 t2 1 2 t2'  "ynn"
+wb "recurse in it"               ': t dup 0> if dup . 1- recurse else 0= if y else n then then ; 3 t'  "3 2 1 y"
+wb "recurse after it"            ': t dup 1 > if 1- recurse else . then ; 9 t : t2 dup -1 = if drop y exit then 0< recurse ; -5 t2'  "1 y"
+wb "in a do loop"                ': t 6 0 do i 2 = if y else i 4 > if n else i . then then loop ; t'  "0 1 y3 4 n"
+wb "in a do loop, with leave"    ': t 9 0 do i 3 = if leave then i . loop ; t'     "0 1 2"
+wb "in a do loop, with unloop"   ': t 9 0 do i 3 = if unloop y exit then i . loop n ; t'  "0 1 2 y"
+wb "in front of ?do and +loop"   ': t 5 0= 3 swap ?do i . loop 6 0 do i 2 = if y then 2 +loop ; t'  "0 1 2 y"
+wb "in front of of"              ': t case 5 0= of 1 endof 5 0<> of 2 endof 3 swap endcase . ; 0 t -1 t 7 t : t2 case 3 < of y endof n endcase ; 7 2 t2'  "1 2 3 n"
+wb "with locals"                 ': t {: a b :} a b < if a . then a 3 = if b . then b 0= if y then ; 1 2 t 3 0 t'  "1 0 y"
+wb "with locals, and to"         ': t {: a :} begin a 3 < while a 1+ to a repeat a . ; 0 t 9 t'  "3 9"
+wb "locals under one operand"    ': t {: a :} 5 a < if y else n then ; 4 t 6 t'    "ny"
+wb "a comment between"           ': t 5 < ( is it ) if y else n then ; 4 t 5 t'    "yn"
+wb "the end of a line between"   ': t 5 <
+if y else < \ here
+if y else n then then ; 4 t 1 2 5 t 2 1 5 t'  "yyn"
+wb "[ ] between"                 ': t 5 < [ ] if y else n then ; 4 t 5 t : t2 5 [ ] < if y else n then ; 4 t2 5 t2 : t3 < [ here drop ] if y else n then ; 1 2 t3 2 1 t3'  "ynynyn"
+wb "a comparison written out for here"  ': m here ; immediate : t < m [ here = . ] if y else n then ; 1 2 t 2 1 t'  "-1 yn"
+wb "literal between"             ': t 5 < [ 7 ] literal swap if . else drop n then ; 4 t 5 t : t2 [ 5 ] literal < if y else n then ; 4 t2 5 t2'  "7 nyn"
+wb "[char] and to between"       ': t 5 < [char] A swap if emit else drop then ; 4 t 5 t : t2 5 < 9 to u if u . then ; 4 t2'  "A9"
+wb "postpone of the comparison"  ': m postpone < ; immediate : t m if y else n then ; 1 2 t 2 1 t : m5 5 postpone literal postpone < ; immediate : t2 m5 if y else n then ; 4 t2 5 t2'  "ynyn"
+wb "postpone of the branch"      ': m postpone if ; immediate : t 5 < m y else n then ; 4 t 5 t : w postpone while ; immediate : r postpone until ; immediate
+: t2 begin dup 3 < w dup . 1+ repeat drop begin 1- dup 0= r . ; 3 1 t2'  "yn 1 2 0"
+wb "postpone of both"            ': m postpone 0= postpone if ; immediate : t m y else n then ; 0 t 1 t : m2 7 postpone literal postpone = postpone if ; immediate : t2 m2 y else n then ; 7 t2 1 t2'  "ynyn"
+wb "evaluated"                   ': m s" 5 < if" evaluate ; immediate : t m y else n then ; 4 t 5 t : c s" 5 <" evaluate ; immediate : t2 c if y else n then ; 4 t2 5 t2'  "ynyn"
+wb "a macro that reads here"     ': m here ; immediate : t 5 < m [ here = . ] if y else n then ; 4 t 5 t'  "-1 yn"
+wb "a string, and abort\""       ': t 5 < s" ab" type if y then ; 4 t : t2 5 < abort" low" y ; 5 t2 4 t2'  "abyylow"
+wb "the switch turned in between" ': t 5 < [ 0 (optimize) ! ] if y else n then < [ -1 (optimize) ! ] if y else n then ; 1 2 4 t 2 1 5 t'  "yynn"
+wb "nine numbers in front"       ': t 1 2 3 4 5 6 7 8 0= if y else n then + + + + + + . ; t : t2 1 2 3 4 5 6 7 8 < if y else n then + + + + + . ; t2 : t3 1 2 3 4 5 6 7 8 9 > if y else n then + + + + + + . ; t3'  "n28 y21 n28"
+wb "if after nothing but if"     ': t if y else n then ; 1 t 0 t 1 2 < t'          "yny"
+wb "a branch over a lot of code" ": t 5 < if
+$(for i in {1..400}; do echo 'v @ drop v @ drop v @ drop v @ drop v @ drop'; done)
+y else n then ; 4 t 5 t
+: t2 begin dup 5 < while 1+
+$(for i in {1..400}; do echo 'v @ drop v @ drop v @ drop v @ drop v @ drop'; done)
+dup 3 = until y then . ; 1 t2 9 t2"  "yn y3 9"
+
+# One item too few underflows here too, and leaves an empty stack.
+wbu_words=('0= if then' '0< if then' '0> if then' '0<> if then' '4 < if then' '0 = if then' '5000000000 = if then' 'v = if then'
+    '< if then' '7 swap < if then' 'begin 0= until' 'begin 4 < until' 'begin < until' 'begin 0= while repeat' 'begin 4 = while repeat' 'begin = while repeat')
+wbu_src='variable v'
+for w in "${wbu_words[@]}"; do wbu_src="$wbu_src
+: t $w ; t 1 .\" not caught: $w \"
+depth ."; done
+wbu_out=$(run_forth "$wbu_src" | sed '/^> /d')
+hw_check "an empty stack underflows, in ${#wbu_words[@]} forms" \
+    "$(grep -c 'stack underflow' <<< "$wbu_out") $(grep -c '^0 ' <<< "$wbu_out") $(grep 'not caught' <<< "$wbu_out")" \
+    "${#wbu_words[@]} ${#wbu_words[@]} "
+for w in '< if then' 'u< if then' 'begin = until' 'begin > while repeat'; do
+    wx "one item where two are compared underflows: $w"  ": t 65 emit $w 66 emit ; 3 t
+7 ."  "Astack underflow 7"
+done
+
+# --- a comparison that waits does not reach the next definition ---
+wf "a comparison, then an unknown word"    ': bad < nosuchword'
+wf "a comparison, then a throw"            ': bad 5 < boom'
+wf "a comparison, then a definition"       ': bad 5 < : bad2 if ;'
+wf "a comparison and while, with no begin" ': bad 5 < while'
+wf "a comparison and until, with no begin" ': bad < until'
+wf "a comparison and until, closing an if" ': bad if 0= until'
+wf "a comparison before an unfinished if"  ': bad 5 < if ;'
+wf "a comparison, then a wrong to"         ': bad 5 < to nosuchword'
+wx "an error caught after a comparison keeps it" \
+"variable v : ev s\" 5 < to v\" evaluate ; : m ['] ev catch drop ; immediate
+: t m if 1 else 2 then . ; 4 t 5 t"  "v: not a value or deferred word 1 2"
+
+# --- and it is not the last call, nor hides where a branch lands ---
+wt "a comparison after a call"            ': a1 pa r> drop ; : t 1 2 a1 < if then ; : u t pb ; [[ u ]] 2drop'  "[AB]"
+wt "a call in an if, and the end"         ': t < if pa then ; : u t pb ; [[ 1 2 u 2 1 u ]]'  "[ABB]"
+wt "a call in both arms"                  ': t 5 < if pa else pb then ; : u t pb ; [[ 4 u 5 u ]]'  "[ABBB]"
+wt "a call and an exit in an if"          ': t 0= if pa exit then pb ; : u t pb ; [[ 0 u 1 u ]]'  "[ABBB]"
+wt "a call that until falls to"           ': t begin 1- pa dup 0= until pb ; : u t pb ; [[ 2 u ]] drop'  "[AABB]"
+tb "a comparison and until, between unloop and exit"  ': t 3 0 do begin unloop 1 < until exit loop ;'  n
+
+# =========================================================================
+section "Compare And Branch: What Gets Compiled"
+# =========================================================================
+# The bytes, in hexadecimal, since a compare and branch on two stack items takes
+# as much room on ARM64 as the call and branch it replaces. The branch in `if
+# then` goes to the next instruction, so its distance is 0 on x86-64 and one
+# instruction on ARM64. ARM64's prolog and the return are left out.
+wc_pre="$wz_pre
+: h. ( u -- ) base @ >r hex 0 <# # # #> type r> base ! ;
+' t0 c@ \$C3 = constant x86?
+: code ( xt -- ) here x86? if 1- swap do i c@ h. loop else
+    8 - swap 4 + do i 3 + c@ h. i 2 + c@ h. i 1+ c@ h. i c@ h. 4 +loop then ;"
+wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecimal
+    local want="$2"; [ $wk_arch = arm64 ] && want="$3"
+    wx "compiled as one: $1"  "$wc_pre
+: t $1 ; ' t code"  "$(tr -d ' ' <<< "$want" | tr a-f A-F)"
+}
+# Each comparison: the word, x86-64's jump and ARM64's condition, both of them
+# for the opposite of what the word asks.
+for w in '= 85 1' '<> 84 0' '< 8d a' '> 8e d' '<= 8f c' '>= 8c b' 'u< 83 2' 'u<= 87 8' 'u>= 82 3'; do
+    set -- $w
+    wcode "$1 if then"        "498b07 4983c710 493947f8 0f${2}00000000"   "a8c1266a eb0a013f 5400002$3"
+    wcode "5 $1 if then"      "49833f05 4d8d7f08 0f${2}00000000"          "f8408669 f100153f 5400002$3"
+done
+wcode '0= if then'            "49833f00 4d8d7f08 0f8500000000"            "f8408669 b5000029"
+wcode '0<> if then'           "49833f00 4d8d7f08 0f8400000000"            "f8408669 b4000029"
+wcode '0< if then'            "49833f00 4d8d7f08 0f8d00000000"            "f8408669 f100013f 5400002a"
+wcode '0> if then'            "49833f00 4d8d7f08 0f8e00000000"            "f8408669 f100013f 5400002d"
+wcode '0 = if then'           "49833f00 4d8d7f08 0f8500000000"            "f8408669 b5000029"
+wcode '0 <> if then'          "49833f00 4d8d7f08 0f8400000000"            "f8408669 b4000029"
+wcode '0 u< if then'          "49833f00 4d8d7f08 0f8300000000"            "f8408669 f100013f 54000022"
+wcode '-5 < if then'          "49833ffb 4d8d7f08 0f8d00000000"            "f8408669 b100153f 5400002a"
+wcode '1000 < if then'        "49813fe8030000 4d8d7f08 0f8d00000000"      "f8408669 f10fa13f 5400002a"
+wcode '5000 < if then'        "49813f88130000 4d8d7f08 0f8d00000000"      "f8408669 d282710a eb0a013f 5400002a"
+wcode '$123456789 < if then'  "48b88967452301000000 493907 4d8d7f08 0f8d00000000"  "f8408669 d28cf12a f2a468aa f2c0002a eb0a013f 5400002a"
+wcode 'begin < while repeat'  "498b07 4983c710 493947f8 0f8d05000000 e9eaffffff"   "a8c1266a eb0a013f 5400004a 17fffffd"
+wcode 'begin 5 < while repeat' "49833f05 4d8d7f08 0f8d05000000 e9edffffff"         "f8408669 f100153f 5400004a 17fffffd"
+wcode 'begin 0= while repeat' "49833f00 4d8d7f08 0f8505000000 e9edffffff"          "f8408669 b5000049 17fffffe"
+wcode 'begin < until'         "498b07 4983c710 493947f8 0f8defffffff"     "a8c1266a eb0a013f 54ffffca"
+wcode 'begin 5 < until'       "49833f05 4d8d7f08 0f8df2ffffff"            "f8408669 f100153f 54ffffca"
+wcode 'begin 0= until'        "49833f00 4d8d7f08 0f85f2ffffff"            "f8408669 b5ffffe9"
+wcode '5 < ( so ) if then'    "49833f05 4d8d7f08 0f8d00000000"            "f8408669 f100153f 5400002a"
+# A plain flag, and a comparison with something in between, are what they were.
+wcode 'if then'               "498b07 4983c708 4885c0 0f8400000000"       "f8408669 b4000029"
+wcode '5 < [ ] if then'       "31c9 49833f05 0f9cc1 48f7d9 49890f 498b07 4983c708 4885c0 0f8400000000" \
+                              "f9400269 f100153f da9fa3e9 f9000269 f8408669 b4000029"
+# The sizes x86-64 and ARM64 come to, less those of an empty definition.
+wsz 'case 5 of endof endcase'   52 36
+wsz '5 < depth'                 19 16
+# A call that a branch lands behind stays a call, and one that exit or the end
+# follows directly is a jump.
+wsz '0= if depth then'          19 12
+wsz '0= if depth exit then depth'  23 16
+wsz '5 < if depth else depth then'  29 24
+
+# =========================================================================
+section "Copied Primitives: Results"
+# =========================================================================
+# With the optimizations on, a reference to a short primitive compiles as the
+# primitive's own instructions, with no call (docs/Compiler.md, "Primitives
+# Copied in Place"). tests/waiting.fs compiles each one alone, first, last and
+# between two calls, and compares what those leave with what the primitive leaves
+# when it is reached by its xt, over the ends of every range. As above, nothing
+# here says what was compiled, so all of it prints the same with the switch off.
+wk_when="copied and called"
+wk copies 5476   dup drop swap
+wk copies 5476   over + -
+wk copies 5476   '*' negate 1+
+wk copies 5476   1- abs min
+wk copies 5476   max and or
+wk copies 5476   xor invert rot
+wk copies 5476   nip tuck 2dup
+wk copies 5476   2drop = '<>'
+wk copies 5476   '<' '>' '<='
+wk copies 5476   '>=' 'u<' 'u<='
+wk copies 5476   'u>=' 0= '0<>'
+wk copies 5476   '0<' '0>' 's>d'
+wk copies 5476   'um*' 'm*' lshift
+wk copies 5476   rshift 2/
+wk fetch-copies 68     @ c@ w@ l@ 2@
+wk store-copies 2664   ! c! w!
+wk store-copies 2664   l! +! 2!
+wk_when=
+wx "pick, copied and called"  "$wk_pre
+pick-copies"  "pick: 0 wrong of 32"
+wx "here, >body and defer@, copied and called" \
+    "create cr 5 , defer d ' cr is d : t1 here ; : t2 >body ; : t3 defer@ ; t1 here = . ' cr t2 cr = . ' d t3 ' cr = . ' cr >body @ ."  "-1 -1 -1 5"
+
+wq() { wx "copied primitives: $1" ": y 121 emit ; : n 110 emit ; : sq dup * ; variable v 7 constant k 3 value u
+$2"  "$3"; }
+wq "one after another"           ': t dup * swap dup * + 1+ negate ; 3 4 t .'       "-26"
+wq "alone, first and last"       ': d1 dup ; : s1 swap sq ; : s2 sq swap ; 5 d1 . . 2 3 s1 . . 2 3 s2 . .'  "5 5 4 3 2 9"
+wq "in both arms of an if"       ': t if dup else over then . . ; 1 2 -1 t . 1 2 0 t .'  "2 2 1 1 2 1"
+wq "where branches land"         ': t dup if 1+ then dup 5 > if 1- else 1+ then 2dup ; 1 0 t . . . . 1 9 t . . . .'  "1 1 1 1 9 1 9 1"
+wq "right after then, at the end" ': t if swap then - ; 9 2 0 t . 9 2 -1 t .'       "7 -7"
+wq "in a do loop"                ': t 0 swap 0 do i + loop ; 10 t . : t2 5 0 do i dup * i swap - . loop ; t2'  "45 0 0 -2 -6 -12"
+wq "in nested do loops"          ': t 0 3 0 do 3 0 do i j * + dup drop loop loop ; t .'  "9"
+wq "with leave and unloop"       ': t 9 0 do dup i = if drop i leave then loop ; 4 t . : t2 9 0 do dup i = if drop i 1+ unloop exit then loop nip ; 6 t2 .'  "4 7"
+wq "in a +loop and a ?do"        ': t 0 swap 0 ?do i + 2 +loop ; 9 t . 0 t .'       "20 0"
+wq "in begin loops"              ': t begin dup while dup . 1- repeat drop ; 3 t : t2 begin 1+ dup 7 and 0= until ; 9 t2 . : t3 begin 2dup > while 1+ repeat nip ; 5 1 t3 .'  "3 2 1 16 5"
+wq "with locals"                 ': t {: a b :} a b over swap - * b a rot + + ; 5 3 t .'  "18"
+wq "last, with locals"           ': t {: a b :} a b swap ; 5 3 t . . (lp@) (lp0@) = .'  "5 3 -1"
+wq "with locals and exit"        ': t {: a :} a dup 0< if negate exit then 1+ ; -5 t . 5 t . (lp@) (lp0@) = .'  "5 6 -1"
+wq "with recurse"                ': t dup 1 > if dup 1- recurse * then ; 10 t . : f dup 2 < if drop 1 else dup 1- recurse swap 2 - recurse + then ; 15 f .'  "3628800 987"
+wq "before exit"                 ': t dup if dup exit then 1- ; 3 t . . 0 t . : t2 swap exit ; 1 2 t2 . .'  "3 3 -1 1 2"
+wq "after a known operand"       ': t 4 + dup 3 * swap v ! v @ + ; 1 t .'           "20"
+wq "before a known operand"      ': t dup 4 + swap 1 lshift + k + ; 5 t .'          "26"
+wq "between a number and its use" ': t 5 swap - 7 over + ; 2 t . .'                 "10 3"
+wq "before a comparison and a branch" ': t dup 5 < if y else n then over < if y else n then ; 9 4 t 1 6 t'  "yynn"
+wq "after a comparison"          ': t 5 < negate swap 0= + . ; 0 4 t 1 9 t : t2 < 1+ ; 1 2 t2 . 2 1 t2 .'  "0 0 0 1"
+wq "a comparison, its flag kept" ': t < dup and ; 1 2 t . 2 1 t . : t2 0= ; 0 t2 . 5 t2 . : t3 0> swap u< ; 1 0 5 t3 . 1 -1 -1 t3 .'  "-1 0 -1 0 0 -1"
+wq "with a value and a deferred word" "defer d ' sq is d : t u dup d + d dup u - ; t . ."  "141 144"
+wq "of a variable's address"     ': t v dup @ 1+ over ! @ ; 6 v ! t .'              "7"
+wq "with case"                   ': t case 1 1+ of 10 1+ endof 3 of 20 1- endof 1+ dup endcase ; 2 t . 3 t . 7 t .'  "11 19 8"
+wq "postponed"                   ': m postpone dup postpone * ; immediate : t 1+ m 1+ ; 4 t . : m2 postpone swap ; : t2 [ m2 ] ; immediate'  "26"
+wq "by compile,"                 ": t [ ' dup compile, ' * compile, ] 1+ ; 5 t ."  "26"
+wq "by execute, ' and [']"       ": t ['] dup execute ['] + execute ; 4 t . 4 ' dup execute * . : x execute ; 9 ' 1+ x ."  "8 16 10"
+wq "as a deferred word's action" "defer d ' dup is d : t d * ; 6 t . ' negate is d : t2 d ; 6 t2 . action-of d ' negate = ."  "36 -6 -1"
+wq "with [ ] between"            ': t dup [ ] * [ 1 2 + drop ] 1+ ; 4 t .'          "17"
+wq "at the end of a line"        ': t dup
+* swap
+[ here drop ] dup
+* + ; 3 4 t .'  "25"
+wq "a macro that reads here"     ': m here ; immediate : t dup m [ here = 100 + . ] * ; 4 t .'  "99 16"
+wq "evaluated"                   ': m s" dup *" evaluate ; immediate : t m 1+ m ; 2 t .'  "25"
+wq "under a word of the same name" ': t dup ; : dup 5 ; : t2 dup ; 1 t . . t2 .'    "1 1 5"
+wq "the switch turned in between" ': t dup [ 0 (optimize) ! ] dup * [ true (optimize) ! ] + dup ; 4 t . .'  "20 20"
+wq "in a :noname and after does>" ':noname dup * ; constant x 5 x execute . : mk create , does> @ swap - ; 3 mk ch 10 ch .'  "25 -7"
+wq "a lot of them"               ": t 0
+$(for i in {1..300}; do echo '1+ dup 1+ swap drop 1-'; done) ; t .
+: t2 5 0 do i 3 = if leave then
+$(for i in {1..300}; do echo 'dup drop swap swap'; done) loop ; 1 2 t2 . ."  "300 2 1"
+
+# A copy at the end of a definition is not the last call. A call before it is not
+# one either, and its return may not be taken for a jump.
+wt "a copy after a call"                  ': t pa dup ; : u t pb ; [[ 7 u ]] . .'  "[AB] 7 7"
+wt "a copy after a word that returns past its caller"  ': a1 pa r> drop ; : t a1 dup ; : u t pb ; [[ u ]] depth .'  "[AB] 0"
+wt "a copy, then a call"                  ': t dup pa ; : u t pb ; [[ 7 u ]] . .'  "[AB] 7 7"
+wt "a copy between a call and an exit"    ': t if pa dup exit then pb over ; : u t pb ; [[ 1 2 -1 u ]] . . . [[ 1 2 0 u ]] . . .'  "[AB] 2 2 1 [BB] 1 2 1"
+wt "a copy, where an if and a call meet"  ': t if pa then drop ; : u t pb ; [[ 5 1 u 5 0 u ]] depth .'  "[ABB] 0"
+
+# --- the return stack ---
+# These six find their caller's return address on the return stack when they are
+# called, and none when they are copied. Each line runs both kinds on the same
+# numbers: a word compiled as usual, and one that calls them by their xts.
+wcr() { wx "return stack words: $1"  ": cc parse-word find drop compile, ; immediate
+: a $2 ; : b $3 ;
+11 22 33 44 a . . . . . depth 100 + . 11 22 33 44 b . . . . . depth 100 + ."  "$4 100 $4 100"; }
+wcr ">r and r>"        '>r >r 1 r> r>'                'cc >r cc >r 1 cc r> cc r>'               "44 33 1 22 11"
+wcr "r@"               '>r r@ r> 1+'                  'cc >r cc r@ cc r> 1+'                    "45 44 33 22 11"
+wcr "2>r and 2r>"      '2>r 1 2r>'                    'cc 2>r 1 cc 2r>'                         "44 33 1 22 11"
+wcr "2r@"              '2>r 2r@ 2r> 2drop 1'          'cc 2>r cc 2r@ cc 2r> 2drop 1'            "1 44 33 22 11"
+wcr "a pair, one by one"  '2>r r@ r> r> + + 1 2 rot'  'cc 2>r cc r@ cc r> cc r> + + 1 2 rot'    "121 2 1 22 11"
+wcr "one by one, a pair"  '>r >r 2r> 1'               'cc >r cc >r cc 2r> 1'                    "1 33 44 22 11"
+wcr "one kind, then the other"  '>r 2>r cc 2r> cc r> 1' 'cc >r cc 2>r 2r> r> 1'                 "1 44 33 22 11"
+wq "r> drop, past its caller"    ': r1 65 emit r> drop ; : t r1 66 emit ; : u t 67 emit ; u : t2 r1 ; : u2 t2 68 emit ; u2'  "ACAD"
+wq "exit between them"           ': t >r r@ 5 > if r> 1+ exit then r> 1- ; 9 t . 3 t .'  "10 2"
+wq "exit in a loop, past them"   ': t >r 9 0 do i 4 = if i unloop r> + exit then loop r> ; 100 t .'  "104"
+wq "around a loop, and in one"   ': t >r 0 3 0 do i >r 10 0 do 1+ loop r> + loop r> + ; 100 t .'  "133"
+wq "with i in a loop"            ': t 3 0 do i dup >r 1+ r> * . i . loop ; t'  "0 0 2 1 6 2"
+wq "with locals"                 ': t {: a b :} a >r b >r a b + r> r> - * ; 7 3 t . (lp@) (lp0@) = .'  "-40 -1"
+wq "with locals, and exit"       ': t {: a :} a >r a 5 > if r> exit then r> negate ; 7 t . 3 t . (lp@) (lp0@) = .'  "7 -3 -1"
+wq "with recurse"                ': t dup if dup >r 1- recurse r> + then ; 100 t .'  "5050"
+wq "of a known number"           ': t 5 >r v >r 7 r> ! r> v @ + ; t .'  "12"
+wq "across a branch"             ': t swap >r if r> 1+ else r> 1- then ; 5 0 t . 5 1 t .'  "4 6"
+wq "around a call"               ': t >r 2 sq r> sq ; 5 t . .'  "25 4"
+wq "postponed"                   ': m postpone >r ; immediate : m2 postpone r> ; immediate : t m 1 m2 ; 8 t . .'  "8 1"
+wq "around catch"                ': t >r '"['] sq catch r> ; 4 9 t . . . : t2 >r ['] abort catch r> ; 9 t2 . ."  "9 0 16 9 -1"
+wq "not to be jumped to"         ': r1 r> drop ; : t 1 >r r> drop r1 ; : u t 5 . ; u 6 .'  "5 6"
+
+# --- faults ---
+# Each word with one item too few. The fault is inside the definition and not in
+# the primitive, and has to be the same stack underflow.
+wcu_words=("dup" "drop" "1 swap" "1 over" "1 +" "1 -" "negate" "1 *" "1+" "1-" "abs" "1 min" "1 max" "1 =" "1 <>" "1 <" "1 >" "1 <=" "1 >="
+    "0=" "0<>" "0<" "0>" "1 and" "1 or" "1 xor" "invert" "1 2 rot" "1 nip" "1 tuck" "1 2dup" "1 2drop" "1 lshift" "1 rshift" "2/"
+    "1 u<" "1 u<=" "1 u>=" "s>d" "1 um*" "1 m*" "@" "c@" "w@" "l@" "2@" "v !" "v c!" "v w!" "v l!" "v +!" "1 v 2!" "pick" ">body" "defer@" ">r" "1 2>r")
+wcu_src='variable v 8 allot'
+for w in "${wcu_words[@]}"; do
+    # the operands go in by another word, so that nothing is known and it is a copy
+    if [ "${w% *}" = "$w" ]; then wcu_w="$w"; wcu_in=""; else wcu_w="${w##* }"; wcu_in="${w% *}"; fi
+    wcu_src="$wcu_src
+: in $wcu_in ; : t in $wcu_w ; t 1 .\" not caught: $w \"
+depth ."; done
+wcu_out=$(run_forth "$wcu_src" | sed '/^> /d')
+hw_check "one item too few underflows, in ${#wcu_words[@]} copied primitives" \
+    "$(grep -c 'stack underflow' <<< "$wcu_out") $(grep -c '^0 ' <<< "$wcu_out") $(grep 'not caught' <<< "$wcu_out")" \
+    "${#wcu_words[@]} ${#wcu_words[@]} "
+for w in drop + 2drop '!' = rot; do
+    wx "...and in the middle of a definition, and in a loop: $w" \
+        ": p ; : t 65 emit p $w 66 emit ; t
+7 . : t2 3 0 do $w loop ; t2
+8 ."  "Astack underflow 7 stack underflow 8"
+done
+wx "...with locals, which are given back" ": t {: a :} drop drop ; 5 t
+(lp@) (lp0@) = . depth ."  "stack underflow -1 0"
+wx "...and caught it is a throw as before"  ": t drop ; : c ['] t catch . ; c
+: t2 ['] drop catch . ; t2"  "$(run_forth ": t2 ['] drop catch . ; t2" | sed '/^> /d; s/ *ok$//') $(run_forth ": t2 ['] drop catch . ; t2" | sed '/^> /d; s/ *ok$//')"
+wx "a full stack overflows in a copied dup"  ': t begin dup again ; 1 t
+depth .'  "stack overflow 0"
+
+# --- giving up a definition, and running out of room ---
+wf "a copied word, then an unknown word"   ': bad dup swap nosuchword'
+wf "a copied word, then a throw"           ': bad dup boom'
+wf "numbers and copied words"              ': bad 5 dup swap 6 over nosuchword'
+# Every number of bytes left, so the end falls at each place in a copy. The line
+# stops there: P3 would say that the copies went on past the end.
+wcf_src=': fill unused swap - allot ;'
+for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32; do
+    wcf_src="$wcf_src
+marker gone 130 $i + fill : t $(printf 'rot %.0s' {1..45}) [ 80 emit 1 2 + . ] ;
+gone : t2 dup * ; 3 t2 100 + . unused 100000 > ."
+done
+wcf_out=$(run_forth "$wcf_src" | sed '/^> /d')
+hw_check "the dictionary is full in the middle of a copy, at 33 places" \
+    "$(grep -c '^dictionary full' <<< "$wcf_out") $(grep -c '109 -1' <<< "$wcf_out") $(grep -c 'P3' <<< "$wcf_out")"  "33 33 0"
+
+# =========================================================================
+section "Copied Primitives: What Gets Compiled"
+# =========================================================================
+# The code of a definition that holds one of them is the primitive's, byte for
+# byte, and this long: x86-64 first, then ARM64. The return stack words of x86-64
+# are the exception: the first instructions differ, for want of a return address.
+wcp=('dup 10 8' 'drop 7 8' 'swap 14 16' 'over 11 8' '+ 10 16' '- 10 16' 'negate 3 12' '@ 9 12' '! 14 12' '+! 17 20'
+     '2! 22 16' '2@ 20 12' 'c@ 9 12' 'c! 13 12' '* 13 16' '1+ 4 12' '1- 4 12' 'abs 14 16' 'min 20 20' 'max 20 20'
+     '= 21 20' '<> 21 20' '< 21 20' '> 21 20' '<= 21 20' '>= 21 20' '0= 15 16' '0<> 15 16' '0< 10 12' '0> 15 16'
+     'and 10 16' 'or 10 16' 'xor 10 16' 'invert 3 12' 'rot 22 24' 'nip 10 8' 'tuck 22 24' '2dup 18 20' '2drop 11 12'
+     'here 7 4' 'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
+     'u< 21 20' 'u<= 21 20' 'u>= 21 20' '>body 10 12' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12' 'defer@ 10 12'
+     '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 12' '2r> 13 12' '2r@ 20 12')
+wcp_src="$wk_pre
+true (optimize) !"
+for w in "${wcp[@]}"; do wcp_src="$wcp_src
+s\" ${w%% *}\" copied?"; done
+wcp_out=$(run_forth "$wcp_src" | sed '/^> /d')
+for w in "${wcp[@]}"; do
+    read -r w wcp_n wcp_arm <<< "$w"
+    wcp_as=same; [[ $wk_arch = x86 && $w =~ ^2?(\>r|r[\>@])$ ]] && wcp_as=DIFFERS
+    [ $wk_arch = arm64 ] && wcp_n=$wcp_arm
+    hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
+done
+# Beside other things: the sizes add up, less those of an empty definition.
+wsz 'dup *'                     23 24
+wsz 'dup * dup'                 33 32
+wsz '5 swap'                    25 24
+wsz '4 + dup'                   14 20
+wsz 'dup 4 +'                   14 20
+wsz 'dup v !'                   24 20
+wsz '= drop'                    28 28
+wsz '= 0= drop'                 43 44
+wsz 'dup if drop then'          33 24
+wsz 'dup exit dup'              21 24
+wsz 'recurse dup'               15 12
+wsz '[ '\'' dup compile, ] dup' 15 12
+# A call in front of a copy stays a call, and the copy is no call to turn into a
+# jump: `depth` is called, `dup` is not.
+wsz 'depth dup'                 15 12
+wsz 'dup depth'                 14 8
+wsz 'depth dup exit'            16 20
+wx "postpone copies as well"  "$wz_pre
+: m postpone dup ; immediate : t1 m m ; here ' t1 - : t2 dup dup ; here ' t2 - - 100 + ."  "100"
+wx "with the switch off, a call each"  "$wz_pre
+0 (optimize) ! : e ; here ' e - constant e#
+: t1 dup ; here ' t1 - e# - constant call#  : t2 dup rot + here ; here ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
+    "100 $([ $wk_arch = arm64 ] && echo 104 || echo 105)"
+wx "the newest word is called, whatever it is"  "$wz_pre
+here -1 state ! t0 [ here swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
+
+# --- the marks ---
+# Which primitives may be copied, from their machine code, and whether both
+# architectures say the same. It needs both assemblers: with one it checks what it
+# can, and says so.
+ck_out=$(python3 "$REPO_ROOT/tests/check_copied_primitives.py" \
+    "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
+if [ $ck_status = 3 ]; then
+    printf "  ${YELLOW}SKIP${NC}  the copied primitives of the other architecture (no binutils for it)\n"
+    ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
+fi
+hw_check "the primitives that can be copied are marked, the same on both architectures" \
+    "$ck_status ${ck_out%%:*}"  "0 62 may be copied"
+
+# =========================================================================
+section "ARM64: No Saved Return Address Without A Call"
+# =========================================================================
+# On ARM64 a definition opens by saving X29 and X30 and loads them again at
+# each way out. One that is clean and has no call left in it does neither: the
+# STP and each LDP are NOPs (tail_no_frame). `fr` says which a definition got,
+# and how many LDP X29, X30 are still in it. The definitions set the switch
+# themselves, so these hold in both modes. x86-64 has no such pair.
+nf_pre=': p 1 drop ; hex
+: fr ( xt end -- )  over l@ dup A9BF7BFD = if drop ." frame " else
+    D503201F = if ." none " else ." other " then then
+    0 -rot swap do i l@ A8C17BFD = if 1+ then 4 +loop . ; decimal'
+nf() {  # <name> <definition of t> <frame|none> <LDPs left> [<then run>] [<its output>]
+    assert_result "no frame: $1" "$nf_pre
+true (optimize) ! $2 ' t here fr $5"  "$3 $4 $6"
+}
+case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+    112*) nf_arch=arm64 ;;
+    *)    nf_arch=x86 ;;
+esac
+if [ $nf_arch = arm64 ]; then
+nf "only copied primitives"          ': t dup * ;'                 none 0  '7 t .'  '49'
+nf "an empty definition"             ': t ;'                       none 0
+nf "a number and a variable"         'variable v : t 5 v ! v @ ;'  none 0  't .'  '5'
+nf "only a jump to another word"     ': t p ;'                     none 0  't depth .'  '0'
+nf "a call and then a jump"          ': t p p ;'                   frame 1
+nf "a call that is not last"         ': t p 5 ;'                   frame 1
+nf "two ways out"                    ': t dup if drop 1 exit then drop 2 ;'  none 0  '0 t . 5 t .'  '2 1'
+nf "a do loop"                       ': t 0 swap 0 do i + loop ;'  none 0  '10 t .'  '45'
+nf "a loop left early"               ': t 0 10 0 do i 5 = if leave then 1+ loop ;'  none 0  't .'  '5'
+nf "unloop and exit"                 ': t 10 0 do i 5 = if i unloop exit then loop 99 ;'  none 0  't .'  '5'
+nf "begin and until"                 ': t begin 1- dup 0= until ;' none 0  '9 t .'  '0'
+nf "locals"                          ': t {: a b :} a b + ;'       none 0  '3 4 t .'  '7'
+nf "the return stack keeps it"       ': t >r 1+ r> ;'              frame 1
+nf "a word that drops a return"      ': t r> drop ;'               frame 1
+nf "execute keeps it"                ': t execute ;'               frame 1
+nf "a string keeps it"               ': t s" abc" ;'               frame 1
+nf "recurse that is a call"          ': t dup 0> if 1- recurse then ;'  frame 1
+nf "recurse that became a jump"      ': t dup 0> if 1- recurse exit then ;'  none 0  '1000000 t .'  '0'
+nf "does> keeps both"                ': t create , does> @ ;'      frame 2
+nf "a word that is not clean, called" ': r r> drop ; : t r ;'      frame 1
+assert_result "no frame: none with the switch off" "$nf_pre
+0 (optimize) ! : t dup * ; ' t here fr"  "frame 1"
+assert_result "no frame: called from a word with a frame, in a loop" "$nf_pre
+true (optimize) ! : sq dup * ; : t 0 100 0 do i sq + loop ; t ."  "328350"
+assert_result "no frame: a throw through one" "$nf_pre
+true (optimize) ! : th 1 throw ; : t dup 0= if drop th then ;
+: u ['] t catch ; 0 u . 5 u . ."  "1 0 5"
+else
+    # Not a skip: there is nothing on x86-64 to test, on any machine.
+    printf "  (x86-64 has no such pair: nothing to test)\n"
+fi
+
+# =========================================================================
 # Summary
 # =========================================================================
 
 total=$((passed + failed))
 echo ""
 echo "======================="
-printf "%d passed, %d failed, %d total\n" "$passed" "$failed" "$total"
+printf "%d passed, %d failed, %d total (optimizations %s)\n" \
+    "$passed" "$failed" "$total" "$OPT_MODE"
 if [ -n "$BF_TEST_ROOT" ]; then
     printf "${YELLOW}(filtered run — not the whole suite)${NC}\n"
 fi

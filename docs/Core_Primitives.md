@@ -129,6 +129,41 @@ add $CELL, %r15                # reclaim space
 x86 doesn't have pre-decrement/post-increment addressing modes, so push
 and pop are each two instructions.
 
+## What the Header Says About a Primitive
+
+The last arguments of a primitive's `DEFWORD` tell the compiler what it may do
+instead of calling it (see [Compiler.md](Compiler.md)). A new primitive needs
+them if they apply, on both architectures:
+
+| Argument | Meaning |
+|---|---|
+| `F2_CALLED` | it works on the return stack below its own frame, or jumps to an xt, so a definition may not end in a jump to it |
+| `F2_PURE`, with the number of inputs | it only works on the data stack and registers and cannot trap, so with known inputs the compiler runs it and keeps the answer |
+| `F2_WAITS` | an immediate word that sees to what is waiting to be compiled itself, or has no need to |
+| a `K_` code | the compiler has a form of it with the top operand built in (`known_table`), or it is a comparison, which can join the branch after it |
+| `COPY` | it is short, runs straight through to one `ret`, and means the same at any address, so a definition gets a copy of its instructions. It also needs the label `.L<label>_end:` in front of the `ret` |
+| `COPY_FORM` | x86-64, a word on the return stack: what is copied is a form of it that expects no return address there |
+
+```
+DEFWORD dict_add, "+", forth_add, dict_rot, 0, F2_PURE, K_ADD, 2, COPY
+```
+
+`tests/check_called_primitives.py`, `tests/check_known_primitives.py` and
+`tests/check_copied_primitives.py` compare
+these with the code, and run as part of the integration suite. A `K_` form
+has to do exactly what the primitive does, for every input: `tests/waiting.fs`
+compares them.
+
+## Where a Primitive Sits (x86-64)
+
+The x86-64 primitives start on a 64-byte boundary, and each routine starts
+on a 16-byte one: there is a `.balign 16` before every `.global forth_` in
+`src/arch/x86/core.s`. A new primitive takes the same line. Where a short
+routine falls against a cache line decides its speed by several percent, and
+with the alignment a routine added among them moves the later ones by whole
+steps of 16 and no less. ARM64 has no such line: the effect has not been seen
+there.
+
 ## Current Primitives
 
 ### Stack Operations
@@ -315,12 +350,15 @@ S>D, UM\*, M\*, UM/MOD, SM/REM, FM/MOD
 
 ### Logic and Comparison (all in asm)
 
-AND, OR, XOR, INVERT, =, <, >, 0=, 0<, U<
+AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 
 ### Memory and Dictionary
 
 | Word     | Stack effect                | Notes                           |
 |----------|-----------------------------|---------------------------------|
+| +!       | ( n a-addr -- )             | Add n to the cell at a-addr     |
+| 2!       | ( x1 x2 a-addr -- )         | x2 at a-addr, x1 in next cell   |
+| 2@       | ( a-addr -- x1 x2 )         | x2 from a-addr, x1 from next cell |
 | HERE     | ( -- addr )                 | Push HERE register              |
 | ALLOT    | ( n -- )                    | Bounds-checked both directions  |
 | ,        | ( x -- )                    | Store cell at HERE, advance     |
@@ -368,7 +406,7 @@ AND, OR, XOR, INVERT, =, <, >, 0=, 0<, U<
 | [CHAR]     | ( "name" -- )         | Compile char as literal (IMM+CO)   |
 | [          | ( -- )                | Switch to interpret mode (IMM)     |
 | ]          | ( -- )                | Switch to compile mode             |
-| EXIT       | ( -- )                | Compile RET (IMM+CO)              |
+| EXIT       | ( -- )                | Compile RET, or a jump to the last word called (IMM+CO) |
 | COMPILE,   | ( xt -- )             | Compile call to xt                 |
 | TO         | ( x "name" -- )       | Assign to VALUE (IMMEDIATE)        |
 | :NONAME    | ( -- xt )             | Begin anonymous colon definition   |

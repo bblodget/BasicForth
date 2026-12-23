@@ -91,8 +91,8 @@ one hides.
 
 ## The sites
 
-**Into `.Lcf_abort`** (roll back, then longjmp) — seven, and both architectures
-carry the same seven in the same order:
+**Into `.Lcf_abort`** (roll back, then longjmp) — eight, and both architectures
+carry the same eight in the same order:
 
 | Label | Raised by |
 |---|---|
@@ -103,8 +103,9 @@ carry the same seven in the same order:
 | `forth_does` | `does>` in a definition with locals — refused |
 | `.Lpostpone_not_found` | `postpone` naming an unknown word |
 | `.Lsq_no_close` | `s"` with no closing quote |
+| `.Lleave_full` | `leave` with 32 already waiting for their loops to end |
 
-**Into `.Lcf_mismatch` → `.Lcf_abort`** — three ways in, and only the first
+**Into `.Lcf_mismatch` → `.Lcf_abort`** — four ways in, and only the first
 goes through `cf_check_tag`:
 
 - **`cf_check_tag`**, called by `then`, `else`, `until`, `again`, `while`,
@@ -114,10 +115,13 @@ goes through `cf_check_tag`:
   itself, bounded by `colon_dsp`, and jumps to `.Lcf_mismatch` from
   `.Lendcase_bad` — popping its own frame first, since it is jumping out of a
   call rather than returning from one.
-- **`forth_leave`** jumps there directly when it is not inside a `DO` loop.
+- **`forth_repeat`** jumps there directly when the branch it would resolve comes
+  from before the loop's start, and so is not this loop's WHILE.
+- **`forth_leave`** jumps to `.Lcf_mismatch` directly when it is not inside a
+  `DO` loop.
 
 Worth stating because "the closers all funnel through `cf_check_tag`" is the
-obvious summary and it is wrong: two of the sites bypass it, and a change made
+obvious summary and it is wrong: three of the sites bypass it, and a change made
 to `cf_check_tag` alone would miss them.
 
 **Into `.Lil_err_maybe_abort`** from `forth_interpret_line`'s own loop:
@@ -228,7 +232,7 @@ a definition and that definition runs later, the status is destroyed by the
 calls that follow it in the body. Any fix that reads RAX/X0 at
 `.Lil_found_execute` fixes the interpreted case and leaves the compiled one
 exactly as broken — while looking, from the prompt, like it worked. That is a
-vacuous-fix trap of the kind `verify-fixes-against-broken-build` catalogues, and
+vacuous-fix trap of the kind `verify-fixes-against-broken-build` catalogs, and
 it needs a test in the compiled form specifically.
 
 
@@ -267,7 +271,7 @@ The first one **passes in both worlds**. Today `foo` is missing because a
 nested error while compiling wrongly rolls back to the global anchor; after the
 fix `foo` is missing because the line correctly aborted. Same observation,
 opposite mechanism — the exact shape `verify-fixes-against-broken-build`
-catalogues, and it would read as confirmation.
+catalogs, and it would read as confirmation.
 
 That points at what the acceptance test actually has to check. **The bug is not
 that `foo` survives — it is that the failure is silent.** All four assertions
@@ -276,7 +280,7 @@ watch the dictionary; none watches the output, and the defining symptom is
 
 **Reporting is only half of it.** An error that prints and then lets the line
 finish is still not propagated — `INCLUDED` does exactly that today. So the
-criteria have to cover both halves, plus the two behaviours that must *not*
+criteria have to cover both halves, plus the two behaviors that must *not*
 change. All baselines below measured against `v0.16.0-14-gbad2f78`:
 
 | # | Probe | Today | Required after |
@@ -378,7 +382,7 @@ decision at all**, which is where seven of the wedges have been, and where
 abort decision already uses — already written, already debugged, and already
 carrying the per-arch offset trap. Throwing at the top level too would make a
 plain typo clear the data stack, breaking row 7 and a deliberate documented
-behaviour. The asymmetry is real and wants a comment: at the top level there is
+behavior. The asymmetry is real and wants a comment: at the top level there is
 no outer computation to protect, so a status return is enough.
 
 **3. A new silent throw code, not `-2`.** Uncaught, `-1` and `-2` print
@@ -402,7 +406,7 @@ anchor and takes the enclosing definition) is **not repaired** by this — it is
 made unobservable. The rollback still happens at the nested level; the outer
 line then aborts anyway, so the definition was forfeit either way and the
 visible outcome becomes correct. Worth stating plainly so nobody later reads a
-passing test as evidence that the anchor behaviour changed. It did not.
+passing test as evidence that the anchor behavior changed. It did not.
 
 
 ## Implemented — 2026-08-16
@@ -461,7 +465,7 @@ uses `catch` and re-raises.
 exited non-zero for anything that recovered into it with `script_running` set,
 while the command-line loader applied the interactive test. Nothing reached the
 disagreement until a nested load could throw. They now share one rule — which
-is a behaviour change for faults and `ABORT` in a script too, and deliberate.
+is a behavior change for faults and `ABORT` in a script too, and deliberate.
 
 ### What the tests taught
 

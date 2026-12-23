@@ -146,6 +146,19 @@ _start:
     STR X2, [X9]
 .Leenv_done:
 
+    // BASICFORTH_OPTIMIZE — '0' compiles every word as a plain call. Read before
+    // core.fs loads, so core.fs is compiled the same way.
+    ADR X0, opt_name
+    MOV X1, #opt_name_len
+    BL platform_getenv
+    CBZ X0, .Loenv_done
+    LDRB W3, [X0]
+    CMP W3, #'0'
+    B.NE .Loenv_done
+    ADR X9, optimize                // core.s starts it on
+    STR XZR, [X9]
+.Loenv_done:
+
     // BASICFORTH_DOCS — colon-separated docs directories for help / tutorials
     // / apropos.
     ADR X0, docs_name
@@ -166,7 +179,7 @@ _start:
     STR X1, [X9]
 
     // Fall back to the install tree for anything the environment did not set.
-    // Must run after all four getenv calls above and before core.fs is loaded.
+    // Must run after all the getenv calls above and before core.fs is loaded.
     BL derive_install_paths
 
     // Capture the absolute startup directory, so `cd` with no argument can return
@@ -402,6 +415,8 @@ repl_loop:
     BL platform_unbuffered          // BUFFERED lasts until the prompt
     ADR X10, cur_source_id          // no file either: a load that faulted
     STR XZR, [X10]                  //   never put this back
+    ADR X10, walk_base              // nor this, which REFILL reads from
+    STR XZR, [X10]
     // If a startup script faulted, ABORTed, or (since EVALUATE and INCLUDED
     // propagate) threw out of a nested load, recovery lands here with
     // script_running still set — the clean-completion path clears it first.
@@ -520,8 +535,14 @@ repl_loop:
     ADR X9, source_addr
     ADR X10, input_buf
     STR X10, [X9]
+    ADR X9, cap_line_addr
+    STR X10, [X9]
     ADR X9, to_in
     STR XZR, [X9]
+    ADR X9, input_lines
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
 
     // Drop count
     ADD X19, X19, #CELL
@@ -542,8 +563,9 @@ repl_loop:
     ADR X9, session_hooks
     LDR X10, [X9, #8]             // [1] = capture-line
     CBZ X10, .Lno_cap_line
-    ADR X9, input_buf
-    STR X9, [X19, #-CELL]!         // push c-addr = input_buf
+    ADR X9, cap_line_addr
+    LDR X9, [X9]
+    STR X9, [X19, #-CELL]!         // push c-addr = the line, or REFILL's last
     ADR X9, cap_line_len
     LDR X9, [X9]
     STR X9, [X19, #-CELL]!         // push u = line length
@@ -607,11 +629,98 @@ repl_broken:
     STR XZR, [X9]
     ADR X9, locals_count
     STR XZR, [X9]
-    ADR X9, do_depth
-    STR XZR, [X9]
-    ADR X9, leave_count
-    STR XZR, [X9]
+    BL tail_reset                   // with DO nesting and the leave chain
     B repl_loop
+
+// ---------- repl_refill ----------
+// REFILL at the prompt or on a pipe: read another line, under the prompt that
+// says there is more to come, and make it the current one. Returns X0 = -1, or
+// 0 at the end of the input with the source as it was.
+//
+// The line goes into whichever of two buffers the current line is not in, so
+// that a read that comes to nothing leaves the current line alone. The line
+// typed at the prompt keeps its own buffer throughout.
+.global repl_refill
+repl_refill:
+    STP X29, X30, [SP, #-16]!
+    ADR X0, cont_prompt_msg
+    MOV X1, #cont_prompt_len
+    BL platform_write
+    ADR X9, term_reads
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
+    ADR X11, refill_bufs            // X11 = the buffer to read into
+    ADR X9, source_addr
+    LDR X9, [X9]
+    CMP X9, X11
+    B.NE 1f
+    ADD X11, X11, #INPUT_BUF_SIZE
+1:  STP X11, XZR, [SP, #-16]!       // [SP] = buffer, [SP+8] = its line's length
+    STR X11, [X19, #-CELL]!         // ( c-addr max )
+    MOV X9, #INPUT_BUF_SIZE
+    STR X9, [X19, #-CELL]!
+    ADR X9, input_interactive
+    LDR X9, [X9]
+    CBZ X9, 2f
+    ADR X9, session_hooks
+    LDR X10, [X9, #32]              // [4] = refill-line
+    CBZ X10, 2f
+    BLR X10                         // ( c-addr max -- count | -1 )
+    LDR X0, [X19], #CELL
+    B 3f
+2:  BL accept_line                  // X0 = count, X1 = the input ended
+    CBZ X1, 3f
+    CBNZ X0, 3f                     // text with no newline after it is a line
+    MOV X0, #-1
+3:  ADR X9, pending_nl              // Enter printed no newline: one is owed
+    MOV X10, #1
+    STR X10, [X9]
+    ADR X9, prompt_broken           // Ctrl-C while the REPL's own work ran this
+    LDR X10, [X9]                   //   (:e's reload running ON-START)
+    CBNZ X10, 5f
+    TBNZ X0, #63, 4f
+    // The line being replaced goes to the capture log now; the REPL hands over
+    // only the last line of the group.
+    STR X0, [SP, #8]
+    ADR X9, session_active
+    LDR X9, [X9]
+    CBZ X9, 6f
+    ADR X9, session_hooks
+    LDR X10, [X9, #40]              // [5] = capture-refill
+    CBZ X10, 6f
+    ADR X9, cap_line_addr
+    LDR X9, [X9]
+    CBZ X9, 6f                      // no line typed yet: ON-START at startup
+    STR X9, [X19, #-CELL]!
+    ADR X9, cap_line_len
+    LDR X9, [X9]
+    STR X9, [X19, #-CELL]!
+    BLR X10                         // ( c-addr u -- )
+6:  LDP X11, X0, [SP], #16
+    ADR X9, source_addr
+    STR X11, [X9]
+    ADR X9, source_len
+    STR X0, [X9]
+    ADR X9, to_in
+    STR XZR, [X9]
+    ADR X9, input_lines
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
+    ADR X9, cap_line_addr
+    STR X11, [X9]
+    ADR X9, cap_line_len
+    STR X0, [X9]
+    MOV X0, #-1
+    LDP X29, X30, [SP], #16
+    RET
+4:  ADD SP, SP, #16
+    MOV X0, #0
+    LDP X29, X30, [SP], #16
+    RET
+5:  STR XZR, [X9]
+    B break_entry
 
 repl_bye:
     ADD X19, X19, #CELL             // drop 0 count
@@ -845,6 +954,7 @@ dict_full:
     B.EQ repl_loop
 .Ldf_rollback:
     STR XZR, [X9]
+    BL tail_reset
     ADR X9, saved_latest
     LDR X22, [X9]
     ADR X9, saved_here
@@ -893,6 +1003,8 @@ sess_name:      .ascii "BASICFORTH_SESSION"
 .equ sess_name_len, . - sess_name
 edit_name:      .ascii "BASICFORTH_EDITOR"
 .equ edit_name_len, . - edit_name
+opt_name:       .ascii "BASICFORTH_OPTIMIZE"
+.equ opt_name_len, . - opt_name
 docs_name:      .ascii "BASICFORTH_DOCS"
 .equ docs_name_len, . - docs_name
 home_name:      .ascii "HOME"
@@ -929,6 +1041,8 @@ editor_env:
 session_active:
     .quad 0
 cap_line_len:
+    .quad 0
+cap_line_addr:                      // where that line is
     .quad 0
 // Non-zero while the startup script (argv[1]) is executing; an error during
 // that window exits non-zero instead of dropping into the REPL. Only main.s
@@ -983,6 +1097,12 @@ start_envp:
 .align 4
 input_buf:
     .space INPUT_BUF_SIZE
+// The lines REFILL reads, by turns (repl_refill; THROW checks the bounds).
+.global refill_bufs
+refill_bufs:
+    .space 2*INPUT_BUF_SIZE
+.global refill_bufs_end
+refill_bufs_end:
 // Absolute startup directory, captured once at boot (NUL-terminated by getcwd).
 .global startup_dir
 startup_dir:

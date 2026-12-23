@@ -70,41 +70,53 @@ and project phases.
 
 ## Status
 
-**v0.24.0** — **Ctrl-C stops the program, not BasicForth.** An endless loop
-gives you the prompt back, with everything you defined:
+**v0.25.0** — **The compiler optimizes.** A definition's numbers,
+constants, variables and comparisons compile into the word that uses them,
+short words such as `dup` and `+` are copied in place, and a call that ends
+a definition is a jump:
 
-    > : hello  begin ." Hello, World! " again ;  ok
-    > hello
-    Hello, World! Hello, World! Hello, World!
-    interrupted
-    >
+    : sq  dup * ;         no call in it
+    5 < if                one compare and one jump
+    1 total +!            one add to memory
 
-At the prompt it gives up the line you were typing; `bye` or Ctrl-D exits. A
-program can catch it, as code -28.
+Since v0.24.0 a program runs in this much of its time, on a laptop and on a
+Pi 400:
 
-**Output can be `buffered`.** A program that prints a lot saves its output up
-and sends it in large pieces: a printing loop runs about eight times as fast,
-and a game's frame arrives whole. `flush` sends what is saved and `unbuffered`
-goes back. What is saved survives `kill`, `timeout` and a closed terminal.
+    bubble sort        0.07   0.39
+    chess (fcp)        0.11   0.46
+    matrix multiply    0.12   0.59
+    CPU simulator      0.14   0.50
+    mandelbrot         0.14   0.84
+    fib                0.21   0.61
+    sieve              0.25   0.77
 
-**Printing a number is six to seven times as fast.**
+`dis` shows the code, and `BASICFORTH_OPTIMIZE=0` turns the optimizations
+off (`help optimizing`).
 
-**The terminal has a lesson.** `tutorial Terminal` covers color, position and
-keys, and ends with a character you steer with the arrow keys. `background`
-is new, to pair with `color`.
+**Tail recursion does not use the return stack.** A word that calls itself
+last, with `recurse`, loops: ten million deep, or until Ctrl-C.
 
-**Also new:** `bounds`, `tutorial Files`, `delete-file`, `reposition-file`,
-and bare `sh`. `bye` in a script no longer writes `Goodbye!` into a file or a
-pipe.
+**The standard's core tests pass,** 822 of 824 lines, and `make gates` runs
+them. Every word of the standard's CORE and CORE EXT sets is defined.
 
-Builds on v0.23.0, in which a file that redefines a word says so.
-123 unit tests + 1438 integration tests + 115 PTY tests + 34 lesson replays.
+**Also new:** `[if]` `[else]` `[then]` `[defined]` `[undefined]`, `refill`,
+`s\"`, `c"`, `buffer:`, `roll`, `2>r` `2r>` `2r@`. `*/` and `*/mod` round
+toward zero, as `/` does.
+
+Builds on v0.24.0, in which Ctrl-C stops the program and not BasicForth.
+229 unit tests, 2605 integration tests, 139 PTY tests, 34 lesson replays and
+822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 What works today:
 
 - **ANS Forth core word set** — all 133 required words from section 6.1
-- **Complete core extensions** — all commonly useful section 6.2 words
+- **Core extensions** — every word of section 6.2
+- An optimizing compiler: numbers, constants, variables and comparisons
+  compile into the word that uses them, short primitives are copied in
+  place, and a call that ends a definition is a jump
+- Conditional compilation: `[IF]`, `[ELSE]`, `[THEN]`, `[DEFINED]`,
+  `[UNDEFINED]`, and `REFILL`
 - Interactive REPL with a full line editor: arrow-key cursor movement,
   Ctrl-A/Ctrl-E, insert/delete anywhere, up/down command history, horizontal
   scrolling for long lines, and a `...` continuation prompt for open definitions
@@ -121,11 +133,11 @@ What works today:
 - Control flow: `IF ELSE THEN`, `BEGIN UNTIL AGAIN WHILE REPEAT`
 - Counted loops: `DO LOOP +LOOP I J UNLOOP LEAVE`, `?DO` (skip-if-equal)
 - Multi-way branching: `CASE OF ENDOF ENDCASE`
-- Compiler words: `LITERAL`, `POSTPONE`, `[']`, `[CHAR]`, `EXIT`, `STATE`, `[ ]`
+- Compiler words: `LITERAL`, `POSTPONE`, `[COMPILE]`, `[']`, `[CHAR]`, `EXIT`, `STATE`, `[ ]`
 - Double-cell arithmetic: `S>D`, `UM*`, `M*`, `UM/MOD`, `SM/REM`, `FM/MOD`, `D+`, `D-`, `D.`
 - Pictured numeric output: `<# # #S #> HOLD SIGN`, `BASE`, `HEX`, `DECIMAL`, `BINARY`
 - Formatted output: `.` (base-aware), `U.`, `.R`, `U.R`, `U.0R` (zero-padded)
-- String words: `TYPE`, `S"`, `."`, `COUNT`, `COMPARE`, `CMOVE`, `/STRING`, `-TRAILING`, `BOUNDS`
+- String words: `TYPE`, `S"`, `S\"`, `C"`, `."`, `COUNT`, `COMPARE`, `CMOVE`, `/STRING`, `-TRAILING`, `BOUNDS`
 - Exceptions: `CATCH`, `THROW` (Forth 2012) — `ABORT`/`ABORT"` are catchable
 - System: `ABORT`, `ABORT"`, `QUIT`, `>NUMBER`, `SOURCE`, `>IN`, `EVALUATE`, `INCLUDED`, `INCLUDE`
 - Facility: `KEY?`, `MS`, `MS@`, `PAGE`, `AT-XY`, `CURSOR-OFF`, `CURSOR-ON`, `SCREEN-WIDTH`, `SCREEN-HEIGHT`

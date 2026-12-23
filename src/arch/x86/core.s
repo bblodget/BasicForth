@@ -41,11 +41,71 @@
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 # Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
-# nibble reserved for future flags. Types: 0 = ordinary code, 1 = deferred.
+# nibble = flags. The code says how a compiled reference to the word may be
+# made (compile_word), and what `to`, `is` and `see` may assume.
+# Whatever builds a header sets it before clearing HIDDEN; (does>) changes the
+# code of the word it patches. 0, plain code, is always a safe answer.
 .equ F2_TYPE_MASK,  0x0F
 .equ T_DEFER,       1
 .equ T_VALUE,       2
 .equ T_NONAME,      3
+.equ T_CONSTANT,    4
+.equ T_CREATE,      5               # create, and all built on it (variable)
+.equ T_DOES,        6               # a word whose behavior does> has set
+# The flags are for tail calls (compile_return). A header with neither is always
+# safe: calls to it stay calls.
+.equ F2_CLEAN,      0x10            # a colon word that touches no return address
+                                    #   but its own, and calls only such words.
+                                    #   `;` sets it, (does>) clears it
+.equ F2_CALLED,     0x20            # a primitive that has to be called: it reads
+                                    #   or moves its return address, or runs an
+                                    #   xt that may
+# The other two say what may still be waiting when the word is met (wait_push).
+.equ F2_PURE,       0x40            # a primitive whose results depend on its
+                                    #   inputs alone and which cannot trap: with
+                                    #   all of them known, the compiler runs it
+.equ F2_WAITS,      0x80            # an immediate word that sees to the waiting
+                                    #   items itself
+# How a primitive compiles when what is on top of the stack is known: the last
+# argument but one of DEFWORD, and an index into known_table. The numbers are the
+# same on both architectures.
+.equ K_ADD, 1
+.equ K_SUB, 2
+.equ K_MUL, 3
+.equ K_AND, 4
+.equ K_OR, 5
+.equ K_XOR, 6
+.equ K_LSHIFT, 7
+.equ K_RSHIFT, 8
+.equ K_EQ, 9
+.equ K_NE, 10
+.equ K_LT, 11
+.equ K_GT, 12
+.equ K_LE, 13
+.equ K_GE, 14
+.equ K_ULT, 15
+.equ K_ULE, 16
+.equ K_UGE, 17
+.equ K_ZEQ, 18                      # the zero tests. K_EQ to here, the
+.equ K_ZNE, 19                      #   comparisons, are one range, and these
+.equ K_ZLT, 20                      #   the end of it (known_word)
+.equ K_ZGT, 21
+.equ K_FETCH, 22
+.equ K_CFETCH, 23
+.equ K_WFETCH, 24
+.equ K_LFETCH, 25
+.equ K_STORE, 26
+.equ K_CSTORE, 27
+.equ K_WSTORE, 28
+.equ K_LSTORE, 29
+.equ K_PLUS_STORE, 30
+.equ K_PICK, 31
+# The last argument of DEFWORD: the primitive is straight-line code that means the
+# same wherever it sits, so a reference to it can be a copy of it (copy_word). One
+# longer than COPY_MAX bytes is called all the same.
+.equ COPY, 1
+.equ COPY_FORM, 2
+.equ COPY_MAX, 24
 # THROW code for an interpreter error that has ALREADY been reported by the
 # word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 # token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -88,7 +148,17 @@
 #   label: the assembly code address
 #   link:  label of previous entry (0 for first)
 #   flags: optional flags byte (default 0)
-.macro DEFWORD entry, name, label, link, flags=0, type=0
+#   type:  optional Flags2 byte
+#   known: optional K_ code: how it compiles with its top operand known
+#   inputs: with F2_PURE, how many stack items it takes
+#   copy:  COPY if a reference to it may be its own instructions and not a call.
+#          They end at a label, .L<label>_end, in front of the ret.
+#          COPY_FORM if other instructions do it instead: those from .L<label>_form
+#          to .L<label>_form_end, after the routine
+# A primitive has no source, so the last three go where a loaded word has its
+# source offset; what is kept for the third is how many bytes to copy, and how far
+# into the routine they start.
+.macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0, copy=0
 .section .data
 .balign 8
 \entry:
@@ -110,14 +180,51 @@
 \entry\()_len:
     .word 0
 \entry\()_off:
-    .long 0
+    .byte \known, \inputs
+    .if \copy == COPY_FORM
+    .byte .L\label\()_form_end - .L\label\()_form, .L\label\()_form - \label
+    .elseif \copy == COPY
+    .byte .L\label\()_end - \label, 0
+    .else
+    .word 0
+    .endif
     .balign 4
 .text
 .endm
 
+# TAIL_FLOW: a branch is compiled here, or lands here. One that starts or ends
+# between an UNLOOP and its EXIT leaves the count of unloops unknown on one of
+# its paths, so the definition is not clean.  Changes no register.
+.macro TAIL_FLOW
+    cmpq $0, tail_unloops(%rip)
+    je 771f
+    movq $1, tail_unclean(%rip)
+771:
+.endm
+
+# TAIL_BY_HAND: the program is laying down bytes itself. Inside a definition that
+# can be machine code, which nothing here can judge.  Changes no register.
+.macro TAIL_BY_HAND
+    testb $F_HIDDEN, 8(%r12)
+    jz 772f
+    movq $1, tail_by_hand(%rip)
+    movq $1, tail_unclean(%rip)
+772:
+.endm
+
 # ---------- Primitives ----------
+# On a cache line of their own, so that code added ahead of them (main.s) does
+# not move them. 38 bytes there once cost fib 5% and mandel 8%.
+#
+# And each routine on a 16-byte boundary (the .balign 16 before every
+# `.global forth_`), so that a routine added or lengthened among them moves the
+# later ones by whole steps of 16. Without it, three unrelated additions put 2@
+# across a cache line and a bubble sort ran 11% slower. A new primitive takes
+# the same line.
+.balign 64
 
 # DUP ( a -- a a )
+.balign 16
 .global forth_dup
 forth_dup:
 
@@ -125,16 +232,20 @@ forth_dup:
     mov (%r15), %rax
     sub $CELL, %r15
     mov %rax, (%r15)
+.Lforth_dup_end:
     ret
 
 # DROP ( a -- )
+.balign 16
 .global forth_drop
 forth_drop:
     mov (%r15), %rax            # touch top item (triggers guard page if empty)
     add $CELL, %r15
+.Lforth_drop_end:
     ret
 
 # SWAP ( a b -- b a )
+.balign 16
 .global forth_swap
 forth_swap:
 
@@ -142,9 +253,11 @@ forth_swap:
     mov CELL(%r15), %rcx        # rcx = a (second)
     mov %rcx, (%r15)            # top = a
     mov %rax, CELL(%r15)        # second = b
+.Lforth_swap_end:
     ret
 
 # OVER ( a b -- a b a )
+.balign 16
 .global forth_over
 forth_over:
 
@@ -152,9 +265,11 @@ forth_over:
     mov CELL(%r15), %rax        # rax = a (second item)
     sub $CELL, %r15
     mov %rax, (%r15)            # push a on top
+.Lforth_over_end:
     ret
 
 # ROT ( a b c -- b c a )
+.balign 16
 .global forth_rot
 forth_rot:
 
@@ -164,18 +279,22 @@ forth_rot:
     mov %rcx, 2*CELL(%r15)      # bottom = b
     mov %rax, CELL(%r15)        # middle = c
     mov %rdx, (%r15)            # top = a
+.Lforth_rot_end:
     ret
 
 # NIP ( a b -- b )
+.balign 16
 .global forth_nip
 forth_nip:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop
     mov %rax, (%r15)            # top = b
+.Lforth_nip_end:
     ret
 
 # TUCK ( a b -- b a b )
+.balign 16
 .global forth_tuck
 forth_tuck:
 
@@ -185,9 +304,11 @@ forth_tuck:
     mov %rax, (%r15)            # top = b
     mov %rcx, CELL(%r15)        # middle = a
     mov %rax, 2*CELL(%r15)      # bottom = b
+.Lforth_tuck_end:
     ret
 
 # 2DUP ( a b -- a b a b )
+.balign 16
 .global forth_two_dup
 forth_two_dup:
 
@@ -196,18 +317,22 @@ forth_two_dup:
     sub $2*CELL, %r15           # make room for 2
     mov %rax, (%r15)            # top = b
     mov %rcx, CELL(%r15)        # second = a
+.Lforth_two_dup_end:
     ret
 
 # 2DROP ( a b -- )
+.balign 16
 .global forth_two_drop
 forth_two_drop:
 
     mov (%r15), %rax            # touch top (guard page trigger)
     mov CELL(%r15), %rax        # touch second (guard page trigger)
     add $2*CELL, %r15
+.Lforth_two_drop_end:
     ret
 
 # DEPTH ( -- n )
+.balign 16
 .global forth_depth
 forth_depth:
 
@@ -219,6 +344,7 @@ forth_depth:
     ret
 
 # ?DUP ( x -- x x | 0 )
+.balign 16
 .global forth_question_dup
 forth_question_dup:
 
@@ -231,8 +357,10 @@ forth_question_dup:
 
 # >R ( x -- ) ( R: -- x )
 # Move top of data stack to return stack.
-# Must juggle around the return address left by CALL.
+# Must juggle around the return address left by CALL. In a definition there is
+# none in the way, so what is copied there (COPY_FORM) is the code at _form.
 # Marked F_COMPILE_ONLY — outer interpreter rejects in interpret mode.
+.balign 16
 .global forth_to_r
 forth_to_r:
 
@@ -242,9 +370,16 @@ forth_to_r:
     push %rcx                   # push x to return stack
     push %rax                   # restore return address
     ret
+.Lforth_to_r_form:
+    mov (%r15), %rax
+    add $CELL, %r15
+    push %rax
+.Lforth_to_r_form_end:
+    ret
 
 # R> ( -- x ) ( R: x -- )
 # Move top of return stack to data stack.
+.balign 16
 .global forth_r_from
 forth_r_from:
 
@@ -254,9 +389,16 @@ forth_r_from:
     sub $CELL, %r15
     mov %rcx, (%r15)            # push x to data stack
     ret
+.Lforth_r_from_form:
+    pop %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
+.Lforth_r_from_form_end:
+    ret
 
 # R@ ( -- x ) ( R: x -- x )
 # Copy top of return stack to data stack (non-destructive).
+.balign 16
 .global forth_r_fetch
 forth_r_fetch:
 
@@ -264,33 +406,109 @@ forth_r_fetch:
     sub $CELL, %r15
     mov %rax, (%r15)
     ret
+.Lforth_r_fetch_form:
+    mov (%rsp), %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
+.Lforth_r_fetch_form_end:
+    ret
+
+# 2>R ( x1 x2 -- ) ( R: -- x1 x2 )
+# Move the top pair to the return stack in order, x2 on top: SWAP >R >R.
+.balign 16
+.global forth_two_to_r
+forth_two_to_r:
+
+    pop %rax                    # rax = return address
+    pushq CELL(%r15)            # x1
+    pushq (%r15)                # x2, on top
+    add $2*CELL, %r15           # pop both
+    push %rax                   # restore return address
+    ret
+.Lforth_two_to_r_form:
+    pushq CELL(%r15)
+    pushq (%r15)
+    add $2*CELL, %r15
+.Lforth_two_to_r_form_end:
+    ret
+
+# 2R> ( -- x1 x2 ) ( R: x1 x2 -- )
+# Move the top pair of the return stack back: R> R> SWAP.
+.balign 16
+.global forth_two_r_from
+forth_two_r_from:
+
+    pop %rax                    # rax = return address
+    pop %rcx                    # rcx = x2
+    pop %rdx                    # rdx = x1
+    push %rax                   # restore return address
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+    ret
+.Lforth_two_r_from_form:
+    pop %rcx
+    pop %rdx
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+.Lforth_two_r_from_form_end:
+    ret
+
+# 2R@ ( -- x1 x2 ) ( R: x1 x2 -- x1 x2 )
+# Copy the top pair of the return stack: R> R> 2DUP >R >R SWAP.
+.balign 16
+.global forth_two_r_fetch
+forth_two_r_fetch:
+
+    mov 8(%rsp), %rcx           # x2 is just below the return address
+    mov 16(%rsp), %rdx          # x1 is below that
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+    ret
+.Lforth_two_r_fetch_form:
+    mov (%rsp), %rcx
+    mov CELL(%rsp), %rdx
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+.Lforth_two_r_fetch_form_end:
+    ret
 
 # + ( a b -- a+b )
+.balign 16
 .global forth_add
 forth_add:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
     add %rax, (%r15)            # top = a + b
+.Lforth_add_end:
     ret
 
 # - ( a b -- a-b )
+.balign 16
 .global forth_sub
 forth_sub:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
     sub %rax, (%r15)            # top = a - b
+.Lforth_sub_end:
     ret
 
 # NEGATE ( a -- -a )
+.balign 16
 .global forth_negate
 forth_negate:
 
     negq (%r15)
+.Lforth_negate_end:
     ret
 
 # * ( a b -- a*b )
+.balign 16
 .global forth_mul
 forth_mul:
 
@@ -298,11 +516,13 @@ forth_mul:
     add $CELL, %r15             # pop b
     imulq (%r15)                # rdx:rax = rax * [r15]
     mov %rax, (%r15)            # top = low 64 bits
+.Lforth_mul_end:
     ret
 
 # /MOD ( a b -- rem quot )
 # Division by zero returns 0 0.
 # INT64_MIN / -1 returns 0 INT64_MIN (matches ARM64 SDIV behavior).
+.balign 16
 .global forth_divmod
 forth_divmod:
 
@@ -336,6 +556,7 @@ forth_divmod:
 
 # S>D ( n -- d )  Sign-extend single to double.
 # Double-cell: high word on top, low word below.
+.balign 16
 .global forth_s_to_d
 forth_s_to_d:
     mov (%r15), %rax
@@ -343,104 +564,132 @@ forth_s_to_d:
     sub $CELL, %r15
     mov %rax, CELL(%r15)        # low word (second)
     mov %rdx, (%r15)            # high word on top
+.Lforth_s_to_d_end:
     ret
 
 # UM* ( u1 u2 -- ud )  Unsigned multiply, 128-bit result.
 # Double-cell result: high word on top, low word below.
+.balign 16
 .global forth_um_star
 forth_um_star:
     mov (%r15), %rax            # u2
     mulq CELL(%r15)             # RDX:RAX = RAX * u1 (unsigned)
     mov %rax, CELL(%r15)        # low word (second)
     mov %rdx, (%r15)            # high word (top)
+.Lforth_um_star_end:
     ret
 
 # M* ( n1 n2 -- d )  Signed multiply, 128-bit result.
 # Double-cell result: high word on top, low word below.
+.balign 16
 .global forth_m_star
 forth_m_star:
     mov (%r15), %rax            # n2
     imulq CELL(%r15)            # RDX:RAX = RAX * n1 (signed)
     mov %rax, CELL(%r15)        # low word (second)
     mov %rdx, (%r15)            # high word (top)
+.Lforth_m_star_end:
     ret
+
+# DIV faults, and the process dies, when the quotient does not fit a cell. That
+# is when the high cell is not below the divisor. Divide the high cell first
+# then: what is left of it is below, and the quotient comes out as its low 64
+# bits, with the true remainder -- what ARM64's long division gives.
 
 # UM/MOD ( ud u1 -- u2 u3 )  Unsigned double / single → remainder quotient.
 # u2 = remainder, u3 = quotient.
 # Division by zero returns 0 0.
+.balign 16
 .global forth_um_divmod
 forth_um_divmod:
     mov (%r15), %rcx            # divisor
     test %rcx, %rcx
-    jz .Lum_divmod_zero
+    jz divide_by_zero
     mov 2*CELL(%r15), %rax      # ud-low (deepest)
     mov CELL(%r15), %rdx        # ud-high (second)
+    cmp %rcx, %rdx
+    jae .Lum_divmod_wide
+.Lum_divmod_div:
     div %rcx                    # RAX = quotient, RDX = remainder
     add $CELL, %r15             # drop one (3 in, 2 out)
     mov %rdx, CELL(%r15)        # remainder (second)
     mov %rax, (%r15)            # quotient (top)
     ret
-.Lum_divmod_zero:
+.Lum_divmod_wide:
+    mov %rax, %rsi
+    mov %rdx, %rax
+    xor %edx, %edx
+    div %rcx                    # RDX = ud-high mod divisor
+    mov %rsi, %rax
+    jmp .Lum_divmod_div
+
+# A zero divisor gives 0 0 ( x x x -- 0 0 ). Jumped to.
+divide_by_zero:
     add $CELL, %r15
     movq $0, CELL(%r15)
     movq $0, (%r15)
     ret
 
+# signed_divide (internal): RDX:RAX / RCX, toward zero, for any divisor but 0.
+# Returns RAX = quotient, RDX = remainder, with the dividend's sign. IDIV would
+# fault on more than DIV does, so divide the magnitudes and put the signs back.
+# Keeps RCX. Clobbers RSI, RDI, R8.
+signed_divide:
+    mov %rdx, %rsi              # RSI = the dividend's sign
+    mov %rcx, %rdi              # RDI = the divisor's magnitude
+    test %rdx, %rdx
+    jns 1f
+    neg %rax                    # negate RDX:RAX
+    adc $0, %rdx
+    neg %rdx
+1:  test %rdi, %rdi
+    jns 2f
+    neg %rdi
+2:  cmp %rdi, %rdx              # would the quotient pass 64 bits?
+    jb 3f
+    mov %rax, %r8               # then the high cell first, as in UM/MOD
+    mov %rdx, %rax
+    xor %edx, %edx
+    div %rdi
+    mov %r8, %rax
+3:  div %rdi
+    test %rsi, %rsi
+    jns 4f
+    neg %rdx                    # remainder: the dividend's sign
+4:  xor %rcx, %rsi
+    jns 5f
+    neg %rax                    # quotient: negative if the signs differ
+5:  ret
+
 # SM/REM ( d n1 -- n2 n3 )  Symmetric (truncating) signed divide.
-# n2 = remainder, n3 = quotient.
+# n2 = remainder, n3 = quotient, its low 64 bits if it does not fit.
 # Division by zero returns 0 0.
+.balign 16
 .global forth_sm_rem
 forth_sm_rem:
     mov (%r15), %rcx            # divisor
     test %rcx, %rcx
-    jz .Lsm_rem_zero
+    jz divide_by_zero
     mov 2*CELL(%r15), %rax      # d-low (deepest)
     mov CELL(%r15), %rdx        # d-high (second)
-    # Check for overflow: INT64_MIN / -1
-    cmp $-1, %rcx
-    jne .Lsm_rem_ok
-    test %rdx, %rdx
-    jnz .Lsm_rem_ok
-    movabs $0x8000000000000000, %rsi
-    cmp %rsi, %rax
-    je .Lsm_rem_overflow
-.Lsm_rem_ok:
-    idiv %rcx                   # RAX = quotient, RDX = remainder (truncating)
+    call signed_divide
     add $CELL, %r15
     mov %rdx, CELL(%r15)        # remainder
     mov %rax, (%r15)            # quotient
-    ret
-.Lsm_rem_zero:
-    add $CELL, %r15
-    movq $0, CELL(%r15)
-    movq $0, (%r15)
-    ret
-.Lsm_rem_overflow:
-    add $CELL, %r15
-    movq $0, CELL(%r15)         # remainder = 0
-    mov %rsi, (%r15)            # quotient = INT64_MIN
     ret
 
 # FM/MOD ( d n1 -- n2 n3 )  Floored signed divide.
 # Like SM/REM but adjusts when remainder and divisor have different signs.
 # Division by zero returns 0 0.
+.balign 16
 .global forth_fm_mod
 forth_fm_mod:
     mov (%r15), %rcx            # divisor
     test %rcx, %rcx
-    jz .Lfm_mod_zero
+    jz divide_by_zero
     mov 2*CELL(%r15), %rax      # d-low (deepest)
     mov CELL(%r15), %rdx        # d-high (second)
-    # Check for overflow: INT64_MIN / -1
-    cmp $-1, %rcx
-    jne .Lfm_mod_ok
-    test %rdx, %rdx
-    jnz .Lfm_mod_ok
-    movabs $0x8000000000000000, %rsi
-    cmp %rsi, %rax
-    je .Lfm_mod_overflow
-.Lfm_mod_ok:
-    idiv %rcx                   # RAX = quotient, RDX = remainder (truncating)
+    call signed_divide
     # Floor adjustment: if remainder != 0 and signs of remainder and divisor differ
     test %rdx, %rdx
     jz .Lfm_mod_done            # remainder == 0 → no adjustment
@@ -454,32 +703,27 @@ forth_fm_mod:
     mov %rdx, CELL(%r15)        # remainder
     mov %rax, (%r15)            # quotient
     ret
-.Lfm_mod_zero:
-    add $CELL, %r15
-    movq $0, CELL(%r15)
-    movq $0, (%r15)
-    ret
-.Lfm_mod_overflow:
-    add $CELL, %r15
-    movq $0, CELL(%r15)
-    mov %rsi, (%r15)
-    ret
 
 # 1+ ( a -- a+1 )
+.balign 16
 .global forth_one_plus
 forth_one_plus:
 
     addq $1, (%r15)
+.Lforth_one_plus_end:
     ret
 
 # 1- ( a -- a-1 )
+.balign 16
 .global forth_one_minus
 forth_one_minus:
 
     subq $1, (%r15)
+.Lforth_one_minus_end:
     ret
 
 # ABS ( n -- |n| )
+.balign 16
 .global forth_abs
 forth_abs:
 
@@ -488,149 +732,226 @@ forth_abs:
     xor %rdx, %rax              # if negative: bitwise NOT
     sub %rdx, %rax              # if negative: +1 (two's complement abs)
     mov %rax, (%r15)
+.Lforth_abs_end:
     ret
 
+# MIN and MAX pick their result with CMOVcc, not a conditional jump, for the
+# same reason as the comparisons after them.
+
 # MIN ( a b -- min )
+.balign 16
 .global forth_min
 forth_min:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    cmp %rax, (%r15)            # compare a with b
-    jle 1f
-    mov %rax, (%r15)            # a > b, so store b
-1:  ret
+    mov (%r15), %rcx            # rcx = a
+    cmp %rax, %rcx              # compare a with b
+    cmovl %rcx, %rax            # a < b, so take a
+    mov %rax, (%r15)
+.Lforth_min_end:
+    ret
 
 # MAX ( a b -- max )
+.balign 16
 .global forth_max
 forth_max:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    cmp %rax, (%r15)            # compare a with b
-    jge 1f
-    mov %rax, (%r15)            # a < b, so store b
-1:  ret
+    mov (%r15), %rcx            # rcx = a
+    cmp %rax, %rcx              # compare a with b
+    cmovg %rcx, %rax            # a > b, so take a
+    mov %rax, (%r15)
+.Lforth_max_end:
+    ret
+
+# The comparisons below build their flag with SETcc and NEG, not a conditional
+# jump, so their cost does not depend on how well the result can be predicted.
+# The XOR that clears RCX comes before the CMP because it changes the flags.
 
 # = ( a b -- flag )
+.balign 16
 .global forth_equal
 forth_equal:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jne 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    sete %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_equal_end:
+    ret
+
+# <> ( a b -- flag )
+.balign 16
+.global forth_not_equal
+forth_not_equal:
+
+    mov (%r15), %rax            # rax = b
+    add $CELL, %r15             # pop b
+    xor %ecx, %ecx              # rcx = 0
+    cmp %rax, (%r15)            # compare a with b
+    setne %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_not_equal_end:
     ret
 
 # < ( a b -- flag )
+.balign 16
 .global forth_less
 forth_less:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jge 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setl %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_less_end:
     ret
 
 # > ( a b -- flag )
+.balign 16
 .global forth_greater
 forth_greater:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jle 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setg %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_greater_end:
     ret
 
 # <= ( a b -- flag )
 # Not in Forth 2012 CORE; provided because `> 0=` costs two extra calls to
 # recompute a condition the CPU already has in its flags.
+.balign 16
 .global forth_le
 forth_le:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jg 1f                       # a > b, leave false
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setle %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_le_end:
     ret
 
 # >= ( a b -- flag )
+.balign 16
 .global forth_ge
 forth_ge:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare a with b
-    jl 1f                       # a < b, leave false
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    setge %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_ge_end:
     ret
 
 # 0= ( a -- flag )
+.balign 16
 .global forth_zero_equal
 forth_zero_equal:
 
-    xor %ecx, %ecx              # rcx = 0 (false)
+    xor %ecx, %ecx              # rcx = 0
     cmpq $0, (%r15)
-    jne 1f
-    dec %rcx                    # rcx = -1 (true)
-1:  mov %rcx, (%r15)
+    sete %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_zero_equal_end:
+    ret
+
+# 0<> ( a -- flag )
+.balign 16
+.global forth_zero_not_equal
+forth_zero_not_equal:
+
+    xor %ecx, %ecx              # rcx = 0
+    cmpq $0, (%r15)
+    setne %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_zero_not_equal_end:
     ret
 
 # 0< ( a -- flag )
+.balign 16
 .global forth_zero_less
 forth_zero_less:
 
     mov (%r15), %rax
     sar $63, %rax               # -1 if negative, 0 if non-negative
     mov %rax, (%r15)
+.Lforth_zero_less_end:
+    ret
+
+# 0> ( a -- flag )
+.balign 16
+.global forth_zero_greater
+forth_zero_greater:
+
+    xor %ecx, %ecx              # rcx = 0
+    cmpq $0, (%r15)
+    setg %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_zero_greater_end:
     ret
 
 # AND ( a b -- a&b )
+.balign 16
 .global forth_and
 forth_and:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
     and %rax, (%r15)            # top = a & b
+.Lforth_and_end:
     ret
 
 # OR ( a b -- a|b )
+.balign 16
 .global forth_or
 forth_or:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
     or %rax, (%r15)             # top = a | b
+.Lforth_or_end:
     ret
 
 # XOR ( a b -- a^b )
+.balign 16
 .global forth_xor
 forth_xor:
 
     mov (%r15), %rax            # rax = b
     add $CELL, %r15             # pop b
     xor %rax, (%r15)            # top = a ^ b
+.Lforth_xor_end:
     ret
 
 # INVERT ( a -- ~a )
+.balign 16
 .global forth_invert
 forth_invert:
 
     notq (%r15)
+.Lforth_invert_end:
     ret
 
 # POPCOUNT ( x -- n )
@@ -643,6 +964,7 @@ forth_invert:
 # an older machine would die on SIGILL with nothing to explain it. This costs
 # a handful of cycles that no caller will notice. (ARM64 can use CNT: unlike
 # POPCNT it is mandatory in ARMv8-A, so it raises nothing.)
+.balign 16
 .global forth_popcount
 forth_popcount:
 
@@ -671,6 +993,7 @@ forth_popcount:
 
 # LSHIFT ( x1 u -- x2 )
 # Logical left shift
+.balign 16
 .global forth_lshift
 forth_lshift:
 
@@ -679,10 +1002,12 @@ forth_lshift:
     mov (%r15), %rax
     shl %cl, %rax
     mov %rax, (%r15)            # top = x1 << u
+.Lforth_lshift_end:
     ret
 
 # RSHIFT ( x1 u -- x2 )
 # Logical right shift
+.balign 16
 .global forth_rshift
 forth_rshift:
 
@@ -691,75 +1016,84 @@ forth_rshift:
     mov (%r15), %rax
     shr %cl, %rax
     mov %rax, (%r15)            # top = x1 >> u (logical)
+.Lforth_rshift_end:
     ret
 
 # 2/ ( x -- x/2 )
 # Arithmetic right shift by 1 (floor of x/2)
+.balign 16
 .global forth_two_div
 forth_two_div:
 
     sarq $1, (%r15)
+.Lforth_two_div_end:
     ret
 
 # U< ( u1 u2 -- flag )
 # Unsigned less-than comparison
+.balign 16
 .global forth_u_less
 forth_u_less:
 
     mov (%r15), %rax            # rax = u2
     add $CELL, %r15             # pop u2
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare u1 - u2 (unsigned)
-    mov $0, %rax
-    jnb .Lu_less_done
-    mov $-1, %rax
-.Lu_less_done:
-    mov %rax, (%r15)
+    setb %cl                    # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_u_less_end:
     ret
 
 # U<= ( u1 u2 -- flag )
 # Unsigned less-or-equal
+.balign 16
 .global forth_u_le
 forth_u_le:
 
     mov (%r15), %rax            # rax = u2
     add $CELL, %r15             # pop u2
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare u1 - u2 (unsigned)
-    mov $0, %rax
-    ja .Lu_le_done              # u1 > u2, leave false
-    mov $-1, %rax
-.Lu_le_done:
-    mov %rax, (%r15)
+    setbe %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_u_le_end:
     ret
 
 # U>= ( u1 u2 -- flag )
 # Unsigned greater-or-equal
+.balign 16
 .global forth_u_ge
 forth_u_ge:
 
     mov (%r15), %rax            # rax = u2
     add $CELL, %r15             # pop u2
+    xor %ecx, %ecx              # rcx = 0
     cmp %rax, (%r15)            # compare u1 - u2 (unsigned)
-    mov $0, %rax
-    jb .Lu_ge_done              # u1 < u2, leave false
-    mov $-1, %rax
-.Lu_ge_done:
-    mov %rax, (%r15)
+    setae %cl                   # rcx = 1 if true, else 0
+    neg %rcx                    # rcx = -1 if true, else 0
+    mov %rcx, (%r15)
+.Lforth_u_ge_end:
     ret
 
 # ---------- Memory ----------
 
 # @ (fetch) ( addr -- x )
 # Read 8-byte cell from address
+.balign 16
 .global forth_fetch
 forth_fetch:
 
     mov (%r15), %rax            # rax = addr
     mov (%rax), %rax            # rax = [addr]
     mov %rax, (%r15)            # replace top
+.Lforth_fetch_end:
     ret
 
 # ! (store) ( x addr -- )
 # Write 8-byte cell to address
+.balign 16
 .global forth_store
 forth_store:
 
@@ -767,20 +1101,71 @@ forth_store:
     mov CELL(%r15), %rcx        # rcx = x
     mov %rcx, (%rax)            # [addr] = x
     add $2*CELL, %r15           # pop both
+.Lforth_store_end:
+    ret
+
+# +! ( n addr -- )
+# Add n to the cell at address
+# A separate load, add and store, not one ADD to memory: a variable's cell sits
+# beside its own running code, and there the single instruction costs about 70
+# cycles more a call (Zen 4).
+.balign 16
+.global forth_plus_store
+forth_plus_store:
+
+    mov (%r15), %rax            # rax = addr
+    mov CELL(%r15), %rcx        # rcx = n
+    add (%rax), %rcx            # rcx = [addr] + n
+    mov %rcx, (%rax)            # [addr] = the sum
+    add $2*CELL, %r15           # pop both
+.Lforth_plus_store_end:
+    ret
+
+# 2! ( x1 x2 addr -- )
+# Store x2 at address and x1 in the cell after it
+.balign 16
+.global forth_two_store
+forth_two_store:
+
+    mov (%r15), %rax            # rax = addr
+    mov CELL(%r15), %rcx        # rcx = x2
+    mov 2*CELL(%r15), %rdx      # rdx = x1
+    mov %rcx, (%rax)            # [addr] = x2
+    mov %rdx, CELL(%rax)        # [addr+CELL] = x1
+    add $3*CELL, %r15           # pop all three
+.Lforth_two_store_end:
+    ret
+
+# 2@ ( addr -- x1 x2 )
+# Fetch x2 from address and x1 from the cell after it
+.balign 16
+.global forth_two_fetch
+forth_two_fetch:
+
+    mov (%r15), %rax            # rax = addr
+    mov (%rax), %rcx            # rcx = x2 = [addr]
+    mov CELL(%rax), %rdx        # rdx = x1 = [addr+CELL]
+    mov %rdx, (%r15)            # replace addr with x1
+    sub $CELL, %r15
+    mov %rcx, (%r15)            # push x2
+.Lforth_two_fetch_end:
     ret
 
 # C@ (char fetch) ( addr -- byte )
 # Read 1 byte from address, zero-extended
+.balign 16
 .global forth_cfetch
 forth_cfetch:
 
     mov (%r15), %rax
     movzbl (%rax), %eax
     mov %rax, (%r15)
+.Lforth_cfetch_end:
     ret
 
 # C! (char store) ( byte addr -- )
 # Write 1 byte to address
+.balign 16
 .global forth_cstore
 forth_cstore:
 
@@ -788,45 +1173,55 @@ forth_cstore:
     mov CELL(%r15), %rcx        # byte
     movb %cl, (%rax)
     add $2*CELL, %r15
+.Lforth_cstore_end:
     ret
 
 # W@ (16-bit fetch, zero-extended) ( addr -- u )
+.balign 16
 .global forth_wfetch
 forth_wfetch:
     mov (%r15), %rax
     movzwl (%rax), %eax
     mov %rax, (%r15)
+.Lforth_wfetch_end:
     ret
 
 # W! (16-bit store, low 16 bits) ( x addr -- )
+.balign 16
 .global forth_wstore
 forth_wstore:
     mov (%r15), %rax            # addr
     mov CELL(%r15), %rcx        # x
     movw %cx, (%rax)
     add $2*CELL, %r15
+.Lforth_wstore_end:
     ret
 
 # L@ (32-bit fetch, zero-extended) ( addr -- u )
+.balign 16
 .global forth_lfetch
 forth_lfetch:
     mov (%r15), %rax
     movl (%rax), %eax           # 32-bit load zero-extends into rax
     mov %rax, (%r15)
+.Lforth_lfetch_end:
     ret
 
 # L! (32-bit store, low 32 bits) ( x addr -- )
+.balign 16
 .global forth_lstore
 forth_lstore:
     mov (%r15), %rax            # addr
     mov CELL(%r15), %rcx        # x
     movl %ecx, (%rax)
     add $2*CELL, %r15
+.Lforth_lstore_end:
     ret
 
 # (ioctl) ( fd request argp -- ret )
 # Generic ioctl from Forth. ret is the kernel result (0/positive ok, negative
 # errno). The direct device-control gateway (GPIO/I2C/evdev, device nodes).
+.balign 16
 .global forth_ioctl
 forth_ioctl:
     mov (%r15), %rdx            # argp (top)
@@ -840,6 +1235,7 @@ forth_ioctl:
 # (mmap-dev) ( fd offset size -- addr )
 # Shared read/write mmap of a device fd at a byte offset (a device buffer).
 # addr is the mapping base, or a negative errno on failure.
+.balign 16
 .global forth_mmap_dev
 forth_mmap_dev:
     mov (%r15), %rsi            # size (top)
@@ -853,6 +1249,7 @@ forth_mmap_dev:
 # FILL32 ( value addr count -- )
 # Store COUNT copies of the 32-bit VALUE starting at ADDR (4 bytes each).
 # Fast block fill for 32bpp pixel buffers (clear, fill-rect rows).
+.balign 16
 .global forth_fill32
 forth_fill32:
     mov (%r15), %rcx            # count (top)
@@ -866,6 +1263,7 @@ forth_fill32:
 # ---------- FFI ----------
 # (dlopen) ( zaddr -- handle )
 # Load a shared library by NUL-terminated name/path. 0 on failure.
+.balign 16
 .global forth_dlopen
 forth_dlopen:
     call platform_flush
@@ -876,6 +1274,7 @@ forth_dlopen:
 
 # (dlsym) ( handle zaddr -- fnptr )
 # Resolve a symbol in an open library. 0 on failure.
+.balign 16
 .global forth_dlsym
 forth_dlsym:
     mov (%r15), %rsi            # zaddr (top)
@@ -893,6 +1292,7 @@ forth_dlsym:
 # preserves R12/R13/R15 (LATEST/HERE/DSP) — callee-saved — and requires RSP
 # 16-byte aligned at the call, which our return stack doesn't guarantee, so
 # align around the call.
+.balign 16
 .global forth_ccall
 forth_ccall:
     call platform_flush         # the C function may print for itself, or wait
@@ -951,12 +1351,15 @@ break_check:
 # BUFFERED ( -- )   UNBUFFERED ( -- )   FLUSH ( -- )
 # Whether output to stdout is saved up, and when it goes. See "Buffered output"
 # in platform_linux.s.
+.balign 16
 .global forth_buffered
 forth_buffered:
     jmp platform_buffered
+.balign 16
 .global forth_unbuffered
 forth_unbuffered:
     jmp platform_unbuffered
+.balign 16
 .global forth_flush
 forth_flush:
     jmp platform_flush
@@ -975,6 +1378,7 @@ forth_flush:
 # comes back in XMM0, which this does not read).
 # (ccallf>f) is the same call with the result taken from XMM0 as f32 bits,
 # which is what makes the multi-float register path testable against libm.
+.balign 16
 .global forth_ccallf
 forth_ccallf:
     call platform_flush
@@ -985,6 +1389,7 @@ forth_ccallf:
     push %rbx
     pushq $0                    # integer return
     jmp .Lccallf_common
+.balign 16
 .global forth_ccallf_f
 forth_ccallf_f:
     call platform_flush
@@ -1065,6 +1470,7 @@ forth_ccallf_f:
 # only place the engine touches floating point, and the result is a bit
 # pattern -- the Forth stack still never holds a float. d = 0 gives 0 rather
 # than an infinity, so a bad ratio is silence and not a wild value.
+.balign 16
 .global forth_to_f32
 forth_to_f32:
     mov (%r15), %rcx            # d
@@ -1083,6 +1489,7 @@ forth_to_f32:
 
 # ---------- EMIT (Forth-level) ----------
 # ( char -- )
+.balign 16
 .global forth_emit
 forth_emit:
 
@@ -1092,6 +1499,7 @@ forth_emit:
 
 # ---------- KEY (Forth-level) ----------
 # ( -- char )
+.balign 16
 .global forth_key
 forth_key:
 
@@ -1105,10 +1513,31 @@ forth_key:
 # ( c-addr +n1 -- +n2 )
 # Read a line from stdin into buffer at c-addr, max n1 chars.
 # Handles backspace editing and echo. Returns actual count.
-# Calls platform_key and platform_emit directly (register level).
+# At the end of the input it exits, as KEY does.
+.balign 16
 .global forth_accept
 forth_accept:
 
+    call accept_line            # RAX = count, RDX = the input ended
+    test %rdx, %rdx
+    jnz platform_bye
+
+    # Do NOT echo the newline — record that one is owed, so the next thing
+    # written pays it. A line that prints nothing then keeps its ` ok` on the
+    # command line. (platform_linux.s has the full rule.)
+    movq $1, pending_nl(%rip)
+
+    # Push result: count
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
+
+# accept_line: ACCEPT's work, for a caller that wants to know about the end of
+# the input. Takes ( c-addr +n1 -- ) from the data stack; returns RAX = count
+# and RDX = 1 if the input ended before a newline, else 0.
+# Calls platform_key_or_eof and platform_emit directly (register level).
+.global accept_line
+accept_line:
     call platform_raw_mode      # lazily enter raw mode on first interactive input
     push %rbx
     push %rbp
@@ -1121,7 +1550,9 @@ forth_accept:
     xor %r14d, %r14d            # R14 = count = 0
 
 .Laccept_loop:
-    call platform_key           # RDI = char
+    call platform_key_or_eof    # RDI = char
+    cmp $-1, %rdi
+    je .Laccept_eof
 
     # Check for LF (Enter)
     cmp $10, %rdi
@@ -1173,15 +1604,12 @@ forth_accept:
     xor %r14d, %r14d
 
 .Laccept_done:
-    # Do NOT echo the newline — record that one is owed, so the next thing
-    # written pays it. A line that prints nothing then keeps its ` ok` on the
-    # command line. (platform_linux.s has the full rule.)
-    movq $1, pending_nl(%rip)
-
-    # Push result: count
-    sub $CELL, %r15
-    mov %r14, (%r15)
-
+    xor %edx, %edx
+    jmp .Laccept_ret
+.Laccept_eof:
+    mov $1, %edx
+.Laccept_ret:
+    mov %r14, %rax
     pop %r14
     pop %rbp
     pop %rbx
@@ -1196,6 +1624,7 @@ forth_accept:
 #   - Negative sign before or after prefix (-$FF or $-FF)
 #   - Case-insensitive hex digits (a-f, A-F)
 # Uses BASE variable for default base.
+.balign 16
 .global forth_number
 forth_number:
 
@@ -1351,6 +1780,9 @@ forth_number:
 # Search dictionary for word by name. Case-insensitive.
 # Returns: xt and 1 (immediate), xt and -1 (normal), or
 #          original c-addr u and 0 (not found).
+# An empty name is never found, though :NONAME leaves headers with one.
+# An assembly caller also gets the header it matched in RDX, 0 on a miss.
+.balign 16
 .global forth_find
 forth_find:
 
@@ -1363,6 +1795,9 @@ forth_find:
     mov (%r15), %rcx            # RCX = search length
     mov CELL(%r15), %rsi        # RSI = search c-addr
     add $2*CELL, %r15
+
+    test %rcx, %rcx
+    jz .Lfind_not_found
 
     mov %r12, %rbx              # RBX = current entry (start at LATEST)
 
@@ -1418,6 +1853,7 @@ forth_find:
 
 .Lfind_match:
     mov %rbx, found_entry(%rip)  # record the entry for TO/IS's type check
+    mov %rbx, %rdx              # and hand it to an assembly caller
     # CodePtr is at offset align8(10 + name_len) from entry start
     lea 10+7(%rcx), %rax        # 10 + len + 7
     and $~7, %rax               # round down to 8-byte boundary
@@ -1430,9 +1866,9 @@ forth_find:
     #                -1 = normal
     #                -2 = COMPILE_ONLY (non-immediate)
     #                 2 = IMMEDIATE + COMPILE_ONLY
-    mov %ebp, %edx
-    and $(F_IMMEDIATE | F_COMPILE_ONLY), %edx
-    cmp $(F_IMMEDIATE | F_COMPILE_ONLY), %edx
+    mov %ebp, %ecx
+    and $(F_IMMEDIATE | F_COMPILE_ONLY), %ecx
+    cmp $(F_IMMEDIATE | F_COMPILE_ONLY), %ecx
     je .Lfind_imm_co
     test $F_IMMEDIATE, %ebp
     jnz .Lfind_imm
@@ -1467,6 +1903,7 @@ forth_find:
     mov %rcx, (%r15)            # push u
     sub $CELL, %r15
     movq $0, (%r15)             # push 0
+    xor %edx, %edx              # no header
 
 .Lfind_done:
     pop %r12
@@ -1479,6 +1916,7 @@ forth_find:
 # Extract next space-delimited token from the input buffer.
 # Reads source_addr, source_len, to_in globals.
 # Returns 0 0 if no more tokens.
+.balign 16
 .global forth_parse_word
 forth_parse_word:
 
@@ -1522,6 +1960,7 @@ forth_parse_word:
     mov %rdx, to_in(%rip)         # update to_in
     # len = current position - start
     lea (%rsi,%rdx), %rax
+    mov %rax, name_end(%rip)      # for (name-end?)
     sub %rdi, %rax                # RAX = length
     # Push c-addr and u (c-addr second, u on top)
     sub $CELL, %r15
@@ -1530,9 +1969,29 @@ forth_parse_word:
     mov %rax, (%r15)              # push u (on top)
     ret
 
+# (name-end?) ( -- flag )
+# True if >IN is still where PARSE-WORD stopped, at the end of a name. The
+# interpreter reads every name with it and leaves >IN on the space after, which
+# the standard counts as part of parsing the name. So a word that parses text
+# by another delimiter (WORD) drops that one space, and only then: after a
+# PARSE, or a store to >IN, a space is text.
+.balign 16
+.global forth_name_end_query
+forth_name_end_query:
+    mov source_addr(%rip), %rax
+    add to_in(%rip), %rax
+    xor %ecx, %ecx
+    cmp name_end(%rip), %rax
+    sete %cl
+    neg %rcx
+    sub $CELL, %r15
+    mov %rcx, (%r15)
+    ret
+
 # ---------- EXECUTE (Forth-level) ----------
 # ( xt -- )
 # Call the execution token. Tail-call: word's RET returns to our caller.
+.balign 16
 .global forth_execute
 forth_execute:
 
@@ -1597,6 +2056,7 @@ forth_execute:
 # ---------- DOT (Forth-level) ----------
 # ( n -- )
 # Print top of stack as signed decimal with trailing space.
+.balign 16
 .global forth_dot
 forth_dot:
 
@@ -1612,6 +2072,7 @@ forth_dot:
 # ---------- DOT-S (Forth-level) ----------
 # ( -- )
 # Print stack contents non-destructively as <depth> item1 item2 ...
+.balign 16
 .global forth_dot_s
 forth_dot_s:
     push %rbx
@@ -1665,6 +2126,7 @@ forth_dot_s:
 # Restore terminal and exit. "Goodbye!" is for a person: a command-line script
 # whose output is not going to a terminal (a file, a pipe) leaves quietly, so
 # the word does not end up in the data.
+.balign 16
 .global forth_bye
 forth_bye:
     cmpq $0, script_running(%rip)
@@ -1703,6 +2165,8 @@ msg_does_locals: .ascii "does> cannot see the defining word's locals: "
 .equ msg_does_locals_len, . - msg_does_locals
 msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
+msg_leave_full: .ascii "too many pending (limit 32): "   # the limit is MAX_LEAVES
+.equ msg_leave_full_len, . - msg_leave_full
 msg_redefined: .ascii "redefined "
 .equ msg_redefined_len, . - msg_redefined
 msg_redef_load: .ascii ": redefined "
@@ -1716,8 +2180,10 @@ sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
 msg_undef_defer: .ascii ": uninitialized deferred word\n"
 .equ msg_undef_defer_len, . - msg_undef_defer
+msg_defer_store: .ascii "defer!"      # runs on into the next
 msg_not_defer: .ascii ": not a deferred word\n"
 .equ msg_not_defer_len, . - msg_not_defer
+.equ msg_defer_store_len, . - msg_defer_store
 msg_not_value: .ascii ": not a value or deferred word\n"
 .equ msg_not_value_len, . - msg_not_value
 msg_uncaught: .ascii "uncaught exception: "
@@ -1735,6 +2201,7 @@ msg_uncaught_nl: .ascii "\n"
 #   .quad <value>       (8 bytes)
 #   <next instruction>
 #
+.balign 16
 .global forth_lit
 forth_lit:
 
@@ -1757,6 +2224,889 @@ compile_call:
     sub %rcx, %rax                 # RAX = relative offset
     mov %eax, 1(%r13)              # write 32-bit relative offset
     add $5, %r13                   # advance HERE
+    ret
+
+# ---------- compile_word (internal) ----------
+# The one place that decides how a reference to a word compiles. The outer
+# interpreter comes in at compile_ref, which may leave a number or an address
+# waiting (wait_push). POSTPONE, what it leaves to run and COMPILE, come in at
+# compile_word, which leaves nothing: a program's own code runs next, and that
+# may look at HERE.
+#
+# The calls the compiler makes to its own helpers (forth_lit, the runtime behind
+# does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
+# references and use compile_call directly.
+#
+# In: RAX = xt, RDX = the word's header, or 0 when the caller has only an xt.
+#     With no header, or with (optimize) off, it is a plain call, which is
+#     always right. So is LATEST, the one word (does>) can still change: inside
+#     a definition LATEST is that definition, but `-1 state !` can compile with
+#     none open.
+# Clobbers RAX, RCX, RDX, RSI, RDI, R8, R9, R11.
+.global compile_word
+compile_word:
+    call compile_ref
+    jmp wait_flush
+
+.global compile_ref
+compile_ref:
+    test %rdx, %rdx
+    jnz 1f
+    movq $1, tail_unclean(%rip)     # an xt alone could be any word
+    jmp .Lcref_call
+1:  call tail_judge                 # RSI = may a call to it become a jump?
+    cmpq $0, optimize(%rip)
+    je compile_call
+    cmp %r12, %rdx
+    je .Lcref_call
+    movzbl 9(%rdx), %edi            # Flags2
+    and $F2_TYPE_MASK, %edi
+    lea compile_table(%rip), %rcx
+    mov (%rcx,%rdi,8), %rcx
+    jmp *%rcx                       # RAX = xt, RDX = header
+.Lcref_call:
+    call wait_flush
+    jmp compile_call
+
+# How each type code compiles, one entry for every value the code can hold, so
+# no header can index past the end. The routines read the word's stub: its cell
+# is at xt+5, and the jump (does>) wrote into it at xt+13. Nothing is recorded;
+# the stub stays as it is for ', execute, >body, `to` and `is`.
+.section .data.rel.ro,"aw"
+.balign 8
+compile_table:
+    .quad compile_plain_ref         # 0: plain code
+    .quad compile_defer_ref         # T_DEFER
+    .quad compile_value_ref         # T_VALUE
+    .quad compile_plain_ref         # T_NONAME
+    .quad compile_constant_ref      # T_CONSTANT
+    .quad compile_create_ref        # T_CREATE
+    .quad compile_does_ref          # T_DOES
+    .rept F2_TYPE_MASK - T_DOES
+    .quad compile_plain_ref         # unassigned
+    .endr
+.text
+
+# A call, and one that may end the definition as a jump if RSI says so.  5 bytes
+# A primitive may not need the call (known_word).
+compile_plain_ref:
+    lea dict_space(%rip), %rcx
+    cmp %rcx, %rax
+    jb known_word
+    call wait_flush
+.Lcpr_call:
+    test %rsi, %rsi
+    jz compile_call
+    # fall through
+
+# ---------- compile_call_tail (internal) ----------
+# compile_call, for a callee that does not care whether it was called or jumped
+# to: a return compiled right after it becomes a jump (compile_return). The
+# compiler's own calls to such helpers come here directly.
+# RAX = target.  Clobbers RAX, RCX, RDX.
+compile_call_tail:
+    mov %rax, tail_target(%rip)
+    call compile_call
+    mov %r13, tail_end(%rip)
+    ret
+
+# ---------- tail_judge (internal) ----------
+# What a reference to a word means for tail calls. RAX = xt, RDX = its header,
+# both kept. Returns RSI = 1 if a call to it may become a jump, else 0, and marks
+# the open definition not clean if calling the word could let something reach a
+# return address other than its own.  Clobbers RCX, RDI.
+tail_judge:
+    xor %esi, %esi
+    cmp %r12, %rdx                  # LATEST: (does>) can still change it
+    je .Ltj_unclean
+    movzbl 9(%rdx), %ecx            # Flags2
+    test $F2_CALLED, %cl
+    jnz .Ltj_unclean
+    test $F2_CLEAN, %cl
+    jnz .Ltj_may
+    and $F2_TYPE_MASK, %ecx
+    cmp $T_DEFER, %ecx              # its action can be anything
+    je .Ltj_unclean
+    cmp $T_VALUE, %ecx              # a stub that pushes: nothing to jump to
+    je .Ltj_done                    #   where it is compiled in place
+    cmp $T_CONSTANT, %ecx
+    je .Ltj_done
+    cmp $T_CREATE, %ecx
+    je .Ltj_done
+    cmp $T_DOES, %ecx
+    je .Ltj_does
+    lea dict_space(%rip), %rcx      # a colon word, then, that is not clean, or
+    cmp %rcx, %rax                  #   a primitive with no F2_CALLED
+    jae .Ltj_unclean
+    jmp .Ltj_may
+.Ltj_does:                          # the code is the word's that holds its does>:
+    movslq 14(%rax), %rcx           #   the newest header at or below it
+    lea 18(%rax,%rcx), %rcx
+    mov %rdx, %rdi
+1:  mov (%rdi), %rdi
+    cmp %rcx, %rdi
+    ja 1b
+    test %rdi, %rdi
+    jz .Ltj_unclean
+    testb $F2_CLEAN, 9(%rdi)
+    jz .Ltj_unclean
+.Ltj_may:
+    inc %esi
+    ret
+.Ltj_unclean:
+    movq $1, tail_unclean(%rip)
+.Ltj_done:
+    ret
+
+# ---------- tail_reset (internal) ----------
+# Forget the open definition: `:` and `:noname` start from this, `;` and every
+# abort path leave it. DO nesting is in it because UNLOOP is counted against it.
+# Changes no register.
+.global tail_reset
+tail_reset:
+    movq $0, tail_end(%rip)
+    movq $0, tail_target(%rip)
+    movq $0, tail_join(%rip)
+    movq $0, tail_unloops(%rip)
+    movq $0, tail_unclean(%rip)
+    movq $0, tail_by_hand(%rip)
+    movq $0, tail_self_count(%rip)
+    movq $0, wait_count(%rip)
+    movq $0, wait_direct(%rip)
+    movq $0, do_depth(%rip)
+    movq $0, leave_count(%rip)
+    ret
+
+# ---------- compile_return (internal) ----------
+# Compile the way out of a definition, for `;` and EXIT: release the locals and
+# return. If the last thing compiled is a call that allows it, that call is taken
+# back and the definition ends in a jump to its callee:
+#
+#   call foo ; <release> ; ret      becomes      <release> ; jmp foo
+#
+# Not when a branch lands on the return as well: that path has no call to turn
+# into a jump. Not in a definition with bytes laid down by hand.
+#
+# A call to the definition itself (RECURSE) may become a jump only if the whole
+# definition turns out clean, which is known at `;`. So EXIT compiles it plainly
+# and notes where it is, and tail_self_exits goes back to it.
+#
+# In: RDX = 1 at `;`, 0 at EXIT.  Clobbers RAX, RCX, RDX, RSI, RDI.
+compile_return:
+    movq $0, tail_unloops(%rip)     # what follows is reached some other way
+    cmpq $0, optimize(%rip)
+    je .Lcr_plain
+    cmpq $0, tail_by_hand(%rip)
+    jne .Lcr_plain
+    cmp %r13, tail_end(%rip)
+    jne .Lcr_plain
+    cmp %r13, tail_join(%rip)
+    je .Lcr_plain
+    mov colon_code_len_addr(%rip), %rax
+    mov -8(%rax), %rax              # this definition's own code
+    cmp %rax, tail_target(%rip)
+    jne .Lcr_jump
+    test %rdx, %rdx
+    jz .Lcr_self_exit
+    cmpq $0, tail_unclean(%rip)
+    jne .Lcr_plain
+.Lcr_jump:
+    movq $0, tail_end(%rip)
+    sub $5, %r13                    # take the call back
+    call compile_local_release
+    mov tail_target(%rip), %rax
+    jmp compile_branch_back         # JMP rel32
+.Lcr_plain:
+    movq $0, tail_end(%rip)
+    call compile_local_release
+    jmp compile_ret
+.Lcr_self_exit:
+    cmpq $MAX_SELF_EXITS, tail_self_count(%rip)
+    jae .Lcr_plain                  # no room to note it: it stays a call
+    lea -5(%r13), %rax
+    push %rax                       # the call
+    call .Lcr_plain
+    pop %rax
+    mov tail_self_count(%rip), %rcx
+    lea tail_self_sites(%rip), %rdx
+    shl $4, %rcx
+    mov %rax, (%rdx,%rcx)
+    lea -1(%r13), %rax
+    mov %rax, 8(%rdx,%rcx)          # the RET
+    incq tail_self_count(%rip)
+    ret
+
+# tail_self_exits — at `;`, in a definition that is clean: turn each noted
+# `recurse exit` into a jump to the start. The release code moves down over the
+# call, the jump takes the five bytes after it, and the RET is never reached.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
+tail_self_exits:
+    mov tail_self_count(%rip), %rdx
+.Ltse_next:
+    dec %rdx
+    js .Ltse_done
+    mov %rdx, %rax
+    shl $4, %rax
+    lea tail_self_sites(%rip), %rcx
+    mov (%rcx,%rax), %rdi           # the call
+    mov 8(%rcx,%rax), %rax          # the RET
+    lea 5(%rdi), %rsi
+    mov %rax, %rcx
+    sub %rsi, %rcx                  # length of the release code
+    cld
+    rep movsb                       # leaves RDI five bytes before the RET
+    movb $0xE9, (%rdi)
+    mov colon_code_len_addr(%rip), %rcx
+    mov -8(%rcx), %rcx
+    sub %rax, %rcx                  # the jump ends where the RET is
+    mov %ecx, 1(%rdi)
+    jmp .Ltse_next
+.Ltse_done:
+    ret
+
+# A constant's number and a created word's body address wait like a number that
+# was typed. The stub's cell has it, and nothing writes that cell once the word
+# is complete.  11 bytes if it is pushed after all, or 17 for a wide number
+compile_constant_ref:
+    mov 5(%rax), %rax
+    xor %ecx, %ecx                  # WAIT_NUMBER
+    jmp wait_push
+compile_create_ref:
+    mov 5(%rax), %rax
+    mov $WAIT_ADDRESS, %ecx
+    jmp wait_push
+
+# Load the cell when the code runs, since `to` may write it at any time.
+#   mov cell(%rip),%rax ; sub $8,%r15 ; mov %rax,(%r15)             14 bytes
+compile_value_ref:
+    call wait_flush
+    CHECK_DICT 14
+    movb $0x48, 0(%r13)             # mov rel32(%rip), %rax
+    movb $0x8B, 1(%r13)
+    movb $0x05, 2(%r13)
+    lea 5(%rax), %rax               # the cell...
+    lea 7(%r13), %rcx               # ...from the end of the instruction
+    sub %rcx, %rax
+    mov %eax, 3(%r13)
+    movb $0x49, 7(%r13)             # sub $8, %r15
+    movb $0x83, 8(%r13)
+    movb $0xEF, 9(%r13)
+    movb $0x08, 10(%r13)
+    movb $0x49, 11(%r13)            # mov %rax, (%r15)
+    movb $0x89, 12(%r13)
+    movb $0x07, 13(%r13)
+    add $14, %r13
+    ret
+
+# Call through the cell, since `is` may write it at any time. Until it does, the
+# cell holds the stub that reports the word as uninitialized.
+#   call *cell(%rip)                                                 6 bytes
+compile_defer_ref:
+    call wait_flush
+    CHECK_DICT 6
+    movb $0xFF, 0(%r13)
+    movb $0x15, 1(%r13)
+    lea 5(%rax), %rax
+    lea 6(%r13), %rcx
+    sub %rcx, %rax
+    mov %eax, 2(%r13)
+    add $6, %r13
+    ret
+
+# Push the body address, then call the does> code the stub jumps to.  16 bytes
+compile_does_ref:
+    call wait_flush
+    push %rax
+    mov 5(%rax), %rax
+    call compile_literal_imm
+    pop %rcx
+    movslq 14(%rcx), %rax           # the stub's jmp rel32...
+    lea 18(%rcx,%rax), %rax         # ...counts from the end of the jmp
+    jmp .Lcpr_call
+
+# ---------- Waiting items ----------
+# A number or an address is not compiled when it is met. It waits here, so that
+# the next word can use it: `1024 4 *` compiles one number, and `4 +` one add.
+# Constants, the body addresses of created words, [char], literal, and the cell
+# that `to` writes come in the same way.
+#
+# The rule: everything waiting is written out before any call or branch, any
+# place a branch lands, any immediate word without F2_WAITS, a local, and the
+# end of the line. So the queue is empty whenever anything but the outer
+# interpreter's own loop is running, and HERE can be trusted there.
+#
+# A comparison waits too, for IF, WHILE or UNTIL to make one compare and jump of
+# it (compile_test). It is the only item then: whatever was under it has been
+# written out, and anything that joins the queue has it written out first, as
+# the flag it leaves. So known_fold and the known_ routines never meet one.
+#
+# An item is a value and a type, and the type is one of these:
+.equ WAIT_NUMBER,  0
+.equ WAIT_ADDRESS, 1                # points into the dictionary
+.equ WAIT_COMPARE, 2                # a comparison, with its K_ code in bits 8-15
+                                    #   and in 16-23 the bytes to copy (copy_word).
+                                    #   The value is its known operand, and bit 0
+                                    #   says if that is an address
+.equ WAIT_STACK,   4                # with WAIT_COMPARE: all its operands are on
+                                    #   the stack, and the value is its xt
+.equ MAX_WAITING,  8
+
+# compile_number — a number the program gives: RAX.  Clobbers RAX, RCX, RDX, RSI.
+compile_number:
+    cmpq $0, optimize(%rip)
+    je compile_literal_imm
+    xor %ecx, %ecx                  # WAIT_NUMBER
+    # fall through
+
+# wait_push — RAX = value, RCX = type. If there is no room, the others are
+# written out first.  Clobbers RDX, RSI.
+wait_push:
+    call wait_flag
+    cmpq $MAX_WAITING, wait_count(%rip)
+    jb wait_append
+    call wait_flush
+wait_append:
+    mov wait_count(%rip), %rdx
+    shl $4, %rdx
+    lea wait_items(%rip), %rsi
+    mov %rax, (%rsi,%rdx)
+    mov %rcx, 8(%rsi,%rdx)
+    incq wait_count(%rip)
+    ret
+
+# wait_flag — a comparison that waits is wanted as a flag after all: write it out.
+# Changes no register but the flags.
+wait_flag:
+    cmpq $0, wait_count(%rip)
+    je 1f
+    testb $WAIT_COMPARE, wait_items+8(%rip)
+    jnz wait_flush
+1:  ret
+
+# wait_top — RAX = the newest item's value.  wait_pop takes it off as well.
+# Neither changes any other register.
+wait_top:
+    push %rcx
+    mov wait_count(%rip), %rcx
+    shl $4, %rcx
+    lea wait_items-16(%rip), %rax
+    mov (%rax,%rcx), %rax
+    pop %rcx
+    ret
+wait_pop:
+    call wait_top
+    decq wait_count(%rip)
+    ret
+
+# wait_settle — the end of a word with F2_WAITS that may leave something waiting.
+# Only the outer interpreter knows what comes next. If a program ran the word
+# (`postpone literal`), its own code comes next, and that may look at HERE.
+wait_settle:
+    cmpq $0, wait_direct(%rip)
+    je wait_flush
+    ret
+
+# wait_flush — write out everything that waits, oldest first.
+# Changes no register but the flags.
+.global wait_flush
+wait_flush:
+    cmpq $0, wait_count(%rip)
+    je 2f
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rbp
+    push %r10                       # compile_item uses it to copy a comparison
+    mov wait_count(%rip), %rbp
+    movq $0, wait_count(%rip)       # first: a full dictionary throws from here,
+    lea wait_items(%rip), %rbx      #   and THROW flushes
+1:  mov (%rbx), %rax
+    mov 8(%rbx), %rdx
+    call compile_item
+    add $16, %rbx
+    dec %rbp
+    jnz 1b
+    pop %r10
+    pop %rbp
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+2:  ret
+
+# compile_item — RAX = value, RDX = type. A number and an address are both an
+# immediate here. A comparison leaves its flag: its own code or a call to it, if
+# its operands are on the stack, or else the instructions that hold the one that
+# is known.
+# Clobbers RAX, RCX, RDX, R10.
+compile_item:
+    test $WAIT_COMPARE, %dl
+    jz compile_literal_imm
+    test $WAIT_STACK, %dl
+    jz lay_flag
+    shr $16, %edx
+    movzbl %dl, %r10d               # bytes to copy
+    jmp copy_or_call
+
+# ---------- copy_word (internal) ----------
+# Compile a reference to a primitive as a copy of the primitive: RAX = xt, R10 =
+# how many bytes of it there are before its ret, from its header, or 0 if it may
+# not be copied. The instructions come from the routine itself, so the two cannot
+# differ.
+# The words on the return stack find a return address in their way when they are
+# called and none in a definition. Theirs is a form of its own, beside the routine,
+# and bits 8-15 of R10 say how far into the routine it starts.
+# If it is not copied it is a call, and copy_word goes by RSI as compile_plain_ref
+# does. copy_or_call is for a comparison, and none of those is F2_CALLED.
+# Clobbers RAX, RCX, RDX, R10.
+copy_word:
+    movzbl %r10b, %ecx
+    dec %ecx                        # 0 is over the limit too
+    cmp $COPY_MAX, %ecx
+    jae .Lcpr_call
+    jmp .Lcw_copy
+copy_or_call:
+    lea -1(%r10), %ecx
+    cmp $COPY_MAX, %ecx
+    jae compile_call_tail
+.Lcw_copy:
+    CHECK_DICT COPY_MAX
+    push %rsi
+    push %rdi
+    movzbl %r10b, %ecx
+    shr $8, %r10d
+    lea (%rax,%r10), %rsi
+    mov %r13, %rdi
+    cld
+    rep movsb
+    mov %rdi, %r13
+    pop %rdi
+    pop %rsi
+    ret
+
+# ---------- known_word (internal) ----------
+# A reference to a primitive. One that is a pure function of its inputs, all of
+# them waiting, runs now, and its results wait in their place. A comparison
+# waits. One with a K_ code compiles as instructions that hold what is on top of
+# the stack, if that is known. Anything else has everything written out first, and
+# then is a copy of the primitive if it is marked COPY, or a call.
+# In: RAX = xt, RDX = header, RSI as for compile_plain_ref.
+known_word:
+    call wait_flag
+    push %rax
+    push %rsi
+    mov %rdx, %rax
+    call meta_from_entry            # clobbers RCX
+    movzwl 4(%rax), %ecx            # CL = K_ code, CH = inputs
+    movzwl 6(%rax), %r10d           # what copy_word takes; nothing below changes R10
+    testb $F2_PURE, 9(%rdx)
+    jz 1f
+    movzbl %ch, %edi
+    cmp wait_count(%rip), %rdi
+    ja 1f                           # not all of them are known
+    cmpq $MAX_WAITING, wait_count(%rip)
+    jae 1f                          # DUP and the like have to have room
+    pop %rsi
+    pop %rax
+    jmp known_fold
+1:  movzbl %cl, %ecx
+    lea -K_EQ(%rcx), %edi
+    cmp $K_ZGT - K_EQ, %edi
+    jbe wait_compare
+    test %ecx, %ecx
+    jz .Lkw_none
+    cmpq $0, wait_count(%rip)
+    je .Lkw_none
+    shl $4, %ecx
+    lea known_table-16(%rip), %rdi
+    mov 8(%rdi,%rcx), %rdx          # what sets this word apart from its kind
+    call *(%rdi,%rcx)               # RAX = 0: it has no short form for this one
+    test %eax, %eax
+    jz .Lkw_none
+    pop %rsi
+    pop %rax
+    ret
+.Lkw_none:
+    pop %rsi
+    pop %rax
+    call wait_flush                 # no comparison: wait_flag saw to that
+    jmp copy_word
+
+# wait_compare — the end of known_word for a comparison, RCX = its K_ code. It
+# takes the known operand off the queue if there is one, and waits.
+wait_compare:
+    shl $8, %ecx
+    or $WAIT_COMPARE, %ecx
+    cmpq $0, wait_count(%rip)
+    je 1f
+    cmp $K_ZEQ << 8, %ecx           # a zero test comes here with its operand
+    jae 1f                          #   known only when the queue is full
+    mov wait_count(%rip), %rdi
+    dec %rdi
+    mov %rdi, wait_count(%rip)
+    shl $4, %rdi
+    lea wait_items(%rip), %rsi
+    mov (%rsi,%rdi), %rax
+    or 8(%rsi,%rdi), %rcx           # is it an address?
+    jmp 2f
+1:  shl $16, %r10d
+    or %r10d, %ecx
+    or $WAIT_STACK, %ecx
+    mov 8(%rsp), %rax               # the xt
+2:  call wait_flush
+    call wait_append
+    pop %rsi
+    add $CELL, %rsp
+    ret
+
+# known_fold — run the primitive at RAX on the RDI newest items. The answer is
+# the primitive's own, so it cannot differ from what the call would leave.
+# An answer that still points into the dictionary, worked out from an address,
+# is an address.
+known_fold:
+    push %rbx
+    push %rbp
+    mov %r15, %rbx
+    mov wait_count(%rip), %rcx
+    sub %rdi, %rcx
+    mov %rcx, wait_count(%rip)
+    shl $4, %rcx
+    lea wait_items(%rip), %rsi
+    add %rcx, %rsi                  # the deepest of them
+    xor %ebp, %ebp
+1:  mov (%rsi), %rcx
+    sub $CELL, %r15
+    mov %rcx, (%r15)
+    or 8(%rsi), %rbp                # RBP = was any of them an address?
+    add $16, %rsi
+    dec %rdi
+    jnz 1b
+    call *%rax
+    mov %rbx, %rdi                  # RDI goes from the deepest result to the top
+2:  cmp %r15, %rdi
+    jbe 4f
+    sub $CELL, %rdi
+    mov (%rdi), %rax
+    mov %rbp, %rcx
+    lea dict_space(%rip), %rdx
+    cmp %rdx, %rax
+    jb 3f
+    lea dict_space+DICT_SPACE_SIZE(%rip), %rdx
+    cmp %rdx, %rax
+    jb 5f
+3:  xor %ecx, %ecx                  # WAIT_NUMBER
+5:  call wait_append
+    jmp 2b
+4:  mov %rbx, %r15
+    pop %rbp
+    pop %rbx
+    ret
+
+# What to do for each K_ code: the routine, and what sets the word apart. They
+# compile what the primitive does with the value built in, touch the deepest
+# stack item that it touches, and return RAX = 1. RDX = the second column.
+#   An opcode: the bytes of it in bits 0-15, how many in bits 24-31, and in
+#   bits 16-23 how many bytes of an immediate follow the address.
+.section .data.rel.ro,"aw"
+.balign 8
+known_table:
+    .quad known_alu, 0x00           # K_ADD: the /digit of 81 and 83, times 8
+    .quad known_alu, 0x28           # K_SUB
+    .quad known_mul, 0
+    .quad known_alu, 0x20           # K_AND
+    .quad known_alu, 0x08           # K_OR
+    .quad known_alu, 0x30           # K_XOR
+    .quad known_shift, 0x27         # K_LSHIFT: the ModRM byte of C1
+    .quad known_shift, 0x2F         # K_RSHIFT
+    # comparisons wait, and compare_cc reads the second byte of SETcc from here
+    .quad 0, 0x94                   # K_EQ
+    .quad 0, 0x95                   # K_NE
+    .quad 0, 0x9C                   # K_LT
+    .quad 0, 0x9F                   # K_GT
+    .quad 0, 0x9E                   # K_LE
+    .quad 0, 0x9D                   # K_GE
+    .quad 0, 0x92                   # K_ULT
+    .quad 0, 0x96                   # K_ULE
+    .quad 0, 0x93                   # K_UGE
+    .quad 0, 0x94                   # K_ZEQ
+    .quad 0, 0x95                   # K_ZNE
+    .quad 0, 0x9C                   # K_ZLT
+    .quad 0, 0x9F                   # K_ZGT
+    .quad known_fetch, 0x02008B48   # K_FETCH:  mov    mem, %rax
+    .quad known_fetch, 0x0200B60F   # K_CFETCH: movzbl mem, %eax
+    .quad known_fetch, 0x0200B70F   # K_WFETCH: movzwl mem, %eax
+    .quad known_fetch, 0x0100008B   # K_LFETCH: mov    mem, %eax
+    # stores: with the value in RCX, and with it an immediate
+    .quad known_store, 0x0204C74802008948   # K_STORE
+    .quad known_store, 0x010100C601000088   # K_CSTORE
+    .quad known_store, 0x0202C76602008966   # K_WSTORE
+    .quad known_store, 0x010400C701000089   # K_LSTORE
+    .quad known_plus_store, 0
+    .quad known_pick, 0
+.text
+
+.equ KNOWN_MAX, 48                  # more than any of them lays down
+
+# known_take — RAX = the top item; the others are written out, and there is room.
+# Keeps RDX.  Clobbers RCX.
+known_take:
+    call wait_pop
+    call wait_flush
+known_room:
+    push %rdx
+    CHECK_DICT KNOWN_MAX
+    pop %rdx
+    ret
+
+# lay_push — sub $8,%r15 ; mov %rax,(%r15)                             7 bytes
+lay_push:
+    movl $0x08EF8349, (%r13)
+    movl $0x00078949, 4(%r13)
+    add $7, %r13
+    ret
+
+# lay_alu — <op>q $RAX, (%r15), with RDX = the operation, as in 81 /digit.
+#   4 bytes if it fits a signed byte, 7 if it fits 32 bits, or 13 through RAX
+# Clobbers RCX.
+lay_alu:
+    movsbq %al, %rcx
+    cmp %rax, %rcx
+    jne 1f
+    movw $0x8349, (%r13)
+    lea 0x07(%rdx), %ecx
+    movb %cl, 2(%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    ret
+1:  movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne 2f
+    movw $0x8149, (%r13)
+    lea 0x07(%rdx), %ecx
+    movb %cl, 2(%r13)
+    mov %eax, 3(%r13)
+    add $7, %r13
+    ret
+2:  movw $0xB848, (%r13)            # mov $imm64, %rax
+    mov %rax, 2(%r13)
+    movb $0x49, 10(%r13)            # <op> %rax, (%r15)
+    lea 0x01(%rdx), %ecx
+    movb %cl, 11(%r13)
+    movb $0x07, 12(%r13)
+    add $13, %r13
+    ret
+
+# lay_mem — an instruction with the opcode RDX, the register field R9 (times 8),
+# and the memory at RAX as its operand. Any address does: one too far from here
+# goes through the register RAX, which the instruction may then not use as well.
+# Clobbers RCX, R8, R11.
+lay_mem:
+    mov %edx, %r8d
+    shr $24, %r8d                   # bytes of opcode
+    lea 5(%r13,%r8), %r11           # where the instruction ends
+    mov %edx, %ecx
+    shr $16, %ecx
+    movzbl %cl, %ecx                # with the immediate that follows
+    add %rcx, %r11
+    mov %rax, %rcx
+    sub %r11, %rcx
+    movslq %ecx, %r11
+    cmp %rcx, %r11
+    jne 1f
+    mov %edx, (%r13)
+    add %r8, %r13
+    lea 0x05(%r9), %r11d            # disp32(%rip)
+    movb %r11b, (%r13)
+    mov %ecx, 1(%r13)
+    add $5, %r13
+    ret
+1:  movw $0xB848, (%r13)            # mov $imm64, %rax
+    mov %rax, 2(%r13)
+    mov %edx, 10(%r13)
+    lea 10(%r13,%r8), %r13
+    movb %r9b, (%r13)               # (%rax)
+    inc %r13
+    ret
+
+known_alu:
+    call known_take
+    call lay_alu
+    mov $1, %eax
+    ret
+
+#   imul $n, (%r15), %rax ; mov %rax, (%r15)             7, 10 or 17 bytes
+known_mul:
+    call known_take
+    movsbq %al, %rcx
+    cmp %rax, %rcx
+    jne 1f
+    movl $0x00076B49, (%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    jmp 3f
+1:  movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne 2f
+    movl $0x00076949, (%r13)
+    mov %eax, 3(%r13)
+    add $7, %r13
+    jmp 3f
+2:  movw $0xB848, (%r13)            # mov $imm64, %rax
+    mov %rax, 2(%r13)
+    movl $0x07AF0F49, 10(%r13)      # imul (%r15), %rax
+    add $14, %r13
+3:  movl $0x00078949, (%r13)
+    add $3, %r13
+    mov $1, %eax
+    ret
+
+# The count is taken modulo 64, as the primitive's shift by CL takes it.
+#   shlq $n, (%r15)                                                 4 bytes
+known_shift:
+    call known_take
+    and $63, %eax
+    movw $0xC149, (%r13)
+    movb %dl, 2(%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    mov $1, %eax
+    ret
+
+# compare_cc — RDX = the type of a comparison that waits. Returns RDX = the second
+# byte of the SETcc for it.  Changes no other register.
+compare_cc:
+    push %rcx
+    movzbl %dh, %edx
+    shl $4, %edx
+    lea known_table-8(%rip), %rcx
+    mov (%rcx,%rdx), %rdx
+    pop %rcx
+    ret
+
+# lay_flag — a comparison with the known operand RAX, of type RDX, as a flag.
+#   xor %ecx, %ecx ; cmpq $n, (%r15) ; setCC %cl ; neg %rcx ; mov %rcx, (%r15)
+#                                                       15, 18 or 24 bytes
+# Clobbers RCX, RDX.
+lay_flag:
+    call known_room
+    call compare_cc
+    movw $0xC931, (%r13)
+    add $2, %r13
+    push %rdx
+    mov $0x38, %edx                 # CMP is 81 /7
+    call lay_alu
+    pop %rdx
+    movb $0x0F, (%r13)
+    movb %dl, 1(%r13)
+    movb $0xC1, 2(%r13)
+    movl $0x49D9F748, 3(%r13)
+    movw $0x0F89, 7(%r13)
+    add $9, %r13
+    ret
+
+#   mov addr, %rax ; sub $8, %r15 ; mov %rax, (%r15)            13 or 14 bytes
+known_fetch:
+    call known_take
+    xor %r9d, %r9d
+    call lay_mem
+    call lay_push
+    mov $1, %eax
+    ret
+
+# With the value on the stack:
+#   mov (%r15), %rcx ; mov %rcx, addr ; add $8, %r15             13 or 14 bytes
+# With the value known too:
+#   movq $value, addr                                             7 to 11 bytes
+known_store:
+    call wait_pop
+    mov %rax, %rsi                  # the address
+    cmpq $0, wait_count(%rip)
+    je known_store_top
+    call known_take                 # the value
+    cmp $0x48, %dl                  # K_STORE: only a whole cell can be too wide for its
+    jne 1f                          #   immediate, which is signed
+    movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne known_store_wide
+1:  shr $32, %rdx
+known_store_imm:                    # +! joins here, and at the next two,
+    mov %rax, %rdi                  #   with the opcode of an ADD
+    mov %rsi, %rax
+    xor %r9d, %r9d
+    call lay_mem
+    mov %edi, (%r13)
+    shr $16, %edx
+    movzbl %dl, %edx
+    add %rdx, %r13
+    mov $1, %eax
+    ret
+known_store_wide:
+    movw $0xB948, (%r13)            # mov $imm64, %rcx
+    mov %rax, 2(%r13)
+    add $10, %r13
+    mov %rsi, %rax
+    mov $0x08, %r9d                 # RCX
+    call lay_mem
+    mov $1, %eax
+    ret
+known_store_top:
+    call known_room
+    movl $0x000F8B49, (%r13)        # mov (%r15), %rcx
+    add $3, %r13
+    mov %rsi, %rax
+    mov $0x08, %r9d                 # RCX
+    call lay_mem
+    movl $0x08C78349, (%r13)        # add $8, %r15
+    add $4, %r13
+    mov $1, %eax
+    ret
+
+# With the number on the stack:
+#   mov (%r15), %rcx ; add %rcx, addr ; add $8, %r15                  14 bytes
+# With the number known too:
+#   addq $n, addr                                                8 or 11 bytes
+known_plus_store:
+    call wait_pop
+    mov %rax, %rsi
+    mov $0x02000148, %edx           # add %rcx, mem
+    cmpq $0, wait_count(%rip)
+    je known_store_top
+    call known_take                 # the number
+    movsbq %al, %rcx
+    cmp %rax, %rcx
+    mov $0x02018348, %ecx           # addq $imm8, mem
+    je 1f
+    movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne known_store_wide
+    mov $0x02048148, %ecx           # addq $imm32, mem
+1:  mov %ecx, %edx
+    jmp known_store_imm
+
+# The item at that depth, if the instruction can hold how deep it is.
+#   mov n*8(%r15), %rax ; sub $8, %r15 ; mov %rax, (%r15)       11 or 14 bytes
+known_pick:
+    call wait_top
+    cmp $4095, %rax                 # as far as ARM64's LDR reaches
+    ja 2f
+    call known_take
+    shl $3, %eax
+    cmp $127, %eax
+    ja 1f
+    movl $0x00478B49, (%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    call lay_push
+    mov $1, %eax
+    ret
+1:  movl $0x00878B49, (%r13)
+    mov %eax, 3(%r13)
+    add $7, %r13
+    call lay_push
+    mov $1, %eax
+    ret
+2:  xor %eax, %eax
     ret
 
 # ---------- compile_ret (internal) ----------
@@ -1851,15 +3201,28 @@ compile_literal:
 #   48 85 C0           test %rax, %rax      (3)
 #   0F 84 [offset32]   jz rel32             (6)
 #
+# compile_test does the same for a comparison that waits, with no flag. If one
+# operand is known, and for the zero tests, where it is 0:
+#   49 83 3F [n]       cmpq $n, (%r15)      (4, or 7 or 13 as lay_alu says)
+#   4D 8D 7F 08        lea 8(%r15), %r15    (4)   keeps the flags
+#   0F 8x [offset32]   jCC rel32            (6)
+# and with both on the stack:
+#   49 8B 07           mov (%r15), %rax     (3)
+#   49 83 C7 10        add $16, %r15        (4)
+#   49 39 47 F8        cmp %rax, -8(%r15)   (4)
+#   0F 8x [offset32]   jCC rel32            (6)
+# The jump is taken when the comparison is false.
+#
 # branch emits 5 bytes:
 #   E9 [offset32]      jmp rel32            (5)
 #
-# Offset formula for both: target - (offset_field_addr + 4)
+# Offset formula for all of them: target - (offset_field_addr + 4)
 
 # compile_0branch — emit forward conditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_0branch:
     CHECK_DICT 16
+    TAIL_FLOW
     movb $0x49, (%r13)             # mov (%r15), %rax
     movb $0x8B, 1(%r13)
     movb $0x07, 2(%r13)
@@ -1877,10 +3240,52 @@ compile_0branch:
     add $16, %r13                  # advance HERE
     ret
 
+# compile_test — what IF, WHILE and UNTIL compile: a conditional branch with a
+# placeholder offset, taken when what is tested is false. If a comparison waits
+# it is used up here. Anything else that waits is written out.
+# Returns: RAX = address of the 4-byte offset field (for patching).
+compile_test:
+    cmpq $0, wait_count(%rip)
+    je compile_0branch
+    testb $WAIT_COMPARE, wait_items+8(%rip)
+    jnz 1f
+    call wait_flush
+    jmp compile_0branch
+1:  movq $0, wait_count(%rip)
+    TAIL_FLOW
+    call known_room
+    mov wait_items(%rip), %rax
+    mov wait_items+8(%rip), %rdx
+    push %rdx
+    test $WAIT_STACK, %dl
+    jz 2f
+    xor %eax, %eax                  # a zero test compares with 0
+    cmp $K_ZEQ, %dh
+    jae 2f
+    movl $0x49078B49, (%r13)        # mov (%r15), %rax
+    movl $0x4910C783, 4(%r13)       # add $16, %r15
+    movl $0x00F84739, 8(%r13)       # cmp %rax, -8(%r15)
+    add $11, %r13
+    jmp 3f
+2:  mov $0x38, %edx                 # CMP is 81 /7
+    call lay_alu
+    movl $0x087F8D4D, (%r13)        # lea 8(%r15), %r15
+    add $4, %r13
+3:  pop %rdx
+    call compare_cc
+    xor $0x11, %edx                 # SETcc to Jcc, and the opposite condition
+    movb $0x0F, (%r13)
+    movb %dl, 1(%r13)
+    movl $0, 2(%r13)                # placeholder offset
+    lea 2(%r13), %rax
+    add $6, %r13
+    ret
+
 # compile_branch — emit forward unconditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_branch:
     CHECK_DICT 5
+    TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     movl $0, 1(%r13)               # placeholder offset
     lea 1(%r13), %rax              # RAX = address of offset field
@@ -1890,40 +3295,19 @@ compile_branch:
 # patch_forward — patch a forward branch to jump to current HERE.
 # Input: RAX = address of the 4-byte offset field.
 patch_forward:
+    TAIL_FLOW
+    mov %r13, tail_join(%rip)      # a return compiled here has two ways in
     mov %r13, %rcx                 # RCX = HERE (target)
     sub %rax, %rcx                 # RCX = HERE - offset_addr
     sub $4, %rcx                   # RCX = HERE - (offset_addr + 4)
     mov %ecx, (%rax)               # write 32-bit offset
     ret
 
-# compile_0branch_back — emit conditional backward branch to known target.
-# Input: RAX = target address.
-compile_0branch_back:
-    CHECK_DICT 16
-    push %rax                      # save target
-    movb $0x49, (%r13)             # mov (%r15), %rax
-    movb $0x8B, 1(%r13)
-    movb $0x07, 2(%r13)
-    movb $0x49, 3(%r13)            # add $8, %r15
-    movb $0x83, 4(%r13)
-    movb $0xC7, 5(%r13)
-    movb $0x08, 6(%r13)
-    movb $0x48, 7(%r13)            # test %rax, %rax
-    movb $0x85, 8(%r13)
-    movb $0xC0, 9(%r13)
-    movb $0x0F, 10(%r13)           # jz rel32
-    movb $0x84, 11(%r13)
-    pop %rax                       # RAX = target
-    lea 16(%r13), %rcx             # RCX = HERE after emission
-    sub %rcx, %rax                 # RAX = target - (HERE + 16)
-    mov %eax, 12(%r13)             # write offset
-    add $16, %r13                  # advance HERE
-    ret
-
 # compile_branch_back — emit unconditional backward branch to known target.
 # Input: RAX = target address.
 compile_branch_back:
     CHECK_DICT 5
+    TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     lea 5(%r13), %rcx              # RCX = address after instruction
     sub %rcx, %rax                 # RAX = target - (HERE + 5)
@@ -2074,6 +3458,7 @@ src_finalize:
     ret
 
 # (source-path) ( id -- c-addr u )  Resolved path for a source-id, or 0 0.
+.balign 16
 .global forth_source_path
 forth_source_path:
     mov (%r15), %rax               # id
@@ -2103,6 +3488,7 @@ forth_source_path:
 # file of the loads currently in progress — which is how core.fs's require
 # cycle guard learns about a load that started here rather than through its
 # own wrapper (the startup file, core.fs). Pair it with (source-path).
+.balign 16
 .global forth_cur_src
 forth_cur_src:
     sub $CELL, %r15
@@ -2113,6 +3499,7 @@ forth_cur_src:
 # (find-meta) ( c-addr u -- xt off len srcid flag )
 # Look up name (case-insensitive, skipping hidden words) and return its source
 # metadata. flag = -1 found / 0 not found (other cells 0 when not found).
+.balign 16
 .global forth_find_meta
 forth_find_meta:
     mov (%r15), %rdx               # rdx = u (name length)
@@ -2465,7 +3852,7 @@ build_header_anon:
     movb %al, (%r13)
     inc %r13
 
-    # Write Flags2 byte (type = 0, ordinary; DEFER retags after)
+    # Write Flags2 byte (type = 0, plain code; the defining word retags after)
     movb $0, (%r13)
     inc %r13
 
@@ -2581,6 +3968,7 @@ build_header_anon:
 # ( -- )
 # Parse the next word, create a dictionary header at HERE, and enter
 # compile mode.  The new entry is marked HIDDEN until ; completes it.
+.balign 16
 .global forth_colon
 forth_colon:
     push %rbx
@@ -2589,6 +3977,7 @@ forth_colon:
     call build_header
     jc .Lcolon_done                 # error → bail
 
+    call tail_reset
     # Save data stack depth for control-flow balance check in ;
     mov %r15, colon_dsp(%rip)
 
@@ -2605,24 +3994,43 @@ forth_colon:
 # End a colon definition: compile RET, fill code_len, clear HIDDEN,
 # return to interpret mode.
 #
+.balign 16
 .global forth_semicolon
 forth_semicolon:
-    # Guard: must be in compile mode
+    # Guard: a definition must be open. That is LATEST's HIDDEN bit and not
+    # STATE, which `[` makes 0 inside a definition: a word that postpones `;`
+    # ends the definition from there too. STATE alone counts as well, for a
+    # program that set it with nothing open.
+    testb $F_HIDDEN, 8(%r12)
+    jnz .Lsemi_open
     cmpq $0, state(%rip)
     je .Lsemi_err
+.Lsemi_open:
 
     # Check control-flow stack balance: DSP must match what : saved
     mov colon_dsp(%rip), %rax
     cmp %rax, %r15
     jne .Lsemi_unbalanced
 
-    # Release the frame BEFORE the RET, then forget the names: the list is
-    # per-definition, and a leftover would silently rename words in the next one.
-    call compile_local_release
+    # Compile the return, which releases the frame first, then forget the names:
+    # the list is per-definition, and a leftover would silently rename words in
+    # the next one.
+    mov $1, %edx
+    call compile_return
     movq $0, locals_count(%rip)
 
-    # Compile RET
-    call compile_ret
+    # Nothing in it reached past its own return address: say so in the header,
+    # and let its own tail recursions jump.
+    cmpq $0, tail_unclean(%rip)
+    jne .Lsemi_unclean
+    testb $F_HIDDEN, 8(%r12)        # LATEST is the word being ended, unless
+    jz .Lsemi_unclean               #   STATE was set by hand with none open
+    orb $F2_CLEAN, 9(%r12)
+    cmpq $0, optimize(%rip)
+    je .Lsemi_unclean
+    call tail_self_exits
+.Lsemi_unclean:
+    call tail_reset
 
     # Calculate code length and write it (skip for :NONAME)
     mov colon_code_len_addr(%rip), %rax   # RAX = code_len field address
@@ -2682,15 +4090,17 @@ forth_semicolon:
                                     #   label used to open-code
 
 .Lsemi_err:
-    # ; reached in interpret mode. The outer interpreter rejects it before
-    # here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is the
-    # backstop for the paths that bypass that check, notably ' ; EXECUTE.
+    # ; reached with nothing to end. The outer interpreter rejects a typed one
+    # before here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is
+    # the backstop for the paths that bypass that check, notably ' ; EXECUTE
+    # and a word that postpones it.
     # Do nothing: compiling a RET at HERE would corrupt whatever is there.
     ret
 
 # ---------- IMMEDIATE (Forth-level) ----------
 # ( -- )
 # Set the IMMEDIATE flag on the most recent dictionary entry.
+.balign 16
 .global forth_immediate
 forth_immediate:
     orb $F_IMMEDIATE, 8(%r12)
@@ -2701,6 +4111,7 @@ forth_immediate:
 # Parse the next word and look it up in the dictionary.
 # In interpret mode: pushes xt to stack.
 # In compile mode: compiles xt as a literal (acts like ['] in std Forth).
+.balign 16
 .global forth_tick
 forth_tick:
     call forth_parse_word           # ( -- c-addr u )
@@ -2764,6 +4175,7 @@ forth_tick:
 # On error: saves offending token in err_token_addr/err_token_len,
 #           resets STATE and restores LATEST/HERE if compiling.
 # On success: cleans up stack, returns 0.
+.balign 16
 .global forth_interpret_line
 forth_interpret_line:
     push %rbx                       # preserve callee-saved registers
@@ -2814,6 +4226,7 @@ forth_interpret_line:
     cmp $-1, %rax
     je .Lil_not_local
     add $2*CELL, %r15               # drop c-addr u
+    call wait_flush                 # keeps RAX
     call compile_local_fetch
     jmp .Lil_loop
 .Lil_not_local:
@@ -2835,15 +4248,31 @@ forth_interpret_line:
 
     # Compiling — check IMMEDIATE flag (flag==1 or flag==2)
     cmpq $1, (%r15)
-    je .Lil_found_execute           # IMMEDIATE → execute
+    je .Lil_immediate               # IMMEDIATE → execute
     cmpq $2, (%r15)
-    je .Lil_found_execute           # IMMEDIATE+COMPILE_ONLY → execute
+    je .Lil_immediate               # IMMEDIATE+COMPILE_ONLY → execute
 
-    # Normal word in compile mode — compile a CALL to it
+    # Normal word in compile mode — compile a reference to it. RDX is still the
+    # header forth_find left there.
     add $CELL, %r15                 # drop flag
     mov (%r15), %rax                # RAX = xt
     add $CELL, %r15                 # drop xt
-    call compile_call               # emit CALL xt at HERE
+    call compile_ref
+    jmp .Lil_loop
+
+    # An immediate word can do anything: read HERE, lay down bytes, compile a
+    # branch. So what is waiting is written out first, and nothing waits while a
+    # program's own code runs. The few with F2_WAITS see to it themselves, and
+    # wait_direct tells them that it was the interpreter that ran them.
+.Lil_immediate:
+    testb $F2_WAITS, 9(%rdx)        # RDX = header, from forth_find
+    jnz 1f
+    call wait_flush
+    jmp .Lil_found_execute
+1:  movq $1, wait_direct(%rip)
+    add $CELL, %r15                 # drop flag
+    call forth_execute
+    movq $0, wait_direct(%rip)
     jmp .Lil_loop
 
 .Lil_found_interpret:
@@ -2880,7 +4309,7 @@ forth_interpret_line:
     # Compiling — compile literal
     mov (%r15), %rax                # RAX = number
     add $CELL, %r15                 # pop number
-    call compile_literal_imm        # push the number; nothing reads it back
+    call compile_number             # push the number; nothing reads it back
     jmp .Lil_loop
 
 .Lil_not_found:
@@ -2907,7 +4336,7 @@ forth_interpret_line:
     jz .Lil_err_return
     # On THIS route -- STATE 0 with a definition open, which is what the test
     # above newly reaches -- only the OUTERMOST interpret_line may abandon it.
-    # The STATE != 0 arm above deliberately keeps its pre-existing behaviour and
+    # The STATE != 0 arm above deliberately keeps its pre-existing behavior and
     # is NOT gated: a nested error while compiling still rolls back to the global
     # anchor and can take an outer definition with it. That is a real bug, filed
     # in TODO.md beside the swallowed-EVALUATE one, and not this change's to fix
@@ -2944,6 +4373,7 @@ forth_interpret_line:
     ret
 
 .Lil_done:
+    call wait_flush                 # what runs between lines may look at HERE
     # End of line — drop 0 0 from PARSE-WORD
     add $2*CELL, %r15
     xor %eax, %eax                  # return 0 = success
@@ -2976,6 +4406,7 @@ forth_interpret_line:
 # ---------- PAREN (comment word, IMMEDIATE) ----------
 # ( "ccc)" -- )
 # Skip input until closing ')' or end of line.
+.balign 16
 .global forth_paren
 forth_paren:
     mov source_addr(%rip), %rsi     # RSI = buffer base
@@ -2999,10 +4430,225 @@ forth_paren:
 # ---------- BACKSLASH (line comment, IMMEDIATE) ----------
 # ( -- )
 # Skip rest of current input line.
+.balign 16
 .global forth_backslash
 forth_backslash:
     mov source_len(%rip), %rax
     mov %rax, to_in(%rip)
+    ret
+
+# ---------- The line walk: loading a buffer line by line, and REFILL ----------
+# A file being loaded is a buffer interpreted one line at a time, and so is
+# captured source being replayed (forth_evaluate_lines). Where the
+# walk is lives in three globals, not in registers, because a word on the line
+# being interpreted may move it on: that is what REFILL does.
+#
+#   walk_base   the buffer, or 0 when no buffer is being walked
+#   walk_size   its length
+#   walk_next   offset of the first line not yet handed out
+#
+# Both save all three around the walk, so walks nest. forth_evaluate
+# clears walk_base around its string, which has no next line even when its text
+# lies inside the file being loaded (S" returns such a string). CATCH keeps
+# all three in its frame, and repl_loop clears walk_base, which covers every
+# path that abandons a load.
+
+# take_line: make the next line of the walk the current source line.
+# Returns RAX = 1, or 0 (nothing changed) at the end of the buffer.
+# Clobbers RCX, RDX, RSI, RDI.
+take_line:
+    mov walk_next(%rip), %rdx       # RDX = where this line starts
+    mov walk_size(%rip), %rcx
+    cmp %rcx, %rdx
+    jge .Ltl_none
+    mov walk_base(%rip), %rsi
+    mov %rdx, %rax                  # RAX = scan position
+.Ltl_scan:
+    cmp %rcx, %rax
+    jge .Ltl_eol                    # end of buffer = end of line
+    cmpb $'\n', (%rsi,%rax)
+    je .Ltl_eol
+    inc %rax
+    jmp .Ltl_scan
+.Ltl_eol:
+    lea 1(%rax), %rdi
+    mov %rdi, walk_next(%rip)
+    sub %rdx, %rax
+    mov %rax, source_len(%rip)
+    lea (%rsi,%rdx), %rdi
+    mov %rdi, source_addr(%rip)
+    movq $0, to_in(%rip)
+    cmp %rsi, source_id(%rip)       # a file's SOURCE-ID is its buffer
+    jne .Ltl_taken
+    mov %rdx, cur_line_off(%rip)    # this line's byte offset (source metadata)
+.Ltl_taken:
+    mov $1, %eax
+    ret
+.Ltl_none:
+    xor %eax, %eax
+    ret
+
+# count_line: the walk moved on a line; a file's line number follows.
+# Clobbers RAX.
+count_line:
+    mov walk_base(%rip), %rax
+    cmp %rax, source_id(%rip)
+    jne 1f
+    incq file_line_num(%rip)
+1:  ret
+
+# walk_lines: interpret the buffer from walk_next to its end.
+# Returns RAX = 0, or 1 when a line failed (its error not yet printed, and
+# file_line_num still naming it).
+# No pushes: everything it needs is in the globals, and the callers enter with
+# RSP%16 == 8 before the call, so RSP is 16-aligned here.
+walk_lines:
+    call take_line
+    test %rax, %rax
+    jz .Lwl_ret                     # past the end: RAX = 0 = success
+    cmpq $0, source_len(%rip)
+    je .Lwl_next                    # skip empty lines
+    call forth_interpret_line
+    test %rax, %rax
+    jnz .Lwl_ret
+    mov walk_base(%rip), %rax
+    cmp %rax, source_id(%rip)
+    jne walk_lines                  # not a file: no metadata, no line number
+    # Finalize source spans for any definitions completed on this line, or on
+    # the ones REFILL added to it: walk_next is past the last of them.
+    mov walk_next(%rip), %rdi
+    call src_finalize
+.Lwl_next:
+    call count_line
+    jmp walk_lines
+.Lwl_ret:
+    ret
+
+# REFILL ( -- flag )  Make the next line of the input source the current one,
+# or return false and change nothing when there is none.
+.balign 16
+.global forth_refill
+forth_refill:
+    xor %eax, %eax
+    cmpq $0, %fs:is_repl@tpoff      # a worker has no input source: the globals
+    je .Lrf_done                    #   belong to the REPL thread
+    cmpq $0, walk_base(%rip)
+    je .Lrf_no_walk
+    call take_line
+    test %rax, %rax
+    jz .Lrf_done
+    call count_line
+    mov $-1, %rax
+    jmp .Lrf_done
+.Lrf_no_walk:
+    cmpq $0, source_id(%rip)        # a string under EVALUATE has no next line
+    jne .Lrf_done
+    call repl_refill                # the prompt or a pipe: RAX = flag
+.Lrf_done:
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
+
+# SAVE-INPUT ( -- xn ... x1 n )  Describe the current place in the input source,
+# for RESTORE-INPUT. Everything REFILL moves is here, and what says which source
+# it is a place in.
+#
+# The cells, from the top of the stack:
+#   [  0] n              [  8] input_lines    [ 16] cur_line_off
+#   [ 24] file_line_num  [ 32] walk_next      [ 40] walk_size
+#   [ 48] walk_base      [ 56] source_id      [ 64] source_len
+#   [ 72] source_addr    [ 80] to_in          [ 88] name_end
+.equ SAVE_INPUT_CELLS, 11
+.balign 16
+.global forth_save_input
+forth_save_input:
+    sub $(SAVE_INPUT_CELLS+1)*CELL, %r15
+    mov name_end(%rip), %rax
+    mov %rax, 88(%r15)
+    mov to_in(%rip), %rax
+    mov %rax, 80(%r15)
+    mov source_addr(%rip), %rax
+    mov %rax, 72(%r15)
+    mov source_len(%rip), %rax
+    mov %rax, 64(%r15)
+    mov source_id(%rip), %rax
+    mov %rax, 56(%r15)
+    mov walk_base(%rip), %rax
+    mov %rax, 48(%r15)
+    mov walk_size(%rip), %rax
+    mov %rax, 40(%r15)
+    mov walk_next(%rip), %rax
+    mov %rax, 32(%r15)
+    mov file_line_num(%rip), %rax
+    mov %rax, 24(%r15)
+    mov cur_line_off(%rip), %rax
+    mov %rax, 16(%r15)
+    mov input_lines(%rip), %rax
+    mov %rax, 8(%r15)
+    movq $SAVE_INPUT_CELLS, (%r15)
+    ret
+
+# RESTORE-INPUT ( xn ... x1 n -- flag )  Go back to a place SAVE-INPUT described.
+# FLAG is false when that was done, and true, with nothing changed, when it
+# cannot be: the input source is another one than it was then, or the terminal or
+# a pipe has handed out another line since, which leaves no way to read the ones
+# between again.
+.balign 16
+.global forth_restore_input
+forth_restore_input:
+    cmpq $SAVE_INPUT_CELLS, (%r15)
+    jne .Lri_no
+    cmpq $0, %fs:is_repl@tpoff      # a worker has no input source, as in REFILL
+    je .Lri_no
+    mov 56(%r15), %rax
+    cmp source_id(%rip), %rax
+    jne .Lri_no
+    mov 48(%r15), %rax
+    cmp walk_base(%rip), %rax
+    jne .Lri_no
+    test %rax, %rax
+    jz .Lri_no_walk
+    mov 40(%r15), %rcx              # a buffer read line by line: any line of it
+    cmp walk_size(%rip), %rcx
+    jne .Lri_no
+    cmp source_id(%rip), %rax
+    jne .Lri_yes
+    mov walk_next(%rip), %rdi       # a file: the definitions completed so far
+    call src_finalize               #   end here, not on the line we go back to
+    jmp .Lri_yes
+.Lri_no_walk:                       # a string, or a typed line: this one only
+    mov 72(%r15), %rax
+    cmp source_addr(%rip), %rax
+    jne .Lri_no
+    mov 64(%r15), %rax
+    cmp source_len(%rip), %rax
+    jne .Lri_no
+    mov 8(%r15), %rax
+    cmp input_lines(%rip), %rax
+    jne .Lri_no
+.Lri_yes:
+    mov 88(%r15), %rax
+    mov %rax, name_end(%rip)
+    mov 80(%r15), %rax
+    mov %rax, to_in(%rip)
+    mov 72(%r15), %rax
+    mov %rax, source_addr(%rip)
+    mov 64(%r15), %rax
+    mov %rax, source_len(%rip)
+    mov 32(%r15), %rax
+    mov %rax, walk_next(%rip)
+    mov 24(%r15), %rax
+    mov %rax, file_line_num(%rip)
+    mov 16(%r15), %rax
+    mov %rax, cur_line_off(%rip)
+    xor %eax, %eax
+    jmp .Lri_done
+.Lri_no:
+    mov $-1, %rax
+.Lri_done:
+    mov (%r15), %rcx                # drop n and the n under it, push the flag
+    lea (%r15,%rcx,CELL), %r15
+    mov %rax, (%r15)
     ret
 
 # ---------- EVALUATE ----------
@@ -3010,6 +4656,7 @@ forth_backslash:
 # Interpret a string as Forth source. Saves and restores source context
 # so nested EVALUATE and INCLUDED work correctly.
 # Returns: RAX = 0 on success, 1 on error.
+.balign 16
 .global forth_evaluate
 forth_evaluate:
     push %rbx
@@ -3044,11 +4691,18 @@ forth_evaluate:
     # SysV and forth_interpret_line does not keep it: restoring from the bare
     # register put whatever the string's last call left there into source_id
     # (`s" nosuchword" evaluate`, then `source-id .` at the prompt, said 10).
-    # Two slots, so the stack's parity is what it was.
+    # walk_base beside it: a string has no next line for REFILL. And name_end,
+    # which the string's own names overwrite. An even number of slots, so the
+    # stack's parity is what it was.
     push %r8
-    sub $8, %rsp
+    pushq walk_base(%rip)
+    pushq name_end(%rip)
+    pushq name_end(%rip)            # (padding)
+    movq $0, walk_base(%rip)
     call forth_interpret_line
-    add $8, %rsp
+    popq name_end(%rip)
+    popq name_end(%rip)
+    popq walk_base(%rip)
     pop %r8
     push %rax                       # save result
 
@@ -3103,6 +4757,57 @@ forth_evaluate:
     movq $THROW_INTERP, (%r15)      # silent code: .Leval_no_report printed
     jmp forth_throw
 
+# ---------- (EVALUATE-LINES) ----------
+# ( c-addr u -- )
+# Interpret a multi-line buffer the way a file is loaded, one line at a time:
+# a `\` comment ends at its line, STATE carries over, and REFILL hands out the
+# buffer's next line. core.fs replays captured source with it. Otherwise it is
+# EVALUATE: SOURCE-ID is -1, no source metadata is recorded for the lines, the
+# data stack holds nothing of ours, and an error is reported and thrown.
+.balign 16
+.global forth_evaluate_lines
+forth_evaluate_lines:
+    pushq name_end(%rip)
+    pushq name_end(%rip)            # (padding)
+    pushq source_addr(%rip)
+    pushq source_len(%rip)
+    pushq to_in(%rip)
+    pushq source_id(%rip)
+    pushq walk_base(%rip)
+    pushq walk_size(%rip)
+    pushq walk_next(%rip)
+    pushq err_pfx_addr(%rip)        # the outer token's wording: see EVALUATE
+    pushq err_pfx_len(%rip)
+    push %rax                       # a slot for the result; 12 pushes in all
+                                    #   leave RSP as walk_lines wants it
+    mov (%r15), %rcx                # RCX = u (top)
+    mov CELL(%r15), %rax            # RAX = c-addr
+    add $2*CELL, %r15
+    mov %rax, walk_base(%rip)
+    mov %rcx, walk_size(%rip)
+    movq $0, walk_next(%rip)
+    movq $-1, source_id(%rip)
+    call walk_lines
+    mov %rax, (%rsp)
+    test %rax, %rax
+    jz 1f
+    call print_line_error           # while the inner wording is still live
+1:  pop %rax
+    popq err_pfx_len(%rip)
+    popq err_pfx_addr(%rip)
+    popq walk_next(%rip)
+    popq walk_size(%rip)
+    popq walk_base(%rip)
+    popq source_id(%rip)
+    popq to_in(%rip)
+    popq source_len(%rip)
+    popq source_addr(%rip)
+    popq name_end(%rip)
+    popq name_end(%rip)
+    test %rax, %rax
+    jnz .Leval_failed
+    ret
+
 # ---------- INCLUDED ----------
 # ( c-addr u -- )
 # Load and interpret a Forth source file. Opens the file, mmaps it,
@@ -3110,12 +4815,13 @@ forth_evaluate:
 # filename:line: ? token  error format.
 # Returns: RAX = 0 on success, 1 on error.
 # Special: returns 0 silently if file not found (ENOENT = -2).
+.balign 16
 .global forth_included
 forth_included:
     push %rbx
     push %rbp
     push %r14
-    push %r8                        # for line_start scratch
+    push %r8
     pushq in_load(%rip)             # "a file is loading" -- saved/restored like
     pushq source_id(%rip)           #   the source context, so nesting works.
                                     #   SOURCE-ID is the other half of the
@@ -3123,16 +4829,22 @@ forth_included:
                                     #   (0, -1 inside EVALUATE, or the file that
                                     #   included this one) comes back at the
                                     #   shared epilogue, on every exit.
-                                    #   A PAIR on purpose: the line loop below
-                                    #   counts its own alignment from here ("3
-                                    #   pushes + an 8-byte pad"), so an odd
-                                    #   number of entry pushes silently flips
-                                    #   what that padding achieves.
+                                    #   Keep the number of entry pushes even:
+                                    #   the code below counts its own alignment
+                                    #   from here ("3 pushes + an 8-byte pad"),
+                                    #   and an odd number silently flips what
+                                    #   that padding achieves.
     movq $1, in_load(%rip)
     pushq cur_source_id(%rip)       # save source context (restored in .Lincl_pop_regs)
     pushq cur_line_off(%rip)        #   so nested includes don't clobber the parent's
     pushq incl_entry_latest(%rip)   # and what was open before this load began,
     pushq incl_entry_state(%rip)    #   for the unclosed-definition check at EOF
+    pushq file_name_addr(%rip)      # and what the parent's errors name: its
+    pushq file_name_len(%rip)       #   file and line
+    pushq file_line_num(%rip)
+    pushq walk_base(%rip)           # and how far the parent has been read
+    pushq walk_size(%rip)
+    pushq walk_next(%rip)
     mov %r12, incl_entry_latest(%rip)
     mov state(%rip), %rax
     mov %rax, incl_entry_state(%rip)
@@ -3209,33 +4921,36 @@ forth_included:
     # fails with EBADF and harms nothing.
     mov %rbx, source_id(%rip)
 
-    # Save the outer interpreter's source pointers. The line loop below
+    # Save the outer interpreter's source pointers. The line walk below
     # overwrites source_addr/source_len/to_in to point at this file's lines;
     # the caller must keep parsing its own line after we return, and the mmap is
     # freed on exit — so these must be restored (otherwise a later parse reads a
-    # freed page). 3 pushes + an 8-byte pad keep the 16-byte call alignment.
+    # freed page). name_end goes with them. 4 pushes keep the 16-byte call
+    # alignment.
     pushq source_addr(%rip)
     pushq source_len(%rip)
     pushq to_in(%rip)
-    sub $8, %rsp
+    pushq name_end(%rip)
 
     # Process file line by line
-    # RBX = mmap base, RBP = file size, R14 = line_start offset
-    xor %r14d, %r14d                # line_start = 0
+    mov %rbx, walk_base(%rip)
+    mov %rbp, walk_size(%rip)
+    movq $0, walk_next(%rip)
     movq $1, file_line_num(%rip)    # line counter = 1
 
     # Skip a leading "#!" shebang line so a Forth file can be a Unix
     # executable script (#!/usr/bin/env basicforth). Only the first line, and
     # only on an exact "#!" so a leading '#' decimal literal is unaffected.
     cmp $2, %rbp
-    jl .Lincl_line_loop             # too short to be a shebang
+    jl .Lincl_walk                  # too short to be a shebang
     cmpb $'#', (%rbx)
-    jne .Lincl_line_loop
+    jne .Lincl_walk
     cmpb $'!', 1(%rbx)
-    jne .Lincl_line_loop
+    jne .Lincl_walk
+    xor %r14d, %r14d
 .Lincl_sb_scan:
     cmp %rbp, %r14
-    jge .Lincl_line_loop            # no newline → whole file was shebang
+    jge .Lincl_sb_skip              # no newline → whole file was shebang
     cmpb $'\n', (%rbx,%r14)
     je .Lincl_sb_eol
     inc %r14
@@ -3243,69 +4958,13 @@ forth_included:
 .Lincl_sb_eol:
     inc %r14                        # step past the newline
     movq $2, file_line_num(%rip)    # first real line is line 2
+.Lincl_sb_skip:
+    mov %r14, walk_next(%rip)
 
-.Lincl_line_loop:
-    cmp %rbp, %r14
-    jge .Lincl_done                 # past end of file
-
-    # Scan for newline starting at RBX + R14
-    mov %r14, %rax                  # scan position
-.Lincl_scan_nl:
-    cmp %rbp, %rax
-    jge .Lincl_eol                  # end of file = end of line
-    cmpb $'\n', (%rbx,%rax)
-    je .Lincl_eol
-    inc %rax
-    jmp .Lincl_scan_nl
-
-.Lincl_eol:
-    # Line goes from RBX+R14 to RBX+RAX (exclusive)
-    # Save next line start (RAX+1 or end of file)
-    lea 1(%rax), %r8                # next line start
-    mov %rax, %rcx
-    sub %r14, %rcx                  # RCX = line length
-
-    # Skip empty lines
-    test %rcx, %rcx
-    jz .Lincl_next_line
-
-    # Set source vars for this line
-    lea (%rbx,%r14), %rax
-    mov %rax, source_addr(%rip)
-    mov %rcx, source_len(%rip)
-    movq $0, to_in(%rip)
-
-    mov %r14, cur_line_off(%rip)    # this line's byte offset (for source metadata)
-
-    # Save registers across call (RBX, RBP already callee-saved). Also save the
-    # error-reporting globals: a nested INCLUDE/INCLUDED inside this line would
-    # otherwise overwrite them and leave our own errors pointing at the wrong
-    # file and line. The four 8-byte saves keep RSP at its body alignment
-    # (RSP%16==8), so an extra 8-byte pad is needed to 16-align the call per
-    # the SysV ABI. (push/pop count must stay balanced.)
-    push %r8                        # save next_line_start
-    pushq file_name_addr(%rip)
-    pushq file_name_len(%rip)
-    pushq file_line_num(%rip)
-    sub $8, %rsp                    # pad: 16-align RSP before the call
-    call forth_interpret_line
-    add $8, %rsp                    # drop pad
-    popq file_line_num(%rip)
-    popq file_name_len(%rip)
-    popq file_name_addr(%rip)
-    pop %r8                         # restore next_line_start
-
+.Lincl_walk:
+    call walk_lines
     test %rax, %rax
     jnz .Lincl_error
-
-    # Finalize source spans for any definitions completed on this line.
-    mov %r8, %rdi                   # end = next-line start offset
-    call src_finalize
-
-.Lincl_next_line:
-    mov %r8, %r14                   # advance to next line
-    incq file_line_num(%rip)
-    jmp .Lincl_line_loop
 
 .Lincl_done:
     # Reached EOF. If a definition is still open — a missing ';' at the end of
@@ -3337,7 +4996,7 @@ forth_included:
     mov %rbp, %rsi
     call platform_munmap
     # Restore the outer interpreter's source pointers (saved before the loop)
-    add $8, %rsp
+    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
@@ -3347,7 +5006,13 @@ forth_included:
 # Shared register epilogue (no source restore — for paths that never ran the
 # line loop, so never saved the source pointers).
 .Lincl_pop_regs:
-    popq incl_entry_state(%rip)     # (reverse order of the entry pushes)
+    popq walk_next(%rip)            # (reverse order of the entry pushes)
+    popq walk_size(%rip)
+    popq walk_base(%rip)
+    popq file_line_num(%rip)
+    popq file_name_len(%rip)
+    popq file_name_addr(%rip)
+    popq incl_entry_state(%rip)
     popq incl_entry_latest(%rip)
     popq cur_line_off(%rip)         # restore source context saved at entry
     popq cur_source_id(%rip)
@@ -3399,7 +5064,7 @@ forth_included:
     mov %rbp, %rsi
     call platform_munmap
     # Restore the outer interpreter's source pointers (saved before the loop)
-    add $8, %rsp
+    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
@@ -3469,8 +5134,7 @@ forth_included:
     je .Lincl_unc_kept
     call drop_partial_header
 .Lincl_unc_kept:
-    movq $0, do_depth(%rip)         # reset DO nesting
-    movq $0, leave_count(%rip)      # reset leave chain
+    call tail_reset                 # with DO nesting and the leave chain
     jmp .Lincl_err_tail
 
 .Lincl_open_err:
@@ -3610,7 +5274,10 @@ incl_err_open:   .ascii "Error: cannot open "
 .equ CF_CASE, 4                     # CASE sentinel: the bottom of this CASE
 .equ CF_OF, 5                       # OF's pending 0branch, consumed by ENDOF
 .equ CF_ENDOF, 6                    # ENDOF's arm-exit branch, consumed by ENDCASE
-.equ MAX_LEAVES, 8                  # max LEAVE per nesting
+.equ MAX_SELF_EXITS, 16             # most `recurse exit`s a definition can have
+                                    #   made into jumps; the rest stay calls
+.equ MAX_LEAVES, 32                 # most LEAVEs pending at once, in all the
+                                    #   loops open (msg_leave_full says 32)
 
 # cf_check_tag — verify top of stack matches expected tag.
 # Input: RAX = expected tag.  On mismatch, aborts compilation and
@@ -3678,9 +5345,10 @@ cf_check_tag:
 
 # IF ( C: -- orig )  IMMEDIATE, COMPILE_ONLY
 # Compile conditional forward branch. Push (patch-addr CF_ORIG).
+.balign 16
 .global forth_if
 forth_if:
-    call compile_0branch            # RAX = patch addr
+    call compile_test               # RAX = patch addr
     sub $2*CELL, %r15
     mov %rax, CELL(%r15)            # push patch address
     movq $CF_ORIG, (%r15)           # push tag
@@ -3688,6 +5356,7 @@ forth_if:
 
 # THEN ( C: orig -- )  IMMEDIATE, COMPILE_ONLY
 # Patch a forward branch (from IF or ELSE) to land here.
+.balign 16
 .global forth_then
 forth_then:
     mov $CF_ORIG, %rax
@@ -3700,6 +5369,7 @@ forth_then:
 
 # ELSE ( C: orig1 -- orig2 )  IMMEDIATE, COMPILE_ONLY
 # Compile unconditional forward branch (for skip-over), patch IF's branch.
+.balign 16
 .global forth_else
 forth_else:
     mov $CF_ORIG, %rax
@@ -3721,8 +5391,11 @@ forth_else:
 
 # BEGIN ( C: -- dest )  IMMEDIATE, COMPILE_ONLY
 # Mark loop start by pushing (HERE CF_DEST).
+.balign 16
 .global forth_begin
 forth_begin:
+    TAIL_FLOW
+    mov %r13, tail_join(%rip)       # the branch back lands here
     sub $2*CELL, %r15
     mov %r13, CELL(%r15)            # push HERE
     movq $CF_DEST, (%r15)           # push tag
@@ -3730,18 +5403,24 @@ forth_begin:
 
 # UNTIL ( C: dest -- )  IMMEDIATE, COMPILE_ONLY
 # Compile conditional backward branch to BEGIN.
+.balign 16
 .global forth_until
 forth_until:
     mov $CF_DEST, %rax
     call cf_check_tag
     add $CELL, %r15                 # drop tag
-    mov (%r15), %rax                # pop begin-addr
+    push (%r15)                     # pop begin-addr
     add $CELL, %r15
-    call compile_0branch_back
+    call compile_test               # RAX = offset field
+    pop %rcx
+    sub %rax, %rcx
+    sub $4, %rcx                    # from the end of the field
+    mov %ecx, (%rax)
     ret
 
 # AGAIN ( C: dest -- )  IMMEDIATE, COMPILE_ONLY
 # Compile unconditional backward branch to BEGIN.
+.balign 16
 .global forth_again
 forth_again:
     mov $CF_DEST, %rax
@@ -3752,35 +5431,48 @@ forth_again:
     call compile_branch_back
     ret
 
-# WHILE ( C: dest -- dest orig )  IMMEDIATE, COMPILE_ONLY
+# WHILE ( C: dest -- orig dest )  IMMEDIATE, COMPILE_ONLY
 # Compile conditional forward branch (exit test). Like IF inside a loop.
+# The branch goes UNDER the loop's start, so the loop stays the innermost thing
+# open: another WHILE can follow, and any of REPEAT, UNTIL and AGAIN can close
+# it. REPEAT resolves one WHILE, and THEN or ELSE after the loop each other one.
+.balign 16
 .global forth_while
 forth_while:
-    # Verify BEGIN's tag is below (peek, don't consume). cf_check_tag never
+    # Verify BEGIN's tag is on top (peek, don't consume). cf_check_tag never
     # consumes either, so call it rather than inlining the compare -- inlining
     # is how WHILE alone kept reporting a stack underflow with no BEGIN open.
     mov $CF_DEST, %rax
     call cf_check_tag
-    call compile_0branch            # RAX = while-patch
+    call compile_test               # RAX = while-patch
+    mov CELL(%r15), %rcx            # begin-addr
     sub $2*CELL, %r15
-    mov %rax, CELL(%r15)            # push while-patch
-    movq $CF_ORIG, (%r15)           # push tag
+    mov %rcx, CELL(%r15)            # the loop's start stays on top
+    movq $CF_DEST, (%r15)
+    mov %rax, 3*CELL(%r15)          # while-patch and its tag below it
+    movq $CF_ORIG, 2*CELL(%r15)
     ret
 
-# REPEAT ( C: dest orig -- )  IMMEDIATE, COMPILE_ONLY
+# REPEAT ( C: orig dest -- )  IMMEDIATE, COMPILE_ONLY
 # Compile backward branch to BEGIN, patch WHILE's forward branch.
+.balign 16
 .global forth_repeat
 forth_repeat:
+    mov $CF_DEST, %rax              # check BEGIN's tag
+    call cf_check_tag
+    add $CELL, %r15                 # drop tag
+    mov (%r15), %rcx                # pop begin-addr
+    add $CELL, %r15
     mov $CF_ORIG, %rax              # check WHILE's tag
     call cf_check_tag
     add $CELL, %r15                 # drop tag
     mov (%r15), %rbx                # pop while-patch
     add $CELL, %r15
-    mov $CF_DEST, %rax              # check BEGIN's tag
-    call cf_check_tag
-    add $CELL, %r15                 # drop tag
-    mov (%r15), %rax                # pop begin-addr
-    add $CELL, %r15
+    # An IF from before the loop has the same tag, and so has a WHILE left by an
+    # earlier loop. Only a WHILE of this loop branches from after its start.
+    cmp %rcx, %rbx
+    jb .Lcf_mismatch
+    mov %rcx, %rax                  # RAX = begin-addr
     push %rbx                       # save while-patch
     call compile_branch_back        # JMP back to begin
     pop %rax                        # RAX = while-patch
@@ -3791,17 +5483,19 @@ forth_repeat:
 
 # RECURSE ( -- )  IMMEDIATE, COMPILE_ONLY
 # Compile a call to the current definition being compiled.
+.balign 16
 .global forth_recurse
 forth_recurse:
     mov colon_code_len_addr(%rip), %rax
     mov -8(%rax), %rax              # RAX = code entry point (CodePtr field)
-    call compile_call
+    call compile_call_tail
     ret
 
 # ---------- CASE / OF / ENDOF / ENDCASE ----------
 # All IMMEDIATE + COMPILE_ONLY.
 
 # CASE ( -- 0 )  Push sentinel on compile-time stack.
+.balign 16
 .global forth_case
 forth_case:
     sub $2*CELL, %r15
@@ -3811,6 +5505,7 @@ forth_case:
 
 # OF ( x1 x2 -- | x1 )  Compile OVER = 0BRANCH(fwd) DROP.
 # Leaves forward reference on compile-time stack.
+.balign 16
 .global forth_of
 forth_of:
     push %rbx
@@ -3825,7 +5520,7 @@ forth_of:
     mov %rax, %rbx                  # save patch address
     # Compile DROP (remove test value on match)
     lea forth_drop(%rip), %rax
-    call compile_call
+    call compile_call_tail
     # Push patch address for ENDOF
     sub $2*CELL, %r15
     mov %rbx, CELL(%r15)
@@ -3834,6 +5529,7 @@ forth_of:
     ret
 
 # ENDOF ( -- )  Compile unconditional branch, patch OF's 0branch.
+.balign 16
 .global forth_endof
 forth_endof:
     mov $CF_OF, %rax
@@ -3859,12 +5555,13 @@ forth_endof:
     ret
 
 # ENDCASE ( x -- )  Compile DROP, patch all ENDOF branches.
+.balign 16
 .global forth_endcase
 forth_endcase:
     # Compile DROP (discard the selector for default path)
     push %rbx
     lea forth_drop(%rip), %rax
-    call compile_call
+    call compile_call_tail
     # Patch each arm's exit branch, stopping at this CASE's sentinel.
 .Lendcase_loop:
     # Bound the scan by the definition's control-flow base: with no CASE to
@@ -3894,6 +5591,7 @@ forth_endcase:
 # PARSE ( char "ccc<char>" -- c-addr u )
 # Parse input delimited by char. Does NOT skip leading delimiters.
 # Advances >IN past the delimiter (or to end of input).
+.balign 16
 .global forth_parse
 forth_parse:
     push %rbx
@@ -3941,6 +5639,7 @@ forth_parse:
 # ---------- SOURCE-ID ----------
 # SOURCE-ID ( -- n )
 # Returns 0 for keyboard input, -1 for EVALUATE string.
+.balign 16
 .global forth_source_id
 forth_source_id:
     sub $CELL, %r15
@@ -3952,6 +5651,7 @@ forth_source_id:
 # VALUE ( x "name" -- )
 # Create a named value. Like CONSTANT: the value is stored inline.
 # TO can modify the inline value at xt+5 (after the CALL forth_lit opcode).
+.balign 16
 .global forth_value
 forth_value:
     # Identical to CONSTANT
@@ -4000,10 +5700,12 @@ forth_value:
 # Assign a new value to a VALUE word. In interpret mode, stores immediately.
 # In compile mode, compiles code to store at runtime.
 # Value address is xt + 5 (skip CALL opcode + 4-byte rel32 of forth_lit).
+.balign 16
 .global forth_is
 forth_is:
     movq $1, tois_mode(%rip)        # is: defers only
     jmp .Ltois_body
+.balign 16
 .global forth_to
 forth_to:
     movq $0, tois_mode(%rip)        # to: values or defers
@@ -4027,6 +5729,7 @@ forth_to:
     cmpq $0, tois_mode(%rip)
     jne .Lto_is_local
     add $2*CELL, %r15               # drop the name
+    call wait_flush                 # keeps RAX
     call compile_local_store
     pop %rbx
     ret
@@ -4084,11 +5787,21 @@ forth_to:
     ret
 
 .Lto_compile:
-    # Compile mode: compile LITERAL(addr) + CALL(forth_store)
+    # Compile mode: what `cell !` would compile, the cell's address known
     mov %rbx, %rax                  # addr of inline value
+    cmpq $0, optimize(%rip)
+    je .Lto_plain
+    mov $WAIT_ADDRESS, %ecx
+    call wait_push
+    lea dict_store(%rip), %rdx
+    lea forth_store(%rip), %rax
+    call compile_ref
+    pop %rbx
+    jmp wait_settle
+.Lto_plain:                         # LITERAL(addr) + CALL(forth_store)
     call compile_literal_imm        # compile addr as an immediate
     lea forth_store(%rip), %rax
-    call compile_call               # compile call to !
+    call compile_call_tail          # compile call to !
     pop %rbx
     ret
 
@@ -4113,6 +5826,8 @@ forth_to:
     # Word not found — set error token and abort
     add $CELL, %r15                 # drop 0 flag
     mov (%r15), %rax                # u
+    test %rax, %rax
+    jz .Lto_type_err                # no name on the line: the message says more
     mov %rax, err_token_len(%rip)
     mov CELL(%r15), %rax            # c-addr
     mov %rax, err_token_addr(%rip)
@@ -4125,6 +5840,7 @@ forth_to:
 # flag. The session capture (capture-line) uses it to persist an assignment line
 # that defined no new word; (capture-reset) clears a stale flag from an errored
 # line. Set only by forth_to's interpret-mode store (not the compiled path).
+.balign 16
 .global forth_assign_query
 forth_assign_query:
     mov assign_flag(%rip), %rax
@@ -4141,6 +5857,7 @@ forth_assign_query:
 # pointing at a per-word uninit stub compiled after the RET, which pushes this
 # word's own header and reports "<name>: uninitialized deferred word"; IS
 # overwrites the cell, after which the stub is simply dead code.
+.balign 16
 .global forth_defer
 forth_defer:
     push %rbx
@@ -4153,8 +5870,17 @@ forth_defer:
     call compile_literal                # CALL forth_lit + 8-byte action cell
     lea -8(%r13), %rbx                  # RBX = &action cell
     lea forth_execute(%rip), %rax
-    call compile_call                   # CALL forth_execute
-    call compile_ret                    # RET
+    call compile_call                   # CALL forth_execute...
+    movb $0xE9, -5(%r13)                # ...made a JMP: the action runs in this
+                                        #   word's place, with the caller's
+                                        #   return address on top, exactly as a
+                                        #   reference compiled in place runs it
+                                        #   (compile_defer_ref). R> DROP in an
+                                        #   action then means the same thing
+                                        #   whichever way it was reached.
+    call compile_ret                    # RET: never reached; kept so the cell
+                                        #   and the stub below stay where the
+                                        #   disassembler expects them
 
     # Per-word uninit stub: push our header, report-and-abort (never returns).
     mov %r13, (%rbx)                    # action cell ← the stub (starts at HERE)
@@ -4185,6 +5911,7 @@ forth_defer:
 # Uninitialized-defer trap ( nt -- ): print "<name>: uninitialized deferred
 # word" and abort. Reached only via the per-word stub DEFER compiles; nt is the
 # deferred word's own header, pushed by the stub.
+.balign 16
 .global forth_undef_defer
 forth_undef_defer:
     mov (%r15), %rax                    # nt
@@ -4198,15 +5925,42 @@ forth_undef_defer:
     call platform_write
     jmp forth_abort
 
+# defer! ( xt2 xt1 -- )  set the action of the deferred word xt1 to xt2. Standard
+# Forth 2012. Like IS it refuses anything else, whose code the store would
+# overwrite. An xt has no way back to its header, so this looks for what only a
+# deferred word has after its cell: the jump to forth_execute.
+.balign 16
+.global forth_defer_store
+forth_defer_store:
+    mov (%r15), %rax                    # xt1
+    cmpb $0xE9, 13(%rax)                # JMP rel32...
+    jne .Lds_type_err
+    movslq 14(%rax), %rcx
+    lea 18(%rax,%rcx), %rcx             # ...to here
+    lea forth_execute(%rip), %rdx
+    cmp %rdx, %rcx
+    jne .Lds_type_err
+    mov CELL(%r15), %rcx                # xt2
+    mov %rcx, 5(%rax)
+    add $2*CELL, %r15
+    ret
+.Lds_type_err:
+    lea msg_defer_store(%rip), %rsi
+    mov $msg_defer_store_len, %rdx
+    call platform_write
+    jmp forth_abort
+
 # defer@ ( xt1 -- xt2 )  fetch a deferred word's current action — the inline
 # cell at xt+5, the same slot IS writes. Standard Forth 2012. Applying it to a
 # non-deferred xt reads garbage; checked callers (action-of, SEE) test the
 # Flags2 type first.
+.balign 16
 .global forth_defer_fetch
 forth_defer_fetch:
     mov (%r15), %rax
     mov 5(%rax), %rax
     mov %rax, (%r15)
+.Lforth_defer_fetch_end:
     ret
 
 # ---------- :NONAME ----------
@@ -4216,6 +5970,7 @@ forth_defer_fetch:
 # the same source metadata as a named word: SEE can show a defer's :noname
 # action and the capture log can replay it. Pushes the xt (the code area, exactly
 # what the header's CodePtr points to); ; finishes it like a named word.
+.balign 16
 .global forth_noname
 forth_noname:
     push %rbx
@@ -4231,6 +5986,7 @@ forth_noname:
     sub $CELL, %r15
     mov %r13, (%r15)
 
+    call tail_reset
     # Save DSP AFTER pushing xt (so ; sees balanced stack)
     mov %r15, colon_dsp(%rip)
 
@@ -4249,6 +6005,7 @@ forth_noname:
 # kept as the standard, portable spelling.
 # Compiles: compare-and-branch-equal-forward, then push to return stack.
 # The forward branch is patched by LOOP/+LOOP (same as DO's skip-patch).
+.balign 16
 .global forth_question_do
 forth_question_do:
     # Compile ?DO inline code:
@@ -4299,6 +6056,7 @@ compile_question_do_inline:
 # ---------- WORDS ----------
 # WORDS ( -- )
 # Print all words in the dictionary, walking from LATEST to end.
+.balign 16
 .global forth_words
 forth_words:
     push %rbx
@@ -4341,6 +6099,7 @@ forth_words:
 # ---------- KEY? ----------
 # KEY? ( -- flag )
 # Non-blocking check if input is available. Returns -1 if key ready, 0 if not.
+.balign 16
 .global forth_key_q
 forth_key_q:
     call platform_raw_mode          # lazily enter raw mode on first interactive input
@@ -4359,6 +6118,7 @@ forth_key_q:
 # ---------- MS ----------
 # MS ( u -- )
 # Pause for u milliseconds.
+.balign 16
 .global forth_ms
 forth_ms:
     mov (%r15), %rdi                # pop milliseconds
@@ -4369,6 +6129,7 @@ forth_ms:
 # ---------- PAGE ----------
 # PAGE ( -- )
 # Clear the screen and move cursor to home position.
+.balign 16
 .global forth_page
 forth_page:
     call platform_page
@@ -4377,6 +6138,7 @@ forth_page:
 # ---------- AT-XY ----------
 # AT-XY ( u1 u2 -- )
 # Move cursor. u1=column, u2=row (both 0-based per ANS standard).
+.balign 16
 .global forth_at_xy
 forth_at_xy:
     mov (%r15), %rsi                # u2 = row (top)
@@ -4392,6 +6154,7 @@ forth_at_xy:
 # color. The platform layer maps the code (ANSI SGR on Linux) and emits nothing
 # when stdout is not a terminal. User-facing words COLOR / BACKGROUND / BOLD /
 # REVERSE / NORMAL / ITALIC are defined in core.fs.
+.balign 16
 .global forth_text_attr
 forth_text_attr:
     mov (%r15), %rdi                # pop attribute code
@@ -4401,6 +6164,7 @@ forth_text_attr:
 
 # ---------- SCREEN-WIDTH ----------
 # SCREEN-WIDTH ( -- u )
+.balign 16
 .global forth_screen_w
 forth_screen_w:
     call platform_screen_width      # RAX = columns
@@ -4410,6 +6174,7 @@ forth_screen_w:
 
 # ---------- SCREEN-HEIGHT ----------
 # SCREEN-HEIGHT ( -- u )
+.balign 16
 .global forth_screen_h
 forth_screen_h:
     call platform_screen_height     # RAX = rows
@@ -4421,6 +6186,7 @@ forth_screen_h:
 # INCLUDE ( "filename" -- )
 # Parse the next word from input and load it as a Forth source file.
 # Convenience wrapper: INCLUDE foo.fs  is equivalent to  s" foo.fs" included
+.balign 16
 .global forth_include
 forth_include:
     call forth_parse_word           # ( -- c-addr u )
@@ -4433,6 +6199,7 @@ forth_include:
 # into the OS argv vector; SHIFT-ARGS / NEXT-ARG consume from the front.
 
 # ARGC ( -- a-addr ) — address of the argument-count cell.
+.balign 16
 .global forth_argc
 forth_argc:
     lea arg_count(%rip), %rax
@@ -4441,6 +6208,7 @@ forth_argc:
     ret
 
 # ARGV ( -- a-addr ) — address of the argv-base cell (a-addr @ -> char**).
+.balign 16
 .global forth_argv
 forth_argv:
     lea arg_base(%rip), %rax
@@ -4449,6 +6217,7 @@ forth_argv:
     ret
 
 # ARG ( u -- c-addr u ) — the uth argument as a string; ( 0 0 ) if out of range.
+.balign 16
 .global forth_arg
 forth_arg:
     mov (%r15), %rcx                # rcx = u (index)
@@ -4477,6 +6246,7 @@ forth_arg:
 # SHIFT-ARGS ( -- ) — delete arg[1], shifting the rest left and decrementing
 # argc. O(1): copy arg[0] forward into slot 1, then advance the base by a cell
 # (keeps arg[0] = program name). No-op when there is no arg[1] (count < 2).
+.balign 16
 .global forth_shift_args
 forth_shift_args:
     mov arg_count(%rip), %rax
@@ -4493,6 +6263,7 @@ forth_shift_args:
 
 # NEXT-ARG ( -- c-addr u ) — return arg[1] and consume it via SHIFT-ARGS;
 # ( 0 0 ) when no argument remains.
+.balign 16
 .global forth_next_arg
 forth_next_arg:
     mov arg_count(%rip), %rax
@@ -4522,6 +6293,7 @@ forth_next_arg:
 
 # BYE-CODE ( n -- ) — exit with status n, silent (no "Goodbye!" banner) so a
 # utility's output is not corrupted.
+.balign 16
 .global forth_bye_code
 forth_bye_code:
     mov (%r15), %rdi                # status = TOS
@@ -4534,6 +6306,7 @@ forth_bye_code:
 # success, else the positive errno. Loops over write() until ALL u bytes are
 # written (a short write is not success), so a partial write can never silently
 # truncate output. fileid is a raw OS fd (stdin/stdout/stderr = 0/1/2).
+.balign 16
 .global forth_write_file
 forth_write_file:
     push %rbx                       # callee-saved: loop state across the syscall
@@ -4577,6 +6350,7 @@ forth_write_file:
 # OPEN-FILE   ( c-addr u fam -- fileid ior )  open an existing file
 # CREATE-FILE ( c-addr u fam -- fileid ior )  create/truncate (mode 0666)
 # fam is the access method from R/O (0), W/O (1) or R/W (2).
+.balign 16
 .global forth_open_file
 forth_open_file:
     mov (%r15), %r8                 # fam (abstract: R/O=0 W/O=1 R/W=2; the
@@ -4586,6 +6360,7 @@ forth_open_file:
     add $CELL, %r15                 # pop fam → ( c-addr u )
     call platform_open_file_mode    # RAX = fd or -errno
     jmp .Lopen_result
+.balign 16
 .global forth_create_file
 forth_create_file:
     mov (%r15), %r8                 # fam (platform adds O_CREAT|O_TRUNC, mode 0666)
@@ -4606,6 +6381,7 @@ forth_create_file:
     ret
 
 # CLOSE-FILE ( fileid -- ior )
+.balign 16
 .global forth_close_file
 forth_close_file:
     mov (%r15), %rdi                # fileid
@@ -4620,6 +6396,7 @@ forth_close_file:
     ret
 
 # READ-FILE ( c-addr u1 fileid -- u2 ior )  read up to u1 bytes; u2 = actual
+.balign 16
 .global forth_read_file
 forth_read_file:
     mov (%r15), %rdi                # fileid
@@ -4641,6 +6418,7 @@ forth_read_file:
 # (getdents) ( fileid buf count -- n )  read directory entries into buf.
 # n = bytes filled, 0 at end of directory, or a negative errno. The dirent
 # records are parsed in core.fs; this is just the raw syscall.
+.balign 16
 .global forth_getdents
 forth_getdents:
     mov (%r15), %rdx                # count
@@ -4653,6 +6431,7 @@ forth_getdents:
 
 # chdir ( c-addr u -- ior )  change the CWD to the path; ior 0 = ok, else -errno.
 # The path is copied to a scratch buffer and NUL-terminated for the syscall.
+.balign 16
 .global forth_chdir
 forth_chdir:
     mov (%r15), %rdx                # u (length)
@@ -4680,6 +6459,7 @@ forth_chdir:
 # a dangling symlink) means the same thing to a search — keep looking. A path
 # too long for the buffer answers false for the same reason; there is nothing
 # runnable at a name we cannot even form.
+.balign 16
 .global forth_exec_q
 forth_exec_q:
     mov (%r15), %rdx                # u (length)
@@ -4705,6 +6485,7 @@ forth_exec_q:
 
 # (startup-dir) ( -- c-addr u )  absolute directory BasicForth was launched in
 # (u = 0 if getcwd failed at boot). Backs bare `cd` and session.fs pinning.
+.balign 16
 .global forth_startup_dir
 forth_startup_dir:
     lea startup_dir(%rip), %rax
@@ -4717,6 +6498,7 @@ forth_startup_dir:
 
 # (cwd) ( -- c-addr u )  the current working directory, freshly read via getcwd
 # into a static buffer (u = 0 if getcwd fails). Backs `pwd`.
+.balign 16
 .global forth_cwd
 forth_cwd:
     lea cwd_buf(%rip), %rdi
@@ -4738,6 +6520,7 @@ forth_cwd:
 
 # (home-dir) ( -- c-addr u )  the HOME environment value and length (0 0 if HOME
 # is unset). Backs `cd ~`.
+.balign 16
 .global forth_home_dir
 forth_home_dir:
     mov home_ptr(%rip), %rax
@@ -4749,6 +6532,7 @@ forth_home_dir:
     ret
 
 # (docs-path) ( -- c-addr u )  the BASICFORTH_DOCS value and length (0 0 unset).
+.balign 16
 .global forth_docs_path
 forth_docs_path:
     mov basicforth_docs(%rip), %rax
@@ -4763,6 +6547,7 @@ forth_docs_path:
 # The interpreter's own search path, which is NOT the same as getenv of that
 # name: an installed binary derives it, so the environment can be empty while
 # the path is set. Anything resolving a file must ask here, not the environment.
+.balign 16
 .global forth_forth_path
 forth_forth_path:
     mov basicforth_path(%rip), %rax
@@ -4776,6 +6561,7 @@ forth_forth_path:
 # (forth-path!) ( c-addr u -- )  replace the search path for the rest of the
 # session. The string is NOT copied: the caller owns storage that must outlive
 # the session (the dictionary does; PAD does not).
+.balign 16
 .global forth_forth_path_store
 forth_forth_path_store:
     mov (%r15), %rax                # u
@@ -4786,6 +6572,7 @@ forth_forth_path_store:
     ret
 
 # (docs-path!) ( c-addr u -- )  as above, for the help/tutorial search path.
+.balign 16
 .global forth_docs_path_store
 forth_docs_path_store:
     mov (%r15), %rax                # u
@@ -4796,6 +6583,7 @@ forth_docs_path_store:
     ret
 
 # FILE-SIZE ( fileid -- ud ior )  file size as a double cell, via fstat
+.balign 16
 .global forth_file_size
 forth_file_size:
     mov (%r15), %rdi                # fileid
@@ -4819,6 +6607,7 @@ forth_file_size:
     ret
 
 # RENAME-FILE ( c-addr1 u1 c-addr2 u2 -- ior )  rename file1 → file2 (atomic).
+.balign 16
 .global forth_rename_file
 forth_rename_file:
     mov 3*CELL(%r15), %rdi          # c-addr1 (old)
@@ -4837,6 +6626,7 @@ forth_rename_file:
     ret
 
 # DELETE-FILE ( c-addr u -- ior )  remove the named file.
+.balign 16
 .global forth_delete_file
 forth_delete_file:
     mov CELL(%r15), %rdi            # c-addr
@@ -4850,6 +6640,7 @@ forth_delete_file:
 # REPOSITION-FILE ( ud fileid -- ior )  the next read or write starts at byte ud.
 # The platform takes a signed 64-bit offset, so a ud with a high cell can name
 # no position: EINVAL, the answer lseek itself gives for a negative offset.
+.balign 16
 .global forth_reposition_file
 forth_reposition_file:
     mov (%r15), %rdi                # fileid
@@ -4877,6 +6668,7 @@ forth_reposition_file:
 # The result points into the process environment, not at a copy, so do not
 # write through it and do not free it. Same depth in as out, so the name's
 # cells are simply overwritten.
+.balign 16
 .global forth_getenv
 forth_getenv:
     mov CELL(%r15), %rdi            # c-addr (name)
@@ -4890,6 +6682,7 @@ forth_getenv:
 # success; non-zero means x is meaningless, not that x is a bad number. The
 # failure value cannot be folded into x: 0 is a legal random value, so a caller
 # could not tell "unlucky" from "broken".
+.balign 16
 .global forth_entropy
 forth_entropy:
     call platform_random            # RAX = value, RDX = ior
@@ -4904,6 +6697,7 @@ forth_entropy:
 # (clamped to SYS_CMD_MAX-1). The foundation under `edit`'s external-editor
 # spawn and any future `sh`/`!` words.
 .equ SYS_CMD_MAX, 4096
+.balign 16
 .global forth_system
 forth_system:
     mov CELL(%r15), %rsi           # c-addr (src)
@@ -4928,6 +6722,7 @@ forth_system:
 # what it reads); returns the fd of our end, a plain fileid that read-file/
 # read-line/write-file accept unchanged, or a negative errno. The command is
 # copied to the (system) NUL buffer. Close with (pclose), never close-file.
+.balign 16
 .global forth_popen
 forth_popen:
     push %rbx
@@ -4953,6 +6748,7 @@ forth_popen:
 
 # (pclose) ( fd -- status|-errno )  close a (popen) fd and reap the child;
 # returns the child's exit status (0-255) or a negative errno.
+.balign 16
 .global forth_pclose
 forth_pclose:
     mov (%r15), %rdi
@@ -4963,6 +6759,7 @@ forth_pclose:
 # (tty?) ( -- f )  true when stdin is a terminal. Gates the dirty-guard prompt:
 # an interactive session asks before discarding unsaved work; pipes and scripts
 # never do.
+.balign 16
 .global forth_tty
 forth_tty:
     xor %edi, %edi                 # fd 0 = stdin
@@ -4974,6 +6771,7 @@ forth_tty:
 # (otty?) ( -- f )  true when stdout is a terminal. Gates output shaping (the
 # pager's markdown rendering): a piped/redirected stdout must receive the
 # file's bytes unchanged even when stdin is interactive — and vice versa.
+.balign 16
 .global forth_otty
 forth_otty:
     mov $1, %edi                   # fd 1 = stdout
@@ -4988,6 +6786,7 @@ forth_otty:
 # length-header bookkeeping live there.
 
 # (mmap-anon) ( size -- addr )  addr is page-aligned, or a negative errno.
+.balign 16
 .global forth_mmap_anon
 forth_mmap_anon:
     mov (%r15), %rdi                # size
@@ -4996,6 +6795,7 @@ forth_mmap_anon:
     ret
 
 # (munmap) ( addr size -- n )  n = 0 on success, or a negative errno.
+.balign 16
 .global forth_munmap
 forth_munmap:
     mov (%r15), %rsi                # size
@@ -5010,6 +6810,7 @@ forth_munmap:
 # 1=capture-line, 2=capture-reset, 3=line-editor. core.fs registers its hook
 # words here so the asm REPL/startup can call them; main.s reads
 # session_hooks[id] and calls it.
+.balign 16
 .global forth_hook_store
 forth_hook_store:
     mov (%r15), %rax                # id
@@ -5021,6 +6822,7 @@ forth_hook_store:
 
 # ---------- Dictionary restore points (MARKER) ----------
 # (latest@) ( -- a )  push the LATEST register (newest dictionary entry).
+.balign 16
 .global forth_latest_at
 forth_latest_at:
     sub $CELL, %r15
@@ -5029,6 +6831,7 @@ forth_latest_at:
 
 # (restore-dict) ( here latest -- )  rewind the dictionary: set HERE and LATEST.
 # MARKER's runtime calls this to forget everything defined after the marker.
+.balign 16
 .global forth_restore_dict
 forth_restore_dict:
     mov (%r15), %r12               # latest (TOS)
@@ -5043,6 +6846,7 @@ forth_restore_dict:
 
 # (session-mark!) ( -- )  record the current HERE/LATEST as the session restore
 # point (set once at session startup, just past core.fs).
+.balign 16
 .global forth_session_mark
 forth_session_mark:
     mov %r13, session_mark_here(%rip)
@@ -5051,6 +6855,7 @@ forth_session_mark:
 
 # (session-restore) ( -- )  rewind HERE/LATEST to the session restore point,
 # forgetting everything defined after it. No-op if no point was recorded.
+.balign 16
 .global forth_session_restore
 forth_session_restore:
     cmpq $0, session_mark_latest(%rip)
@@ -5063,6 +6868,7 @@ forth_session_restore:
 # (included?) ( c-addr u -- ior )  like INCLUDED, but leaves forth_included's
 # result on the stack: 0 = clean load, non-zero = a line errored. RELOAD uses it
 # to detect a bad session.fs (and skip re-syncing the log to a broken file).
+.balign 16
 .global forth_included_ior
 forth_included_ior:
     call forth_included            # consumes ( c-addr u ); RAX = 0 or 1
@@ -5075,6 +6881,7 @@ forth_included_ior:
 # True if the most recent include/included actually opened its file
 # (incl_opened: cleared at forth_included entry, set on a successful open).
 # core.fs builds REQUIRE and the interactive cannot-open report on this.
+.balign 16
 .global forth_inc_opened
 forth_inc_opened:
     xor %rax, %rax
@@ -5088,6 +6895,7 @@ forth_inc_opened:
 # ---------- MS@ ----------
 # MS@ ( -- u )
 # Return current monotonic milliseconds.
+.balign 16
 .global forth_ms_get
 forth_ms_get:
     call platform_ms_get            # RAX = milliseconds
@@ -5098,6 +6906,7 @@ forth_ms_get:
 # ---------- CURSOR-OFF ----------
 # CURSOR-OFF ( -- )
 # Hide the terminal cursor.
+.balign 16
 .global forth_cursor_off
 forth_cursor_off:
     call platform_cursor_off
@@ -5106,6 +6915,7 @@ forth_cursor_off:
 # ---------- CURSOR-ON ----------
 # CURSOR-ON ( -- )
 # Show the terminal cursor.
+.balign 16
 .global forth_cursor_on
 forth_cursor_on:
     call platform_cursor_on
@@ -5115,18 +6925,22 @@ forth_cursor_on:
 
 # HERE ( -- addr )
 # Push the current dictionary free-space pointer.
+.balign 16
 .global forth_here
 forth_here:
     sub $CELL, %r15
     mov %r13, (%r15)                # push HERE (R13)
+.Lforth_here_end:
     ret
 
 # ALLOT ( n -- )
 # Reserve n bytes in dictionary space.
+.balign 16
 .global forth_allot
 forth_allot:
     mov (%r15), %rax
     add $CELL, %r15                 # pop n
+    TAIL_BY_HAND
     # Bounds check: dict_space <= HERE + n <= dict_space + SIZE
     lea (%r13,%rax), %rcx           # RCX = HERE + n
     lea dict_space(%rip), %rdx
@@ -5140,9 +6954,11 @@ forth_allot:
 
 # , ( x -- )
 # Store x at HERE and advance HERE by one cell.
+.balign 16
 .global forth_comma
 forth_comma:
     CHECK_DICT 8
+    TAIL_BY_HAND
     mov (%r15), %rax
     add $CELL, %r15                 # pop x
     mov %rax, (%r13)                # store at HERE
@@ -5151,9 +6967,11 @@ forth_comma:
 
 # C, ( c -- )
 # Store byte at HERE and advance HERE by one byte.
+.balign 16
 .global forth_c_comma
 forth_c_comma:
     CHECK_DICT 1
+    TAIL_BY_HAND
     mov (%r15), %rax
     add $CELL, %r15                 # pop c
     movb %al, (%r13)                # store byte at HERE
@@ -5165,6 +6983,7 @@ forth_c_comma:
 # CREATE ( "name" -- )
 # Parse name, build dictionary header, compile code that pushes the
 # data field address. Does not enter compile mode.
+.balign 16
 .global forth_create
 forth_create:
     push %rbx
@@ -5201,8 +7020,8 @@ forth_create:
     sub %rcx, %rdx
     mov %edx, (%rax)               # write code_len
 
-    # Clear HIDDEN flag — word is now visible
-    andb $~F_HIDDEN, 8(%r12)
+    movb $T_CREATE, 9(%r12)        # Flags2: the type, then
+    andb $~F_HIDDEN, 8(%r12)       # clear HIDDEN, last (see VALUE)
 
 .Lcreate_done:
     pop %rbp
@@ -5213,6 +7032,7 @@ forth_create:
 
 # CONSTANT ( x "name" -- )
 # Parse name, build dictionary header, compile code that pushes x.
+.balign 16
 .global forth_constant
 forth_constant:
     push %rbx
@@ -5238,8 +7058,8 @@ forth_constant:
     sub %rcx, %rdx
     mov %edx, (%rax)
 
-    # Clear HIDDEN flag
-    andb $~F_HIDDEN, 8(%r12)
+    movb $T_CONSTANT, 9(%r12)       # Flags2: the type, then
+    andb $~F_HIDDEN, 8(%r12)        # clear HIDDEN, last (see VALUE)
 
     pop %rbp
     pop %rbx
@@ -5259,9 +7079,32 @@ forth_constant:
 # Patches the most recently CREATE'd word (via colon_code_len_addr)
 # to JMP to the does-body instead of RETurning.
 # does_body = our return address + 1 (skip the RET byte after CALL us).
+#
+# The word's type code changes with its code. It is 0 while the patch is being
+# written, since a Ctrl-C can stop here and a plain call is right either way.
+# Only a word that pushes a cell of its own can take the new code: does> on a
+# colon definition overwrites the middle of it, and that stays plain code. And
+# only if LATEST is still the word being patched: a marker run in between
+# leaves colon_code_len_addr behind.
+.balign 16
 .global forth_does_runtime
 forth_does_runtime:
     push %rbx
+    xor %edx, %edx                 # RDX = the header to retag, or 0
+    mov %r12, %rax
+    call meta_from_entry           # RAX = its metadata block; clobbers RCX
+    sub $4, %rax                   # its CodeLen field
+    cmp colon_code_len_addr(%rip), %rax
+    jne 1f
+    andb $~F2_CLEAN, 9(%r12)       # what `;` found is about to be overwritten
+    movzbl 9(%r12), %eax
+    and $F2_TYPE_MASK, %eax
+    jz 1f
+    cmp $T_NONAME, %eax
+    je 1f
+    mov %r12, %rdx
+    movb $0, 9(%rdx)
+1:
     # Get does_body address from our return address
     mov 8(%rsp), %rax              # return addr (8 = 1 pushed reg)
     lea 1(%rax), %rbx              # RBX = does_body (skip the 1-byte RET)
@@ -5274,12 +7117,16 @@ forth_does_runtime:
     mov %rbx, %rax
     sub %rcx, %rax                # offset = does_body - after_jmp
     mov %eax, 14(%rdi)            # write rel32
-    pop %rbx
+    test %rdx, %rdx
+    jz 2f
+    movb $T_DOES, 9(%rdx)
+2:  pop %rbx
     ret
 
 # DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
 # Compile-time: emit CALL (does>) + RET, then continue compiling
 # the does-body. ; will close the does-body with its own RET.
+.balign 16
 .global forth_does
 forth_does:
     # A does> body runs when the CREATED word is executed -- long after the
@@ -5305,6 +7152,7 @@ forth_does:
 # ---------- BASE / PAD ----------
 
 # BASE ( -- a-addr )  Push address of BASE variable.
+.balign 16
 .global forth_base
 forth_base:
     sub $CELL, %r15
@@ -5316,6 +7164,7 @@ forth_base:
 # SEED ( -- a-addr )  Push the address of THIS thread's RNG state.
 # An address, not a value, so `42 seed !` and `seed @` read exactly as they did
 # when this was a Forth `variable` -- the cell simply moved into TLS.
+.balign 16
 .global forth_seed
 forth_seed:
     sub $CELL, %r15
@@ -5325,6 +7174,7 @@ forth_seed:
     ret
 
 # PAD ( -- c-addr )  Push address of PAD scratch buffer.
+.balign 16
 .global forth_pad
 forth_pad:
     sub $CELL, %r15
@@ -5333,6 +7183,7 @@ forth_pad:
     ret
 
 # HLD ( -- a-addr )  Push address of HLD variable (for pictured output).
+.balign 16
 .global forth_hld
 forth_hld:
     sub $CELL, %r15
@@ -5351,6 +7202,7 @@ forth_hld:
 #
 # A BASE below 2 cannot divide. It gives one '0' and a zero quotient, so #S
 # always ends.
+.balign 16
 .global forth_sharp
 forth_sharp:
     mov %fs:0, %rax
@@ -5364,6 +7216,7 @@ forth_sharp:
     mov %rsi, hld(%rip)
     ret
 
+.balign 16
 .global forth_sharp_s
 forth_sharp_s:
     mov %fs:0, %rax
@@ -5412,6 +7265,7 @@ sharp_digit:
     ret
 
 # UNUSED ( -- u )  Return number of free bytes in dictionary space.
+.balign 16
 .global forth_unused
 forth_unused:
     sub $CELL, %r15
@@ -5425,14 +7279,17 @@ forth_unused:
 # >BODY ( xt -- a-addr )  Convert execution token to data field address.
 # For CREATE'd words, the code is: CALL forth_lit(5) + value(8) + RET + NOPs
 # The inline value at offset 5 IS the data field address.
+.balign 16
 .global forth_to_body
 forth_to_body:
     mov (%r15), %rax                # xt
     mov 5(%rax), %rax               # read inline value (data field address)
     mov %rax, (%r15)
+.Lforth_to_body_end:
     ret
 
 # >IN ( -- a-addr )  Push address of >IN variable.
+.balign 16
 .global forth_to_in
 forth_to_in:
     sub $CELL, %r15
@@ -5441,6 +7298,7 @@ forth_to_in:
     ret
 
 # SOURCE ( -- c-addr u )  Push current input source address and length.
+.balign 16
 .global forth_source
 forth_source:
     sub $CELL, %r15
@@ -5461,11 +7319,15 @@ forth_source:
 # unwinds past. Open files/mmaps of an unwound INCLUDED are not cleaned up.
 #
 # Frame layout (relative to handler; return stack grows down):
-#   [ 0] previous handler (chain link)
-#   [ 8] cur_line_off   [16] cur_source_id  [24] file_line_num
-#   [32] file_name_len  [40] file_name_addr [48] il_rsp
-#   [56] source_id      [64] to_in          [72] source_len
-#   [80] source_addr    [88] saved DSP      [96] CATCH's return address
+#   [  0] previous handler (chain link)
+#   [  8] term_reads     [ 16] walk_next     [ 24] walk_size
+#   [ 32] walk_base      [ 40] in_load       [ 48] cur_line_off
+#   [ 56] cur_source_id  [ 64] file_line_num [ 72] file_name_len
+#   [ 80] file_name_addr [ 88] il_rsp        [ 96] source_id
+#   [104] name_end       [112] (padding)     [120] to_in
+#   [128] source_len     [136] source_addr   [144] LATEST
+#   [152] saved LP       [160] saved DSP     [168] CATCH's return address
+.equ CATCH_SOURCE, 17*CELL          # the interpreter's part: [8] up to [144]
 
 # The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
 # 8 that Forth 2012 requires a system to accept; LOCAL_NAME_MAX matches the
@@ -5498,6 +7360,7 @@ lp_store_tmpl:
 # exactly nothing.
 
 # (lframe) ( x1 .. xn n -- )  Push a frame of n cells; x1 becomes local 0.
+.balign 16
 .global forth_lframe
 forth_lframe:
     mov (%r15), %rcx                # n
@@ -5527,6 +7390,7 @@ forth_lframe:
     ret
 
 # (lunframe) ( n -- )  Pop a frame of n cells.
+.balign 16
 .global forth_lunframe
 forth_lunframe:
     mov (%r15), %rax                # n
@@ -5537,6 +7401,7 @@ forth_lunframe:
     ret
 
 # (l@) ( i -- x )  Fetch local i of the current frame.
+.balign 16
 .global forth_local_fetch
 forth_local_fetch:
     mov (%r15), %rax
@@ -5547,6 +7412,7 @@ forth_local_fetch:
 
 # (l!) ( x i -- )  Store to local i of the current frame. Locals are
 # assignable; this is what `to <local>` will compile to.
+.balign 16
 .global forth_local_store
 forth_local_store:
     mov (%r15), %rax                # i
@@ -5557,6 +7423,7 @@ forth_local_store:
     ret
 
 # (lp@) ( -- a )  Current locals pointer.
+.balign 16
 .global forth_lp_fetch
 forth_lp_fetch:
     sub $CELL, %r15
@@ -5566,6 +7433,7 @@ forth_lp_fetch:
 
 # (lp0@) ( -- a )  This thread's empty mark. `(lp@) (lp0@) =` is the assertion
 # every unwind test makes.
+.balign 16
 .global forth_lp0_fetch
 forth_lp0_fetch:
     sub $CELL, %r15
@@ -5575,6 +7443,7 @@ forth_lp0_fetch:
 
 # (lstack-size) ( -- n )  Bytes per locals stack. threads.fs reads this rather
 # than keeping its own copy, so the worker stacks cannot drift from the REPL's.
+.balign 16
 .global forth_lstack_size
 forth_lstack_size:
     sub $CELL, %r15
@@ -5722,7 +7591,7 @@ compile_local_store:
 # mispredicts the return-stack predictor. Measured on a Pi 400 (2026-08-15):
 # 10.6 ns per literal, and a frame of 1 cost the same 28 ns as a frame of 3 --
 # that flatness was the tell that the fixed part, not the copying, dominated.
-# Each uninitialised val cost a further literal to push its zero.
+# Each uninitialized val cost a further literal to push its zero.
 #
 # Emitted, for nargs arguments and ntotal-nargs vals:
 #
@@ -5737,6 +7606,7 @@ compile_local_store:
 # Every slot offset fits a disp8 (LOCALS_MAX is 16, so the largest is 120),
 # which is why there is no size-dependent encoding path here to get wrong.
 # A zero-cell frame emits NOTHING, matching (lframe)'s own no-op case.
+.balign 16
 .global forth_lframe_comma
 forth_lframe_comma:
     mov (%r15), %rax                # ntotal
@@ -5859,6 +7729,7 @@ compile_local_release:
 
 # (loc-add) ( c-addr u -- flag )  Record a local name. False if the table is
 # full or the name is too long; `{:` reports, so no message here.
+.balign 16
 .global forth_loc_add
 forth_loc_add:
     mov (%r15), %rcx                # u
@@ -5898,6 +7769,7 @@ forth_loc_add:
 # branch that a call does not take releases a frame that call never built --
 # LP drifted 8 bytes per call, toward the guard page, silently. Inside a loop
 # it is the opposite: a frame per iteration, released once.
+.balign 16
 .global forth_cf_open
 forth_cf_open:
     xor %edx, %edx                  # assume nothing open
@@ -5920,6 +7792,7 @@ forth_cf_open:
 # metadata from a 64-entry table, so src_register answers 0 once it is full and
 # the 65th file would load with the flag clear. `redefined` gates on the same
 # flag -- one notion of "loading", not three approximations.
+.balign 16
 .global forth_loading
 forth_loading:
     sub $CELL, %r15
@@ -5931,6 +7804,7 @@ forth_loading:
     ret
 
 # (loc-count) ( -- n )  How many locals the current definition declared.
+.balign 16
 .global forth_loc_count
 forth_loc_count:
     sub $CELL, %r15
@@ -5940,12 +7814,14 @@ forth_loc_count:
 
 # (loc-clear) ( -- )  Forget them. `;` calls this, and so does every path that
 # abandons a definition.
+.balign 16
 .global forth_loc_clear
 forth_loc_clear:
     movq $0, locals_count(%rip)
     ret
 
 # (loc-max) ( -- n )  The table's capacity, so `{:` can report a real limit.
+.balign 16
 .global forth_loc_max
 forth_loc_max:
     sub $CELL, %r15
@@ -5954,6 +7830,7 @@ forth_loc_max:
 
 # (dstack-size) ( -- n )  Bytes of data stack, per thread. threads.fs sizes a
 # worker's from this same constant the REPL's .bss stack uses.
+.balign 16
 .global forth_dstack_size
 forth_dstack_size:
     sub $CELL, %r15
@@ -5962,6 +7839,7 @@ forth_dstack_size:
 
 # (thread-rsize) ( -- n )  Bytes of return stack per worker. Both exist so that
 # threads.fs states no size of its own -- every tunable is in src/config.inc.
+.balign 16
 .global forth_thread_rsize
 forth_thread_rsize:
     sub $CELL, %r15
@@ -5990,6 +7868,7 @@ forth_thread_rsize:
 # (DSP), R13 (HERE) and R12 (LATEST) itself, and the Forth word it runs is free
 # to use the rest. glibc's thread teardown runs after we return and expects
 # them intact.
+.balign 16
 .global forth_thread_tramp
 forth_thread_tramp:
     push %rbx
@@ -6084,6 +7963,7 @@ forth_thread_tramp:
 # would let ARM64 hoist the second load and report a stale value.
 # On x86-64 every load already has acquire semantics (TSO), so this is a plain
 # load; the word exists so callers need not know which arch they are on.
+.balign 16
 .global forth_acq_fetch
 forth_acq_fetch:
     mov (%r15), %rax
@@ -6093,6 +7973,7 @@ forth_acq_fetch:
 
 # (prot-none) ( addr u -- ior )  Fence off a page-aligned range: any access
 # faults. 0 on success, a positive errno on failure.
+.balign 16
 .global forth_prot_none
 forth_prot_none:
     mov (%r15), %rsi                # u
@@ -6104,6 +7985,7 @@ forth_prot_none:
     ret
 
 # (thread-tramp) ( -- addr )  Address of the trampoline, for pthread_create.
+.balign 16
 .global forth_thread_tramp_addr
 forth_thread_tramp_addr:
     sub $CELL, %r15
@@ -6112,6 +7994,7 @@ forth_thread_tramp_addr:
     ret
 
 # CATCH ( xt -- 0 | n )  Run xt; 0 on normal completion, n if it THROWs.
+.balign 16
 .global forth_catch
 forth_catch:
     mov (%r15), %rax                # xt
@@ -6130,13 +8013,15 @@ forth_catch:
     # process-wide globals. A worker never interprets (it runs compiled words
     # only), so it has nothing to save, and restoring its snapshot on THROW
     # would scribble over the line the REPL is parsing. Workers therefore
-    # reserve the same eleven cells without touching shared state; THROW discards
+    # reserve the same CATCH_SOURCE bytes without touching shared state; THROW discards
     # them instead of writing them back. Frame shape stays identical either way.
     cmpq $0, %fs:is_repl@tpoff
     je .Lcatch_no_source
     pushq source_addr(%rip)         # frame: input source + error context
     pushq source_len(%rip)
     pushq to_in(%rip)
+    pushq name_end(%rip)            # (padding: an even number of cells)
+    pushq name_end(%rip)
     pushq source_id(%rip)
     pushq il_rsp(%rip)
     pushq file_name_addr(%rip)
@@ -6145,15 +8030,19 @@ forth_catch:
     pushq cur_source_id(%rip)
     pushq cur_line_off(%rip)
     pushq in_load(%rip)
+    pushq walk_base(%rip)           # how far the file has been read: REFILL
+    pushq walk_size(%rip)           #   may move it before the THROW
+    pushq walk_next(%rip)
+    pushq term_reads(%rip)          # is the typed line still in its buffer?
     jmp .Lcatch_link
 .Lcatch_no_source:
-    sub $11*CELL, %rsp              # reserve, never read (THROW discards it)
+    sub $CATCH_SOURCE, %rsp         # reserve, never read (THROW discards it)
 .Lcatch_link:
     pushq %fs:handler@tpoff             # frame: chain link
     mov %rsp, %fs:handler@tpoff
     call *%rax
     popq %fs:handler@tpoff              # normal return: unlink the frame,
-    add $14*CELL, %rsp              #   discard the snapshot (globals are live)
+    add $CATCH_SOURCE+3*CELL, %rsp  #   discard the snapshot (globals are live)
                                     #   with LATEST, LP and DSP above it
     sub $CELL, %r15
     movq $0, (%r15)                 # report success
@@ -6182,6 +8071,7 @@ print_line_error:
 # did (clear both stacks, reset to the REPL), reporting n first unless it is
 # -1 (ABORT: silent), -2 (ABORT": the thrower already printed its message) or
 # THROW_INTERP (an interpreter error, likewise already printed).
+.balign 16
 .global forth_throw
 forth_throw:
     mov (%r15), %rax                # n
@@ -6196,6 +8086,18 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq %fs:handler@tpoff              # relink the previous handler
     cmpq $0, %fs:is_repl@tpoff      # a worker's snapshot is reserved, not real
     je .Lthrow_no_source            #   -- discard it rather than write it back
+    # `to` can throw with items waiting, inside a definition that this CATCH
+    # leaves open: it has them compiled, as it would with nothing waiting. A
+    # Ctrl-C can come at any point, and then they are forgotten.
+    movq $0, wait_direct(%rip)
+    cmp $THROW_BREAK, %rax
+    jne 1f
+    movq $0, wait_count(%rip)
+1:  call wait_flush                 # keeps RAX
+    popq %rcx                       # term_reads as it was at CATCH
+    popq walk_next(%rip)            # loading resumes after the line CATCH was on
+    popq walk_size(%rip)
+    popq walk_base(%rip)
     popq in_load(%rip)              # is a file loading? As it was at CATCH
     popq cur_line_off(%rip)         # restore input source + error context
     popq cur_source_id(%rip)
@@ -6204,12 +8106,31 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq file_name_addr(%rip)
     popq il_rsp(%rip)
     popq source_id(%rip)
+    popq name_end(%rip)
+    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
+    # A line REFILL read from the terminal cannot be handed out again, but the
+    # line CATCH was on usually still can: REFILL reads into two buffers in
+    # turn, and not into the one the typed line is in. Only when CATCH was on a
+    # refilled line and REFILL has read twice since has that line been written
+    # over. Then the rest of it is gone, so skip it.
+    mov term_reads(%rip), %rdx
+    sub %rcx, %rdx
+    cmp $2, %rdx
+    jb .Lthrow_dsp
+    lea refill_bufs(%rip), %rdx
+    cmp %rdx, source_addr(%rip)
+    jb .Lthrow_dsp
+    lea refill_bufs_end(%rip), %rdx
+    cmp %rdx, source_addr(%rip)
+    jae .Lthrow_dsp
+    mov source_len(%rip), %rdx
+    mov %rdx, to_in(%rip)
     jmp .Lthrow_dsp
 .Lthrow_no_source:
-    add $11*CELL, %rsp
+    add $CATCH_SOURCE, %rsp
 .Lthrow_dsp:
     pop %rdx                        # LATEST when CATCH ran
     cmp $THROW_BREAK, %rax
@@ -6295,12 +8216,14 @@ break_entry:
 
 # (interrupted) ( -- )  Say that Ctrl-C stopped something, as THROW does when
 # nothing catches it, for a caller that did catch it and carries on.
+.balign 16
 .global forth_interrupted
 forth_interrupted:
     jmp platform_break_report
 
 # ABORT ( i*x -- ) ( R: j*x -- )  Forth 2012 exception ext: ABORT is -1
 # THROW, so a CATCH intercepts it; uncaught it resets to the REPL as before.
+.balign 16
 .global forth_abort
 forth_abort:
     sub $CELL, %r15
@@ -6319,6 +8242,7 @@ forth_abort:
 # inside a definition, STATE is 0 and the header is legitimately still hidden.
 .global drop_partial_header
 drop_partial_header:
+    call tail_reset
     testb $F_HIDDEN, 8(%r12)
     jz .Ldph_done
     mov %r12, %r13                  # HERE = the abandoned header, space back
@@ -6327,6 +8251,7 @@ drop_partial_header:
     ret
 
 # QUIT ( -- ) ( R: i*x -- )  Reset return stack, enter interpreter loop.
+.balign 16
 .global forth_quit
 forth_quit:
     mov rp0(%rip), %rsp             # reset return stack
@@ -6343,6 +8268,7 @@ forth_quit:
 # ---------- Compiler Words ----------
 
 # STATE ( -- a-addr )  Push address of STATE variable.
+.balign 16
 .global forth_state
 forth_state:
     sub $CELL, %r15
@@ -6353,6 +8279,7 @@ forth_state:
 # (redef-quiet) ( -- a-addr )
 # Address of the one-shot redefinition-warning skip flag. Internal: :e
 # stores 1 here before opening its definition; build_header consumes it.
+.balign 16
 .global forth_redef_quiet
 forth_redef_quiet:
     sub $CELL, %r15
@@ -6360,7 +8287,37 @@ forth_redef_quiet:
     mov %rax, (%r15)
     ret
 
+# (optimize) ( -- a-addr )
+# Address of the flag compile_word reads: true lets a word compile the way its
+# type allows, false makes every reference a plain call.
+.balign 16
+.global forth_optimize
+forth_optimize:
+    sub $CELL, %r15
+    lea optimize(%rip), %rax
+    mov %rax, (%r15)
+    ret
+
+# ---------- compiler_state_save / compiler_state_restore (internal) ----------
+# Copy the compiler-state block (see "Compiler state" below) to or from the
+# COMPILER_STATE_SIZE bytes at RDI. The registers and the data stack are the
+# caller's to keep; the comment at the block lists them.
+# Clobbers RCX, RSI, RDI.
+.global compiler_state_save
+compiler_state_save:
+    lea compiler_state(%rip), %rsi
+    jmp 1f
+.global compiler_state_restore
+compiler_state_restore:
+    mov %rdi, %rsi
+    lea compiler_state(%rip), %rdi
+1:  mov $(COMPILER_STATE_SIZE / 8), %ecx
+    cld
+    rep movsq
+    ret
+
 # [ ( -- )  Switch to interpret mode.  IMMEDIATE.
+.balign 16
 .global forth_left_bracket
 forth_left_bracket:
     movq $0, state(%rip)
@@ -6373,6 +8330,7 @@ forth_left_bracket:
 # error: the dictionary and the data stack are left exactly as they were.
 # "A definition is open" is LATEST's F_HIDDEN, not STATE -- STATE is 0 here
 # by construction, since `[` is how one gets to type `]`.
+.balign 16
 .global forth_right_bracket
 forth_right_bracket:
     testb $F_HIDDEN, 8(%r12)
@@ -6388,15 +8346,17 @@ forth_right_bracket:
 # LITERAL ( x -- )  Compile a literal at compile time.  IMMEDIATE+COMPILE_ONLY.
 # Takes x from the data stack and compiles an immediate push into the current
 # definition -- no call, no inline cell (see compile_literal_imm).
+.balign 16
 .global forth_literal
 forth_literal:
     mov (%r15), %rax
     add $CELL, %r15
-    call compile_literal_imm
-    ret
+    call compile_number
+    jmp wait_settle
 
 # ['] ( "<spaces>name" -- )  Compile xt as literal.  IMMEDIATE+COMPILE_ONLY.
 # Same as ' but always compiles (compile-only).
+.balign 16
 .global forth_bracket_tick
 forth_bracket_tick:
     call forth_parse_word           # ( -- c-addr u )
@@ -6416,6 +8376,7 @@ forth_bracket_tick:
     ret
 
 # [CHAR] ( "<spaces>name" -- )  Compile char value as literal.  IMMEDIATE+COMPILE_ONLY.
+.balign 16
 .global forth_bracket_char
 forth_bracket_char:
     call forth_parse_word           # ( -- c-addr u )
@@ -6429,27 +8390,52 @@ forth_bracket_char:
 .Lbc_zero:
     xor %eax, %eax
 .Lbc_compile:
-    call compile_literal_imm        # compile char as an immediate
-    ret
+    call compile_number             # compile char as an immediate
+    jmp wait_settle
 
 # EXIT ( -- )  Compile a return instruction.  IMMEDIATE+COMPILE_ONLY.
+.balign 16
 .global forth_exit
 forth_exit:
-    call compile_local_release      # an early exit leaves through the same door
-    call compile_ret                #   -- but the names stay in scope, since
-    ret                             #   the definition is still being compiled
+    # Every open loop has to have been unlooped by now, or the return takes a
+    # loop's index for its address.
+    mov do_depth(%rip), %rax
+    cmp %rax, tail_unloops(%rip)
+    je 1f
+    movq $1, tail_unclean(%rip)
+1:  xor %edx, %edx
+    jmp compile_return              # an early exit leaves through the same door
+                                    #   as `;` -- but the names stay in scope,
+                                    #   since the definition is still open
 
 # COMPILE, ( xt -- )  Compile a call to xt into the current definition.
+.balign 16
 .global forth_compile_comma
 forth_compile_comma:
     mov (%r15), %rax
     add $CELL, %r15
-    jmp compile_call                # tail call
+    xor %edx, %edx                  # an xt alone: no header, so a plain call
+    jmp compile_word                # tail call
+
+# (compile-name) ( nt -- )  Compile a reference to the word with this header.
+# What POSTPONE of a non-immediate word leaves to be run.
+.balign 16
+.global forth_compile_name
+forth_compile_name:
+    mov (%r15), %rdx
+    add $CELL, %r15
+    mov %rdx, %rax
+    call meta_from_entry            # RAX = its metadata block; clobbers RCX
+    mov -12(%rax), %rax             # CodePtr = xt
+    jmp compile_word                # tail call
 
 # POSTPONE ( "<spaces>name" -- )  IMMEDIATE+COMPILE_ONLY.
 # If the word is IMMEDIATE: compile a CALL to it (so it runs at runtime).
-# If non-immediate: compile code that will compile a CALL at runtime.
-# This is: compile LITERAL(xt) + compile CALL(compile_call)
+# If non-immediate: compile code that will compile a reference to it at runtime.
+# This is: compile LITERAL(header) + compile CALL(forth_compile_name)
+# It carries the header and not the xt, so the reference it defers compiles by
+# the word's type, like any other.
+.balign 16
 .global forth_postpone
 forth_postpone:
     push %rbx
@@ -6469,16 +8455,17 @@ forth_postpone:
     cmpq $2, %rbx
     je .Lpostpone_immediate
 
-    # Non-immediate: compile LITERAL(xt) + CALL(forth_compile_comma)
-    call compile_literal            # xt: keep the annotated form (see ')
-    lea forth_compile_comma(%rip), %rax
-    call compile_call               # compile call to forth_compile_comma
+    # Non-immediate: compile LITERAL(header) + CALL(forth_compile_name)
+    mov %rdx, %rax                  # the header, from FIND
+    call compile_literal            # keep the annotated form (see ')
+    lea forth_compile_name(%rip), %rax
+    call compile_call_tail
     pop %rbx
     ret
 
 .Lpostpone_immediate:
-    # IMMEDIATE: just compile a CALL to it
-    call compile_call
+    # IMMEDIATE: just compile a reference to it (RDX = its header, from FIND)
+    call compile_word
     pop %rbx
     ret
 
@@ -6497,6 +8484,7 @@ forth_postpone:
 # ---------- TYPE ----------
 
 # TYPE ( c-addr u -- ) — write string to stdout
+.balign 16
 .global forth_type
 forth_type:
     mov (%r15), %rdx            # u (length)
@@ -6509,11 +8497,33 @@ forth_type:
 
 # PICK ( xu ... x1 x0 u -- xu ... x1 x0 xu )
 # Copy the u-th item (0-indexed: 0 pick = dup).
+.balign 16
 .global forth_pick
 forth_pick:
     mov (%r15), %rax            # u
     mov CELL(%r15,%rax,CELL), %rax  # DSP[(u+1)*8]
     mov %rax, (%r15)            # overwrite u with result
+.Lforth_pick_end:
+    ret
+
+# ROLL ( xu xu-1 ... x0 u -- xu-1 ... x0 xu )
+# Move the u-th item to the top (0-indexed: 1 roll = swap, 2 roll = rot).
+# The items above it move down by one, from the top: each cell is read before it
+# is written, so a u that is deeper than the stack runs into the guard page
+# without having written outside the stack.
+.balign 16
+.global forth_roll
+forth_roll:
+    mov (%r15), %rcx                # u
+    add $CELL, %r15
+    mov (%r15,%rcx,CELL), %rax      # xu, the item in hand
+    xor %edx, %edx                  # k = 0, the top
+1:  mov (%r15,%rdx,CELL), %rsi      # put down the item in hand, take up xk
+    mov %rax, (%r15,%rdx,CELL)
+    mov %rsi, %rax
+    inc %rdx
+    cmp %rcx, %rdx
+    jbe 1b                          # up to and including where xu was
     ret
 
 # ---------- S" and ." ----------
@@ -6521,6 +8531,7 @@ forth_pick:
 # forth_s_quote_runtime — runtime helper for inline strings.
 # Called via CALL. Reads 8-byte length + string after return address.
 # Pushes ( c-addr u ) to data stack. Adjusts return address to skip string.
+.balign 16
 .global forth_s_quote_runtime
 forth_s_quote_runtime:
     pop %rax                    # return address
@@ -6539,13 +8550,16 @@ forth_s_quote_runtime:
 compile_s_quote:
     push %rbx
     push %rbp
-    # Skip leading space after S" / ."
     mov source_addr(%rip), %rsi
     mov to_in(%rip), %rbx       # current parse position
     mov source_len(%rip), %rcx
-    # Skip one space if present
     cmp %rcx, %rbx
     jge .Lsq_empty              # to_in >= source_len → no input
+    # Skip the space that ends a name just read, as WORD does: see (name-end?).
+    # Anywhere else, as when one word runs S" twice, a space is text.
+    lea (%rsi,%rbx), %rax
+    cmp name_end(%rip), %rax
+    jne .Lsq_scan
     cmpb $32, (%rsi,%rbx)
     jne .Lsq_scan
     inc %rbx
@@ -6565,6 +8579,16 @@ compile_s_quote:
     sub %rbp, %rax              # RAX = string length
     lea 1(%rbx), %rbx
     mov %rbx, to_in(%rip)      # advance to_in past closing "
+    add %rbp, %rsi              # RSI = source string addr
+    pop %rbp
+    pop %rbx
+    # fall through
+
+# compile_string — compile a string: CALL s_quote_runtime + length + string.
+# RSI = its address, RAX = its length. The text may lie in the free space above
+# HERE, as long as it starts past the call and the length: the copy goes up.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
+compile_string:
     # Bounds check: need CALL(5) + CELL(8) + string bytes in dict_space
     lea dict_space+DICT_SPACE_SIZE(%rip), %rcx
     lea (5+CELL)(%r13,%rax), %rdx  # HERE + 5 + CELL + string_length
@@ -6572,25 +8596,19 @@ compile_s_quote:
     ja dict_full
     # Compile CALL forth_s_quote_runtime
     push %rax                   # save length
-    push %rbp                   # save string start offset
+    push %rsi                   # save string addr
     lea forth_s_quote_runtime(%rip), %rax
     call compile_call
-    pop %rbp                    # restore string start offset
-    pop %rax                    # restore length
+    pop %rsi
+    pop %rcx                    # RCX = length
     # Compile .quad length
-    mov %rax, (%r13)
+    mov %rcx, (%r13)
     add $CELL, %r13
     # Copy string bytes to HERE
-    push %rax                   # save length
-    mov source_addr(%rip), %rsi
-    add %rbp, %rsi              # RSI = source string addr
     mov %r13, %rdi              # RDI = HERE (destination)
-    mov %rax, %rcx              # RCX = length
+    cld
     rep movsb                   # copy
-    pop %rax
-    add %rax, %r13              # advance HERE past string
-    pop %rbp
-    pop %rbx
+    mov %rdi, %r13              # advance HERE past string
     ret
 .Lsq_empty:
 .Lsq_no_close:
@@ -6602,7 +8620,18 @@ compile_s_quote:
     movq $sq_unterminated_name_len, err_token_len(%rip)
     jmp .Lcf_abort
 
+# (string,) ( c-addr u -- )  Compile a string that is already in memory, as S"
+# compiles the text it parses. For S\" and C" in core.fs.
+.balign 16
+.global forth_string_comma
+forth_string_comma:
+    mov (%r15), %rax                # u
+    mov CELL(%r15), %rsi            # c-addr
+    add $2*CELL, %r15
+    jmp compile_string
+
 # S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
+.balign 16
 .global forth_s_quote
 forth_s_quote:
     call compile_s_quote
@@ -6610,11 +8639,12 @@ forth_s_quote:
 
 # ." ( -- )  IMMEDIATE, COMPILE_ONLY
 # Like S" but also compiles CALL forth_type after the string.
+.balign 16
 .global forth_dot_quote
 forth_dot_quote:
     call compile_s_quote
     lea forth_type(%rip), %rax
-    call compile_call
+    call compile_call_tail
     ret
 
 # ---------- DO / LOOP / +LOOP / I / J / UNLOOP ----------
@@ -6717,6 +8747,7 @@ compile_plus_loop_inline:
     ret
 
 # DO ( limit index -- ) (R: -- limit index)  IMMEDIATE, COMPILE_ONLY
+.balign 16
 .global forth_do
 forth_do:
     call compile_do_inline          # RAX = skip-patch address
@@ -6732,6 +8763,7 @@ forth_do:
     ret
 
 # LOOP ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
+.balign 16
 .global forth_loop
 forth_loop:
     mov $CF_DEST, %rax
@@ -6784,6 +8816,7 @@ forth_loop:
     ret
 
 # +LOOP ( n -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
+.balign 16
 .global forth_plus_loop
 forth_plus_loop:
     mov $CF_DEST, %rax
@@ -6836,9 +8869,16 @@ forth_plus_loop:
     ret
 
 # I ( -- index )  IMMEDIATE, COMPILE_ONLY
+.balign 16
 .global forth_i
 forth_i:
     CHECK_DICT 11
+    mov do_depth(%rip), %rax        # with no loop open it reads the return
+    sub tail_unloops(%rip), %rax    #   address
+    cmp $1, %rax
+    jge 1f
+    movq $1, tail_unclean(%rip)
+1:
     movb $0x48, 0(%r13)            # mov (%rsp), %rax
     movb $0x8B, 1(%r13)
     movb $0x04, 2(%r13)
@@ -6854,9 +8894,16 @@ forth_i:
     ret
 
 # J ( -- index )  IMMEDIATE, COMPILE_ONLY
+.balign 16
 .global forth_j
 forth_j:
     CHECK_DICT 12
+    mov do_depth(%rip), %rax        # likewise, unless two loops are open
+    sub tail_unloops(%rip), %rax
+    cmp $2, %rax
+    jge 1f
+    movq $1, tail_unclean(%rip)
+1:
     movb $0x48, 0(%r13)            # mov 16(%rsp), %rax
     movb $0x8B, 1(%r13)
     movb $0x44, 2(%r13)
@@ -6874,10 +8921,13 @@ forth_j:
 
 # LEAVE ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
 # Emit UNLOOP + forward JMP. Store patch address in leave_stack.
+.balign 16
 .global forth_leave
 forth_leave:
     cmpq $0, do_depth(%rip)         # inside a DO loop?
     je .Lcf_mismatch                # no — trigger mismatch error
+    cmpq $MAX_LEAVES, leave_count(%rip)
+    jae .Lleave_full                # no room to note another
     CHECK_DICT 4                    # UNLOOP = 4 bytes (compile_branch does its own CHECK_DICT)
     movb $0x48, 0(%r13)            # add $16, %rsp  (UNLOOP inline)
     movb $0x83, 1(%r13)
@@ -6891,11 +8941,23 @@ forth_leave:
     inc %rcx
     mov %rcx, leave_count(%rip)
     ret
+.Lleave_full:
+    lea msg_leave_full(%rip), %rax
+    mov %rax, err_pfx_addr(%rip)
+    movq $msg_leave_full_len, err_pfx_len(%rip)
+    jmp .Lcf_abort
 
 # UNLOOP ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
+.balign 16
 .global forth_unloop
 forth_unloop:
     CHECK_DICT 4
+    incq tail_unloops(%rip)         # one more than the loops open here takes
+    mov do_depth(%rip), %rax        #   return addresses off
+    cmp %rax, tail_unloops(%rip)
+    jbe 1f
+    movq $1, tail_unclean(%rip)
+1:
     movb $0x48, 0(%r13)            # add $16, %rsp
     movb $0x83, 1(%r13)
     movb $0xC4, 2(%r13)
@@ -6905,75 +8967,85 @@ forth_unloop:
 
 # ---------- Static Dictionary ----------
 
-DEFWORD dict_dup,     "dup",     forth_dup,     0
-DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup
-DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop
-DEFWORD dict_over,    "over",    forth_over,    dict_swap
-DEFWORD dict_add,     "+",       forth_add,     dict_over
-DEFWORD dict_sub,     "-",       forth_sub,     dict_add
-DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub
-DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate
-DEFWORD dict_store,   "!",       forth_store,   dict_fetch
-DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_store
-DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch
+DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2, COPY
+DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2, COPY
+DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH, 0, COPY
+DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE, 0, COPY
+DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE, 0, COPY
+DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store, 0, 0, 0, 0, COPY
+DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store, 0, 0, 0, 0, COPY
+DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH, 0, COPY
+DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE, 0, COPY
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
 DEFWORD dict_key,     "key",     forth_key,     dict_emit
 DEFWORD dict_accept,  "accept",  forth_accept,  dict_key
 DEFWORD dict_number,  "number",  forth_number,  dict_accept
 DEFWORD dict_find,       "find",       forth_find,       dict_number
 DEFWORD dict_parse_word, "parse-word", forth_parse_word, dict_find
-DEFWORD dict_execute,    "execute",    forth_execute,    dict_parse_word
+DEFWORD dict_execute,    "execute",    forth_execute,    dict_parse_word, 0, F2_CALLED
 DEFWORD dict_dot,        ".",          forth_dot,        dict_execute
 DEFWORD dict_dot_s,      ".s",         forth_dot_s,      dict_dot
 DEFWORD dict_bye,        "bye",        forth_bye,        dict_dot_s
-DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN
+DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN, F2_CALLED
 DEFWORD dict_colon,      ":",          forth_colon,      dict_lit
 DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
-DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate
+DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2, COPY
 DEFWORD dict_divmod,     "/mod",       forth_divmod,      dict_mul
-DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod
-DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus
-DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus
-DEFWORD dict_min,        "min",        forth_min,         dict_abs
-DEFWORD dict_max,        "max",        forth_max,         dict_min
-DEFWORD dict_equal,      "=",          forth_equal,       dict_max
-DEFWORD dict_less,       "<",          forth_less,        dict_equal
-DEFWORD dict_greater,    ">",          forth_greater,     dict_less
-DEFWORD dict_le,         "<=",         forth_le,          dict_greater
-DEFWORD dict_ge,         ">=",         forth_ge,          dict_le
-DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_equal
-DEFWORD dict_and,        "and",        forth_and,         dict_zero_less
-DEFWORD dict_or,         "or",         forth_or,          dict_and
-DEFWORD dict_xor,        "xor",        forth_xor,         dict_or
-DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor
-DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert
-DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot
-DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip
-DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck
-DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup
+DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2, COPY
+DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2, COPY
+DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2, COPY
+DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2, COPY
+DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2, COPY
+DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2, COPY
+DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, K_ZEQ, 1, COPY
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, K_ZNE, 1, COPY
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, K_ZLT, 1, COPY
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, K_ZGT, 1, COPY
+DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2, COPY
+DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2, COPY
+DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2, COPY
+DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
+DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3, COPY
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
-DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth
-DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY
-DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY
-DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY
-DEFWORD dict_tick,       "'",          forth_tick,        dict_r_fetch, F_IMMEDIATE
-DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
-DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
+DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
+DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_tick,       "'",          forth_tick,        dict_two_r_fetch, F_IMMEDIATE
+DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE, F2_WAITS
+DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE, F2_WAITS
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
-DEFWORD dict_included,   "included",   forth_included,    dict_evaluate
-DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
+DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
+DEFWORD dict_if,         "if",         forth_if,          dict_included,  F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_then,       "then",       forth_then,        dict_if,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_else,       "else",       forth_else,        dict_then,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_begin,      "begin",      forth_begin,       dict_else,      F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_until,      "until",      forth_until,       dict_begin,     F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_until,      "until",      forth_until,       dict_begin,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_again,      "again",      forth_again,       dict_until,     F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_repeat,     "repeat",     forth_repeat,      dict_while,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_recurse,    "recurse",    forth_recurse,     dict_repeat,    F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_here,       "here",       forth_here,        dict_recurse
+DEFWORD dict_here,       "here",       forth_here,        dict_recurse, 0, 0, 0, 0, COPY
 DEFWORD dict_allot,      "allot",      forth_allot,       dict_here
 DEFWORD dict_comma,      ",",          forth_comma,       dict_allot
 DEFWORD dict_c_comma,    "c,",         forth_c_comma,     dict_comma
@@ -6988,12 +9060,14 @@ DEFWORD dict_unloop,     "unloop",     forth_unloop,      dict_j,         F_IMME
 DEFWORD dict_leave,      "leave",      forth_leave,       dict_unloop,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_type,       "type",       forth_type,        dict_does
-DEFWORD dict_pick,       "pick",       forth_pick,        dict_type
-DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_pick,      F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK, 0, COPY
+DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
+DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_dot_quote
-DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d
-DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star
+DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
 DEFWORD dict_sm_rem,     "sm/rem",     forth_sm_rem,      dict_um_divmod
 DEFWORD dict_fm_mod,     "fm/mod",     forth_fm_mod,      dict_sm_rem
@@ -7001,26 +9075,30 @@ DEFWORD dict_base,       "base",       forth_base,        dict_fm_mod
 DEFWORD dict_seed,       "seed",       forth_seed,        dict_base
 DEFWORD dict_pad,        "pad",        forth_pad,         dict_seed
 DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
-DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld
-DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift
-DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift
-DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div
-DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less
-DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le
+DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2, COPY
+DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2, COPY
+DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2, COPY
+DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2, COPY
+DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2, COPY
 DEFWORD dict_state,      "state",      forth_state,       dict_u_ge
 DEFWORD dict_redef_quiet, "(redef-quiet)", forth_redef_quiet, dict_state
 DEFWORD dict_lbracket,   "[",          forth_left_bracket, dict_redef_quiet, F_IMMEDIATE
 DEFWORD dict_rbracket,   "]",          forth_right_bracket, dict_lbracket
-DEFWORD dict_literal,    "literal",    forth_literal,     dict_rbracket, F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_literal,    "literal",    forth_literal,     dict_rbracket, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_bracket_tick, "[']",      forth_bracket_tick, dict_literal, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_exit,       "exit",       forth_exit,        dict_bracket_char, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_compile_comma, "compile,", forth_compile_comma, dict_exit
 DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
+DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone, 0, 0, 0, 0, COPY
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
-DEFWORD dict_abort,      "abort",      forth_abort,       dict_source
+DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
+DEFWORD dict_save_input, "save-input", forth_save_input,  dict_refill
+DEFWORD dict_restore_input, "restore-input", forth_restore_input, dict_save_input
+DEFWORD dict_name_end_q, "(name-end?)", forth_name_end_query, dict_restore_input
+DEFWORD dict_abort,      "abort",      forth_abort,       dict_name_end_q
 DEFWORD dict_quit,       "quit",       forth_quit,        dict_abort
 DEFWORD dict_unused,     "unused",     forth_unused,      dict_quit
 DEFWORD dict_case,       "case",       forth_case,        dict_unused,    F_IMMEDIATE+F_COMPILE_ONLY
@@ -7030,7 +9108,7 @@ DEFWORD dict_endcase,    "endcase",    forth_endcase,     dict_endof,     F_IMME
 DEFWORD dict_parse,      "parse",      forth_parse,       dict_endcase
 DEFWORD dict_source_id,  "source-id",  forth_source_id,   dict_parse
 DEFWORD dict_value,      "value",      forth_value,       dict_source_id
-DEFWORD dict_to,         "to",         forth_to,          dict_value,     F_IMMEDIATE
+DEFWORD dict_to,         "to",         forth_to,          dict_value,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_noname,     ":noname",    forth_noname,      dict_to
 DEFWORD dict_question_do,"?do",        forth_question_do, dict_noname,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_words,      "words",      forth_words,       dict_question_do
@@ -7079,25 +9157,26 @@ DEFWORD dict_cur_src,     "(cur-src)",    forth_cur_src,     dict_source_path
 DEFWORD dict_find_meta,   "(find-meta)",  forth_find_meta,   dict_cur_src
 DEFWORD dict_version_str, "(version-str)", forth_version_str, dict_find_meta
 DEFWORD dict_defer,       "defer",        forth_defer,       dict_version_str
-DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE
+DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_assign_query,"(assign?)",    forth_assign_query, dict_is
 DEFWORD dict_chdir,       "chdir",        forth_chdir,       dict_assign_query
 DEFWORD dict_exec_q,      "(exec?)",      forth_exec_q,      dict_chdir
 DEFWORD dict_startup_dir, "(startup-dir)", forth_startup_dir, dict_exec_q
 DEFWORD dict_cwd,         "(cwd)",        forth_cwd,         dict_startup_dir
 DEFWORD dict_home_dir,    "(home-dir)",   forth_home_dir,    dict_cwd
-DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir
-DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch
-DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore
-DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch
+DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir, 0, 0, K_WFETCH, 0, COPY
+DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch, 0, 0, K_WSTORE, 0, COPY
+DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore, 0, 0, K_LFETCH, 0, COPY
+DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch, 0, 0, K_LSTORE, 0, COPY
 DEFWORD dict_ioctl,       "(ioctl)",      forth_ioctl,       dict_lstore
 DEFWORD dict_mmap_dev,    "(mmap-dev)",   forth_mmap_dev,    dict_ioctl
 DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
 DEFWORD dict_system,      "(system)",     forth_system,      dict_tty
 DEFWORD dict_popen,       "(popen)",      forth_popen,       dict_system
 DEFWORD dict_pclose,      "(pclose)",     forth_pclose,      dict_popen
-DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose
-DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_fetch
+DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose, 0, 0, 0, 0, COPY
+DEFWORD dict_defer_store, "defer!",       forth_defer_store, dict_defer_fetch
+DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_store
 DEFWORD dict_dlopen,      "(dlopen)",     forth_dlopen,      dict_fill32
 DEFWORD dict_dlsym,       "(dlsym)",      forth_dlsym,       dict_dlopen
 DEFWORD dict_ccall,       "(ccall)",      forth_ccall,       dict_dlsym
@@ -7133,7 +9212,9 @@ DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
 DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
 DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_sharp_s
+DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
+DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_compile_name
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -7220,14 +9301,110 @@ data_stack_top:
 guard_page_underflow:
     .space 4096
 
-# Compile-time locals list. Per DEFINITION, not per thread: only the REPL
-# thread compiles (see the rule in threads.fs), so this is not TLS.
+# ---------- Compiler state ----------
+# Everything the compiler holds in memory while a definition is open, in one
+# block, so that compiler_state_save and compiler_state_restore can set it
+# aside while another definition is compiled inside this one. Nothing calls them
+# yet. All of it belongs to the REPL thread, the only one that compiles, so none
+# of it is TLS.
+#
+# What is NOT here, and what nesting a definition has to handle itself:
+#
+#   R12 LATEST    the open header is LATEST with F_HIDDEN set. build_header
+#                 refuses while one is open, `;` clears HIDDEN on LATEST, and
+#                 drop_partial_header unlinks one hidden header, not two.
+#   R13 HERE      code is laid down here; the inner code lands in the middle
+#                 of the outer, which has to jump over it.
+#   R15 DSP       open control flow (address and tag pairs) is on the data
+#                 stack, between DSP and colon_dsp. It can stay there: a new
+#                 colon_dsp below it hides it from the inner definition.
+#   the anchor    saved_latest/saved_here are the global fault anchor, not a
+#                 snapshot of this definition. `;`, every prompt and
+#                 (restore-dict) move them forward, so an inner `;` leaves them
+#                 inside the outer definition until they are restored.
+#   source spans  cur_source_id and cur_line_off say where the input is, not
+#                 what is open, and are stamped into the header as it is built.
+#                 src_finalize fills in Len at the end of the line, and stops
+#                 at the first header that already has one.
+#   a load        incl_entry_latest and incl_entry_state say what was open when
+#                 the file began; forth_included keeps them in its frame.
+#   an error      il_rsp, the CATCH frames and err_pfx/err_token belong to the
+#                 line being interpreted. Every abort path resets this block
+#                 for one definition, the outermost.
+#   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+#                 typed group of lines, however many definitions are in it.
+#   the frame     a definition's locals are released by code `;` and EXIT lay
+#                 down from locals_count; the inner one starts from 0.
+.balign 8
+.global compiler_state
+compiler_state:
+.global state
+state:                              # 0 = interpret, non-zero = compile
+    .space 8
+.global colon_code_len_addr
+colon_code_len_addr:                # the newest header's CodeLen field: `;` fills
+    .space 8                        #   it in, RECURSE and (does>) start from it
+.global colon_dsp
+colon_dsp:                          # DSP at `:`, for the control-flow balance check
+    .space 8
+.global saved_latest
+saved_latest:                       # the fault anchor: LATEST and HERE to go back
+    .space 8                        #   to when a definition is abandoned
+.global saved_here
+saved_here:
+    .space 8
+.global do_depth
+do_depth:                           # DO nesting depth (for LEAVE validation)
+    .space 8
+.global leave_count
+leave_count:                        # number of pending LEAVE patch addresses
+    .space 8
 .global locals_count
-locals_count:
+locals_count:                       # locals this definition has declared
     .space 8
 .global locals_names
-locals_names:
+locals_names:                       # their names
     .space LOCALS_MAX * LOCAL_ENTRY
+.global leave_stack
+leave_stack:                        # patch addresses of the pending LEAVEs;
+    .space MAX_LEAVES * 8           #   LEAVE refuses one more than fits
+# For tail calls (compile_return). tail_reset clears all but the sites.
+.global tail_end
+tail_end:                           # HERE just after a call that may become a
+    .space 8                        #   jump; 0 when there is none
+tail_target:                        # what that call calls
+    .space 8
+.global tail_join
+tail_join:                          # HERE where a branch last landed
+    .space 8
+.global tail_unloops
+tail_unloops:                       # UNLOOPs since the last way out
+    .space 8
+.global tail_unclean
+tail_unclean:                       # true: this definition, or a word it calls,
+    .space 8                        #   may touch a return address not its own
+.global tail_by_hand
+tail_by_hand:                       # true: `,` `c,` or `allot` ran in it
+    .space 8
+.global tail_self_count
+tail_self_count:                    # `recurse exit`s waiting for `;`...
+    .space 8
+.global tail_self_sites
+tail_self_sites:                    # ...each its call and its return
+    .space MAX_SELF_EXITS * 16
+# What is waiting to be compiled (wait_push). tail_reset forgets it.
+.global wait_count
+wait_count:                         # how many items
+    .space 8
+.global wait_direct
+wait_direct:                        # true: the interpreter itself is running a
+    .space 8                        #   word with F2_WAITS, so it may leave some
+.global wait_items
+wait_items:                         # each its value and its type, oldest first
+    .space (MAX_WAITING + 2) * 16   #   two more: DUP and the like add some
+.global compiler_state_end
+compiler_state_end:
+.equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state
 
 # ---------- Locals Stack Memory ----------
 # Same shape as the data stack above, and fenced the same way, so overflowing a
@@ -7266,7 +9443,7 @@ dict_space_end:
 # storage rather than .data: the linker assigns each an offset and the access is
 # %fs:<name>@tpoff, i.e. thread-pointer + offset. Same instruction count as a
 # RIP-relative global, no lock, no lookup — and glibc allocates every thread's
-# copy inside pthread_create, initialised from the image below. A new thread
+# copy inside pthread_create, initialized from the image below. A new thread
 # therefore starts life with BASE decimal and no live CATCH frame, which is
 # exactly right; its sp0 is filled in by the thread trampoline.
 .section .tdata,"awT",@progbits
@@ -7337,15 +9514,12 @@ source_len:                         # PARSE-WORD: total length of input
 .global to_in
 to_in:                              # PARSE-WORD: current parse offset
     .quad 0
-.global state
-state:                              # Compiler state (0=interpret, non-zero=compile)
-    .quad 0
-.global colon_code_len_addr
-colon_code_len_addr:                # Saved code_len field address for ; to fill
-    .quad 0
-.global colon_dsp
-colon_dsp:                          # DSP at start of : for control-flow balance check
-    .quad 0
+name_end:                           # PARSE-WORD: where the last name ended, an
+    .quad 0                         #   address, so it is of one buffer only
+.global optimize
+optimize:                           # may compile_word choose anything but a call?
+    .quad -1                        #   (optimize) in Forth; main.s clears it when
+                                    #   BASICFORTH_OPTIMIZE is 0
 redef_quiet:                        # one-shot: skip the next "redefined" warning
     .quad 0                         # (set by :e, whose whole job is redefinition)
 # Ctrl-C. Set by the signal handler (platform_linux.s), answered here.
@@ -7367,12 +9541,6 @@ at_prompt:                          # the REPL itself is running, not a program
 .global prompt_broken
 prompt_broken:                      # the line being typed was given up
     .quad 0
-.global saved_latest
-saved_latest:                       # LATEST before current : for error recovery
-    .quad 0
-.global saved_here
-saved_here:                         # HERE before current : for error recovery
-    .quad 0
 .global incl_opened
 incl_opened:                        # set to 1 by forth_included when it opens a file
     .quad 0                         #   (lets main.s warn when core.fs is truly missing)
@@ -7380,8 +9548,10 @@ assign_flag:                        # one-shot: a direct (interpret-mode) TO/IS 
     .quad 0                         #   this line. Read+cleared by (assign?).
 .global session_hooks
 session_hooks:                      # [0]=session-boot [1]=capture-line [2]=capture-reset
-    .quad 0                         #   [3]=line-editor (edit-line). xts; 0 = not
-    .quad 0                         #   registered. Set by (hook!).
+    .quad 0                         #   [3]=line-editor (edit-line)
+    .quad 0                         #   [4]=refill-line [5]=capture-refill
+    .quad 0                         #   xts; 0 = not registered. Set by (hook!).
+    .quad 0
     .quad 0
     .quad 0
 .global session_mark_here
@@ -7458,15 +9628,22 @@ src_table_count:                    # number of registered source files (id = in
 .global file_line_num
 file_line_num:                      # Line number for INCLUDED error reporting
     .quad 0
-.global do_depth
-do_depth:                           # DO nesting depth (for LEAVE validation)
+# The line walk (see take_line): the buffer being interpreted line by line.
+.global walk_base
+walk_base:                          # its address; 0 = no buffer is being walked
     .quad 0
-.global leave_count
-leave_count:                        # Number of pending LEAVE patch addresses
+.global walk_size
+walk_size:                          # its length
     .quad 0
-.global leave_stack
-leave_stack:                        # Patch addresses for pending LEAVEs
-    .space MAX_LEAVES * 8
+.global walk_next
+walk_next:                          # offset of the first line not yet handed out
+    .quad 0
+.global term_reads
+term_reads:                         # how many times REFILL has read the terminal
+    .quad 0                         #   or a pipe; THROW compares it
+.global input_lines
+input_lines:                        # how many lines the terminal or a pipe has
+    .quad 0                         #   handed out; RESTORE-INPUT compares it
 .global hld
 hld:                                # Current HOLD pointer for pictured numeric output
     .quad 0

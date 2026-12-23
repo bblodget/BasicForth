@@ -1,0 +1,90 @@
+# Benchmarks
+
+Small programs for comparing BasicForth before and after a change to the
+engine. Not part of the gates: timings are for reading, not for passing.
+
+    tests/bench/run.py --save before.json       # before the change
+    tests/bench/run.py --compare before.json    # after it: a ratio below 1 is faster
+    tests/bench/run.py --forth gforth-fast      # any other Forth
+
+With no `--forth`, it times the `basicforth` on the PATH. To time a build in
+this tree:
+
+    BASICFORTH_PATH=$PWD/src/forth tests/bench/run.py --forth src/arch/x86/basicforth
+
+It needs Python 3 and takes about 15 seconds on the laptop. Every answer is
+checked before timing. A wrong answer, or a run that ends with a nonzero
+exit status, is reported as failed: it gets no timing, the script exits
+nonzero, and `--save` writes nothing. `python3 tests/bench/test_run.py`
+checks the script itself against stand-in Forths, and `make gates` runs it. Times are
+user CPU time, the median of five runs, with startup and loading
+subtracted. Look at the spread before trusting a small difference. On a
+slow machine give the one-line loops more passes, not fewer: on the Pi 400,
+2 million passes left a spread as large as the numbers, and
+`--loops 20000000` brought it under 1 ns for most rows.
+
+## The Programs
+
+| Program | Mostly tests |
+|---|---|
+| `fib` | calls and returns |
+| `siev` | loops and byte access |
+| `matrix` | loops, multiplication, stack words |
+| `bubble` | memory access, comparisons, `2@` and `2!` |
+| `mandel` | multiplication, shifts, stack words, short calls |
+
+`mandel` is `mandel.fs` beside the script: a Mandelbrot set in scaled
+integers, written for this suite.
+
+The first four are Gforth's benchmark files, the ones used in the paper noted in
+`docs/Papers/Stack-Caching-in-Forth.md`. They are not kept in this
+repository. The script reads them from an installed Gforth, under
+`/usr/share/gforth/` or `/usr/local/share/gforth/`, or from the directory
+given with `--programs`. To each it adds a `check` word that prints an
+answer, and it runs `matrix` at 100x100, not 200x200, to fit the
+dictionary. Without the files it says so and times only the loops below.
+
+## Two Larger Programs
+
+    tests/bench/run.py --more DIR
+
+adds `cd16sim`, a CPU simulator (many tiny words, `defer`, constants,
+`does>`), and `fcp`, a chess search (values, tables, recursion). Both are
+other people's programs from a published collection of Forth application
+benchmarks, changed to run here, and they carry no license statement, so
+they are not kept in this repository. `DIR` holds `cd16sim.fs`,
+`cd16sim.hex` and `fcp.fs`; each `.fs` defines `main`, which is timed, and
+`check`, which prints the answer. The programs run with `DIR` as the
+current directory. With them the suite takes about 35 seconds.
+
+`cd16sim` needs about 300 KB of dictionary, which leaves about 80 KB free.
+
+## The Loops
+
+The rows after the programs time one short loop body each, in ns per pass:
+constants, variables, values, `does>` words, deferred words, tail calls,
+literals and strings. They show which change had an effect; the programs
+show whether it matters. The `empty loop` row is the loop alone; every
+other row has it taken off. `tests/bench-locals.fs` covers locals.
+
+## Baselines
+
+`v0.24.0-laptop.json` and `gforth-fast-laptop.json` (Gforth 0.7.3) were
+saved on 2026-12-21 on a Ryzen 9 8945HS, with `--more`.
+`v0.24.0-pi400.json` was saved the same day on the Pi 400 (Cortex-A72),
+with `--more` and `--loops 20000000`; the Pi has no Gforth, so the four
+programs were given with `--programs`. `docs/Engine_Plan.md` has the
+figures side by side.
+
+`step3-`, `step5-`, `step6-` and `step7-laptop.json` and `-pi400.json` were saved on
+2026-12-22 on the same two machines, each at the commit where that step of
+`docs/Engine_Plan.md` merged. A step compares against the one before it to
+see its own gain, and against the v0.24.0 files to see the whole of it.
+`noframe-pi400.json` is the Pi after the ARM64 change that followed step 7
+(a word with no call saves no return address); x86-64 has no such change.
+The gforth-fast runs varied a lot, so treat its numbers as approximate. A
+baseline from one machine says nothing about another: save a new one on the
+machine being measured.
+
+`dictsize.fs` is not a timing. Included after a program, it prints how many
+bytes of the dictionary the headers, the code and the rest take.

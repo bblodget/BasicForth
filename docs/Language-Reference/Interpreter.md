@@ -18,6 +18,9 @@ At a glance:
     word         ( char -- c-addr )     parse to a counted string
     source       ( -- c-addr u )        the current input line
     source-id    ( -- 0|-1|fileid )     where input is coming from
+    refill       ( -- flag )            make the next line the current one
+    save-input   ( -- xn .. x1 n )      note the place in the input source
+    restore-input ( xn .. x1 n -- flag ) go back to it; true if it cannot
     >in          ( -- a-addr )          variable: parse position in source
     >body        ( xt -- a-addr )       a CREATEd word's data field (only those)
     unused       ( -- u )               dictionary space remaining
@@ -39,7 +42,7 @@ Look up a name. On success it **replaces** the name with `xt n`, where `n` is
 non-zero: `-1` for a normal word, `1` for an immediate one, `2` for immediate
 *and* compile-only (`if`, `[char]`). On failure it **leaves the name alone**
 and pushes `0` — so the two cases leave different stack depths, and a caller
-that may miss must drop two cells, not one:
+that may miss must drop two cells, not one. An empty name is never found.
 
     : run  ( c-addr u -- )  find 0= if  2drop  ." missing" cr  else  execute  then ;
     s" cr" run
@@ -92,6 +95,21 @@ returning the text between.
 Like `parse`, but skips leading delimiters and returns a *counted* string (use
 `count` to get an address/length pair — see `help strings`).
 
+    : shout  [char] ! word count type ;
+    shout !!hey you! 5 .     \ hey you5
+
+The one space or tab that ends the name before the text is skipped too,
+whatever the delimiter. Any other space is part of the text, so a word that
+runs `word` twice gets the one after the first delimiter:
+
+    : two  2 0 do  [char] , word count type [char] | emit  loop ;
+    two one, two,           \ one| two|
+
+With a space as the delimiter (`bl word`), any white space counts as one. The
+string is empty when nothing is left on the line. It sits at `here`, so use it
+or copy it before anything else is put there. The count is one byte: text of
+more than 255 characters does not fit, and `parse` has no such limit.
+
 ## source ( -- c-addr u )
 The current input buffer (the line or string being interpreted).
 
@@ -107,6 +125,69 @@ A file is read whole before any of it runs, so there is no open file behind
 the id, and `read-line` or `close-file` given one fails.
 
     : typed? ( -- flag )  source-id 0= ;     \ true only at the terminal
+
+## refill ( -- flag )
+Fetch the next line of the input source and make it the line being
+interpreted: `source` returns it and `>in` is 0. `false` means there was no
+next line, and then nothing has changed. This is how a parsing word goes on
+past the end of its line:
+
+    : skip-to-end ( "... end-skip" -- )
+        begin
+            parse-word dup 0= if
+                2drop  refill 0= if  exit  then     \ out of lines
+            else
+                s" end-skip" compare 0= if  exit  then
+            then
+        again ; immediate
+
+    skip-to-end   nothing here is interpreted,
+    however many lines it takes  end-skip  ." and on we go"
+
+What the next line is depends on where input is coming from:
+
+- **A file being loaded**: the file's next line, an empty one included. Loading
+  goes on after the last line taken. A definition may start on one line and
+  close on a refilled one; `see` shows all of it.
+- **The prompt**: another line from the keyboard, read under the `... ` prompt
+  with the same editing and history. Ctrl-D on an empty line answers `false`.
+  Ctrl-C drops the whole group of lines and returns to the prompt. `see`,
+  `redo` and `save` keep a group's lines together.
+- **A pipe**: the next line of standard input, `false` at its end.
+- **A string under `evaluate`**: there is none, so `false`.
+
+In a worker thread `refill` is always `false`: the input source belongs to the
+prompt's thread. A `throw` puts the input source back to where the `catch` was,
+so a file's lines that `refill` took since then are read again. Lines typed or
+piped in are not.
+
+## save-input ( -- xn ... x1 n )
+Leave a description of the current place in the input source: `n` cells and
+their count, for `restore-input`. What the cells hold is BasicForth's business;
+a program only keeps them.
+
+## restore-input ( xn ... x1 n -- flag )
+Go back to the place `save-input` described, so that the text after it is read
+again. `false` means it was done. `true` means it cannot be, and then nothing
+has changed. What stands after `restore-input` on its line is not read, unless
+the way back leads through it again, so test the flag inside a definition:
+
+    variable passes   0 passes !
+    : rewind ( xn ... x1 n -- )  restore-input abort" cannot go back" ;
+    save-input   .( hello )
+    passes @ 0= [if]  1 passes !  rewind  [then]   \ in a file: hello hello
+
+How far back it can go depends on where input is coming from:
+
+- **A file being loaded**: any line of the same file, however many have been
+  read since. Error messages name the right line again.
+- **A string under `evaluate`**: anywhere in the same string.
+- **The prompt or a pipe**: the line `save-input` ran on. Once another line has
+  been read the answer is `true`.
+
+It is also `true` when input comes from somewhere else than it did then, inside
+an `evaluate`d string or a nested file, and in a worker thread. After that
+string or file has ended it works again.
 
 ## >in ( -- a-addr )
 A variable holding the parse position — the offset into `source` where the

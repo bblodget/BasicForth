@@ -68,7 +68,7 @@
 \   require dice.fs
 \   1000000000 to BATTLES     \ how many battles in total
 \   16 doit                   \ split them across 16 workers, time it, report
-\   roll .                    \ a single throw, at the prompt
+\   d4 .                      \ a single throw, at the prompt
 \
 \ `doit ( #threads -- )` divides BATTLES between the workers, so every thread
 \ count does the same work and the wall times compare directly.
@@ -115,7 +115,7 @@ create num_ones  #w LINE * allot
 \ its own splitmix64 because the built-in was xorshift64 -- F2-linear, and so
 \ wrong for the trick below of slicing one value into 32 rolls. That moved
 \ into the core (see `help random`), and ~20 lines left this file with it.
-: roll ( -- 1..4 )  4 rnd 1+ ;
+: d4 ( -- 1..4 )  4 rnd 1+ ;
 
 \ ------------------------------------------------------------- 32 at a time
 \ A d4 needs 2 bits, so one 64-bit value holds 32 rolls and we were throwing
@@ -155,7 +155,7 @@ os-random value RUN-SEED
 \ ---------------------------------------------------------------- the work
 \ one roll at a time — kept so the fast one has something to be checked against
 : battle-slow ( -- n )
-    0  ROLLS 0 do  roll 1 = if 1+ then  loop ;
+    0  ROLLS 0 do  d4 1 = if 1+ then  loop ;
 
 : battle ( -- n )
     0  (full) 0 ?do  random (ones-in) +  loop

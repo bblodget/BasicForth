@@ -22,10 +22,6 @@
 : CELL+ 8 + ;
 : CELLS 8 * ;
 
-\ Comparison
-: <>    = invert ;
-: 0<>   0= invert ;
-
 \ Derived stack words
 : -ROT    rot rot ;
 : 2OVER   3 pick 3 pick ;
@@ -68,13 +64,11 @@
 : .R        >r dup >r s>d dabs <# #S r> sign #> r> over - spaces type ;
 
 \ Redefine */ using double-width intermediate
-: */MOD     >r m* r> fm/mod ;
+\ SM/REM rounds toward zero, as / and /MOD do.
+: */MOD     >r m* r> sm/rem ;
 : */        */mod nip ;
 
 \ Memory operations
-: +!        dup @ rot + swap ! ;
-: 2!        swap over ! cell+ ! ;
-: 2@        dup cell+ @ swap @ ;
 : CHAR+     1+ ;
 : CHARS     ;
 : FILL      ( c-addr u char -- )
@@ -172,11 +166,21 @@
 \ ABORT" is defined further down, with S" and ." — its interpreting half needs
 \ the same parser they do, and it cannot be used above that point.
 
+\ (next-ch) ( -- char )  the next character of the input, or 256 at its end
+: (next-ch)  >in @ source rot tuck > if  + c@  else  2drop 256  then ;
+
 \ WORD ( char "<chars>ccc<char>" -- c-addr )
-\ Parse delimited string, return counted string at HERE.
+\ Skip leading delimiters, parse up to the next one, return a counted string
+\ at HERE. A space stands for any white space, as it does for PARSE-WORD.
+\ With another delimiter, the one space or tab that ends a name just read is
+\ still in front of the text, and is dropped. Anywhere else, as when one word
+\ runs WORD twice, a space in front is text.
 : WORD
-    drop                            \ ignore delimiter (use whitespace)
-    parse-word                      ( c-addr u )
+    dup 32 = if  drop parse-word  else
+        (name-end?)  (next-ch) 33 <  and if  1 >in +!  then
+        begin  dup (next-ch) =  while  1 >in +!  repeat
+        parse
+    then                            ( c-addr u )
     dup here c!                     \ store count at HERE
     here 1+ swap                    ( c-addr here+1 u )
     dup >r                          ( c-addr here+1 u  R: u )
@@ -185,7 +189,6 @@
     here ;                          \ return counted string address
 
 \ Core extension words
-: 0>        0 > ;
 : U>        swap u< ;
 : WITHIN    over - >r - r> u< ;
 : ERASE     0 fill ;
@@ -196,12 +199,14 @@
 : U.0R      >r 0 <# #S #> r> over -
             begin dup 0 > while [char] 0 emit 1- repeat drop  type ;
 : HOLDS     begin dup 0 > while 1- 2dup + c@ hold repeat 2drop ;
+\ The space that ends the name .( is dropped, as WORD drops it. Any other is text.
 : .(        \ parse and print text up to the closing paren
+            (name-end?)  (next-ch) 32 =  and if  1 >in +!  then
             [char] ) parse type ; immediate
 \ S, appends the BYTES of a string at HERE — the third of `,` (a cell) and
 \ `c,` (a byte). No count is stored and nothing is aligned: it lays text down
 \ the way `c,` lays bytes, so a page of prose is one blob and `text` draws it
-\ in one call (it honours an embedded 10). NL, is that newline. Take HERE
+\ in one call (it honors an embedded 10). NL, is that newline. Take HERE
 \ before and after if the length is wanted; ALIGN before any cell that follows.
 : S,        ( c-addr u -- )  here over allot swap move ;
 : NL,       ( -- )  10 c, ;
@@ -228,6 +233,11 @@
     create swap , ,
   does> ( body -- x1 x2 )  dup @ swap cell+ @ ;
 : 2VARIABLE ( "name" -- )  create 0 , 0 , ;
+
+\ BUFFER: names U bytes of dictionary space, cell-aligned as CREATE leaves them.
+\ They are not cleared: a buffer can be large, and ERASE is there for one that
+\ has to start out as zeros.
+: BUFFER:   ( u "name" -- )  create allot ;
 
 \ Standard alias for PARSE-WORD
 : PARSE-NAME  parse-word ;
@@ -271,6 +281,14 @@ variable (cmp-a2)  variable (cmp-u2)
     2dup = if 2drop 0
     else < if -1 else 1 then then ;
 
+\ Is a definition still being compiled? F_HIDDEN ($40) at nt+8, set by `:` and
+\ cleared by `;`. Not STATE: `[` interprets inside an open definition, which is
+\ exactly how an include gets attempted mid-definition in the first place.
+: (def-open?) ( -- flag )  (latest@) 8 + c@ 64 and 0<> ;
+\ Refuse to compile with nothing to compile into, as `]` does: it reports "no
+\ definition is open" and drops the line.
+: (need-def)  ( -- )  state @ (def-open?) or 0= if  ]  then ;
+
 \ Interpreted S" and ." — STATE-smart redefinitions of the ASM primitives.
 \ The ASM versions (xts captured below) are compile-only: they parse the
 \ string and compile it inline. These wrappers delegate to them when
@@ -286,22 +304,86 @@ variable (s"flip)
 : (s"buf)   ( -- a )  \ alternate halves of (s"bufs) on each use
     (s"flip) @ dup 0= (s"flip) !
     if (s"bufs) (s"max) + else (s"bufs) then ;
-\ The guard is written longhand because ABORT" is not defined yet: it is
+\ This is written longhand because ABORT" is not defined yet: it is
 \ defined below these words, since its interpreting half needs (s"parse).
+: (s"long)  ( -- )  ." interpreted string too long" cr -2 throw ;
 : (s"copy)  ( c-addr u -- buf u )  \ copy string into a transient buffer
-    dup (s"max) > if ." interpreted string too long" cr -2 throw then
+    dup (s"max) > if (s"long) then
     (s"buf) swap                ( c-addr buf u )
     dup >r over >r cmove r> r> ;
-\ The tokenizer leaves >IN pointing at the space after the S" token itself;
-\ skip it before PARSE (the ASM versions skip one leading space the same way).
+\ The space that ends the S" token itself is still in front of the text: skip
+\ it before PARSE, as WORD does, and as the ASM versions do. Anywhere else, as
+\ when one word runs S" twice, a space in front is text.
 : (s"parse) ( "ccc<quote>" -- c-addr u )
-    source >in @ /string            ( a u )  \ unparsed rest of the line
-    if c@ 32 = if 1 >in +! then else drop then
+    (name-end?)  (next-ch) 32 =  and if  1 >in +!  then
     [char] " parse ;
 : s"    ( Compiling: append inline string. Interpreting: -- c-addr u )
     state @ if (s"prim) execute else (s"parse) (s"copy) then ; immediate
 : ."    ( Compiling: append inline string + TYPE. Interpreting: type now )
     state @ if (."prim) execute else (s"parse) type then ; immediate
+
+\ S\" is S" with escapes. The text is translated as it is parsed, since a \" in
+\ it does not end it, into a buffer of (esc-max) bytes at (esc-a). Interpreting,
+\ that is one of the two S" uses. Compiling, it is the free space a little way
+\ above HERE, and (string,) copies the text down into the definition.
+\ An unknown escape is an error, so a slip like \d is not taken for text.
+variable (esc-a)  variable (esc-u)  variable (esc-max)
+: (esc,)    ( char -- )  \ append a character to the translated text
+    (esc-u) @ (esc-max) @ < 0= if (s"long) then
+    (esc-a) @ (esc-u) @ + c!  1 (esc-u) +! ;
+: (take-ch) ( -- char )  \ parse one character, or 256 at the end of the input
+    (next-ch)  dup 256 < if  1 >in +!  then ;
+: (bad-esc) ( char -- )  ." bad escape: \" emit cr -2 throw ;
+: (hex-ch)  ( -- n )  \ parse one hex digit
+    base @ >r hex  (take-ch) >digit?  r> base !
+    0= if  [char] x (bad-esc)  then ;
+: (esc)     ( -- )  \ translate what follows a backslash
+    (take-ch) case
+        [char] a of   7 (esc,)  endof       [char] b of   8 (esc,)  endof
+        [char] e of  27 (esc,)  endof       [char] f of  12 (esc,)  endof
+        [char] l of  10 (esc,)  endof       [char] n of  10 (esc,)  endof
+        [char] m of  13 (esc,)  10 (esc,)  endof
+        [char] q of  34 (esc,)  endof       [char] r of  13 (esc,)  endof
+        [char] t of   9 (esc,)  endof       [char] v of  11 (esc,)  endof
+        [char] z of   0 (esc,)  endof       [char] " of  34 (esc,)  endof
+        [char] \ of  92 (esc,)  endof
+        [char] x of  (hex-ch) 16 *  (hex-ch) +  (esc,)  endof
+        256 of  endof                       \ (s\"parse) sees the end too
+        dup (bad-esc)
+    endcase ;
+: (s\"parse) ( c-addr max "ccc<quote>" -- c-addr u closed? )
+    (esc-max) !  (esc-a) !  0 (esc-u) !
+    (next-ch) 32 = if  1 >in +!  then
+    begin  (take-ch)  dup 256 <> over 34 <> and  while
+        dup 92 = if  drop (esc)  else  (esc,)  then
+    repeat  34 =
+    (esc-a) @ (esc-u) @  rot ;
+\ (str-room) answers with the free space the text of a compiled string is put
+\ together in: clear of HERE by more than the call and the length that go in
+\ front of it. The line it comes from has to fit, or ALLOT reports the
+\ dictionary full.
+: (str-room) ( -- c-addr )
+    source nip 64 +  dup unused > if  dup allot  then  drop
+    here 32 + ;
+\ (closed) hands a string with no closing quote to the primitive, which finds
+\ itself at the end of the input and reports it.
+: (closed)  ( closed? -- )  0= if  (s"prim) execute  then ;
+: (s\",)    ( "ccc<quote>" -- )  (need-def)
+    (str-room) unused (s\"parse) (closed) (string,) ;
+: s\"       ( Compiling: append inline string. Interpreting: -- c-addr u )
+    state @ if  (s\",)  else  (s"buf) (s"max) (s\"parse) drop  then ; immediate
+
+\ C" ( "ccc<quote>" -- )  Run time: ( -- c-addr )  A counted string. It is an
+\ inline string whose first byte is the count, less the length S" would give.
+\ Nothing here depends on STATE, so a postponed one compiles too.
+: c"        ( Compiling: "ccc<quote>" -- )  (need-def)
+    (s"parse)                               ( c-addr u )
+    2dup + source + <> (closed)             \ it stopped at a quote, not the end
+    dup 255 > if  ." counted string too long" cr -2 throw  then
+    (str-room) >r
+    dup r@ c!  tuck r@ 1+ swap move         ( u )
+    r> swap 1+ (string,)  postpone drop ; immediate
+(latest@) 8 +  dup c@ 32 or  swap c!        \ compile-only
 
 \ ABORT" ( flag "ccc" -- )  IMMEDIATE
 \ If flag is true, print the message and -2 THROW (the standard ABORT" code,
@@ -319,12 +401,45 @@ variable (s"flip)
 \
 \ Both branches parse the string, so the rest of the line is consumed whether
 \ the flag was true or not.
-: ABORT"  state @ if
-        postpone if  postpone s"  postpone type  postpone cr
-        -2 postpone literal  postpone throw  postpone then
+: (abort",) ( Compiling: "ccc" -- )
+    (need-def)  postpone if  (s"prim) execute  postpone type  postpone cr
+    -2 postpone literal  postpone throw  postpone then ;
+: ABORT"  state @ if  (abort",)
     else
         (s"parse) rot if type cr -2 throw else 2drop then
     then ; immediate
+
+\ POSTPONE of S" S\" ." and ABORT". They choose by STATE when they run, but a
+\ postponed one has to compile whatever STATE is then: between [ and ] it is 0
+\ with a definition open. So POSTPONE lays down a call to the compiling half
+\ alone. The table pairs each word with that half, and a 0 ends it.
+\ Every other word is left to the primitive, and so is a name that is not
+\ found, which it reports.
+: (s",)  ( "ccc<quote>" -- )  (need-def) (s"prim) execute ;
+: (.",)  ( "ccc<quote>" -- )  (need-def) (."prim) execute ;
+create (comp-halves)  ' s" , ' (s",) ,  ' ." , ' (.",) ,
+    ' s\" , ' (s\",) ,  ' abort" , ' (abort",) ,  0 ,
+: (comp-half)  ( xt -- xt' | 0 )
+    (comp-halves) begin  dup @  while
+        2dup @ = if  nip cell+ @ exit  then
+        2 cells +
+    repeat  2drop 0 ;
+' postpone constant (postpone-prim)
+: postpone  ( "name" -- )
+    >in @  parse-word find if           ( in xt )
+        (comp-half) ?dup if  nip compile, exit  then
+    else  2drop  then                   ( in )
+    >in !  (postpone-prim) execute ; immediate
+(latest@) 8 +  dup c@ 32 or  swap c!    \ compile-only, like the primitive
+
+\ [COMPILE] of an ordinary word compiles it, and of any other is POSTPONE.
+\ POSTPONE reports a name that is not found.
+: [compile]  ( "name" -- )
+    >in @  parse-word find              ( in xt n | in c-addr u 0 )
+    dup 0< if  drop nip compile, exit  then
+    if  drop  else  2drop  then
+    >in !  ['] postpone execute ; immediate
+(latest@) 8 +  dup c@ 32 or  swap c!    \ compile-only, like POSTPONE
 
 \ Programming-Tools words (15)
 : ?     ( a-addr -- ) @ . ;
@@ -573,7 +688,8 @@ create   (rl-ch) 1 allot                \ 1-byte scratch for each read
 \ Capture the source text of interactive definitions into a heap-backed log,
 \ which SAVE writes to session.fs. At startup an interactive session seeds the
 \ log from an existing session.fs and re-INCLUDEs it. The asm REPL drives this
-\ through three hook words registered with (hook!) (0=boot 1=line 2=reset).
+\ through hook words registered with (hook!) (0=boot 1=line 2=reset, and
+\ 5=refill for a line that REFILL is about to replace).
 \
 \ A buffer is a 3-cell struct: [ addr  len  cap ]. addr is a heap block (0 until
 \ first use), len the bytes in use, cap the bytes allocated. It doubles on grow.
@@ -707,6 +823,12 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     then
     true (dirty) ! ;
 
+\ (capture-refill): add a line, and its newline, to the group being entered.
+\ The asm REFILL calls this with the line it is about to replace, so the group
+\ keeps every line in the order it was typed; (capture-line) adds the last.
+: (capture-refill) ( c-addr u -- )
+    (pend) (buf-append)  (nl) 1 (pend) (buf-append) ;
+
 \ (capture-line): the asm REPL calls this after each successfully interpreted
 \ line, passing the current LATEST. Accumulate the line in (pend); when STATE
 \ returns to interpret, decide whether the group defined a word — flush it to the
@@ -730,8 +852,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     false (cap-keep) !                           \ anyway" flags: a direct TO/IS
                                                  \ ran this line, or KEEP did
     >r                                  ( c-addr u )   \ R: latest
-    (pend) (buf-append)                 \ append the raw line...
-    (nl) 1 (pend) (buf-append)          \ ...plus a newline
+    (capture-refill)                    \ append the raw line plus a newline
     state @ if  r> drop exit  then      \ still compiling → wait for more lines
     (skip-capture) @ if                 \ RELOAD etc.: discard, don't log
         false (skip-capture) !
@@ -861,7 +982,7 @@ variable (sp-end)                        \ write pointer while building a buffer
 \     end of a second load the peak was 3374 bytes against 3270 available. Here
 \     a second load has barely started and there is over 100 KB spare. The only
 \     non-primitive this needs is (sp-add), defined just above.
-\ The lessons directory, named ONCE. Its basename is behaviour rather than
+\ The lessons directory, named ONCE. Its basename is behavior rather than
 \ decoration -- the help system reads a docs directory's ROLE from it (see
 \ above). So the name is both a path appended to BASICFORTH_DOCS below and the
 \ test (lessons?) makes four times further down; deriving the second from the
@@ -973,7 +1094,7 @@ variable (ud-took)                      \ did either setter take our block?
 \ HERE; the bytes above it keep whatever the forgotten definitions wrote, and a
 \ fresh session had always found that space clean (`here 16 dump` in the suite
 \ asserts exactly that). Restoring the invariant costs one line and is cheaper
-\ than auditing everything that ALLOTs without initialising.
+\ than auditing everything that ALLOTs without initializing.
 (user-dirs)
 here (-ud-)  here tuck -  erase         \ ( H1 ) ... ( H0 H1-H0 ) -- the heap stays
 \ Not idempotent: `include core.fs` in a running session runs the above a second
@@ -1202,11 +1323,11 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
         (save)  true exit
     then
     dup [char] n =  swap [char] N =  or if  true exit  then
-    ." (cancelled)" cr  false ;
+    ." (canceled)" cr  false ;
 
 \ BYE / BYE-CODE, guarded. The inner call is the assembly primitive — a new
 \ definition stays hidden until its `;`, so the name still finds the old one
-\ here. A cancelled exit just returns to the REPL.
+\ here. A canceled exit just returns to the REPL.
 : bye ( -- )  (dirty-guard) if  bye  then ;
 : bye-code ( n -- )  (dirty-guard) if  bye-code  then  drop ;
 
@@ -1270,7 +1391,7 @@ variable (mh-a)  variable (mh-u)        \ the hook name, kept for the error repo
 \ SEE: print the source of the definition currently in force. A source lister,
 \ not a decompiler. File-loaded words are read from their source file via the
 \ per-word metadata; REPL-typed words from the capture log; primitives are
-\ labelled. (See the dispatch in `see` below, and docs/See_Metadata.md.)
+\ labeled. (See the dispatch in `see` below, and docs/See_Metadata.md.)
 variable (see-a)  variable (see-u)      \ the name SEE is searching for (for messages)
 variable (see-xt)                       \ the live word's xt (for the REPL session-log path)
 
@@ -1346,7 +1467,7 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
 \ per-word source metadata (find-meta): a file-loaded word (core.fs, session.fs,
 \ or any included file) is shown straight from its source file; a word typed at
 \ the REPL this session comes from the capture log; an assembly primitive is
-\ labelled as such. The live xt is matched, so a redefined or forgotten word
+\ labeled as such. The live xt is matched, so a redefined or forgotten word
 \ shows what is actually in force (or reports "not found").
 : see ( "name" -- )
     s" see" (msg-u) ! (msg-a) !  ' type (see-emit-xt) !   \ report as `see`, type source
@@ -1443,7 +1564,7 @@ variable (sf-off)  variable (sf-len)  variable (sf-need)  variable (sf-got)
 \ (el-pre)/(el-pre-len): a one-line preload the interactive line editor can drop
 \ onto the next prompt. EDIT no longer uses it (it opens an external editor now,
 \ defined near EOF), but it stays as line-editor infrastructure — (edit-line)
-\ honours (el-pre-len) for any future inline-recall feature.
+\ honors (el-pre-len) for any future inline-recall feature.
 create (el-pre)  256 allot               \ preload text for the next (edit-line)
 variable (el-pre-len)  0 (el-pre-len) !  \ pending preload length; 0 = none
 
@@ -1456,7 +1577,7 @@ variable (el-pre-len)  0 (el-pre-len) !  \ pending preload length; 0 = none
 \ seams you choose). v1 handles words defined at the REPL this session (source in
 \ the capture log); file-loaded words say to edit-and-reload, primitives decline.
 
-variable (rd-a)  variable (rd-u)        \ the source span REDO is walking
+variable (rd-a)  variable (rd-u)        \ a span of captured source being walked
 
 \ Index of the first byte == c in (rd-a)[0..(rd-u)), or (rd-u) if absent.
 : (rd-chpos) ( c -- n )
@@ -1464,24 +1585,13 @@ variable (rd-a)  variable (rd-u)        \ the source span REDO is walking
         dup (rd-a) @ i + c@ = if  drop i unloop exit  then
     loop drop (rd-u) @ ;
 
-\ Interpret a multi-line source buffer one line at a time, the way INCLUDED does
-\ — NOT as a single EVALUATE, because a `\` comment would otherwise swallow the
-\ rest of the whole buffer (EVALUATE has no line boundaries). STATE persists
-\ across the per-line EVALUATEs, so a colon definition may span several lines.
-\ ALL loop bookkeeping lives in variables, never on the data stack: evaluated
-\ content may leave items between lines (a `:noname ... ; is x` group parks
-\ its xt on the stack until the closing line's `is` pops it), and anything of
-\ ours on the stack would be shadowed by them.
-variable (rd-n)                         \ bytes consumed by the current line
-: (rd-eval-lines) ( c-addr u -- )
-    (rd-u) !  (rd-a) !
-    begin (rd-u) @ 0> while
-        10 (rd-chpos)  dup (rd-n) !     ( idx-of-newline-or-len )
-        (rd-a) @ swap evaluate          ( )   \ only content's items remain
-        (rd-n) @  dup (rd-u) @ < if 1+ then   ( consumed, +1 for the newline )
-        dup (rd-a) +!
-        (rd-u) @ swap - (rd-u) !
-    repeat ;
+\ The source is replayed with (evaluate-lines), the loop INCLUDED loads a file
+\ with — NOT as a single EVALUATE, because a `\` comment would otherwise swallow
+\ the rest of the whole buffer (EVALUATE has no line boundaries), and REFILL
+\ would find no next line. STATE persists across the lines, so a colon
+\ definition may span several. The replayed text may leave items on the data
+\ stack between lines (a `:noname ... ; is x` group parks its xt there until
+\ the closing line's `is` pops it): the loop keeps nothing of its own there.
 
 \ Find the newest capture-log directory record for (see-xt). ( -- rec true | false )
 : (rd-dir-find) ( -- rec true | false )
@@ -1506,7 +1616,7 @@ variable (rd-n)                         \ bytes consumed by the current line
     true (skip-capture) !
     dup @  (log) @ +                    ( rec src-addr )
     over cell+ @                        ( rec src-addr src-len )
-    (rd-eval-lines)                     ( rec )
+    (evaluate-lines)                    ( rec )
     (see-a) @ (see-u) @ find            ( rec xt -1 | rec c-addr u 0 )
     if  swap 2 cells + !  else  2drop drop  then ;
 
@@ -1531,6 +1641,7 @@ variable (rd-n)                         \ bytes consumed by the current line
 ' (session-init)  0 (hook!)
 ' (capture-line)  1 (hook!)
 ' (capture-reset) 2 (hook!)
+' (capture-refill) 5 (hook!)
 
 \ ===== Interactive line editor (REPL input hook, slot 3) =====
 \ Engaged only when stdin is an interactive terminal (main.s gates on isatty);
@@ -1549,8 +1660,10 @@ variable (el-pos)   \ cursor index, 0..len
 \ Horizontal-scroll state: the editable area shows a window buf[vstart..) that
 \ fits one terminal row. (el-scol) is the terminal cursor's column offset from
 \ the prompt margin; (el-vshown) the number of chars currently drawn there.
+variable (el-cont)                 \ true: the line is one REFILL asked for
 : (el-margin) ( -- n )  \ columns the REPL prompt occupies: "... " while a
-    state @ if  4  else  2  then ;  \ definition is open (main.s prints it), else "> "
+    state @ (el-cont) @ or          \ definition is open or REFILL is reading
+    if  4  else  2  then ;          \ (main.s prints it), else "> "
 variable (el-vstart)               \ leftmost visible buffer index (scroll offset)
 variable (el-scol)                 \ cursor column, as an offset from the margin
 variable (el-vshown)               \ chars currently drawn in the editable area
@@ -1665,7 +1778,7 @@ variable (el-hpos)                    \ browse cursor within one edit
     (hist-head) @ 1+ (hist-cap) mod (hist-head) !
     (hist-count) @ (hist-cap) < if  1 (hist-count) +!  then ;
 
-: (edit-line) ( c-addr max -- count )
+: (el-read) ( c-addr max -- count | -1 )
     (el-max) !  (el-buf) !  0 (el-len) !  0 (el-pos) !
     0 (el-vstart) !  0 (el-scol) !  0 (el-vshown) !   \ fresh prompt: cursor at margin
     (hist-count) @ (el-hpos) !
@@ -1681,6 +1794,8 @@ variable (el-hpos)                    \ browse cursor within one edit
         \ Ctrl-C (platform_key reports it as 3): give up the line. The REPL
         \ prints the ^C and drops a definition that was still open.
         dup 3 = if  drop  (el-end)  0 exit  then
+        \ Ctrl-D on an empty line REFILL asked for: there is no more input.
+        dup 4 =  (el-len) @ 0= and  (el-cont) @ and if  drop  -1 exit  then
         \ Ctrl-D on an empty line (no definition open) submits "bye", so the
         \ exit everyone's fingers expect goes through the dirty guard exactly
         \ like a typed bye — y saves, n discards, anything else cancels back
@@ -1705,6 +1820,9 @@ variable (el-hpos)                    \ browse cursor within one edit
         then then then then then then then then then
     again ;
 
+: (edit-line)   ( c-addr max -- count )       false (el-cont) !  (el-read) ;
+: (refill-line) ( c-addr max -- count | -1 )  true (el-cont) !  (el-read) ;
+
 \ Allocate the history ring + stash buffer (best-effort; failure disables
 \ history). Both-or-nothing: (hist-buf) is the sentinel the rest of the code
 \ tests, so if the stash allocation fails we free the ring and leave (hist-buf)
@@ -1718,6 +1836,7 @@ variable (el-hpos)                    \ browse cursor within one edit
     else  (hist-stash) !  then ;
 (hist-init)
 ' (edit-line)  3 (hook!)
+' (refill-line) 4 (hook!)
 
 \ ===== Help system: docs browser (help / tutorials / apropos) =====
 \ Reads the docs/*.md files in the colon-separated directories named by
@@ -1872,6 +1991,29 @@ variable (tn-fw)                           \ field width for the column layout
         1+
     repeat r> drop drop drop drop true ;
 
+\ --- conditional compilation: [if] [else] [then] [defined] [undefined] ---
+\ As the standard's reference implementation has them. [ELSE] does all the
+\ skipping: it reads words, line after line, until the matching [THEN], or an
+\ [ELSE] at the same level. `level` counts the [IF]s still open. The three words
+\ count wherever they appear, in what would be a comment or a string too. With
+\ no next line the skip ends quietly, so one inside an evaluated string ends
+\ with the string.
+: [else]    ( -- )
+    1 begin                                       ( level )
+        begin parse-word dup while                ( level c-addr u )
+            2dup s" [if]" (ci=) if  2drop 1+
+            else 2dup s" [else]" (ci=) if  2drop  dup 1 = if  1-  then
+            else s" [then]" (ci=) if  1-  then
+            then then
+            dup 0= if  drop exit  then
+        repeat 2drop
+    refill 0= until drop ; immediate
+: [if]      ( flag -- )  0= if  postpone [else]  then ; immediate
+: [then]    ( -- ) ; immediate
+: [defined] ( "name" -- flag )
+    parse-word find if  drop true  else  2drop false  then ; immediate
+: [undefined] ( "name" -- flag )  postpone [defined] 0= ; immediate
+
 \ --- text attributes ---
 \ COLOR sets the foreground from the 16-color QBasic/VGA palette (0 black,
 \ 1 blue, 2 green, 3 cyan, 4 red, 5 magenta, 6 brown, 7 white; 8-15 the
@@ -1985,42 +2127,42 @@ variable (pg-quit)                       \ true once the user pressed q
 \ with (bl0) on entry (fd numbers are reused after close, so staleness cannot
 \ be detected — it must be declared). Not a general read-line replacement:
 \ read-line's statelessness stays the contract everywhere else (pipes, user fds).
+\
+\ A lookup reads every page, a quarter of a million bytes, so the work done for
+\ each byte is kept to a scan and a copy, and no variable is stored to for one.
+\ A variable is in the dictionary, next to compiled code. Storing there can be
+\ slow on x86-64, and costs some 20 microseconds under qemu, which drops what it
+\ had translated of the page.
 4096 constant (bl-bufsz)
 variable (bl-buf)                        \ chunk buffer (heap, lazy)
 variable (bl-pos)  variable (bl-len)     \ consumed / valid bytes in the chunk
-variable (bl-fid)                        \ fd of the current (bl-line) call
-variable (bl-ior)                        \ sticky read error (0 = none)
 : (bl-buf@) ( -- a )
     (bl-buf) @ ?dup if exit then
     (bl-bufsz) allocate abort" help: out of memory" dup (bl-buf) ! ;
-: (bl0) ( -- )  0 (bl-pos) !  0 (bl-len) !  0 (bl-ior) ! ;
-: (bl-ch) ( -- ch true | false )         \ next byte, refilling; false = EOF/error
-    (bl-pos) @ (bl-len) @ < 0= if
-        (bl-buf@) (bl-bufsz) (bl-fid) @ read-file   ( u ior )
-        ?dup if  (bl-ior) !  drop false exit  then
-        dup 0= if  drop false exit  then
-        (bl-len) !  0 (bl-pos) !
-    then
-    (bl-buf@) (bl-pos) @ + c@  1 (bl-pos) +!  true ;
+: (bl0) ( -- )  0 (bl-pos) !  0 (bl-len) ! ;
+: (bl-more) ( fileid -- more? ior )      \ is there a byte to take? refills
+    (bl-pos) @ (bl-len) @ < if  drop true 0 exit  then
+    >r (bl-buf@) (bl-bufsz) r> read-file ( u ior )
+    ?dup if  nip false swap exit  then
+    dup (bl-len) !  0 (bl-pos) !  0<> 0 ;
+: (bl-keep) ( count c-addr u -- count' ) \ add to the line what there is room for
+    >r over (pg-bufsz) swap -  r> min >r ( count c-addr )   \ R: length
+    over (pg-buf@) + r@ cmove  r> + ;
 : (bl-line) ( fileid -- u2 flag ior )    \ read-line semantics, into (pg-buf)
-    (bl-fid) !
-    0                                    ( count )
+    >r 0                                 ( count )          \ R: fileid
     begin
-        (bl-ch) 0= if
-            (bl-ior) @ ?dup if  >r dup 0> r> exit  then   ( count flag ior )
-            dup 0> 0 exit                ( count flag 0 )  \ EOF
-        then
-        ( count ch )
-        dup 10 = if                      \ LF → end of line
-            drop
+        r@ (bl-more) ?dup if             ( count false ior )
+            nip r> drop  over 0> swap exit  then
+        0= if  r> drop  dup 0> 0 exit  then                 \ EOF
+        (bl-buf@) (bl-pos) @ +  (bl-len) @ (bl-pos) @ -     ( count a n )
+        2dup 10 (index-of)  tuck > >r    ( count a k )      \ R: fileid LF?
+        dup r@ if 1+ then (bl-pos) +!
+        (bl-keep)  r> if                 \ LF: the line is whole
             dup 0> if                    \ strip a trailing CR if present
                 dup 1- (pg-buf@) + c@ 13 = if 1- then
             then
-            true 0 exit                  ( count true 0 )
+            r> drop  true 0 exit
         then
-        over (pg-bufsz) < if             \ room left? store it; else discard
-            over (pg-buf@) + c!  1+
-        else  drop  then
     again ;
 
 \ page-file: page a file fd a screenful at a time. Always closes the fd. Returns
@@ -2042,7 +2184,7 @@ variable (bl-ior)                        \ sticky read error (0 = none)
 \ page-mem: the same pager over a block of text already in memory (the capture
 \ log — see LIST). No fd, no read errors, and no line-length cap: (pg-line)
 \ types a slice of the block in place, where the file path copies through the
-\ 256-byte (pg-buf). Bookkeeping lives in variables, mirroring (rd-eval-lines).
+\ 256-byte (pg-buf). Bookkeeping lives in variables, off the data stack.
 variable (pm-a)  variable (pm-u)          \ the block being paged: addr, bytes left
 : (pm-nl) ( -- n )                        \ bytes before the next LF, or all of them
     (pm-u) @ 0 ?do
@@ -3058,7 +3200,7 @@ variable (ev-d0)                            \ stack depth before the re-evaluati
     (el-src) over (log) (buf-append)        ( u )       \ append source to the log
     (nl) 1 (log) (buf-append)               ( u )       \ + a newline separator
     depth (ev-d0) !
-    (log) @ r@ +  over  (rd-eval-lines)     ( u )       \ compile from the log copy
+    (log) @ r@ +  over  (evaluate-lines)    ( u )       \ compile from the log copy
     begin depth (ev-d0) @ > while  drop  repeat        \ a definition group must
                                             \ leave nothing: drop its leftovers
                                             \ (they sit above our u) so the
@@ -3632,7 +3774,7 @@ variable (bn-cut)
 
 \ ===== "beside the file doing the requiring" =====
 \ A file being loaded already knows where it is: (cur-src) is its source id and
-\ (source-path) hands back the absolutised path INCLUDED resolved it to. So a
+\ (source-path) hands back the absolutized path INCLUDED resolved it to. So a
 \ package can find its own parts with no engine support at all.
 \
 \ (here-path) is tried FIRST, ahead of the current directory. That order is not
@@ -3743,7 +3885,7 @@ variable (hp-scratch)
 \ the library of the same name and required itself.) So keep a second, separate
 \ record: the files currently BEING loaded. A load already in progress is
 \ skipped — which is also what a circular dependency wants — and only becomes
-\ "loaded" on completion, so the retry-after-failure behaviour is untouched.
+\ "loaded" on completion, so the retry-after-failure behavior is untouched.
 \ The skip says so, because it is not a no-op from where you are standing: the
 \ words that file would have defined are missing, and without the line you meet
 \ that as an unexplained `? name` somewhere further down.
@@ -3800,11 +3942,6 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
 : (ldg-seed) ( -- )                         \ record an already-running outer load
     (cur-src) dup 0= if  drop exit  then    \ the REPL: nothing above us
     (source-path) dup if  (ldg-push)  else  2drop  then ;
-
-\ Is a definition still being compiled? F_HIDDEN ($40) at nt+8, set by `:` and
-\ cleared by `;`. Not STATE: `[` interprets inside an open definition, which is
-\ exactly how an include gets attempted mid-definition in the first place.
-: (def-open?) ( -- flag )  (latest@) 8 + c@ 64 and 0<> ;
 
 \ An interpreter error that the word raising it has ALREADY reported. Matches
 \ THROW_INTERP in core.s, where THROW's silent set is defined -- a catcher sees
@@ -3901,7 +4038,7 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
     then ;
 
 \ How many names came before `|`; -1 until one is seen. Everything after it is
-\ an UNINITIALISED local -- a name that takes nothing from the stack. Recording
+\ an UNINITIALIZED local -- a name that takes nothing from the stack. Recording
 \ the split as a count means the difference gives the number of them, with no
 \ second flag to keep in step.
 variable (loc-args)
@@ -3910,12 +4047,12 @@ variable (loc-args)
 \ counts, because both are known now, while {: is running and the user's
 \ definition is being compiled.
 \
-\ This used to POSTPONE a `0` push per uninitialised local and then
+\ This used to POSTPONE a `0` push per uninitialized local and then
 \ `n (lframe)`, so a frame cost two LITERALs plus one per val, each of them the
 \ engine's most expensive dispatch (10.6 ns on a Pi 400 -- see docs/Locals.md).
 \ (lframe,) writes the zeros straight into the val slots instead, so they cost
 \ a store each rather than a push and a copy. The standard says such locals are
-\ merely uninitialised; zeroing them turns "whatever was there" into something
+\ merely uninitialized; zeroing them turns "whatever was there" into something
 \ you can rely on, and now it is cheaper than not doing it.
 : (loc-frame!) ( -- )
     (loc-args) @ dup 0< if  drop (loc-count)  then   ( nargs )
@@ -3964,7 +4101,7 @@ variable (loc-args)
             2drop (loc-frame!) exit  then
         2dup s" --" compare 0= if                   \ the rest is a comment
             2drop (loc-skip) (loc-frame!) exit  then
-        2dup s" |" compare 0= if                    \ uninitialised from here
+        2dup s" |" compare 0= if                    \ uninitialized from here
             2drop
             (loc-args) @ 0< 0= if
                 ." {: only one | in a declaration" cr abort  then
@@ -4248,7 +4385,7 @@ variable (dp-note-a) variable (dp-note-u)   \ detail to show when it IS met
 \ ones with something missing print at all: quiet when it is fine, verbose
 \ exactly where the problem is.
 
-64 constant (dp-nmax)                       \ longest file name we will queue
+256 constant (dp-nmax)                      \ longest file name we will queue
 64 constant (dp-qmax)                       \ files considered in one run
 create (dp-q) (dp-qmax) (dp-nmax) * allot   \ the queue: counted strings
 variable (dp-qn)
@@ -4431,7 +4568,8 @@ variable (dp-du)
 \ Always take our own copy: the name comes from the input source, and EVALUATE
 \ runs over the block below before the verdict prints it back.
 : (dp-name!) ( c-addr u -- c-addr' u' )     \ ".fs" appended if it is not there
-    dup (dp-nmax) 4 - > if  2drop (dp-nbuf) 0 exit  then
+    2dup (dp-ends-fs?) if  dup  else  dup 3 +  then    \ its length, finished
+    (dp-nmax) 1- > if  2drop (dp-nbuf) 0 exit  then     \ a count byte holds 255
     dup >r  (dp-nbuf) swap cmove  r> (dp-nu) !
     (dp-nbuf) (dp-nu) @ (dp-ends-fs?) 0= if
         s" .fs" dup >r  (dp-nbuf) (dp-nu) @ +  swap cmove  r> (dp-nu) +!

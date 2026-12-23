@@ -35,6 +35,9 @@ extern void forth_negate(void);
 extern void forth_number(void);
 extern void forth_fetch(void);
 extern void forth_store(void);
+extern void forth_plus_store(void);
+extern void forth_two_store(void);
+extern void forth_two_fetch(void);
 extern void forth_cfetch(void);
 extern void forth_cstore(void);
 extern void forth_emit(void);
@@ -45,16 +48,28 @@ extern void forth_parse_word(void);
 extern void forth_execute(void);
 extern void forth_mul(void);
 extern void forth_divmod(void);
+extern void forth_m_star(void);
+extern void forth_sm_rem(void);
+extern void forth_fm_mod(void);
+extern void forth_um_divmod(void);
 extern void forth_one_plus(void);
 extern void forth_one_minus(void);
 extern void forth_abs(void);
 extern void forth_min(void);
 extern void forth_max(void);
 extern void forth_equal(void);
+extern void forth_not_equal(void);
 extern void forth_less(void);
 extern void forth_greater(void);
+extern void forth_le(void);
+extern void forth_ge(void);
+extern void forth_u_less(void);
+extern void forth_u_le(void);
+extern void forth_u_ge(void);
 extern void forth_zero_equal(void);
+extern void forth_zero_not_equal(void);
 extern void forth_zero_less(void);
+extern void forth_zero_greater(void);
 extern void forth_and(void);
 extern void forth_or(void);
 extern void forth_xor(void);
@@ -427,6 +442,127 @@ static void test_divmod_by_zero(void)
              dsp_out[0], stack_depth(dsp_out));
 }
 
+/* M* and then SM/REM is what star-slash and star-slash-MOD run. C divides
+ * toward zero too.
+ * A quotient that does not fit a cell is left out: the standard leaves the
+ * result open. */
+static void test_m_star_sm_rem(void)
+{
+    static const int64_t v[] = { 0, 1, -1, 2, -2, 3, -3, 7, -7, 1000, -1000,
+        INT64_MAX, INT64_MAX - 1, -INT64_MAX, INT64_MIN };
+    const int n = sizeof v / sizeof v[0];
+    int64_t *dsp_in, *dsp_out;
+    int tried = 0;
+
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            for (int k = 0; k < n; k++) {
+                __int128 p = (__int128)v[i] * v[j], q, r;
+                if (v[k] == 0)
+                    continue;
+                q = p / v[k];
+                r = p % v[k];
+                if (q > INT64_MAX || q < INT64_MIN)
+                    continue;
+                dsp_in = setup_3(v[i], v[j], v[k]);
+                call_primitive(forth_m_star, dsp_in + 1, &dsp_out);
+                call_primitive(forth_sm_rem, dsp_in, &dsp_out);
+                tried++;
+                if (stack_depth(dsp_out) != 2 || dsp_out[1] != (int64_t)r
+                        || dsp_out[0] != (int64_t)q) {
+                    fail("M* SM/REM: as C divides",
+                         "%ld %ld %ld: rem=%ld quot=%ld depth=%d", v[i], v[j],
+                         v[k], dsp_out[1], dsp_out[0], stack_depth(dsp_out));
+                    return;
+                }
+            }
+    if (tried > 1000)
+        pass("M* SM/REM: as C divides");
+    else
+        fail("M* SM/REM: as C divides", "only %d cases", tried);
+}
+
+/* Every dividing primitive over every pair or triple of boundary values. A
+ * quotient that does not fit a cell comes out as its low 64 bits, with the true
+ * remainder, and a zero divisor gives 0 0, on both architectures. */
+static const int64_t edges[] = { 0, 1, -1, 2, -2, 3, -3, 5, 7, -7, 1000, -1000,
+    INT64_MAX, INT64_MAX - 1, -INT64_MAX, INT64_MIN, INT64_MIN / 2, INT64_MAX / 2 };
+#define EDGES ((int)(sizeof edges / sizeof edges[0]))
+
+static int divides_to(const char *name, void (*prim)(void), int64_t *dsp_in,
+                      int64_t rem, int64_t quot)
+{
+    /* The primitive writes over its operands: keep them for the message. */
+    int64_t n = dsp_in[0], hi = dsp_in[1], lo = dsp_in[2];
+    int64_t *dsp_out;
+
+    call_primitive(prim, dsp_in, &dsp_out);
+    if (stack_depth(dsp_out) == 2 && dsp_out[1] == rem && dsp_out[0] == quot)
+        return 1;
+    fail(name, "stack %ld %ld %ld: rem=%ld quot=%ld depth=%d, not %ld %ld",
+         lo, hi, n, dsp_out[1], dsp_out[0], stack_depth(dsp_out), rem, quot);
+    return 0;
+}
+
+static void test_divide_edges(void)
+{
+    const char *name = "/MOD: every pair of boundary values";
+
+    for (int i = 0; i < EDGES; i++)
+        for (int j = 0; j < EDGES; j++) {
+            __int128 a = edges[i], b = edges[j];
+            if (!divides_to(name, forth_divmod, setup_2(edges[i], edges[j]),
+                            b ? (int64_t)(a % b) : 0, b ? (int64_t)(a / b) : 0))
+                return;
+        }
+    pass(name);
+}
+
+static void test_double_divide_edges(void)
+{
+    static const char *const names[] = {
+        "UM/MOD: every triple of boundary values",
+        "SM/REM: every triple of boundary values",
+        "FM/MOD: every triple of boundary values" };
+    static void (*const prims[])(void) = {
+        forth_um_divmod, forth_sm_rem, forth_fm_mod };
+
+    for (int w = 0; w < 3; w++) {
+        int ok = 1;
+        for (int i = 0; ok && i < EDGES; i++)
+            for (int j = 0; ok && j < EDGES; j++)
+                for (int k = 0; ok && k < EDGES; k++) {
+                    unsigned __int128 ud = (unsigned __int128)(uint64_t)edges[j] << 64
+                                           | (uint64_t)edges[i];
+                    int64_t n = edges[k], rem = 0, quot = 0;
+                    if (n && w == 0) {
+                        rem = (int64_t)(ud % (uint64_t)n);
+                        quot = (int64_t)(ud / (uint64_t)n);
+                    } else if (n) {
+                        /* By magnitudes: C leaves -2^127 / -1 undefined. */
+                        int neg = edges[j] < 0;
+                        unsigned __int128 m = neg ? -ud : ud;
+                        uint64_t d = n < 0 ? -(uint64_t)n : (uint64_t)n;
+                        uint64_t r = (uint64_t)(m % d), q = (uint64_t)(m / d);
+                        if (neg)
+                            r = -r;
+                        if (neg != (n < 0))
+                            q = -q;
+                        if (w == 2 && r && neg != (n < 0)) {
+                            r += (uint64_t)n;
+                            q -= 1;
+                        }
+                        rem = (int64_t)r;
+                        quot = (int64_t)q;
+                    }
+                    ok = divides_to(names[w], prims[w],
+                                    setup_3(edges[i], edges[j], n), rem, quot);
+                }
+        if (ok)
+            pass(names[w]);
+    }
+}
+
 static void test_one_plus(void)
 {
     int64_t *dsp_in, *dsp_out;
@@ -537,6 +673,45 @@ static void test_max_negative(void)
     else
         fail("MAX ( -5 3 -- 3 )",
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
+}
+
+/* MIN and MAX against what C says, over all pairs from a set that reaches both
+ * ends of the signed range. The cell below the operands must survive. */
+static void test_min_max_table(void)
+{
+    static const int64_t v[] = { INT64_MIN, INT64_MIN + 1, -2, -1, 0, 1, 2,
+                                 INT64_MAX - 1, INT64_MAX };
+    static const struct { const char *name; void (*fn)(void); } ops[] = {
+        { "MIN", forth_min }, { "MAX", forth_max },
+    };
+    const int n = sizeof v / sizeof v[0];
+
+    for (int op = 0; op < 2; op++) {
+        char name[64];
+        int bad = 0;
+        int64_t bad_a = 0, bad_b = 0, bad_got = 0;
+
+        for (int i = 0; i < n * n; i++) {
+            int64_t a = v[i / n], b = v[i % n];
+            int64_t want = op == 0 ? (a < b ? a : b) : (a > b ? a : b);
+            int64_t *dsp_in, *dsp_out;
+
+            dsp_in = setup_3(77, a, b);
+            call_primitive(ops[op].fn, dsp_in, &dsp_out);
+            if (stack_depth(dsp_out) != 2 || dsp_out[1] != 77
+                || dsp_out[0] != want) {
+                bad++;
+                bad_a = a; bad_b = b; bad_got = dsp_out[0];
+            }
+        }
+        snprintf(name, sizeof name, "%s agrees with C on %d boundary pairs",
+                 ops[op].name, n * n);
+        if (bad == 0)
+            pass(name);
+        else
+            fail(name, "%d wrong, last ( %ld %ld -- %ld )",
+                 bad, bad_a, bad_b, bad_got);
+    }
 }
 
 /* --- Comparison tests --- */
@@ -651,6 +826,106 @@ static void test_greater_false(void)
     else
         fail("> ( 3 10 -- 0 )",
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
+}
+
+/* Every two-operand comparison against what C says, over all pairs from a set
+ * that spans the signed and unsigned boundaries. The flag must be exactly -1
+ * or 0, and the cell below the operands must survive. */
+static void test_comparison_table(void)
+{
+    static const int64_t v[] = { INT64_MIN, INT64_MIN + 1, -2, -1, 0, 1, 2,
+                                 INT64_MAX - 1, INT64_MAX };
+    static const struct { const char *name; void (*fn)(void); } ops[] = {
+        { "=", forth_equal }, { "<", forth_less }, { ">", forth_greater },
+        { "<=", forth_le }, { ">=", forth_ge },
+        { "U<", forth_u_less }, { "U<=", forth_u_le }, { "U>=", forth_u_ge },
+        { "<>", forth_not_equal },
+    };
+    const int n = sizeof v / sizeof v[0];
+
+    for (int op = 0; op < (int)(sizeof ops / sizeof ops[0]); op++) {
+        char name[64];
+        int bad = 0;
+        int64_t bad_a = 0, bad_b = 0, bad_got = 0;
+
+        for (int i = 0; i < n * n; i++) {
+            int64_t a = v[i / n], b = v[i % n];
+            uint64_t ua = (uint64_t)a, ub = (uint64_t)b;
+            int64_t *dsp_in, *dsp_out;
+            int truth = 0;
+
+            switch (op) {
+            case 0: truth = a == b; break;
+            case 1: truth = a < b; break;
+            case 2: truth = a > b; break;
+            case 3: truth = a <= b; break;
+            case 4: truth = a >= b; break;
+            case 5: truth = ua < ub; break;
+            case 6: truth = ua <= ub; break;
+            case 7: truth = ua >= ub; break;
+            case 8: truth = a != b; break;
+            }
+            dsp_in = setup_3(77, a, b);
+            call_primitive(ops[op].fn, dsp_in, &dsp_out);
+            if (stack_depth(dsp_out) != 2 || dsp_out[1] != 77
+                || dsp_out[0] != (truth ? -1 : 0)) {
+                bad++;
+                bad_a = a; bad_b = b; bad_got = dsp_out[0];
+            }
+        }
+        snprintf(name, sizeof name, "%s agrees with C on %d boundary pairs",
+                 ops[op].name, n * n);
+        if (bad == 0)
+            pass(name);
+        else
+            fail(name, "%d wrong, last ( %ld %ld -- %ld )",
+                 bad, bad_a, bad_b, bad_got);
+    }
+}
+
+/* The same for the comparisons with zero. */
+static void test_zero_comparison_table(void)
+{
+    static const int64_t v[] = { INT64_MIN, INT64_MIN + 1, -2, -1, 0, 1, 2,
+                                 (int64_t)1 << 32, -((int64_t)1 << 32),
+                                 INT64_MAX - 1, INT64_MAX };
+    static const struct { const char *name; void (*fn)(void); } ops[] = {
+        { "0=", forth_zero_equal }, { "0<>", forth_zero_not_equal },
+        { "0<", forth_zero_less }, { "0>", forth_zero_greater },
+    };
+    const int n = sizeof v / sizeof v[0];
+
+    for (int op = 0; op < (int)(sizeof ops / sizeof ops[0]); op++) {
+        char name[64];
+        int bad = 0;
+        int64_t bad_a = 0, bad_got = 0;
+
+        for (int i = 0; i < n; i++) {
+            int64_t a = v[i];
+            int64_t *dsp_in, *dsp_out;
+            int truth = 0;
+
+            switch (op) {
+            case 0: truth = a == 0; break;
+            case 1: truth = a != 0; break;
+            case 2: truth = a < 0; break;
+            case 3: truth = a > 0; break;
+            }
+            dsp_in = setup_2(77, a);
+            call_primitive(ops[op].fn, dsp_in, &dsp_out);
+            if (stack_depth(dsp_out) != 2 || dsp_out[1] != 77
+                || dsp_out[0] != (truth ? -1 : 0)) {
+                bad++;
+                bad_a = a; bad_got = dsp_out[0];
+            }
+        }
+        snprintf(name, sizeof name, "%s agrees with C on %d boundary values",
+                 ops[op].name, n);
+        if (bad == 0)
+            pass(name);
+        else
+            fail(name, "%d wrong, last ( %ld -- %ld )", bad, bad_a, bad_got);
+    }
 }
 
 static void test_zero_equal_true(void)
@@ -977,6 +1252,77 @@ static void test_r_fetch(void)
              stack_depth(dsp_out));
 }
 
+/* 2>R 2R> 2R@: the order of the pair, on the return stack and off it, and the
+ * same slots >R R> use. The helper returns eight cells above what was there. */
+extern void test_two_r_forms(void);
+
+static void test_two_r(void)
+{
+    int64_t *dsp_in, *dsp_out;
+    static const int64_t want[] = { 2, 1, 2, 1, 1, 2, 2, 1, 77 };
+    int ok;
+
+    dsp_in = setup_3(77, 1, 2);
+    call_primitive(test_two_r_forms, dsp_in, &dsp_out);
+    ok = stack_depth(dsp_out) == 9;
+    for (int i = 0; ok && i < 9; i++)       /* [0] is the top */
+        ok = dsp_out[i] == want[i];
+    if (ok)
+        pass("2>R 2R@ 2R>: in order, and in the slots of >R R>");
+    else
+        fail("2>R 2R@ 2R>: in order, and in the slots of >R R>",
+             "depth=%d top=%ld %ld %ld %ld %ld %ld %ld %ld", stack_depth(dsp_out),
+             dsp_out[0], dsp_out[1], dsp_out[2], dsp_out[3],
+             dsp_out[4], dsp_out[5], dsp_out[6], dsp_out[7]);
+}
+
+/* --- ROLL tests --- */
+
+extern void forth_roll(void);
+
+/* Every u from 0 to 40 on 42 items, against a model: the item leaves its place
+ * and lands on top, and the ones below it and the depth do not change. */
+static void test_roll(void)
+{
+    int64_t *dsp_in, *dsp_out;
+
+    for (int u = 0; u <= 40; u++) {
+        dsp_in = (int64_t *)sp0 - 43;       /* 42 items, and u on top */
+        dsp_in[0] = u;
+        for (int i = 0; i < 42; i++)
+            dsp_in[i + 1] = 1000 + i;       /* xi, counting from the top */
+        call_primitive(forth_roll, dsp_in, &dsp_out);
+        int bad = stack_depth(dsp_out) != 42;
+        for (int i = 0; !bad && i < 42; i++) {
+            int64_t want = i == 0 ? 1000 + u : i <= u ? 1000 + i - 1 : 1000 + i;
+            bad = dsp_out[i] != want;
+        }
+        if (bad) {
+            fail("ROLL: 0 to 40, on 42 items", "u=%d depth=%d top=%ld", u,
+                 stack_depth(dsp_out), dsp_out[0]);
+            return;
+        }
+    }
+    pass("ROLL: 0 to 40, on 42 items");
+}
+
+/* The whole stack: u is the bottom item. */
+static void test_roll_bottom(void)
+{
+    int64_t *dsp_in, *dsp_out;
+
+    dsp_in = setup_2(9, 0);
+    call_primitive(forth_roll, dsp_in, &dsp_out);
+    int one = stack_depth(dsp_out) == 1 && dsp_out[0] == 9;
+    dsp_in = setup_3(7, 9, 1);
+    call_primitive(forth_roll, dsp_in, &dsp_out);
+    if (one && stack_depth(dsp_out) == 2 && dsp_out[0] == 7 && dsp_out[1] == 9)
+        pass("ROLL: the bottom item, of one and of two");
+    else
+        fail("ROLL: the bottom item, of one and of two", "one=%d [0]=%ld [1]=%ld",
+             one, dsp_out[0], dsp_out[1]);
+}
+
 /* --- NUMBER tests --- */
 
 /*
@@ -1101,6 +1447,72 @@ static void test_store(void)
              "cell=0x%lx depth=%d", cell, stack_depth(dsp_out));
 }
 
+static void plus_store_case(const char *name, int64_t start, int64_t n,
+                            int64_t want)
+{
+    /* Neighbors on both sides, to catch a write to the wrong cell. */
+    int64_t cells[3] = { 111, start, 333 };
+    int64_t *dsp_in, *dsp_out;
+
+    /* +! ( n addr -- ) : 77 is below the arguments and must survive */
+    dsp_in = setup_3(77, n, (int64_t)&cells[1]);
+    call_primitive(forth_plus_store, dsp_in, &dsp_out);
+
+    if (cells[0] == 111 && cells[1] == want && cells[2] == 333
+        && stack_depth(dsp_out) == 1 && dsp_out[0] == 77)
+        pass(name);
+    else
+        fail(name, "cells=%ld %ld %ld depth=%d",
+             cells[0], cells[1], cells[2], stack_depth(dsp_out));
+}
+
+static void test_plus_store(void)
+{
+    plus_store_case("+! ( 5 addr -- ) 10 becomes 15", 10, 5, 15);
+    plus_store_case("+! ( -15 addr -- ) 10 becomes -5", 10, -15, -5);
+    plus_store_case("+! carries past 32 bits", 0xFFFFFFFFLL, 1, 0x100000000LL);
+    plus_store_case("+! wraps at the largest cell", INT64_MAX, 1, INT64_MIN);
+}
+
+static void test_two_store(void)
+{
+    int64_t cells[4] = { 111, 0, 0, 444 };
+    int64_t *dsp_in, *dsp_out;
+
+    /* 2! ( x1 x2 addr -- ) : x2 at addr, x1 in the next cell */
+    dsp_in = setup_3(0x1111111122222222LL, -2, (int64_t)&cells[1]);
+    call_primitive(forth_two_store, dsp_in, &dsp_out);
+
+    if (cells[0] == 111 && cells[1] == -2
+        && cells[2] == 0x1111111122222222LL && cells[3] == 444
+        && stack_depth(dsp_out) == 0)
+        pass("2! ( x1 x2 addr -- ) x2 at addr, x1 at addr+CELL");
+    else
+        fail("2! ( x1 x2 addr -- ) x2 at addr, x1 at addr+CELL",
+             "cells=0x%lx 0x%lx 0x%lx 0x%lx depth=%d",
+             cells[0], cells[1], cells[2], cells[3], stack_depth(dsp_out));
+}
+
+static void test_two_fetch(void)
+{
+    int64_t cells[2] = { -2, 0x1111111122222222LL };
+    int64_t *dsp_in, *dsp_out;
+
+    /* 2@ ( addr -- x1 x2 ) : x2 from addr on top, x1 from the next cell.
+     * 77 is below the argument and must survive. */
+    dsp_in = setup_2(77, (int64_t)&cells[0]);
+    call_primitive(forth_two_fetch, dsp_in, &dsp_out);
+
+    if (stack_depth(dsp_out) == 3 && dsp_out[0] == -2
+        && dsp_out[1] == 0x1111111122222222LL && dsp_out[2] == 77
+        && cells[0] == -2 && cells[1] == 0x1111111122222222LL)
+        pass("2@ ( addr -- x1 x2 ) x2 from addr, x1 from addr+CELL");
+    else
+        fail("2@ ( addr -- x1 x2 ) x2 from addr, x1 from addr+CELL",
+             "[0]=0x%lx [1]=0x%lx depth=%d",
+             dsp_out[0], dsp_out[1], stack_depth(dsp_out));
+}
+
 static void test_cfetch(void)
 {
     unsigned char byte = 0xA5;
@@ -1192,6 +1604,12 @@ static void test_find(void)
     test_find_ok("FIND: -",       "-",       forth_sub,     -1);
     test_find_ok("FIND: @",       "@",       forth_fetch,   -1);
     test_find_ok("FIND: !",       "!",       forth_store,   -1);
+    test_find_ok("FIND: +!",      "+!",      forth_plus_store, -1);
+    test_find_ok("FIND: 2!",      "2!",      forth_two_store,  -1);
+    test_find_ok("FIND: 2@",      "2@",      forth_two_fetch,  -1);
+    test_find_ok("FIND: <>",      "<>",      forth_not_equal,  -1);
+    test_find_ok("FIND: 0<>",     "0<>",     forth_zero_not_equal, -1);
+    test_find_ok("FIND: 0>",      "0>",      forth_zero_greater, -1);
     test_find_ok("FIND: c@",      "c@",      forth_cfetch,  -1);
     test_find_ok("FIND: c!",      "c!",      forth_cstore,  -1);
 
@@ -1206,6 +1624,16 @@ static void test_find(void)
     test_find_not_found("FIND: du",       "du");
     test_find_not_found("FIND: drops",    "drops");
     test_find_not_found("FIND: empty",    "");
+
+    /* :NONAME leaves a header whose name is empty: link, flags and length,
+     * a pad byte, then the code pointer on the next cell. */
+    static struct { void *link; uint8_t flags_len; void *code; } noname;
+    noname.link = &dict_include;
+    noname.code = (void *)forth_dup;
+    init_engine((int64_t)&dict_space, (int64_t)&noname);
+    test_find_not_found("FIND: empty, past a :noname header", "");
+    test_find_ok("FIND: the words behind a :noname header", "swap", forth_swap, -1);
+    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
 }
 
 /* --- PARSE-WORD tests --- */
@@ -1412,6 +1840,163 @@ static void test_evaluate_preserves_source(void)
              to_in == saved_in, stack_depth(dsp_out));
 }
 
+/* --- REFILL tests --- */
+
+extern void forth_refill(void);
+extern int64_t walk_base, walk_size, walk_next;
+extern int64_t source_id, file_line_num;
+extern __thread int64_t is_repl;
+
+/* Walk a buffer by hand, as a file being loaded would be: its SOURCE-ID is its
+ * address. Every line comes back, the empty one too, then false. */
+static void test_refill_buffer(void)
+{
+    int64_t *dsp_in, *dsp_out;
+    static const char buf[] = "ab\n\ncde";
+    static const struct { int off, len; } want[] = { {0, 2}, {3, 0}, {4, 3} };
+    int64_t was_repl = is_repl, was_id = source_id;
+    int ok = 1;
+
+    is_repl = 1;
+    walk_base = source_id = (int64_t)buf;
+    walk_size = (int64_t)strlen(buf);
+    walk_next = 0;
+    file_line_num = 0;
+    for (int i = 0; i < 3; i++) {
+        to_in = 99;
+        dsp_in = setup_1(42);
+        call_primitive(forth_refill, dsp_in, &dsp_out);
+        ok = ok && stack_depth(dsp_out) == 2 && dsp_out[0] == -1
+             && source_addr == (int64_t)buf + want[i].off
+             && source_len == want[i].len && to_in == 0
+             && file_line_num == i + 1;
+    }
+    if (ok) pass("REFILL: takes each line of a buffer, an empty one too");
+    else    fail("REFILL: takes each line of a buffer, an empty one too",
+                 "line=%ld len=%ld", file_line_num, source_len);
+
+    to_in = 2;
+    dsp_in = setup_1(42);
+    call_primitive(forth_refill, dsp_in, &dsp_out);
+    if (dsp_out[0] == 0 && to_in == 2 && source_len == 3 && file_line_num == 3)
+        pass("REFILL: false at the end, and nothing moves");
+    else
+        fail("REFILL: false at the end, and nothing moves",
+             "flag=%ld to_in=%ld line=%ld", dsp_out[0], to_in, file_line_num);
+
+    walk_next = 0;
+    is_repl = 0;
+    dsp_in = setup_1(42);
+    call_primitive(forth_refill, dsp_in, &dsp_out);
+    if (dsp_out[0] == 0 && walk_next == 0)
+        pass("REFILL: false in a worker thread");
+    else
+        fail("REFILL: false in a worker thread", "flag=%ld", dsp_out[0]);
+
+    walk_base = 0;
+    source_id = was_id;
+    is_repl = was_repl;
+}
+
+/* --- SAVE-INPUT and RESTORE-INPUT tests --- */
+
+extern void forth_save_input(void);
+extern void forth_restore_input(void);
+extern int64_t input_lines;
+
+/* Save, run CHANGE, restore. Returns the flag, or 99 if the stack is wrong. */
+static int64_t save_and_restore(void (*change)(void))
+{
+    int64_t *dsp_in, *dsp_out;
+
+    dsp_in = setup_1(42);
+    call_primitive(forth_save_input, dsp_in, &dsp_out);
+    if (dsp_out[0] < 1 || stack_depth(dsp_out) != dsp_out[0] + 2)
+        return 99;
+    change();
+    dsp_in = dsp_out;
+    call_primitive(forth_restore_input, dsp_in, &dsp_out);
+    return stack_depth(dsp_out) == 2 && dsp_out[1] == 42 ? dsp_out[0] : 99;
+}
+
+static void si_nothing(void)  { }
+static void si_parse(void)    { to_in = 9; }
+static void si_line(void)     { input_lines++; to_in = 9; }
+static void si_string(void)   { source_id = -1; to_in = 9; }
+static void si_addr(void)     { source_addr++; to_in = 9; }
+static void si_len(void)      { source_len--; to_in = 9; }
+static void si_walk(void)     { walk_base = 1; to_in = 9; }
+static void si_worker(void)   { is_repl = 0; to_in = 9; }
+static void si_size(void)     { walk_size--; to_in = 9; }
+static void si_forward(void)
+{
+    source_addr += 4; source_len = 1; to_in = 9; walk_next = 6; file_line_num = 3;
+}
+
+static void test_save_input(void)
+{
+    static const char buf[] = "ab c\nd\ne";
+    static const struct {
+        const char *name; int64_t id; int walk; void (*change)(void);
+        int64_t flag;
+    } t[] = {
+        { "nothing happened",            0, 0, si_nothing, 0 },
+        { "typed line: >IN moved",       0, 0, si_parse,   0 },
+        { "typed line: another since",   0, 0, si_line,   -1 },
+        { "typed line: now in a string", 0, 0, si_string, -1 },
+        { "typed line: now in a file",   0, 0, si_walk,   -1 },
+        { "string: >IN moved",          -1, 0, si_parse,   0 },
+        { "string: another address",    -1, 0, si_addr,   -1 },
+        { "string: another length",     -1, 0, si_len,    -1 },
+        { "file: >IN moved",             1, 1, si_parse,   0 },
+        { "file: two lines on",          1, 1, si_forward, 0 },
+        { "file: another size",          1, 1, si_size,   -1 },
+        { "file: now in a string",       1, 1, si_string, -1 },
+        { "replay: two lines on",       -1, 1, si_forward, 0 },
+        { "in a worker thread",          0, 0, si_worker, -1 },
+    };
+    int64_t was_repl = is_repl;
+    char name[80];
+
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        is_repl = 1;
+        source_addr = (int64_t)buf;
+        source_len = 4;
+        to_in = 2;
+        source_id = t[i].id == 1 ? (int64_t)buf : t[i].id;
+        walk_base = t[i].walk ? (int64_t)buf : 0;
+        walk_size = 8;
+        walk_next = 5;
+        file_line_num = 1;
+        int64_t flag = save_and_restore(t[i].change);
+        /* Back where it was, or left as the change had it. */
+        int ok = flag == t[i].flag;
+        if (t[i].flag == 0)
+            ok = ok && to_in == 2 && source_addr == (int64_t)buf && source_len == 4
+                 && walk_next == 5 && file_line_num == 1;
+        else
+            ok = ok && to_in == 9;
+        snprintf(name, sizeof name, "SAVE-INPUT RESTORE-INPUT: %s", t[i].name);
+        if (ok) pass(name);
+        else    fail(name, "flag=%ld to_in=%ld len=%ld next=%ld line=%ld", flag,
+                     to_in, source_len, walk_next, file_line_num);
+    }
+
+    /* A count SAVE-INPUT does not give: that many cells go, and it is refused. */
+    int64_t *dsp_in = setup_3(42, 5, 1), *dsp_out;
+    is_repl = 1;
+    call_primitive(forth_restore_input, dsp_in, &dsp_out);
+    if (stack_depth(dsp_out) == 2 && dsp_out[0] == -1 && dsp_out[1] == 42)
+        pass("RESTORE-INPUT: another count is refused, its cells dropped");
+    else
+        fail("RESTORE-INPUT: another count is refused, its cells dropped",
+             "depth=%d [0]=%ld", stack_depth(dsp_out), dsp_out[0]);
+
+    walk_base = 0;
+    source_id = 0;
+    is_repl = was_repl;
+}
+
 /* --- EXECUTE tests --- */
 
 static void test_execute(void)
@@ -1473,6 +2058,50 @@ static void test_catch_clean(void)
              dsp_out[0],
              stack_depth(dsp_out) >= 2 ? dsp_out[1] : -1,
              stack_depth(dsp_out));
+}
+
+/* --- DEFER! tests --- */
+
+extern void forth_defer_store(void);
+extern void forth_defer_fetch(void);
+extern char test_defer_word[], test_not_defer_word[];
+
+static void test_defer_store(void)
+{
+    static const struct { const char *name; int64_t action; } t[] = {
+        { "an xt",       (int64_t)forth_dup },
+        { "all bits",    -1 },
+        { "the top bit", INT64_MIN },
+        { "zero",        0 },
+    };
+    int64_t *dsp_in, *dsp_out, *got;
+    char before[24], name[60];
+
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        memcpy(before, test_defer_word, 18);
+        dsp_in = setup_3(42, t[i].action, (int64_t)test_defer_word);
+        call_primitive(forth_defer_store, dsp_in, &dsp_out);
+        int ok = stack_depth(dsp_out) == 1 && dsp_out[0] == 42;
+        dsp_in = setup_1((int64_t)test_defer_word);
+        call_primitive(forth_defer_fetch, dsp_in, &got);
+        /* The call in front of the cell is as it was. */
+        ok = ok && got[0] == t[i].action && !memcmp(before, test_defer_word, 4);
+        snprintf(name, sizeof name, "DEFER!: %s, read back by DEFER@", t[i].name);
+        if (ok) pass(name);
+        else    fail(name, "got=%ld", got[0]);
+    }
+
+    /* The same code but for where it jumps: refused, and not written to. */
+    dsp_in = setup_3(5, (int64_t)test_not_defer_word, (int64_t)forth_defer_store);
+    call_primitive(forth_catch, dsp_in, &dsp_out);
+    int64_t thrown = dsp_out[0];
+    dsp_in = setup_1((int64_t)test_not_defer_word);
+    call_primitive(forth_defer_fetch, dsp_in, &got);
+    if (thrown != 0 && got[0] == 11)
+        pass("DEFER!: another word is refused, and left alone");
+    else
+        fail("DEFER!: another word is refused, and left alone",
+             "thrown=%ld cell=%ld", thrown, got[0]);
 }
 
 static void test_catch_throw(void)
@@ -1628,6 +2257,351 @@ static void test_lit_negative(void)
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
 }
 
+extern char dict_throw;         /* the newest built-in word: all of them */
+
+/* Evaluate a line that leaves one number. */
+static int64_t eval_1(const char *src, int *depth)
+{
+    int64_t *dsp_in, *dsp_out;
+    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    dsp_in = setup_2((int64_t)src, strlen(src));
+    call_primitive(forth_evaluate, dsp_in, &dsp_out);
+    *depth = stack_depth(dsp_out);
+    return *depth >= 1 ? dsp_out[0] : -1;
+}
+
+/* The word-type code each defining word leaves in the header (Flags2). */
+static void test_type_codes(void)
+{
+    static const struct { const char *name, *src; int64_t want; } t[] = {
+        { "type code: colon word 0",  ": w 1 ; (latest@) 9 + c@ 15 and", 0 },
+        { "type code: defer 1",       "defer w (latest@) 9 + c@", 1 },
+        { "type code: value 2",       "5 value w (latest@) 9 + c@", 2 },
+        { "type code: constant 4",    "5 constant w (latest@) 9 + c@", 4 },
+        { "type code: create 5",      "create w (latest@) 9 + c@", 5 },
+        { "type code: does> 6",
+          ": mk create does> ; mk w (latest@) 9 + c@", 6 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int depth;
+        int64_t got = eval_1(t[i].src, &depth);
+        if (depth == 1 && got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got %ld depth=%d", got, depth);
+    }
+}
+
+/* (name-end?): true where PARSE-WORD left >IN, false once something else moved
+ * it, and true again after a nested EVALUATE. */
+static void test_name_end(void)
+{
+    static const struct { const char *name, *src; int64_t want; } t[] = {
+        { "(name-end?): after PARSE-WORD, not after PARSE",
+          ": t parse-word 2drop (name-end?) 10 * 41 parse 2drop (name-end?) + ;"
+          " t ab x)", -10 },
+        { "(name-end?): not when >IN has moved",
+          ": t 1 >in +! (name-end?) ; t  ", 0 },
+        { "(name-end?): kept across EVALUATE",
+          ": t s\" 1 drop\" evaluate (name-end?) ; t", -1 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int depth;
+        int64_t got = eval_1(t[i].src, &depth);
+        if (depth == 1 && got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got %ld depth=%d", got, depth);
+    }
+}
+
+/* `;` goes by the open header, not by STATE, which `[` has made 0. */
+static void test_semicolon_state_0(void)
+{
+    static const struct { const char *name, *src; int64_t want; } t[] = {
+        { "; ends a definition while STATE is 0",
+          ": p postpone ; ; : w 42 [ p (latest@) 8 + c@ 64 and", 0 },
+        { "; with nothing open compiles nothing",
+          ": p postpone ; ; create x p here x -", 0 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int depth;
+        int64_t got = eval_1(t[i].src, &depth);
+        if (depth == 1 && got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got %ld depth=%d", got, depth);
+    }
+}
+
+extern char compiler_state, compiler_state_end;
+extern int64_t colon_code_len_addr, colon_dsp, saved_latest, saved_here;
+extern int64_t do_depth, leave_count, locals_count;
+extern char locals_names, leave_stack;
+extern int64_t tail_end, tail_join, tail_unloops, tail_unclean, tail_by_hand;
+extern int64_t tail_self_count, tail_self_sites;
+extern int64_t wait_count, wait_direct, wait_items;
+extern int64_t optimize;
+extern void compiler_state_save(void *buf);
+extern void compiler_state_restore(const void *buf);
+
+static void test_compiler_state(void)
+{
+    static uint8_t was[4096], buf[4096];
+    uint8_t *cs = (uint8_t *)&compiler_state;
+    size_t n = &compiler_state_end - &compiler_state, i;
+    const void *parts[] = { &state, &colon_code_len_addr, &colon_dsp,
+        &saved_latest, &saved_here, &do_depth, &leave_count, &locals_count,
+        &locals_names, &leave_stack, &tail_end, &tail_join, &tail_unloops,
+        &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites,
+        &wait_count, &wait_direct, &wait_items };
+    int ok = n > 0 && n % 8 == 0 && n + 16 <= sizeof buf;
+
+    for (i = 0; i < sizeof parts / sizeof parts[0]; i++)
+        ok = ok && (uint8_t *)parts[i] >= cs && (uint8_t *)parts[i] < cs + n;
+    if (!ok) { fail("compiler state: one block", "size=%zu", n); return; }
+    pass("compiler state: one block");
+
+    memcpy(was, cs, n);
+    for (i = 0; i < n; i++) cs[i] = (uint8_t)(i * 7 + (i >> 8) + 1);
+    state = 1; do_depth = 2; leave_count = 3; locals_count = 4;
+    memset(buf, 0xA5, sizeof buf);
+    compiler_state_save(buf + 8);
+    ok = memcmp(buf + 8, cs, n) == 0;
+    for (i = 0; i < 8; i++) ok = ok && buf[i] == 0xA5 && buf[8 + n + i] == 0xA5;
+    if (ok) pass("compiler state: save copies the block and no more");
+    else    fail("compiler state: save copies the block and no more", "size=%zu", n);
+
+    uint8_t before = cs[-1], after = cs[n];
+    memset(cs, 0, n);
+    compiler_state_restore(buf + 8);
+    if (memcmp(buf + 8, cs, n) == 0 && state == 1 && do_depth == 2
+        && leave_count == 3 && locals_count == 4
+        && cs[-1] == before && cs[n] == after)
+        pass("compiler state: restore puts it all back");
+    else
+        fail("compiler state: restore puts it all back",
+             "state=%ld do_depth=%ld", state, do_depth);
+    memcpy(cs, was, n);
+}
+
+/* --- Tail calls --- */
+
+/* What the last instructions of `t` are, for a definition compiled by src, which
+ * leaves ( xt-of-t end-of-t callee ). A jump: x86-64 E9 rel32; ARM64 the LDP of
+ * the return address and then B. Returns 'j', 'c' for a call and a return, or
+ * '?' for anything else; the target has to be the callee in both. */
+static int last_way_out(const char *src)
+{
+    int64_t *dsp_in, *dsp_out;
+    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    dsp_in = setup_2((int64_t)src, strlen(src));
+    call_primitive(forth_evaluate, dsp_in, &dsp_out);
+    if (stack_depth(dsp_out) != 3) return '?';
+    int64_t callee = dsp_out[0], end = dsp_out[1], xt = dsp_out[2];
+#if defined(__x86_64__)
+    uint8_t *e = (uint8_t *)end;
+    if (end - 5 >= xt && e[-5] == 0xE9 && end + *(int32_t *)(e - 4) == callee)
+        return 'j';
+    if (end - 6 >= xt && e[-1] == 0xC3 && e[-6] == 0xE8
+        && end - 1 + *(int32_t *)(e - 5) == callee)
+        return 'c';
+#else
+    uint32_t *e = (uint32_t *)end;
+    #define REL26(w) ((int64_t)((int32_t)((w) << 6) >> 6) * 4)
+    /* A definition left with no call has a NOP where the LDP was. */
+    if (end - 8 >= xt && (e[-2] == 0xA8C17BFD || e[-2] == 0xD503201F)
+        && (e[-1] & 0xFC000000) == 0x14000000 && end - 4 + REL26(e[-1]) == callee)
+        return 'j';
+    if (end - 12 >= xt && e[-1] == 0xD65F03C0 && e[-2] == 0xA8C17BFD
+        && (e[-3] & 0xFC000000) == 0x94000000 && end - 12 + REL26(e[-3]) == callee)
+        return 'c';
+#endif
+    return '?';
+}
+
+static void test_tail_calls(void)
+{
+    static const struct { const char *name, *src; int on; int want; } t[] = {
+        { "tail call: a colon word is jumped to",
+          ": p 1 drop ; : t p ; ' t here ' p", 1, 'j' },
+        { "tail call: a primitive is jumped to",
+          ": t depth ; ' t here ' depth", 1, 'j' },
+        { "tail call: recurse is jumped to",
+          ": t 1 drop recurse ; ' t here over", 1, 'j' },
+        { "tail call: r> stays a call, when it is one",
+          ": t [ ' r> compile, ] ; ' t here ' r>", 1, 'c' },
+        { "tail call: execute stays a call",
+          ": t execute ; ' t here ' execute", 1, 'c' },
+        { "tail call: a word that is not clean stays a call",
+          ": p r> drop ; : t p ; ' t here ' p", 1, 'c' },
+        { "tail call: a return a branch lands on stays",
+          ": p 1 drop ; : t if p then ; ' t here ' p", 1, 'c' },
+        { "tail call: none with the switch off",
+          ": p 1 drop ; : t p ; ' t here ' p", 0, 'c' },
+    };
+    int64_t was = optimize;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        optimize = t[i].on ? -1 : 0;
+        int got = last_way_out(t[i].src);
+        if (got == t[i].want) pass(t[i].name);
+        else fail(t[i].name, "got '%c', expected '%c'", got, t[i].want);
+    }
+    optimize = was;
+}
+
+/* --- Waiting constants --- */
+
+#if defined(__x86_64__)
+#define SHAPE(x86, arm) x86
+#else
+#define SHAPE(x86, arm) arm
+#endif
+
+/* The code of `t` in hex, for a definition compiled by src, which leaves
+ * ( addr xt-of-t end-of-t ). On ARM64 it is one word at a time, without the STP
+ * it starts with. An instruction that holds addr has its offset replaced by "@",
+ * so what matches is that it reaches addr and not where t happens to be. */
+static void shape(const char *src, char *out, size_t room)
+{
+    int64_t *dsp_in, *dsp_out;
+    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    dsp_in = setup_2((int64_t)src, strlen(src));
+    call_primitive(forth_evaluate, dsp_in, &dsp_out);
+    *out = 0;
+    if (stack_depth(dsp_out) != 3) { snprintf(out, room, "did not compile"); return; }
+    int64_t end = dsp_out[0], xt = dsp_out[1], addr = dsp_out[2];
+    size_t n = 0;
+#if defined(__x86_64__)
+    for (uint8_t *p = (uint8_t *)xt; (int64_t)p < end && n + 8 < room; p++) {
+        int64_t next = (int64_t)p + 4 + *(int32_t *)p;
+        /* an immediate after the offset counts: up to four bytes */
+        if ((int64_t)p + 4 <= end && addr >= next && addr <= next + 4) {
+            n += snprintf(out + n, room - n, "@");
+            p += 3;
+        } else n += snprintf(out + n, room - n, "%02X", *p);
+    }
+#else
+    for (uint32_t *p = (uint32_t *)xt + 1; (int64_t)p < end && n + 12 < room; p++) {
+        uint32_t w = *p;
+        int64_t rel = (int64_t)((int32_t)(w << 8) >> 13);       /* bits 23:5 */
+        if ((w & 0x9F000000) == 0x10000000
+            && (int64_t)p + rel * 4 + (w >> 29 & 3) == addr)
+            n += snprintf(out + n, room - n, "ADR%u@ ", w & 31);
+        else if ((w & 0xBF000000) == 0x18000000 && (int64_t)p + rel * 4 == addr)
+            n += snprintf(out + n, room - n, "%s%u@ ", w >> 30 ? "LDR" : "LDRW", w & 31);
+        else n += snprintf(out + n, room - n, "%08X ", w);
+    }
+#endif
+}
+
+static void test_waiting_shapes(void)
+{
+#define T(code) "create v 0 , v : t " code " ; ' t here"
+#define TOP  "F9400269 "            /* LDR X9, [X19] */
+#define PUT  "F9000269 "            /* STR X9, [X19] */
+#define PUSH "F81F8E69 "            /* STR X9, [X19, #-8]! */
+#define POP  "F8408669 "            /* LDR X9, [X19], #8 */
+#define OUT  "D503201F D65F03C0 "   /* NOP ; RET: none of these makes a call */
+#define PUSHX "4983EF08498907"      /* sub $8, %r15 ; mov %rax, (%r15) */
+#define DROPX "4983C708"            /* add $8, %r15 */
+    static const struct { const char *name, *src, *want; } t[] = {
+        { "waiting: 1024 4 * is one number", T("1024 4 *"),
+          SHAPE("4983EF0849C70700100000C3", "D2820009 " PUSH OUT) },
+        { "waiting: 4 + is one add", T("4 +"),
+          SHAPE("49830704C3", TOP "91001129 " PUT OUT) },
+        { "waiting: -4 + is one subtract on ARM64", T("-4 +"),
+          SHAPE("498307FCC3", TOP "D1001129 " PUT OUT) },
+        { "waiting: 4095 + is the last plain immediate on ARM64", T("4095 +"),
+          SHAPE("498107FF0F0000C3", TOP "913FFD29 " PUT OUT) },
+        { "waiting: 4096 + is shifted on ARM64", T("4096 +"),
+          SHAPE("49810700100000C3", TOP "91400529 " PUT OUT) },
+        { "waiting: 4097 + needs a register on ARM64", T("4097 +"),
+          SHAPE("49810701100000C3", TOP "D282002A 8B0A0129 " PUT OUT) },
+        { "waiting: 127 and", T("127 and"),
+          SHAPE("4983277FC3", TOP "92401929 " PUT OUT) },
+        { "waiting: 4080 or, a run in the middle", T("4080 or"),
+          SHAPE("49810FF00F0000C3", TOP "B27C1D29 " PUT OUT) },
+        { "waiting: 10 xor, no run", T("10 xor"),
+          SHAPE("4983370AC3", TOP "D280014A CA0A0129 " PUT OUT) },
+        { "waiting: 3 lshift", T("3 lshift"),
+          SHAPE("49C12703C3", TOP "D37DF129 " PUT OUT) },
+        { "waiting: 67 rshift counts modulo 64", T("67 rshift"),
+          SHAPE("49C12F03C3", TOP "D343FD29 " PUT OUT) },
+        { "waiting: 5 <", T("5 <"),
+          SHAPE("31C949833F050F9CC148F7D949890FC3", TOP "F100153F DA9FA3E9 " PUT OUT) },
+        { "waiting: v @ is one load", T("v @"),
+          SHAPE("488B05@" PUSHX "C3", "LDR9@ " PUSH OUT) },
+        { "waiting: v c@", T("v c@"),
+          SHAPE("0FB605@" PUSHX "C3", "ADR10@ 39400149 " PUSH OUT) },
+        { "waiting: v ! is one store", T("v !"),
+          SHAPE("498B0F48890D@" DROPX "C3", POP "ADR10@ F9000149 " OUT) },
+        { "waiting: 5 v !", T("5 v !"),
+          SHAPE("48C705@05000000C3", "D28000A9 ADR10@ F9000149 " OUT) },
+        { "waiting: 1 v +!", T("1 v +!"),
+          SHAPE("488305@01C3", "ADR11@ F9400169 91000529 F9000169 " OUT) },
+        { "waiting: v alone is its address", T("v"),
+          SHAPE(NULL, "ADR9@ " PUSH OUT) },
+        { "copied: dup is its own instructions", T("dup"),
+          SHAPE("498B07" PUSHX "C3", TOP PUSH OUT) },
+        { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
+          SHAPE("4983EF0849C70705000000" "4983EF0849C707FAFFFFFF" "488B05@" PUSHX
+                "498B07498B4F0849890F49894708C3",
+                "D28000A9 " PUSH "928000A9 " PUSH "LDR9@ " PUSH
+                TOP "F940066A F900026A F9000669 " OUT) },
+        { "waiting: 2 pick", T("2 pick"),
+          SHAPE("498B4710" PUSHX "C3", "F9400A69 " PUSH OUT) },
+    };
+    int64_t was = optimize;
+    char got[256];
+    optimize = -1;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        if (!t[i].want) continue;           /* x86-64 holds the address itself */
+        shape(t[i].src, got, sizeof got);
+        if (strcmp(got, t[i].want) == 0) pass(t[i].name);
+        else fail(t[i].name, "got %s, expected %s", got, t[i].want);
+    }
+    optimize = was;
+}
+
+/* After each line nothing may wait, however the line ended. */
+static void test_waiting_forgotten(void)
+{
+    static const struct { const char *name, *src; } t[] = {
+        { "waiting: nothing after `;`",               ": t 5 ;" },
+        { "waiting: nothing after an unfinished line", ": t 5" },
+        { "waiting: nothing after `[`",               ": t 5 [" },
+    };
+    int64_t was = optimize, *dsp_in, *dsp_out;
+    optimize = -1;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+        dsp_in = setup_2((int64_t)t[i].src, strlen(t[i].src));
+        call_primitive(forth_evaluate, dsp_in, &dsp_out);
+        if (wait_count == 0 && wait_direct == 0) pass(t[i].name);
+        else fail(t[i].name, "wait_count=%ld wait_direct=%ld", wait_count, wait_direct);
+        state = 0;
+    }
+    optimize = was;
+}
+
+/* What waits has a fixed room. Words that add items must not run past its end,
+ * where nothing else would notice at once. */
+static void test_waiting_room(void)
+{
+    const char *src = ": t 1 2 2dup 2dup 2dup 2dup 2dup 2dup 2dup 2dup 2dup 2dup"
+                      " dup dup dup tuck tuck over over ; t";
+    int64_t was = optimize, *dsp_in, *dsp_out;
+    uint8_t *end = (uint8_t *)&compiler_state_end, keep[256];
+    int ok = 1;
+    optimize = -1;
+    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    memcpy(keep, end, sizeof keep);
+    memset(end, 0xA5, sizeof keep);
+    dsp_in = setup_2((int64_t)src, strlen(src));
+    call_primitive(forth_evaluate, dsp_in, &dsp_out);
+    for (unsigned i = 0; i < sizeof keep; i++) ok = ok && end[i] == 0xA5;
+    memcpy(end, keep, sizeof keep);
+    if (ok && stack_depth(dsp_out) == 29) pass("waiting: more than there is room for");
+    else fail("waiting: more than there is room for", "%s, depth=%d",
+              ok ? "in bounds" : "ran past the end", stack_depth(dsp_out));
+    optimize = was;
+}
+
 /* --- Stack guard tests --- */
 
 /* Helper: call primitive with given stack setup and return the error_flag */
@@ -1736,6 +2710,9 @@ int main(void)
     test_divmod_negative();
     test_divmod_overflow();
     test_divmod_by_zero();
+    test_m_star_sm_rem();
+    test_divide_edges();
+    test_double_divide_edges();
     test_one_plus();
     test_one_minus();
     test_abs();
@@ -1744,6 +2721,7 @@ int main(void)
     test_min_negative();
     test_max();
     test_max_negative();
+    test_min_max_table();
 
     section("Comparisons");
     test_equal_true();
@@ -1754,6 +2732,8 @@ int main(void)
     test_less_negative();
     test_greater_true();
     test_greater_false();
+    test_comparison_table();
+    test_zero_comparison_table();
     test_zero_equal_true();
     test_zero_equal_false();
     test_zero_less_true();
@@ -1781,6 +2761,11 @@ int main(void)
     section("Return Stack");
     test_to_r_r_from_round_trip();
     test_r_fetch();
+    test_two_r();
+
+    section("Roll");
+    test_roll();
+    test_roll_bottom();
 
     section("Number Parsing");
     base = 10;
@@ -1789,6 +2774,9 @@ int main(void)
     section("Memory Access");
     test_fetch();
     test_store();
+    test_plus_store();
+    test_two_store();
+    test_two_fetch();
     test_cfetch();
     test_cstore();
 
@@ -1810,6 +2798,8 @@ int main(void)
     test_evaluate_number();
     test_evaluate_expression();
     test_evaluate_preserves_source();
+    test_refill_buffer();
+    test_save_input();
 
     section("Execute");
     test_execute();
@@ -1817,6 +2807,7 @@ int main(void)
 
     section("Catch/Throw");
     test_catch_clean();
+    test_defer_store();
     test_catch_throw();
     test_catch_depth_restore();
     test_throw_zero();
@@ -1829,6 +2820,18 @@ int main(void)
     }
     test_lit();
     test_lit_negative();
+    test_type_codes();
+    test_semicolon_state_0();
+    test_name_end();
+    test_compiler_state();
+
+    section("Tail Calls");
+    test_tail_calls();
+
+    section("Waiting Constants");
+    test_waiting_shapes();
+    test_waiting_forgotten();
+    test_waiting_room();
 
     /* Stack underflow/overflow is caught by guard pages (SIGSEGV handler)
      * in the real binary. Guard pages don't exist in the test binary, so

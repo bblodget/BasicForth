@@ -196,25 +196,27 @@ loop — identical loops, so only the *difference* means anything:
 
 ## What that number means
 
-**It depends on the machine, and both answers are correct.** A reference is a
-memory load written straight into your word, never a call — four instructions
-on x86-64 and six on ARM64, where most of the extra goes on locating the locals
-pointer. That gap is why locals win comfortably on x86-64 and lose by a similar
-margin on ARM64. Not a bug; it is what the implementation costs on each chip.
+**Juggling is normally a little faster, and it seldom matters.** A reference to a
+local is a memory load written straight into your word, never a call — four
+instructions on x86-64 and six on ARM64, where most of the extra goes on locating
+the locals pointer. The frame is built and released as well. A short stack word
+such as `over` is also written straight into your word, and is two or three
+instructions. So the locals version does a little more work: on a laptop, about a
+nanosecond more a call. (Started with `BASICFORTH_OPTIMIZE=0`, every stack word is a
+call, and on x86-64 the locals win.)
 
-Under emulation the result belongs to neither machine: an emulator turns each
-instruction into some number of host instructions, and that does not preserve
-what they cost relative to one another. Run it on the machine you care about.
+Run it on the machine you care about. Under emulation the result belongs to
+neither machine: an emulator turns each instruction into some number of host
+instructions, and that does not preserve what they cost relative to one another.
 
-Size is the trade that does not vary. Those inline instructions are bulkier
-than the single call a stack operation compiles to, so a small word written
-with locals comes out several times larger. See for yourself —
+Use locals where they make a word easier to read, and juggle where a loop runs
+millions of times and you have measured it. To see where the time goes:
 `require disasm.fs`, then `dis f-locals` and `dis f-juggle`.
 
 ## Two circles
 
 The word that makes the case on its own. Two circles collide when the distance
-between their centres is no more than the sum of their radii — six arguments,
+between their centers is no more than the sum of their radii — six arguments,
 and no stack comment needed:
 
     : hit? {: x1 y1 r1 x2 y2 r2 -- flag :}

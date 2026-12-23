@@ -196,6 +196,16 @@ platform_isatty:
 // Standalone ESC (no following bytes) returns 27.
 .global platform_key
 platform_key:
+    STP X29, X30, [SP, #-16]!
+    BL platform_key_or_eof
+    LDP X29, X30, [SP], #16
+    CMN X0, #1
+    B.EQ platform_bye              // silent exit on EOF
+    RET
+
+// The same, for a caller that can use the news: returns X0 = -1 on EOF.
+.global platform_key_or_eof
+platform_key_or_eof:
     STP X29, X30, [SP, #-32]!      // 32 bytes: LR + scratch space
     BL platform_flush              // about to wait: show what led up to it
     // Read one byte. From here to the syscall a Ctrl-C at the prompt is sent
@@ -296,8 +306,9 @@ platform_key:
     RET
 
 .Lkey_eof:
+    MOV X0, #-1
     LDP X29, X30, [SP], #32
-    B platform_bye
+    RET
 
 // ---------- EMIT ----------
 // Write one character to stdout.
@@ -1323,7 +1334,7 @@ break_die:
 
 // platform_break_report ( -- )
 // A break reached the top with nothing to catch it. Put back what a program is
-// likely to have left changed on the terminal (colour, hidden cursor) and say
+// likely to have left changed on the terminal (color, hidden cursor) and say
 // what happened, on a line of its own. A running script ends here instead.
 .global platform_break_report
 platform_break_report:
@@ -1482,6 +1493,8 @@ sigsegv_handler:
     STR X3, [X4]
     ADR X3, locals_count
     STR XZR, [X3]                      // the names die with the definition
+    ADR X3, wait_count
+    STP XZR, XZR, [X3]                 // so do the numbers waiting for it
     ADR X3, in_load
     STR XZR, [X3]                      // and any abandoned loader frame
     ADR X3, source_id
@@ -1931,7 +1944,7 @@ platform_getenv:
 // One 64-bit value from the kernel's CSPRNG. X1=0 on success; non-zero means
 // nothing was produced and X0 is meaningless.
 //
-// GRND_NONBLOCK: before the pool is initialised (very early boot) getrandom
+// GRND_NONBLOCK: before the pool is initialized (very early boot) getrandom
 // would otherwise BLOCK, and hanging at startup is worse than a weaker seed.
 // EAGAIN comes back instead and the caller falls back to the clock. An old
 // kernel without the call (pre-3.17) returns -ENOSYS through the same path.
@@ -2322,7 +2335,7 @@ platform_munmap:
 // platform_prot_none(addr, len) -> 0 or -errno
 // Make a page-aligned range unreadable and unwritable, so touching it faults.
 // Used to fence a worker thread's stacks: without it an overflowing worker
-// silently walks into the neighbouring stack instead of dying loudly.
+// silently walks into the neighboring stack instead of dying loudly.
 .global platform_prot_none
 platform_prot_none:
     MOV X2, #0                      // PROT_NONE

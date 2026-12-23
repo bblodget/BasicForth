@@ -34,45 +34,63 @@ Define a word, then ask to see its machine code:
     dis sq
 
 The banner tells you where the code lives (an address in the
-*dictionary*) and how big it is — a couple dozen bytes at most. Then the
-listing: a `call` per word and a `ret` (on ARM64 the calls are `bl`, with
-an `stp`/`ldp` pair bracketing them — the frame link its ABI wants).
-That's the whole word. `next`.
+*dictionary*) and how big it is — a few dozen bytes at most. Then the
+listing, one machine instruction to a line. Normally it is seven instructions
+that do the work and a `ret` (on ARM64 there is also an `stp`/`ldp` pair, which
+saves the return address and restores it). `\ dup` stands beside the first
+instruction of the `dup`, and `\ *` beside the first of the `*`. That's the whole
+word. `next`.
 
-## Subroutine Threaded Code
+## Copied, not called
 
-Look at what the compiler did with `: sq dup * ;` — it compiled one `call`
-per word in the definition, and `;` became `ret`. This scheme is called
-**Subroutine Threaded Code**, and it's the heart of BasicForth: your
-definition *is* a machine-code subroutine, run by the CPU directly.
+Look at what the compiler did with `: sq dup * ;`. Both words are so short that
+going to them and coming back would cost more than the work they do, so it
+copied their instructions into `sq`, one after the other. Your definition *is* a
+machine-code subroutine, run by the CPU directly.
 
-The `\ dup` and `\ *` at the ends of the lines are `dis` helping you: a
-raw listing only shows target addresses, so `dis` looks each one up in the
-dictionary and writes the word's name in the margin. `next`.
+The names in the margin are `dis` helping you: a raw listing only shows
+instructions, so `dis` recognizes the ones that came from a built-in word and
+writes the word's name beside them. (Started with `BASICFORTH_OPTIMIZE=0`,
+BasicForth copies nothing: `sq` is then a `call` to `dup`, a `call` to `*` and a
+`ret`.) `next`.
 
 ## Inside a building block
 
-Those `call`s land in real code too. Look inside `dup`:
+Where did those instructions come from? Look inside `dup`:
 
     dis dup
 
 This time the banner says *primitive*: `dup` isn't compiled Forth, it's
 hand-written assembly living in the BasicForth binary itself, under the
 symbol `forth_dup`. Three instructions on x86-64: fetch the top of stack,
-grow the stack, store the copy. The register there (`%r15` on x86-64,
+grow the stack, store the copy. They are the ones you saw in `sq`, with a `ret`
+after them. The register there (`%r15` on x86-64,
 `x19` on ARM64) is the **data stack pointer** — the stack your numbers
 live on is just memory it points at. `next`.
 
-## Calls all the way down
+## Subroutine Threaded Code
 
-Your words and the built-ins are the same kind of thing. Prove it:
+What about a word of your own?
 
     : cube  dup sq * ;
     dis cube
 
-Three calls and a `ret` — and the middle call's target is your own `sq`,
-annotated just like the primitives around it. When you define a word, you
-extend the machine's vocabulary on equal footing with `dup` and `*`.
+Between the `dup` and the `*` there is one instruction for `sq`: a `call` (on
+ARM64 a `bl`), with the name of the word it goes to. The CPU runs `sq` and comes
+back for the rest. Calling one word after another is called **Subroutine
+Threaded Code**, and it's the heart of BasicForth. All of your own words are
+called like this, and so are the built-in ones that are too long to copy. `next`.
+
+## The last call is a jump
+
+    : fourth  sq sq ;
+    dis fourth
+
+`fourth` calls `sq` twice, but normally there is one `call`, and then a `jmp` (on
+ARM64 a `b`). A `call` comes back, and after the second `sq` there is nothing left
+for `fourth` to do but return. So it jumps, and `sq` returns straight to whoever
+called `fourth`. When the last thing is not a call, as in `cube`, the definition
+ends in a `ret` of its own. (With `BASICFORTH_OPTIMIZE=0` every definition does.)
 `next`.
 
 ## A number becomes an instruction
@@ -86,6 +104,20 @@ No call at all. The compiler builds the 5 *into* an instruction that
 writes it straight to the stack, so the number is right there in the
 disassembly where you can read it. That is the cheapest thing it could
 possibly do: nothing is fetched, nothing is called. `next`.
+
+## A sum becomes a number
+
+What if the numbers are only there to be worked out?
+
+    : four-k  1024 4 * ;
+    dis four-k
+
+Normally there is no `*` in the listing, and no 1024 either. The compiler holds
+a number back until it sees what comes next. Here that was a word it can work
+out by itself, so it did, and compiled the answer: 4096, which objdump writes as
+`0x1000`. Write a sum the way you think of it; it costs nothing when the word
+runs. (With `BASICFORTH_OPTIMIZE=0` both numbers and the `*` are there.)
+`next`.
 
 ## Data hiding in the instruction stream
 
@@ -112,11 +144,14 @@ your text back out of the code. `next`.
     : odd?  1 and if 1 else 0 then ;
     dis odd?
 
-After the `call` to `and` comes a short test-and-branch sequence, and the
+First comes `1 and`. There is normally no `call` for it: the compiler held the
+1 back, saw `and`, and compiled an instruction that does the whole job with the
+1 inside. Then comes a short test-and-branch sequence, and the
 jump's target is an address *inside this same listing* — skip ahead and
 you'll find the instruction it lands on. `if`/`else`/`then` vanish at
-compile time; only jumps remain. (The three literals show up as
-`\ literal:` lines, as you now expect.) `next`.
+compile time; only jumps remain. A comparison goes with them: in `5 < if` there
+is normally no `<` to call, only a compare and a jump. (The three numbers are built into
+instructions, as you now expect.) `next`.
 
 ## A variable is code too
 
@@ -126,10 +161,28 @@ compile time; only jumps remain. (The three literals show up as
 Even a variable compiles code: a call to `lit` with the *address* of its
 cell inline — shown as a `\ literal:` whose hex value is exactly where
 your data lives — then `ret`. That's how `hits` pushes its address when
-you run it. The stub also leaves `does>` (see `help defining-words`) room
+you type it. The stub also leaves `does>` (see `help defining-words`) room
 to graft new behavior onto a created word later: on x86-64 that's the
 trailing `nop`s you see after the `ret`; on ARM64 `does>` instead
 overwrites the `ret` itself with a branch. `next`.
+
+## Using a variable
+
+What happens when another word uses it?
+
+    : bump  1 hits +! ;
+    dis bump
+
+`hits` appears in the margin, and normally beside an address instead of a
+`call`. The compiler knows where the cell is and that it will never move, so
+it builds the address in, just as it built in the 5. Running `hits` itself is
+for when you type its name. A constant's number and a `value`'s contents are
+reached the same way, with no call.
+
+There is normally no call to `+!` either. The 1 and the address were both held
+back when `+!` came along, so on x86-64 the whole of `bump` is one `addq` and a
+`ret`. ARM64 cannot add to memory directly: it loads the cell, adds 1 and
+stores it back. `next`.
 
 ## Reading a big one
 

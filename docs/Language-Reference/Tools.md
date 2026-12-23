@@ -134,17 +134,22 @@ the join.
 ## dis ( "name" -- )
 Disassemble a word's machine code — the other side of `see`. Colon words show
 their compiled code straight from the dictionary, each `call` annotated with
-the word it targets; primitives show their assembly from the binary, bounded
+the word it targets, each short primitive that was copied in place with its name,
+and each address of a variable, a value or a deferred word
+with its name; primitives show their assembly from the binary, bounded
 by symbol. Needs `require disasm.fs` and binutils `objdump` on PATH. See
 docs/Disassembler.md.
 
     require disasm.fs
-    : sq dup * ;
-    dis sq
-    \ sq: 11 bytes at 0043AEE4 (dictionary)
-    \   43aee4:  e8 fb 67 fc ff   call 0x4016e4  \ dup
-    \   43aee9:  e8 df 68 fc ff   call 0x4017cd  \ *
-    \   43aeee:  c3               ret
+    : next-row 80 + cr ;
+    : twice next-row dup next-row ;
+    dis twice
+    \ twice: 20 bytes at 0045E3AC (dictionary)
+    \   45e3ac:  e8 cb ff ff ff   call 0x45e37c     \ next-row
+    \   45e3b1:  49 8b 07         mov  (%r15),%rax  \ dup
+    \   45e3b4:  49 83 ef 08      sub  $0x8,%r15
+    \   45e3b8:  49 89 07         mov  %rax,(%r15)
+    \   45e3bb:  e9 bc ff ff ff   jmp  0x45e37c     \ next-row
 
 ## time ( "name" -- )
 The benchmarking front door: run `<name>` and print how long it took, as
@@ -234,7 +239,7 @@ is shown, so `help begin` prints all three `begin …` loop forms.
 List the interactive tutorials — start one with `tutorial <name>`.
 
 ## apropos ( "keyword" -- )
-List the topics whose text contains `<keyword>`, each labelled with its section.
+List the topics whose text contains `<keyword>`, each labeled with its section.
 
 ## Tutorials
 

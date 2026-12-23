@@ -44,12 +44,19 @@ test %rax, %rax        # set zero flag                 [48 85 C0]
 jz rel32               # jump if false                 [0F 84 xx xx xx xx]
 ```
 
+**With a comparison in front** — 14 to 23 bytes, and no flag. For `5 < if`:
+```
+cmpq $5, (%r15)        # compare the item              [49 83 3F 05]
+lea 8(%r15), %r15      # pop, flags unchanged          [4D 8D 7F 08]
+jge rel32              # jump if false                 [0F 8D xx xx xx xx]
+```
+
 **Unconditional (branch)** — 5 bytes:
 ```
 jmp rel32              # always jump                   [E9 xx xx xx xx]
 ```
 
-Both use the same offset formula: `target - (offset_field_addr + 4)`.
+All use the same offset formula: `target - (offset_field_addr + 4)`.
 
 ### ARM64
 
@@ -59,6 +66,13 @@ LDR X9, [X19], #8     # pop flag from data stack      [F8408669]
 CBZ X9, offset         # branch if zero                [B4000009 + offset]
 ```
 
+**With a comparison in front** — 8 to 28 bytes, and no flag. For `5 < if`:
+```
+LDR X9, [X19], #8     # pop the item                  [F8408669]
+CMP X9, #5             #                               [F100153F]
+B.GE offset            # branch if false               [5400000A + offset]
+```
+
 **Unconditional (branch)** — 4 bytes:
 ```
 B offset               # always branch                 [14000000 + offset]
@@ -66,9 +80,14 @@ B offset               # always branch                 [14000000 + offset]
 
 ARM64 offsets are encoded as bitfields within the instruction word:
 - **B**: 26-bit signed word offset in bits [25:0] (range: +/-128 MB)
-- **CBZ**: 19-bit signed word offset in bits [23:5] (range: +/-1 MB)
+- **CBZ**, **CBNZ**, **B.cond**: 19-bit signed word offset in bits [23:5]
+  (range: +/-1 MB)
 
-Patching reads the instruction, detects B vs CBZ by checking bit 31,
+`if`, `while` and `until` compile a comparison right in front of them and their
+branch as one. [Compiler.md](Compiler.md) has every form, under "A Comparison and
+Its Branch".
+
+Patching reads the instruction, tells B from the others by its top three bits,
 calculates the word offset, and encodes it into the appropriate bitfield.
 
 ## Compile-Time Stack Tags
@@ -93,9 +112,28 @@ For `: test BEGIN ... WHILE ... REPEAT ;`:
 
 ```
 After BEGIN:   ( begin-addr CF_DEST )
-After WHILE:   ( begin-addr CF_DEST while-patch CF_ORIG )
+After WHILE:   ( while-patch CF_ORIG begin-addr CF_DEST )
 After REPEAT:  ( )  — both consumed
 ```
+
+WHILE puts its branch *under* the loop's start, so the loop is still the
+innermost thing open. That is what lets a loop have several WHILEs, and lets
+UNTIL or AGAIN close one that has a WHILE. REPEAT resolves the last WHILE; each
+other one is resolved after the loop, by a THEN or an ELSE ... THEN. For
+`: test BEGIN ... WHILE ... WHILE ... REPEAT ... ELSE ... THEN ;`:
+
+```
+After BEGIN:   ( begin-addr CF_DEST )
+After WHILE:   ( while1 CF_ORIG begin-addr CF_DEST )
+After WHILE:   ( while1 CF_ORIG while2 CF_ORIG begin-addr CF_DEST )
+After REPEAT:  ( while1 CF_ORIG )  — while2 lands here
+After ELSE:    ( else-patch CF_ORIG )  — while1 lands here
+After THEN:    ( )
+```
+
+An IF and a WHILE have the same tag, so REPEAT also compares addresses: the
+branch it takes has to come after the loop's start. `IF BEGIN REPEAT` is
+refused, and so is a REPEAT that would take a WHILE left by an earlier loop.
 
 If a tag doesn't match, the compiler prints
 `"mismatched control flow: <word>"` — naming the closer you typed — and rolls
@@ -108,8 +146,9 @@ Three levels of protection:
 1. **Compile-only enforcement**: Using IF, THEN, BEGIN, etc. outside a
    definition prints `"compile only"`.
 
-2. **Tag mismatch**: `BEGIN ... THEN` or `IF ... UNTIL` prints
-   `"mismatched control flow: then"` and rolls back the definition. A closer
+2. **Tag mismatch**: `BEGIN ... THEN` prints
+   `"mismatched control flow: then"` and rolls back the definition. So do
+   `IF ... UNTIL`, and a THEN or ELSE for a WHILE whose loop is still open. A closer
    with *nothing* open (`: q THEN ;`) reports the same way — `cf_check_tag`
    bounds its read by `colon_dsp`, so it never walks off the top of the
    compile-time stack.
@@ -174,11 +213,13 @@ Compile: emit unconditional backward branch to BEGIN.
 Runtime: always loop back to BEGIN (infinite loop).
 
 ### WHILE ( flag -- )
-Compile: emit conditional forward branch (exit test), push patch address.
-Runtime: pop flag; if false, exit loop (jump past REPEAT).
+Compile: emit conditional forward branch (exit test), push patch address
+under the loop's start.
+Runtime: pop flag; if false, exit loop. The last WHILE before a REPEAT jumps
+past the REPEAT; any other jumps to the THEN or ELSE that resolves it.
 
 ### REPEAT ( -- )
-Compile: emit unconditional backward branch to BEGIN, patch WHILE's
+Compile: emit unconditional backward branch to BEGIN, patch the last WHILE's
 forward branch to land here.
 Runtime: always loop back to BEGIN.
 
@@ -225,7 +266,9 @@ Runtime: push outer loop index. Reads from `[RSP+16]` (x86-64) or
 Compile: emit UNLOOP (drop loop params from return stack) followed by an
 unconditional forward branch. The branch is patched by LOOP or +LOOP to
 land after the loop. Multiple LEAVEs per loop are supported; all are
-patched when LOOP/+LOOP compiles.
+patched when LOOP/+LOOP compiles. Up to 32 (`MAX_LEAVES`) can be waiting at
+once, counting every loop that is open. One more is refused with
+`"too many pending (limit 32): leave"`, and the definition is rolled back.
 Runtime: exit the innermost DO loop immediately, continuing after LOOP/+LOOP.
 
 ### UNLOOP ( -- ) (R: limit index -- )
@@ -263,6 +306,10 @@ since DO pushes above it.
 
 \ Countdown using BEGIN/WHILE/REPEAT
 : countdown2  5 begin dup 0 > while dup . 1- repeat drop ;
+
+\ Two WHILEs: which test ended the loop?
+: near  begin dup 0 > while dup 10 < while 1+ repeat
+        ." reached ten" else ." not positive" then drop ;
 
 \ Factorial using RECURSE
 : fact  dup 1 > if dup 1- recurse * then ;

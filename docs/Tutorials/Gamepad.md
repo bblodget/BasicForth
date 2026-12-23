@@ -1,7 +1,7 @@
 # Gamepad — Reading a Game Controller
 
 Sixteen buttons and four axes, and a program that asks what they're doing
-right now. You'll open a controller, watch a stick lie about being centred,
+right now. You'll open a controller, watch a stick lie about being centered,
 and end with the one word that turns all of it into "left, right, or neither".
 
 **Plug a controller in now if you have one.** If you haven't, keep going: every
@@ -77,7 +77,7 @@ Read it twice more:
     pad-update  pad-leftx pad-axis .
 
 Probably the same number. It isn't noise, it's an *offset*: the stick's
-mechanical centre and its electrical centre aren't the same place, and no two
+mechanical center and its electrical center aren't the same place, and no two
 pads are off by the same amount. (Worn sticks add drift on top.)
 
 Push the stick fully left, then right, reading each time. The range is

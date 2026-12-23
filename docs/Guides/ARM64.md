@@ -8,7 +8,7 @@ shapes the compiler ever emits.
 
 This is the reading guide, not an assembler tutorial. For the instruction
 set itself see `docs/ARM64_Quick_Reference.md` in the source tree, and
-`help dis` for the disassembler's own behaviour.
+`help dis` for the disassembler's own behavior.
 
 At a glance:
 
@@ -77,9 +77,9 @@ avoid all three. `SP` must stay 16-byte aligned.
 
 ## arm64-frame
 
-**This is the difference that will confuse you first.** Every colon
-definition opens and closes with a pair of instructions that have no x86
-counterpart:
+**This is the difference that will confuse you first.** A colon
+definition that calls another word opens and closes with a pair of
+instructions that have no x86 counterpart:
 
     stp x29, x30, [sp, #-16]!      // prologue: save frame pointer and LR
     ...
@@ -100,9 +100,15 @@ keep SP 16-byte aligned, which the ABI requires.
 Two practical consequences when reading a listing:
 
 - The first and last instructions are bookkeeping. **The word's actual
-  behaviour starts on line two.** An ARM64 definition is always four bytes
-  of prologue and eight of epilogue larger than its x86 twin, which is why
-  the same source compiles to 32 bytes here and 27 there.
+  behavior starts on line two.** The prologue is four bytes and the epilogue
+  eight, where x86 has no prologue and a one-byte `ret`.
+- **A definition whose last word is a call ends in a jump to it.** The `ldp`
+  comes first and a `b` takes the place of the `bl` and the `ret`, so that
+  word returns straight to the caller.
+- **A definition that calls nothing has a `nop` in their place.** With no
+  `BL` in it, X30 still holds the way home at the end, so there is nothing
+  to save. `: sq dup * ;` starts with a `nop` and ends `nop`, `ret`. A word
+  that uses `>r` or `r>` keeps the pair.
 - **Primitives usually have no prologue.** `dis dup` is three instructions
   with no `stp`, because it calls nothing and never disturbs X30. A `stp`
   at the top of a primitive means it makes a call.
@@ -234,10 +240,32 @@ all.
 Under Subroutine Threaded Code, calling a Forth word is calling a
 subroutine. There is no inner interpreter and no dispatch loop:
 
-    bl  0x400b38  \ dup
+    bl  0x45e384  \ next-row
 
-The `\ dup` is `dis` reverse-mapping the target through the dictionary —
+The `\ next-row` is `dis` reverse-mapping the target through the dictionary —
 `objdump` supplies the address, BasicForth supplies the name.
+
+**A short primitive is not called.** Its own instructions are copied into the
+definition, and `dis` puts its name beside the first of them:
+
+    ldr x9, [x19]  \ dup
+    str x9, [x19, #-8]!
+
+**A word that holds data is not called.** Its number or address is built in
+where it is used, and `dis` names the word the address belongs to:
+
+    adr x9, 0x461c68  \ hits   // variable, create: push the body's address
+    str x9, [x19, #-8]!
+
+    ldr x9, 0x461c9c  \ lives  // value: load its cell
+    str x9, [x19, #-8]!
+
+    ldr x9, 0x461cdc  \ brain  // deferred word: call through its cell
+    blr x9
+
+A constant is just its number, with no name to show. A word made with `does>`
+is its body's address and then a call to the code after `does>`, shown as
+`\ does> of` and the defining word.
 
 Control flow compiles to ordinary branches over the same stack idioms.
 `if` pops a flag and tests it, usually with `cbz`, which compares against
@@ -270,9 +298,11 @@ looks so much longer than the source suggests. The cost has been measured;
 it is real but small, and an attempt to cache the pointer in X20 showed no
 improvement on a real workload and was discarded.
 
-**A `b` where you expect a `ret`** means `does>`. `create` compiles a
+**A `b` where you expect a `ret`** ends a definition whose last word is a call:
+it goes to that word, named beside it. In a `create`d word it means `does>`.
+`create` compiles a
 literal and a `ret`; attaching a `does>` overwrites that `ret` with a
-branch to the behaviour:
+branch to the behavior:
 
     bl   0x401958  \ lit
     f0 c8 45 00 00 00 00 00      \ literal: 0x45c8f0
@@ -321,22 +351,30 @@ executes `svc` is talking to the kernel.
 
 A whole definition, end to end:
 
-    > : sq dup 3 * + ;
-    > dis sq
-    sq: 32 bytes at 0045C83C (dictionary)
-      45c83c:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      45c840:  97fe90be  bl   0x400b38  \ dup
-      45c844:  d2800069  mov  x9, #0x3
-      45c848:  f81f8e69  str  x9, [x19, #-8]!
-      45c84c:  97fe9107  bl   0x400c68  \ *
-      45c850:  97fe90f8  bl   0x400c30  \ +
-      45c854:  a8c17bfd  ldp  x29, x30, [sp], #16
-      45c858:  d65f03c0  ret
+    > : far-row 80 * + . ;
+    > : t dup 3 * + far-row ;
+    > dis t
+    t: 56 bytes at 0046D504 (dictionary)
+      46d504:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      46d508:  f9400269  ldr  x9, [x19]  \ dup
+      46d50c:  f81f8e69  str  x9, [x19, #-8]!
+      46d510:  f9400269  ldr  x9, [x19]
+      46d514:  d280006a  mov  x10, #0x3
+      46d518:  9b0a7d29  mul  x9, x9, x10
+      46d51c:  f9000269  str  x9, [x19]
+      46d520:  f8408669  ldr  x9, [x19], #8  \ +
+      46d524:  f940026a  ldr  x10, [x19]
+      46d528:  8b09014a  add  x10, x10, x9
+      46d52c:  f900026a  str  x10, [x19]
+      46d530:  97ffffdf  bl   0x46d4ac  \ far-row
+      46d534:  a8c17bfd  ldp  x29, x30, [sp], #16
+      46d538:  d65f03c0  ret
 
-Line by line: save the link register; call `dup`; build the literal 3 and
-push it; call `*`; call `+`; restore the link register; return. Five source
-words, five pieces of machine code, in order, wrapped in the frame that
-keeps the way home. Note every instruction is exactly four bytes — the
+Line by line: save the link register; the two instructions of `dup`; the 3 and
+the `*` together, a multiply between a load and a store; the four instructions of
+`+`; a call to `far-row`; restore the link register; return. The source, in order,
+wrapped in the frame that keeps the way home. (The call is not a jump because
+`far-row` ends in `.`, which uses the return stack.) Note every instruction is exactly four bytes — the
 addresses climb by four all the way down, which is a useful sanity check
 that you are looking at code and not at data.
 

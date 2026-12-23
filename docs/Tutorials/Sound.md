@@ -326,7 +326,7 @@ no scaling, no conversion — which is the machinery `tone` and `beep` have been
 using all along. It copies them into the channel, so `wave` is yours again as
 soon as the line finishes; we keep it only because `square` refills it.
 
-## A .wav file is those samples, labelled
+## A .wav file is those samples, labeled
 
 A WAV file is 44 bytes saying what the samples are, then the samples. We have
 the samples; let's put a label on them.

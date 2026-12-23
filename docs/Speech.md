@@ -61,7 +61,7 @@ is a question for you and not for this page. Where to read them:
 
 `piper-tts` declares GPL-3.0-or-later in its package metadata. Each voice has
 a card at `huggingface.co/rhasspy/piper-voices` giving the training dataset,
-that dataset's licence, and what the model was trained *from* — read the last
+that dataset's license, and what the model was trained *from* — read the last
 two together, because many piper voices are fine-tuned from a research-only
 model and a permissive dataset line alone will not show that.
 `download_voices` fetches the model without its card.
@@ -195,7 +195,7 @@ rather than being replaced by it.
 
 Longer term, an engine that streams while it speaks would let BasicForth
 start talking before a sentence is finished. That wants a C callback into
-Forth, which is the same machinery a live synthesiser needs — see
+Forth, which is the same machinery a live synthesizer needs — see
 `docs/WildIdeas.md`.
 
 ## See also

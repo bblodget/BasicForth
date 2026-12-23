@@ -1,4 +1,4 @@
-# The four suites on both architectures, each built and run natively.
+# The five suites on both architectures, each built and run natively.
 #
 # This reports; it does not gate. `make gates` on the machine doing the work
 # decides a merge, and a run on the Pi decides a release (docs/Versioning.md).

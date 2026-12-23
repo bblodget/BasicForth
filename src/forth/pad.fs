@@ -5,7 +5,7 @@
 \ Reads game controllers through SDL's *gamepad* layer rather than its raw
 \ joystick layer. SDL ships a mapping database covering hundreds of pads (and
 \ native drivers for Xbox, DualShock/DualSense, Switch Pro, Steam), and
-\ normalises every one of them to the same shape: four face buttons, a d-pad,
+\ normalizes every one of them to the same shape: four face buttons, a d-pad,
 \ two sticks, two triggers, two shoulders, start/back/guide. An Xbox pad, a
 \ DualSense and a Switch Pro all answer the same words.
 \
@@ -110,9 +110,9 @@ create (pad-tab) #pads cells allot   \ SDL_Gamepad* per slot, 0 = empty
 0 value (pad-cur)     \ selected slot
 0 value (pad-init)    \ has (SDL_INIT_GAMEPAD) been started?
 
-\ How far a stick must leave centre before pad-dir/pad-dx/pad-dy call it a
+\ How far a stick must leave center before pad-dir/pad-dx/pad-dy call it a
 \ direction. A stick at rest does not read 0 -- it jitters, and a worn one can
-\ sit some way off centre. 8000 is the traditional XInput figure, about a
+\ sit some way off center. 8000 is the traditional XInput figure, about a
 \ quarter of full travel. A value, so a tired pad can be tuned at the prompt.
 8000 value pad-dead
 
@@ -370,7 +370,7 @@ variable (pad-why-len)
 
 \ --- directions ---
 \ The dead-zone rule, kept separate from the hardware so it can be tested:
-\ anything nearer centre than pad-dead is "not pushed". A stick exactly at
+\ anything nearer center than pad-dead is "not pushed". A stick exactly at
 \ pad-dead counts as pushed.
 : (dz) ( n -- -1|0|1 )
     dup abs pad-dead < if drop 0 exit then
@@ -378,7 +378,7 @@ variable (pad-why-len)
 
 \ Merge one d-pad pair with one stick axis. If EITHER d-pad button is down the
 \ d-pad decides and the stick is ignored entirely: a d-pad press is deliberate
-\ and unambiguous, where a stick can rest off centre, drift with wear, or be
+\ and unambiguous, where a stick can rest off center, drift with wear, or be
 \ knocked. Summing them instead would let a worn stick resting at +9000
 \ silently cancel the player's genuine d-pad presses -- the worst failure
 \ mode, and an invisible one. Both buttons down at once really is 0.
@@ -410,7 +410,7 @@ variable (pad-why-len)
 : pad-ev-value  ( -- n )   sdl-event 24 + w@ (s16) ;
 
 \ --- mappings ---
-\ A controller SDL does not recognise opens as a joystick but not as a gamepad,
+\ A controller SDL does not recognize opens as a joystick but not as a gamepad,
 \ and pad-open refuses it. Paste in a mapping line (the community
 \ gamecontrollerdb.txt format) and try again.
 : pad-map ( c-addr u -- )

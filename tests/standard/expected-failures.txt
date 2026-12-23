@@ -1,0 +1,17 @@
+# The standard core tests that BasicForth is expected to fail, and why.
+#
+# Two lines for each. The first is the file and line; then "fails" for a test
+# with a wrong answer, or "stops" for a line that ends the load; then "on ARM64"
+# or "on x86-64" if it is so there only; then the text of the line. The second
+# is the reason: "deliberate: " for a difference that is meant, "bug: " for one
+# that is not, "missing: " for something not there yet.
+#
+# tests/test_standard.py fails on a failure that is not here, and on a line here
+# that passes. docs/Testing_Framework.md has the rest.
+
+# `find` takes ( c-addr u ), not a counted string. With the address alone it
+# uses up the stack, which ends the load.
+coretest.fs:638 stops  { GT1STRING FIND -> ' GT1 -1 }
+    deliberate: `find` takes an address and a length
+coretest.fs:639 stops  { GT2STRING FIND -> ' GT2 1 }
+    deliberate: `find` takes an address and a length

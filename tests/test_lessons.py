@@ -54,7 +54,7 @@ CONFIG = {
             "Three monsters, three minds":        "runs the game until a key",
         },
         # The lesson's whole point at these two steps: a deferred word with no
-        # behaviour yet aborts, and the empty skeleton stops at the first gap.
+        # behavior yet aborts, and the empty skeleton stops at the first gap.
         "expect": ["greet: uninitialized deferred word",
                    "setup: uninitialized deferred word"],
     },
@@ -305,7 +305,7 @@ def example(fs):
 
     The exit CODE is deliberately not asserted — several examples are filters
     (`cat.fs`, `lines.fs`, `sort.fs`, …) that exit 2 with a usage message when
-    run without input, which is correct behaviour, not a failure. What this
+    run without input, which is correct behavior, not a failure. What this
     guards is that the file still loads and runs under the current core.
     """
     tmp = tempfile.mkdtemp(prefix="example-")
@@ -330,6 +330,12 @@ def example(fs):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# The gates run this suite with the compiler's optimizations on and again with
+# them off (BASICFORTH_OPTIMIZE=0). Ask the binary which this is.
+_said = re.findall(r"^(-1|0) ", run(["(optimize) @ ."], {}, REPO)[1], re.MULTILINE)
+MODE = {"-1": "on", "0": "off"}.get(_said[0] if _said else "", "unknown")
+print("Compiler optimizations: %s" % MODE)
+
 print("--- LESSONS (docs/Tutorials) ---")
 for md in sorted(os.listdir(LESSONS)):
     if md.endswith(".md"):
@@ -342,6 +348,6 @@ for fs in sorted(os.listdir(os.path.join(REPO, "examples"))):
 for fs, why in EXAMPLE_SKIP.items():
     print("        skipped: examples/%s — %s" % (fs, why))
 
-print("\n%d passed, %d failed, %d skipped, %d total"
-      % (passed, failed, skipped, passed + failed + skipped))
+print("\n%d passed, %d failed, %d skipped, %d total (optimizations %s)"
+      % (passed, failed, skipped, passed + failed + skipped, MODE))
 sys.exit(1 if failed else 0)

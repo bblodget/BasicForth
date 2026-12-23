@@ -167,9 +167,9 @@ fd = spawn()
 send(fd, b": gw2 2 ;\r")
 send(fd, b"bye\r")
 out = send(fd, b"q")
-report("guard other-key cancels", "(cancelled)" in out.decode(errors="replace"))
+report("guard other-key cancels", "(canceled)" in out.decode(errors="replace"))
 alive = send(fd, b"gw2 .\r")
-report("cancelled exit returns to the REPL", "2  ok" in alive.decode(errors="replace"))
+report("canceled exit returns to the REPL", "2  ok" in alive.decode(errors="replace"))
 send(fd, b"bye\r")
 out = send(fd, b"y")
 report("guard y without a current file cancels",
@@ -236,7 +236,7 @@ out = send(fd, b"new\r")
 report("dirty new prompts save-first", "save first? (y/n)" in out.decode(errors="replace"))
 send(fd, b"q")
 alive = send(fd, b"gw4 .\r")
-report("cancelled new keeps the module", "4  ok" in alive.decode(errors="replace"))
+report("canceled new keeps the module", "4  ok" in alive.decode(errors="replace"))
 send(fd, b"new\r"); send(fd, b"n")
 gone = send(fd, b"gw4 .\r")
 report("n on new discards the module", "? gw4" in gone.decode(errors="replace"))
@@ -277,9 +277,10 @@ send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
 # 7c) Regression: an ABORTED definition used to leave its half-built header as
 #     LATEST with F_HIDDEN set, so the guard believed a definition was open for
 #     the rest of the session and Ctrl-D silently did nothing — the feature was
-#     dead after any typo inside a `:`. Both abort routes.
+#     dead after any typo inside a `:`. Both abort routes, and QUIT.
 for label, setup in (("after an aborted definition", [b": gw8\r", b"nosuchword\r"]),
-                     ("after cancel;",               [b": gw9\r", b"cancel;\r"])):
+                     ("after cancel;",               [b": gw9\r", b"cancel;\r"]),
+                     ("after quit in a definition",  [b": gw10 [ quit\r"])):
     fd = spawn()
     for line in setup:
         send(fd, line)
@@ -567,12 +568,22 @@ for l in (b": kept 7500 31 + ;",
           b": hello  begin .\" Hi \" again ;",
           b": quiet  begin again ;",
           b": play  ['] hello catch  dup -28 = if  drop 1234 4321 + .  else  throw  then ;",
-          b": deaf  begin  ['] quiet catch drop  again ;"):
+          b"variable round",
+          b": tock  begin  round @ 40 + .  20 ms  again ;",
+          b": deaf  0 round !  begin  1 round +!  ['] tock catch drop  again ;"):
     t.run(l)
 t.run(b"hello", b"Hi Hi Hi")
 report("ctrl-c stops a printing loop", t.stop(after=0) and t.alive(), t.last)
 t.keys(b"quiet\r")
 report("ctrl-c stops a silent loop", t.stop() and t.alive(), t.last)
+# Nothing in this loop is a call: the primitives are copied into it, so the press
+# lands in the dictionary, between any two of their instructions.
+t.run(b": churn  1 2 3  begin rot swap over + 1- nip dup 2dup 2drop again ;")
+churned = True
+for i in range(5):
+    t.keys(b"churn\r")
+    churned = t.stop(after=0.05 + 0.03 * i) and t.alive() and churned
+report("ctrl-c stops a loop of copied primitives, wherever it lands", churned, t.last)
 t.keys(b"key drop\r")
 report("ctrl-c stops a program waiting for a key", t.stop() and t.alive(), t.last)
 t.keys(b"600000 ms\r")
@@ -580,10 +591,14 @@ report("ctrl-c stops a program that sleeps", t.stop() and t.alive(), t.last)
 t.run(b"play", b"Hi Hi Hi")
 report("a program can catch ctrl-c as -28", t.stop(b"5555  ok\r\n> ", 0)
        and t.alive(), t.last)
-t.keys(b"deaf\r"); time.sleep(0.3)
-t.keys(CTRL_C); time.sleep(1.0)
-caught_one = b"interrupted" not in drain(t.fd, 0.3)
-t.keys(CTRL_C); time.sleep(0.1)
+# `deaf` prints the number of its round over and over, 41 and then 42 and 43, so
+# the next number says that a press was caught. The pause makes the second press
+# a slow one, and the third follows as soon as the second has been answered.
+t.run(b"deaf", b"41 ")
+t.keys(CTRL_C)
+caught_one = t.until(b"42 ") and b"interrupted" not in t.last
+time.sleep(1.0)
+t.keys(CTRL_C); caught_one = t.until(b"43 ") and caught_one
 t.keys(CTRL_C)
 report("two quick ctrl-c's beat a program that catches everything",
        caught_one and t.until(b"interrupted\r\n> ") and t.alive(), t.last)
@@ -678,9 +693,26 @@ t.until(b"Hi Hi Hi"); t.keys(CTRL_C)
 report("a script can catch ctrl-c", t.ended() == 30)
 t.close()
 
+# A word that ends by calling itself is a loop with the optimizations on. The
+# second one ends in `recurse exit`, and holds a local.
+t = Session(); t.until(b"> ")
+t.run(b": kept 7500 31 + ;")
+t.run(b"true (optimize) !")
+t.run(b": spin  recurse ;")
+t.run(b": spin2  {: a :} a 1+ recurse exit ;")
+t.keys(b"spin\r")
+report("ctrl-c stops an endless tail recursion", t.stop() and t.alive(), t.last)
+t.keys(b"0 spin2\r")
+report("...and one with a local, at exit", t.stop() and t.alive(), t.last)
+t.close()
+
 # A load cut short leaves nothing behind that stops the file, once corrected,
 # from loading again. The retry must print a sum: "already loading -- skipped"
-# would also come back with a clean prompt.
+# would also come back with a clean prompt. The file prints 42 when it has got to
+# its loop. The second of two quick presses may stop what the first one left, or
+# find the prompt back, and there it takes the next key if none was being waited
+# for. So what is typed next is a line that can lose its first one, and its
+# answer says that both presses are over.
 part = os.path.join(ctroot, "part.fs")
 inc = b"include " + part.encode()
 t = Session(); t.until(b"> ")
@@ -689,14 +721,14 @@ t.run(b": inc  s\" " + part.encode() + b"\" included ;")
 t.run(b": inc2  ['] inc catch .  (loading?) . ;")
 for name, line, quick, want in (
         ("ctrl-c", inc, False, b"interrupted\r\n> "),
-        ("two quick ctrl-c's", inc, True, b"> "),
+        ("two quick ctrl-c's", inc, True, b"63  ok\r\n> "),
         ("a caught ctrl-c", b"inc2", False, b"-28 0  ok\r\n> ")):
-    ctrl_c_file("part.fs", ": spin  begin again ;\nspin\n")
-    t.keys(line + b"\r"); time.sleep(0.5)
+    ctrl_c_file("part.fs", ": spin  begin again ;\n21 2 * . spin\n")
+    begun = t.run(line, b"42 ")
     t.keys(CTRL_C)
     if quick:
-        time.sleep(0.05); t.keys(CTRL_C)
-    stopped = t.until(want)
+        time.sleep(0.05); t.keys(CTRL_C + b" 21 3 * .\r")
+    stopped = t.until(want) and begun
     ctrl_c_file("part.fs", "600 60 + 6 + .\n")
     report("a file stopped by %s can be loaded again" % name,
            stopped and t.run(inc, b"666") and t.alive(), t.last)
@@ -1029,6 +1061,106 @@ out = send(fd, DOWN + RIGHT, 0.4) + send(fd, b"q", 0.6)
 report("terminal lesson: sketch colors its trail and ends normal",
        out.count(b"@") >= 2 and b"\x1b[3" in out and out.rstrip().endswith(b"\x1b[0m ok\r\n>"), out[-80:])
 send(fd, b"bye\r"); os.close(fd)
+
+# --- REFILL at the prompt: another line, from the same editor, under "... ".
+RF_WORDS = [
+    b": stop? s\" end-skip\" compare 0= ;",
+    b": skip begin parse-word dup 0= if 2drop refill 0= if 98 1+ . exit then"
+    b" else stop? if exit then then again ; immediate",
+    b": 2lines refill drop refill drop ;",
+]
+def rf_spawn():
+    fd = spawn()
+    for l in RF_WORDS:
+        out = send(fd, l + b"\r", 0.4)
+        if b"ok" not in out:
+            report("refill: the test's own words load", False, out[-80:])
+    return fd
+
+fd = rf_spawn()
+out = send(fd, b"skip one\r", 0.4)
+report("refill shows the continuation prompt", out.endswith(b"\r\n... "), out)
+out = send(fd, b"\r", 0.4)
+report("refill takes an empty line and asks for the next", out.endswith(b"\r\n... "), out)
+# The editor's margin has to match the four-column prompt. A line that fills the
+# window exactly would wrap, or scroll late, if it still counted two.
+out = send(fd, b"abcdefghijklm", 0.4)
+report("a refilled line scrolls at the margin of its prompt",
+       out.endswith(b"\x08defghijklm"), out)
+out = send(fd, b"\x15" + BS * 13 + b"end-skip 40 2 + .\r", 0.6)
+report("what follows on the refilled line is interpreted", b"42  ok\r\n> " in out, out)
+out = send(fd, UP, 0.4)
+report("a refilled line is in the history", b"2 + ." in out, out)
+send(fd, BS * 20, 0.3)
+send(fd, b"\r", 0.3)
+out = send(fd, b"skip one\r", 0.4) + send(fd, b"\x04", 0.6)
+report("Ctrl-D on an empty line ends refill, and the session goes on",
+       b"99  ok\r\n> " in out and b"Goodbye" not in out, out)
+out = send(fd, b"40 3 + .\r", 0.4)
+report("the prompt reads on after that", b"43  ok" in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
+
+# Ctrl-C while refill reads: the whole group is dropped, from the log too, and
+# the session is as it was.
+gfd, gpath = tempfile.mkstemp(suffix=".fs", prefix="bf-refill-")
+os.close(gfd)
+fd = rf_spawn()
+send(fd, b": kept 17 ;\r", 0.4)
+send(fd, b": gone 18 skip\r", 0.4)
+send(fd, b"some text\r", 0.4)
+out = send(fd, b"half" + CTRL_C, 0.6)
+report("Ctrl-C while refill reads returns to the prompt",
+       b"interrupted\r\n" in out and out.endswith(b"> "), out)
+out = send(fd, b"kept 1+ .\r", 0.4)
+report("the session is intact after it", b"18  ok" in out, out)
+out = send(fd, b"gone\r", 0.4)
+report("the group it stopped defined nothing", b"? gone" in out, out)
+# The same word in one group, over three lines, then see it and save it.
+send(fd, b": whole 30 skip\r", 0.4)
+send(fd, b"nosuchword\r", 0.4)
+out = send(fd, b"end-skip 4 + ;\r", 0.4)
+report("a definition may cross a refill", out.endswith(b"ok\r\n> "), out)
+out = send(fd, b"see whole\r", 0.6)
+report("see shows every line of the typed group",
+       b"\r\n: whole 30 skip\r\nnosuchword\r\nend-skip 4 + ;\r\n" in out, out)
+send(fd, b"save " + gpath.encode() + b"\r", 0.6)
+send(fd, b"bye\r"); os.close(fd)
+saved = open(gpath, "rb").read()
+want = b"".join(l + b"\n" for l in RF_WORDS
+                + [b": kept 17 ;", b": whole 30 skip", b"nosuchword", b"end-skip 4 + ;"])
+report("the saved file holds the groups in order, and not the one stopped",
+       saved == want, saved)
+fd = spawn()
+send(fd, b"load " + gpath.encode() + b"\r", 0.8)
+out = send(fd, b"whole kept + .\r", 0.4)
+report("and loads to the same words in a fresh session", b"51  ok" in out, out)
+send(fd, b"bye\r"); os.close(fd)
+os.remove(gpath)
+
+# A catch around it: Ctrl-C is an ordinary throw, and the line that called
+# catch goes on from where it was, whatever refill had read since.
+fd = rf_spawn()
+send(fd, b"' 2lines catch . 40 4 + .\r", 0.4)
+send(fd, b"nosuchword nosuchword nosuchword\r", 0.4)
+out = send(fd, b"nosuch" + CTRL_C, 0.6)
+report("a catch around refill sees Ctrl-C and its line goes on", b"-28 44  ok" in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
+
+# --- [IF] at the prompt: a skip reads on under "... " until its [THEN].
+fd = spawn()
+out = send(fd, b"0 [if] nosuchword\r", 0.4)
+report("a typed [if] that skips shows the continuation prompt", out.endswith(b"\r\n... "), out)
+out = send(fd, b"x [if] x [then] nosuchword\r", 0.4)
+report("and goes on past a nested one", out.endswith(b"\r\n... "), out)
+out = send(fd, b"[then] 40 2 + .\r", 0.4)
+report("its [then] ends the skip and the rest of the line runs", b"42  ok\r\n> " in out, out)
+out = send(fd, b"40 3 + .\r", 0.4)
+report("the session continues after it", b"43  ok\r\n> " in out, out)
+send(fd, b"0 [if] nosuchword\r", 0.4)
+out = send(fd, b"\x04", 0.6)
+report("Ctrl-D on an empty line ends the skip, not the session",
+       out.endswith(b"ok\r\n> ") and b"Goodbye" not in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
 
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)
