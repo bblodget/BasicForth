@@ -40,6 +40,26 @@ engine as well, which shows whether A stands for the real thing on that machine:
 `run.py --check` only compares results; `run.py --cross` does that for ARM64 on the
 laptop, under qemu.
 
+## Result on the Pi 400
+
+Run twice on 2026-12-23 (Cortex-A72, load average 0.2 to 0.8), ns per unit, median.
+The two runs agree to the second digit of each ratio.
+
+| Kernel | A (memory) | B (register) | P (B + probe) | B/A | P/A |
+|---|---|---|---|---|---|
+| empty loop | 3.97 | 3.97 | 3.98 | 1.00 | 1.00 |
+| `i 1+ 1+ 1+ 1+ drop` | 17.36 | 4.71 | 4.46 | 0.27 | 0.26 |
+| same, summed with `+` (incsum) | 17.53 | 5.02 | 6.41 | 0.29 | 0.37 |
+| `i dup drop drop` | 5.01 | 4.02 | 3.92 | 0.80 | 0.78 |
+| fib (per call) | 9.79 | 5.21 | 5.97 | 0.53 | 0.61 |
+| bubble (per pair) | 16.67 | 8.92 | 9.41 | 0.54 | 0.56 |
+| siev (per flag) | 56.86 | 34.50 | 35.57 | 0.61 | 0.63 |
+| `f-juggle` | 17.58 | 9.46 | 11.06 | 0.54 | 0.63 |
+| mix with `rot` | 23.37 | 12.89 | 15.24 | 0.55 | 0.65 |
+
+No kernel is slower with the register there. The probe that keeps underflow exact
+costs 2 to 10 points on the program-like kernels.
+
 ## The files
 
 | File | What it is |
