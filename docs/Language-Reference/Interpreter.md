@@ -40,7 +40,7 @@ Look up a name. On success it **replaces** the name with `xt n`, where `n` is
 non-zero: `-1` for a normal word, `1` for an immediate one, `2` for immediate
 *and* compile-only (`if`, `[char]`). On failure it **leaves the name alone**
 and pushes `0` — so the two cases leave different stack depths, and a caller
-that may miss must drop two cells, not one:
+that may miss must drop two cells, not one. An empty name is never found.
 
     : run  ( c-addr u -- )  find 0= if  2drop  ." missing" cr  else  execute  then ;
     s" cr" run

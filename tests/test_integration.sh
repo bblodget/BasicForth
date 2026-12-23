@@ -2763,7 +2763,7 @@ smd_cases='variable smd-bad  variable smd-n
 -9223372036854775808 -1 3 3074457345618258602 2 smd
 9223372036854775807 9223372036854775807 -9223372036854775808 -9223372036854775806 1 smd
 .( bad=) smd-bad @ . .( of=) smd-n @ .'
-assert_result "*/ and */mod: round toward zero" "$smd_cases" "bad=0  of=18"
+assert_result "*/ and */mod: round toward zero" "$smd_cases" "bad=0 of=18"
 assert_result "*/ and */mod: with a factor of 1 they are / and /mod" \
 "variable bad
 : same ( n d -- )  {: n d :}  n 1 d */ n d / <>  if 1 bad +! then
@@ -2788,7 +2788,7 @@ umd_cases='variable umd-bad  variable umd-n
 18446744073709551607 3 18446744073709551614 3 18446744073709551613 umd
 9223372036854775808 13835058055282163711 13835058055282163712 18446744073709551615 4611686018427387904 umd
 .( bad=) umd-bad @ . .( of=) umd-n @ .'
-assert_result "um/mod: divisors of 2^63 and up" "$umd_cases" "bad=0  of=10"
+assert_result "um/mod: divisors of 2^63 and up" "$umd_cases" "bad=0 of=10"
 # The same by multiplying back: a quotient, divisor and remainder make the
 # dividend, over 1000 divisors above 2^63 and 1000 of every size.
 umd_back='variable sd 1 sd !  variable bad
@@ -2798,7 +2798,34 @@ umd_back='variable sd 1 sd !  variable bad
 : big   1000 0 do  rn rn 1 63 lshift or rt  loop ;
 : any   1000 0 do  rn rn i 63 and rshift 1 or rt  loop ;
 big .( big=) bad @ .  0 bad !  any .( any=) bad @ .'
-assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0  any=0"
+assert_result "um/mod: multiplying back gives the dividend" "$umd_back" "big=0 any=0"
+
+# A quotient that does not fit a cell comes out as its low 64 bits, with the
+# true remainder, and a zero divisor gives 0 0. Neither ends the process.
+assert_result "a quotient that does not fit a cell: */ and */mod" \
+"-9223372036854775808 1 -1 */ .
+9223372036854775807 2 1 */mod . .
+9223372036854775807 9223372036854775807 -3 */mod . .
+-9223372036854775808 -9223372036854775808 -1 */ ."              "-9223372036854775808  ok
+-2 0  ok
+0 1  ok
+0  ok"
+assert_result "a quotient that does not fit a cell: um/mod sm/rem fm/mod" \
+"5 7 3 um/mod . .
+-1 -1 -1 um/mod . .
+-1 1 2 sm/rem . .
+0 -9223372036854775808 -1 sm/rem . .
+5 9223372036854775807 -3 fm/mod . .
+5 9223372036854775807 -9223372036854775808 fm/mod . ."          "6148914691236517207 0  ok
+1 0  ok
+-1 1  ok
+0 0  ok
+-6148914691236517207 0  ok
+1 -9223372036854775803  ok"
+assert_result "a zero divisor gives zeros" \
+"7 0 / . 7 0 mod . 7 0 /mod . . 7 3 0 */ . 7 3 0 */mod . .
+7 0 0 um/mod . . 7 0 0 sm/rem . . -7 -1 0 fm/mod . ."            "0 0 0 0 0 0 0  ok
+0 0 0 0 0 0  ok"
 
 # =========================================================================
 section "Pictured Numeric Output"
@@ -3201,6 +3228,14 @@ assert_result "case default"      ': test case 1 of 10 endof 2 of 20 endof 0 swa
 
 # .(
 assert_result   "dot-paren"         '.( hello)'                         "hello"
+assert_result ".(: one space ends the name, a second is text" \
+"7 . .( hello)
+7 . .(  hello)
+: t 1 .( now) drop ; .( )
+: two ['] .( execute ['] .( execute ; two a) b)"                "7 hello ok
+7  hello ok
+now ok
+a b ok"
 
 # =========================================================================
 section "Batch 1: Core Extension Words"
@@ -3415,10 +3450,10 @@ rd_run '.( rd-booted)'
 rd_expect "core.fs at boot redefines built-in words without a note" ''  'rd-booted'
 rd_run 'include quiet.fs
 include quiet.fs'
-rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2  quiet-loaded'
+rd_expect "a file's own words, and a reload of it, stay silent"     ''  '2 quiet-loaded'
 rd_run ': q1 9 ;
 include quiet.fs'
-rd_expect "a file redefining a word typed at the prompt stays silent" '' '2  quiet-loaded'
+rd_expect "a file redefining a word typed at the prompt stays silent" '' '2 quiet-loaded'
 rd_run 'include meant.fs'
 rd_expect "(redef-quiet) is honored inside a file"                 ''  'meant-loaded'
 # Saving typed work to a module and loading it back: every word in the file
@@ -5681,6 +5716,21 @@ assert_result "a compile-only word inside [ ] abandons it as well" \
     ": foo [ if
 : bar 1 ;
 bar ."                                                                    "1"
+# QUIT leaves by the same door: the definition it was typed in is gone, with its
+# space, and the next one compiles.
+assert_result "quit inside [ ] abandons the definition too" \
+    "align here
+: foo [ quit
+here = . (latest@) 8 + c@ 64 and .
+: bar 1 ;
+bar . state @ ."                                                          "-1 0  ok
+1 0  ok"
+assert_result "...and so does one that an immediate word runs, lines later" \
+    ": out quit ; immediate
+: foo 1
+  2 out
+: bar 3 ;
+bar . depth . foo"                                                        "3 0 ? foo"
 # The other direction: with NO definition open, an error must leave the
 # dictionary and the stack alone. Aborting here would be the opposite bug.
 assert_result "a prompt-level error keeps the stack" '1 2 3 nosuchword
@@ -8733,12 +8783,16 @@ fi
 # Clearing the old output can itself FAIL — a read-only directory, or a path
 # that is a directory — and (sh-rm) drops the shell's status, so nothing says
 # so. A surviving stale file must not then be counted as this render's work.
+# Root may delete from a read-only directory, but nobody may from /proc.
 mkdir -p "$vc_dir/ro" && printf 'previous take' > "$vc_dir/ro/old.txt"
 chmod 555 "$vc_dir/ro"
+vc_old="ro/old.txt"
+if [ "$(id -u)" = 0 ]; then vc_old="/proc/version"; fi
+vc_was=$(cd "$vc_dir" && cat "$vc_old")
 vc_o=$(vc_run 's" ./silent %t %o" voice-cmd!
-s" new phrase" s" ro/old.txt" voice-render . voice-why type')
+s" new phrase" s" '"$vc_old"'" voice-render . voice-why type')
 if printf '%s' "$vc_o" | grep -q "^5 could not clear the previous output" \
-   && [ "$(cat "$vc_dir/ro/old.txt" 2>/dev/null)" = "previous take" ]; then
+   && [ -n "$vc_was" ] && [ "$(cd "$vc_dir" && cat "$vc_old" 2>/dev/null)" = "$vc_was" ]; then
     printf "  ${GREEN}PASS${NC}  voice-render reports a clearance it could not make\n"; ((passed++))
 else
     printf "  ${RED}FAIL${NC}  undeletable stale output\n    Got: %q\n" "$vc_o"; ((failed++))
@@ -10856,10 +10910,14 @@ if [[ "$pks_out" == *"upgrade: could not link"* && "$pks_out2" == *"gx rolled ba
     pkgi_pass "an upgrade that fails partway, begun from stale links, still leaves a package rollback can put right"
 else pkgi_fail "upgrade failing partway from stale links" "$pks_out $pks_out2 $pks_man"; fi
 else
+# Root writes to any directory, so nothing makes the upgrade fail. Do it whole:
+# after the rollback, what the tests below start from is the same.
+pks_manifest "$pks_sha1"
 pks_run "$pkgi_yes
+refresh
 upgrade gx
-rollback gx" >/dev/null; pks_manifest "$pks_sha1"
-pkgi_pass "an upgrade that fails partway (skipped as root: needs an unwritable directory)"
+rollback gx" >/dev/null
+printf "  ${YELLOW}SKIP${NC}  an upgrade that fails partway (needs a directory this user cannot write to, and root can write to any)\n"
 fi
 rm -rf "$pks_c1"
 pks_out=$(pks_run "$pkgi_yes
@@ -11425,6 +11483,16 @@ hw_check "[defined] and [undefined]: a present name and an absent one" "<$(bi_lo
 ." | " depth . bye
 BI
 )" '<-1 0 0 -1 | 0 -1 | 2 1 | 0 '
+assert_result "find: an empty name is not found, with a :noname about or not" \
+'s" " find . . drop depth .
+:noname 77 ; s" " find . . drop execute . depth .'              "0 0 0  ok
+0 0 77 0  ok"
+assert_result "a word that wants a name, at the end of the line, says there is none" \
+": before 1 ;
+:noname 77 ; drop
+'
+.s before ."                                                    "? 
+<0> 1  ok"
 hw_check "[defined]: with no name on the line it is false" "<$(bi_load <<'BI'
 [defined]
 . [undefined]
@@ -11465,6 +11533,19 @@ bi_out=$(printf '%s\n' ': leaf 1 ;' ': pick-one 40 [ 0 ] [if]' 'nosuchword' '[el
              'redo pick-one' 'pick-one .' bye |
     BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | tr '\n' '~')
 hw_check "[if]: a typed definition with a skip in it can be redone" "$bi_out" '> pick-one .~45  ok~'
+
+# HELP reads a page 4096 bytes at a time, and shows up to 256 of a line. Lines
+# across a chunk's end, lines of 256 and more, CR LF, empty lines, and a last
+# line with no newline all have to come out as they are in the file.
+hr_dir="$(mktemp -d)"
+hr_x() { printf "%$1s" "" | tr ' ' "$2"; }
+{ hr_x 4094 p; printf '\n## hrw ( -- )\nacross a chunk\r\n\n%s\n%s\r\n%s\n' "$(hr_x 256 a)" "$(hr_x 255 b)" "$(hr_x 5000 c)"
+  printf 'the last line'; } > "$hr_dir/Page.md"
+hr_want=$(printf '## hrw ( -- )\nacross a chunk\n\n%s\n%s\n%s\nthe last line\n' "$(hr_x 256 a)" "$(hr_x 255 b)" "$(hr_x 256 c)")
+hw_check "help: lines across a chunk, over-long, CR LF, empty, and unended" \
+    "$(printf 'help hrw\n' | BASICFORTH_DOCS="$hr_dir" BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1)" \
+    "$hr_want"
+rm -rf "$hr_dir"
 
 hw_check "help [if] prints its entry" \
     "$(printf 'help [if]\n' | BASICFORTH_DOCS="$REPO_ROOT/docs/Language-Reference" BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1)" \
@@ -11863,6 +11944,33 @@ assert_result "postpone of a constant and a variable" \
 assert_result "postpone of an immediate constant" '42 constant k immediate : t postpone k ; t .'  "42"
 # s" ." and abort" choose by STATE when they are typed. A postponed one compiles
 # whatever STATE is, so it works from between [ and ] too.
+# One space ends the name that is read, and is not text. When a word runs one of
+# them again, no name was read, so a space in front of that text is text.
+assert_result 's" twice in one word: the second text keeps its space' \
+': two postpone s" postpone s" ; immediate
+: g two a" b" ." [" type ." ][" type ." ]" ; g
+: g2 two  a"  b" ." [" type ." ][" type ." ]" ; g2'            "[ b][a] ok
+[  b][ a] ok"
+assert_result '." twice in one word: the same' \
+': two postpone ." postpone ." ; immediate
+: g two a" b" ; g
+: g2 two  a"  b" ; g2'                                          "a b ok
+ a  b ok"
+assert_result 'abort" twice in one word: the same' \
+': two postpone abort" postpone abort" ; immediate
+: g two a" b" ; 0 1 g
+1 0 g'                                                         "a
+ b"
+assert_result 'interpreted s" ." and abort" twice in one word: the same' \
+': s2 ['\''] s" execute ['\''] s" execute ;  s2 a" b" ." [" type ." ][" type ." ]"
+: p2 ['\''] ." execute ['\''] ." execute ;  p2 a" b"
+: a2 0 ['\''] abort" execute 1 ['\''] abort" execute ;
+a2 a" b"'                                                      "[ b][a] ok
+a b ok
+ b"
+assert_result 's" after a word that read a name, and after an evaluate' \
+': n" parse-word type postpone s" ; immediate  : e" s" 1 drop" evaluate postpone s" ; immediate
+: g n" ab  cd" ." [" type ." ]" ;  : g2 e"  cd" ." [" type ." ]" ; g g2'  "[ cd][ cd]"
 assert_result 'a postponed s" compiles between [ and ]' \
 ': ps postpone s" ;
 : t [ ps two words" ] type ; ." <" t ." >" depth .'            "<two words>0"

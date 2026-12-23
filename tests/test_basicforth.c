@@ -50,6 +50,8 @@ extern void forth_mul(void);
 extern void forth_divmod(void);
 extern void forth_m_star(void);
 extern void forth_sm_rem(void);
+extern void forth_fm_mod(void);
+extern void forth_um_divmod(void);
 extern void forth_one_plus(void);
 extern void forth_one_minus(void);
 extern void forth_abs(void);
@@ -478,6 +480,87 @@ static void test_m_star_sm_rem(void)
         pass("M* SM/REM: as C divides");
     else
         fail("M* SM/REM: as C divides", "only %d cases", tried);
+}
+
+/* Every dividing primitive over every pair or triple of boundary values. A
+ * quotient that does not fit a cell comes out as its low 64 bits, with the true
+ * remainder, and a zero divisor gives 0 0, on both architectures. */
+static const int64_t edges[] = { 0, 1, -1, 2, -2, 3, -3, 5, 7, -7, 1000, -1000,
+    INT64_MAX, INT64_MAX - 1, -INT64_MAX, INT64_MIN, INT64_MIN / 2, INT64_MAX / 2 };
+#define EDGES ((int)(sizeof edges / sizeof edges[0]))
+
+static int divides_to(const char *name, void (*prim)(void), int64_t *dsp_in,
+                      int64_t rem, int64_t quot)
+{
+    /* The primitive writes over its operands: keep them for the message. */
+    int64_t n = dsp_in[0], hi = dsp_in[1], lo = dsp_in[2];
+    int64_t *dsp_out;
+
+    call_primitive(prim, dsp_in, &dsp_out);
+    if (stack_depth(dsp_out) == 2 && dsp_out[1] == rem && dsp_out[0] == quot)
+        return 1;
+    fail(name, "stack %ld %ld %ld: rem=%ld quot=%ld depth=%d, not %ld %ld",
+         lo, hi, n, dsp_out[1], dsp_out[0], stack_depth(dsp_out), rem, quot);
+    return 0;
+}
+
+static void test_divide_edges(void)
+{
+    const char *name = "/MOD: every pair of boundary values";
+
+    for (int i = 0; i < EDGES; i++)
+        for (int j = 0; j < EDGES; j++) {
+            __int128 a = edges[i], b = edges[j];
+            if (!divides_to(name, forth_divmod, setup_2(edges[i], edges[j]),
+                            b ? (int64_t)(a % b) : 0, b ? (int64_t)(a / b) : 0))
+                return;
+        }
+    pass(name);
+}
+
+static void test_double_divide_edges(void)
+{
+    static const char *const names[] = {
+        "UM/MOD: every triple of boundary values",
+        "SM/REM: every triple of boundary values",
+        "FM/MOD: every triple of boundary values" };
+    static void (*const prims[])(void) = {
+        forth_um_divmod, forth_sm_rem, forth_fm_mod };
+
+    for (int w = 0; w < 3; w++) {
+        int ok = 1;
+        for (int i = 0; ok && i < EDGES; i++)
+            for (int j = 0; ok && j < EDGES; j++)
+                for (int k = 0; ok && k < EDGES; k++) {
+                    unsigned __int128 ud = (unsigned __int128)(uint64_t)edges[j] << 64
+                                           | (uint64_t)edges[i];
+                    int64_t n = edges[k], rem = 0, quot = 0;
+                    if (n && w == 0) {
+                        rem = (int64_t)(ud % (uint64_t)n);
+                        quot = (int64_t)(ud / (uint64_t)n);
+                    } else if (n) {
+                        /* By magnitudes: C leaves -2^127 / -1 undefined. */
+                        int neg = edges[j] < 0;
+                        unsigned __int128 m = neg ? -ud : ud;
+                        uint64_t d = n < 0 ? -(uint64_t)n : (uint64_t)n;
+                        uint64_t r = (uint64_t)(m % d), q = (uint64_t)(m / d);
+                        if (neg)
+                            r = -r;
+                        if (neg != (n < 0))
+                            q = -q;
+                        if (w == 2 && r && neg != (n < 0)) {
+                            r += (uint64_t)n;
+                            q -= 1;
+                        }
+                        rem = (int64_t)r;
+                        quot = (int64_t)q;
+                    }
+                    ok = divides_to(names[w], prims[w],
+                                    setup_3(edges[i], edges[j], n), rem, quot);
+                }
+        if (ok)
+            pass(names[w]);
+    }
 }
 
 static void test_one_plus(void)
@@ -1470,6 +1553,16 @@ static void test_find(void)
     test_find_not_found("FIND: du",       "du");
     test_find_not_found("FIND: drops",    "drops");
     test_find_not_found("FIND: empty",    "");
+
+    /* :NONAME leaves a header whose name is empty: link, flags and length,
+     * a pad byte, then the code pointer on the next cell. */
+    static struct { void *link; uint8_t flags_len; void *code; } noname;
+    noname.link = &dict_include;
+    noname.code = (void *)forth_dup;
+    init_engine((int64_t)&dict_space, (int64_t)&noname);
+    test_find_not_found("FIND: empty, past a :noname header", "");
+    test_find_ok("FIND: the words behind a :noname header", "swap", forth_swap, -1);
+    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
 }
 
 /* --- PARSE-WORD tests --- */
@@ -2243,6 +2336,8 @@ int main(void)
     test_divmod_overflow();
     test_divmod_by_zero();
     test_m_star_sm_rem();
+    test_divide_edges();
+    test_double_divide_edges();
     test_one_plus();
     test_one_minus();
     test_abs();

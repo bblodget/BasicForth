@@ -402,6 +402,11 @@ forth_m_star:
     mov %rdx, (%r15)            # high word (top)
     ret
 
+# DIV faults, and the process dies, when the quotient does not fit a cell. That
+# is when the high cell is not below the divisor. Divide the high cell first
+# then: what is left of it is below, and the quotient comes out as its low 64
+# bits, with the true remainder -- what ARM64's long division gives.
+
 # UM/MOD ( ud u1 -- u2 u3 )  Unsigned double / single → remainder quotient.
 # u2 = remainder, u3 = quotient.
 # Division by zero returns 0 0.
@@ -409,53 +414,77 @@ forth_m_star:
 forth_um_divmod:
     mov (%r15), %rcx            # divisor
     test %rcx, %rcx
-    jz .Lum_divmod_zero
+    jz divide_by_zero
     mov 2*CELL(%r15), %rax      # ud-low (deepest)
     mov CELL(%r15), %rdx        # ud-high (second)
+    cmp %rcx, %rdx
+    jae .Lum_divmod_wide
+.Lum_divmod_div:
     div %rcx                    # RAX = quotient, RDX = remainder
     add $CELL, %r15             # drop one (3 in, 2 out)
     mov %rdx, CELL(%r15)        # remainder (second)
     mov %rax, (%r15)            # quotient (top)
     ret
-.Lum_divmod_zero:
+.Lum_divmod_wide:
+    mov %rax, %rsi
+    mov %rdx, %rax
+    xor %edx, %edx
+    div %rcx                    # RDX = ud-high mod divisor
+    mov %rsi, %rax
+    jmp .Lum_divmod_div
+
+# A zero divisor gives 0 0 ( x x x -- 0 0 ). Jumped to.
+divide_by_zero:
     add $CELL, %r15
     movq $0, CELL(%r15)
     movq $0, (%r15)
     ret
 
+# signed_divide (internal): RDX:RAX / RCX, toward zero, for any divisor but 0.
+# Returns RAX = quotient, RDX = remainder, with the dividend's sign. IDIV would
+# fault on more than DIV does, so divide the magnitudes and put the signs back.
+# Keeps RCX. Clobbers RSI, RDI, R8.
+signed_divide:
+    mov %rdx, %rsi              # RSI = the dividend's sign
+    mov %rcx, %rdi              # RDI = the divisor's magnitude
+    test %rdx, %rdx
+    jns 1f
+    neg %rax                    # negate RDX:RAX
+    adc $0, %rdx
+    neg %rdx
+1:  test %rdi, %rdi
+    jns 2f
+    neg %rdi
+2:  cmp %rdi, %rdx              # would the quotient pass 64 bits?
+    jb 3f
+    mov %rax, %r8               # then the high cell first, as in UM/MOD
+    mov %rdx, %rax
+    xor %edx, %edx
+    div %rdi
+    mov %r8, %rax
+3:  div %rdi
+    test %rsi, %rsi
+    jns 4f
+    neg %rdx                    # remainder: the dividend's sign
+4:  xor %rcx, %rsi
+    jns 5f
+    neg %rax                    # quotient: negative if the signs differ
+5:  ret
+
 # SM/REM ( d n1 -- n2 n3 )  Symmetric (truncating) signed divide.
-# n2 = remainder, n3 = quotient.
+# n2 = remainder, n3 = quotient, its low 64 bits if it does not fit.
 # Division by zero returns 0 0.
 .global forth_sm_rem
 forth_sm_rem:
     mov (%r15), %rcx            # divisor
     test %rcx, %rcx
-    jz .Lsm_rem_zero
+    jz divide_by_zero
     mov 2*CELL(%r15), %rax      # d-low (deepest)
     mov CELL(%r15), %rdx        # d-high (second)
-    # Check for overflow: INT64_MIN / -1
-    cmp $-1, %rcx
-    jne .Lsm_rem_ok
-    test %rdx, %rdx
-    jnz .Lsm_rem_ok
-    movabs $0x8000000000000000, %rsi
-    cmp %rsi, %rax
-    je .Lsm_rem_overflow
-.Lsm_rem_ok:
-    idiv %rcx                   # RAX = quotient, RDX = remainder (truncating)
+    call signed_divide
     add $CELL, %r15
     mov %rdx, CELL(%r15)        # remainder
     mov %rax, (%r15)            # quotient
-    ret
-.Lsm_rem_zero:
-    add $CELL, %r15
-    movq $0, CELL(%r15)
-    movq $0, (%r15)
-    ret
-.Lsm_rem_overflow:
-    add $CELL, %r15
-    movq $0, CELL(%r15)         # remainder = 0
-    mov %rsi, (%r15)            # quotient = INT64_MIN
     ret
 
 # FM/MOD ( d n1 -- n2 n3 )  Floored signed divide.
@@ -465,19 +494,10 @@ forth_sm_rem:
 forth_fm_mod:
     mov (%r15), %rcx            # divisor
     test %rcx, %rcx
-    jz .Lfm_mod_zero
+    jz divide_by_zero
     mov 2*CELL(%r15), %rax      # d-low (deepest)
     mov CELL(%r15), %rdx        # d-high (second)
-    # Check for overflow: INT64_MIN / -1
-    cmp $-1, %rcx
-    jne .Lfm_mod_ok
-    test %rdx, %rdx
-    jnz .Lfm_mod_ok
-    movabs $0x8000000000000000, %rsi
-    cmp %rsi, %rax
-    je .Lfm_mod_overflow
-.Lfm_mod_ok:
-    idiv %rcx                   # RAX = quotient, RDX = remainder (truncating)
+    call signed_divide
     # Floor adjustment: if remainder != 0 and signs of remainder and divisor differ
     test %rdx, %rdx
     jz .Lfm_mod_done            # remainder == 0 → no adjustment
@@ -490,16 +510,6 @@ forth_fm_mod:
     add $CELL, %r15
     mov %rdx, CELL(%r15)        # remainder
     mov %rax, (%r15)            # quotient
-    ret
-.Lfm_mod_zero:
-    add $CELL, %r15
-    movq $0, CELL(%r15)
-    movq $0, (%r15)
-    ret
-.Lfm_mod_overflow:
-    add $CELL, %r15
-    movq $0, CELL(%r15)
-    mov %rsi, (%r15)
     ret
 
 # 1+ ( a -- a+1 )
@@ -1489,6 +1499,7 @@ forth_number:
 # Search dictionary for word by name. Case-insensitive.
 # Returns: xt and 1 (immediate), xt and -1 (normal), or
 #          original c-addr u and 0 (not found).
+# An empty name is never found, though :NONAME leaves headers with one.
 # An assembly caller also gets the header it matched in RDX, 0 on a miss.
 .global forth_find
 forth_find:
@@ -1502,6 +1513,9 @@ forth_find:
     mov (%r15), %rcx            # RCX = search length
     mov CELL(%r15), %rsi        # RSI = search c-addr
     add $2*CELL, %r15
+
+    test %rcx, %rcx
+    jz .Lfind_not_found
 
     mov %r12, %rbx              # RBX = current entry (start at LATEST)
 
@@ -4711,6 +4725,8 @@ forth_to:
     # Word not found — set error token and abort
     add $CELL, %r15                 # drop 0 flag
     mov (%r15), %rax                # u
+    test %rax, %rax
+    jz .Lto_type_err                # no name on the line: the message says more
     mov %rax, err_token_len(%rip)
     mov CELL(%r15), %rax            # c-addr
     mov %rax, err_token_addr(%rip)
@@ -7259,13 +7275,16 @@ forth_s_quote_runtime:
 compile_s_quote:
     push %rbx
     push %rbp
-    # Skip leading space after S" / ."
     mov source_addr(%rip), %rsi
     mov to_in(%rip), %rbx       # current parse position
     mov source_len(%rip), %rcx
-    # Skip one space if present
     cmp %rcx, %rbx
     jge .Lsq_empty              # to_in >= source_len → no input
+    # Skip the space that ends a name just read, as WORD does: see (name-end?).
+    # Anywhere else, as when one word runs S" twice, a space is text.
+    lea (%rsi,%rbx), %rax
+    cmp name_end(%rip), %rax
+    jne .Lsq_scan
     cmpb $32, (%rsi,%rbx)
     jne .Lsq_scan
     inc %rbx
