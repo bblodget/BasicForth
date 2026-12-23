@@ -3330,11 +3330,10 @@ compile_test:
     STP X25, X26, [SP, #-16]!
     TAIL_FLOW
     MOV X25, X1
-    UBFX X9, X1, #8, #8             // the K_ code
     MOV X23, X0
     AND X24, X1, #WAIT_ADDRESS
     BL known_room                   // clobbers X9, X10
-    UBFX X9, X25, #8, #8
+    UBFX X9, X25, #8, #8            // the K_ code
     CMP X9, #K_ZEQ
     B.HS 2f
     TBZ X25, #2, 3f                 // WAIT_STACK

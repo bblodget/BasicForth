@@ -495,8 +495,8 @@ against the baselines saved after step 5 (`tests/bench/step5-laptop.json`):
 | `cd16sim` | 175.9, 177.4 ms | 1.00x, 1.01x |
 | `fcp` | 363.5, 366.7 ms | 0.98x, 0.99x |
 
-- **`fcp` moves little.** Its busy tests are not comparisons: they are `and if`,
-  and flags from colon words such as `edge?`.
+- **`fcp` moves little.** Most of the tests in its source are not comparisons but
+  `and if`, or a flag from a colon word such as `edge?`.
 - **The Pi 400 is not measured yet.**
 
 | `core.fs`, optimizations on | x86-64 | ARM64 |
