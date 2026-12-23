@@ -497,7 +497,9 @@ against the baselines saved after step 5 (`tests/bench/step5-laptop.json`):
 
 - **`fcp` moves little.** Most of the tests in its source are not comparisons but
   `and if`, or a flag from a colon word such as `edge?`.
-- **The Pi 400 is not measured yet.**
+- **On the Pi 400,** against `tests/bench/step5-pi400.json`: `bubble` 405 ms,
+  0.82x; `fib` 227 ms, 0.87x; `fcp` 1850 ms, 0.96x; the other four between
+  0.99x and 1.00x.
 
 | `core.fs`, optimizations on | x86-64 | ARM64 |
 |---|---|---|

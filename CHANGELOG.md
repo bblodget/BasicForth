@@ -4,7 +4,7 @@
 
 Assembly changed on both architectures.
 
-### Faster: numbers, constants and variables compile into the next word
+### Faster: numbers, constants, variables and comparisons compile into the next word
 
 A number, a constant or a variable's address is no longer pushed and
 then used. It waits for the word that follows:
@@ -15,8 +15,17 @@ then used. It waits for the word that follows:
     x total !       one store
     1 total +!      one add to memory
 
-With tail calls, against the build before both, on a laptop and on a
-Pi 400:
+A comparison directly in front of `if`, `while` or `until` is one
+compare and one jump, with no flag in between:
+
+    5 < if          cmpq $5,(%r15) ; jge
+    0= until        cmpq $0,(%r15) ; jne
+
+That alone takes a bubble sort to 0.70 of its time on the laptop and
+0.82 on the Pi.
+
+With tail calls, against the build before both and without the compare
+and jump, on a laptop and on a Pi 400:
 
     mandelbrot         0.50   1.02
     chess (fcp)        0.68   0.87

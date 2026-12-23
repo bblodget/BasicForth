@@ -54,6 +54,18 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **`[ENGINE]` Engine plan, step 6: compare and branch as one. DONE
+      2026-12-22.** A comparison directly in front of `if`, `while` or
+      `until` is one compare and one conditional jump: 451 of the 813
+      such branches in `core.fs`. Against step 5: laptop `bubble` 0.70x,
+      `fib` 0.94x; Pi 400 `bubble` 0.82x, `fib` 0.87x, `fcp` 0.96x.
+
+- [ ] **`[ENGINE]` More tests that could be one compare and jump.**
+      `u>` in front of `if` (9 places in `core.fs`; `u>` is a colon
+      word, so it becomes a primitive first), `and if` (18), and a
+      comparison in front of `0= if` (18). `fcp` is mostly `and if`,
+      which is why step 6 moved it little.
+
 - [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
       DONE 2026-12-22.** A number, a constant or a variable's address
       waits for the next word: `1024 4 *` is one number, `4 +` one add,
