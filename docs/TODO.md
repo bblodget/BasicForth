@@ -96,7 +96,9 @@ carry no such limit and run in parallel freely.
       (`docs/Engine_Plan.md`, the split track; `tests/bench/dictsize.fs`):
       `cd16sim` is 311 KB of data, 262 KB of it two arrays; code has
       stayed under 200 KB and headers under 75 KB with everything
-      loaded. The sizes of the three regions are still to be chosen.
+      loaded. **Decided 2026-12-23:** the split gives code 512 KB,
+      headers 256 KB and data 1 MB, and ARM64 reaches data with `ADRP`
+      and a second instruction.
 
 - [x] **`[ENGINE]` Engine plan, step 6: compare and branch as one. DONE
       2026-12-22.** A comparison directly in front of `if`, `while` or
@@ -194,9 +196,9 @@ carry no such limit and run in parallel freely.
       block. Compiled code is byte for byte what it was; `make gates-all`
       and the Pi 400 passed with the switch on and off. Detail in
       `docs/Engine_Plan.md`.
-      **Open, Brandon's:** the public name of the off switch. Today it
-      is the internal flag `(optimize)` and the environment variable
-      `BASICFORTH_OPTIMIZE=0`.
+      The off switch is the environment variable
+      `BASICFORTH_OPTIMIZE=0` (*decided 2026-12-22*), described in
+      `help optimizing`; `(optimize)` is the internal flag.
 
 - [x] **`[ENGINE]` Engine plan, step 1: the small wins. DONE
       2026-12-21.** `2@`, `2!` and `+!` are primitives on both
