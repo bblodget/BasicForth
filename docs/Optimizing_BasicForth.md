@@ -289,6 +289,34 @@ with `nop`. x86-64 has no such pair: its `call` and `ret` do that work.
 | `mandel` | 0.92 |
 | `fcp` | 0.98 |
 
+### 9. One Stub, and Its Data Beside It
+
+The first part of separating code from data. A constant, a variable, a
+value, a deferred word and a `does>` child now share one short stub: it
+pushes the first cell of a two-cell record and jumps through the second.
+`to`, `is` and `does>` write the record and no longer write into code.
+Before this a stub called a routine that read the number out of the code
+behind the call, and returned past it.
+
+Step 3 had already taken these stubs out of compiled code, so no program
+was expected to move, and none did beyond its spread. What gained is a
+word reached by `execute`, by a tick, or as a deferred word's action, in
+ns:
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| a constant, by `execute` | 5.5 to 1.5 | 14.2 to 4.6 |
+| a `does>` child, by `execute` | 5.9 to 1.5 | 15.9 to 5.1 |
+| a deferred word, by `execute` | 6.1 to 1.8 | 34.9 to 7.3 |
+| a constant, as a deferred word's action | 5.1 to 0.6 | 11.0 to 0.9 |
+
+- **It cost space and start-up time.** About 32 bytes more for each such
+  word: `core.fs` takes 181 KB, was 171. Start-up is 1 ms slower on the
+  laptop and 5 ms on the Pi: the same instructions, more cache misses in
+  the dictionary search, whose headers now lie further apart.
+- **It found a bug:** on x86-64 a second `does>` on a constant wrote past
+  the end of the old stub.
+
 ## Where Code Sits
 
 Several results on the laptop turned on where code or data landed in
@@ -352,6 +380,23 @@ Gforth's runs spread by 2 to 8 ms.
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
 
+On the Pi 400, in ms. Gforth 1.0.2 was built there from source, except
+for the file that holds its fast engine: compiling that took more memory
+than the Pi has, so it was compiled on the laptop with a cross-compiler
+(GCC 11 where the Pi has GCC 14). Gforth's own tests passed on the
+result. Its runs spread by 9 to 34 ms.
+
+| | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| BasicForth v0.24.0 | 294 | 585 | 50.7 | 1030 | 178 | 1299 | 3824 |
+| BasicForth v0.25.0 | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
+| gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
+
+- v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
+  by 1.6 to 3.3 times: further behind than on the laptop.
+- `i 1+ 1+ 1+ 1+ drop` takes 13.3 ns in BasicForth there and 0.9 ns in
+  Gforth.
+
 ## What Comes Next
 
 **The top of the stack in a register** (step 8 of the plan, decided
@@ -369,7 +414,9 @@ that keeps stack underflow exact:
 
 Two small kernels were slower on the laptop with the register (1.08 and
 1.19). So the machines are expected to trade places: what step 7 gave
-the laptop, this gives the Pi.
+the laptop, this gives the Pi. By those figures `fib` on the Pi would
+pass Gforth 1.0.2, and `bubble` and the sieve would close most of the
+distance.
 
 ## Doing It Again
 

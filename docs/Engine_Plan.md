@@ -757,6 +757,23 @@ where its loop lies. **Startup is about 1 ms slower,** 16.8 to 17.9: the same nu
 of instructions, 4.5% more cycles and 4% more cache misses, in `forth_find`, which
 walks headers that are further apart. Step 5 packs them together.
 
+**On the Pi 400,** ns less the empty loop, one run before and one after:
+
+| | before | after |
+|---|---|---|
+| a constant, by `execute` | 14.2 | 4.6 |
+| a variable | 14.3 | 4.5 |
+| a value | 14.3 | 4.4 |
+| a `does>` child | 15.9 | 5.1 |
+| a deferred word | 34.9 | 7.3 |
+| a constant, as the action of a deferred word | 11.0 | 0.9 |
+| a `does>` child | 13.0 | 3.1 |
+| a deferred word | 15.3 | 4.0 |
+
+The programs there are within 3% of the build before
+(`tests/bench/split1-pi400.json` against `noframe-pi400.json`), and start-up
+is 88 ms where it was 83.
+
 **Size,** measured as in the table further down: `core.fs` 180,904 bytes
 where it was 171,128, with the nine libraries 352,669, with `fcp` 306,717, and with
 `cd16sim` 495,069 of the 524,288 there are. A data word takes about 32 bytes more on

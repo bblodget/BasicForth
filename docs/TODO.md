@@ -74,6 +74,29 @@ carry no such limit and run in parallel freely.
       ARM64 change below it has measured 637, 638 and 678 ms; why it
       slowed was not found.
 
+- [x] **`[ENGINE]` The split track, steps 1 and 2: a data word's cells
+      are outside its code, and no stub calls `lit`. DONE 2026-12-23.**
+      One stub for constants, variables, values, deferred words and
+      `does>` children, working on a two-cell record whose address is
+      at xt-8 (`docs/Engine_Plan.md`, "Steps 1 and 2, Built"). By
+      `execute`: 5.5 ns to 1.5 on the laptop, 14.2 to 4.6 on the Pi.
+      `make gates-all` and the Pi 400 passed with the switch on and off.
+      **Open, Brandon's:** should `does>` on a word that `create` did
+      not make (a colon definition) be an error? It is the one place
+      that still writes into finished code, so the read-only step needs
+      the answer. And should `defer@` on a word that is not deferred be
+      refused, as `defer!` is? It returns a meaningless number today.
+      **Seen and left:** `create x`, then a definition that aborts, then
+      a `does>` word: `x` silently keeps its plain address, as before
+      this change.
+
+- [ ] **`[ENGINE]` The split track, step 3 next: `s"` text out of line.**
+      Then the split itself (code to its own region, a global code
+      pointer), headers, and read-only code. Start-up is 1 ms slower on
+      the laptop and 5 ms on the Pi after steps 1 and 2, in `find`;
+      the header region (step 5) is expected to win it back and that is
+      to be measured there.
+
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
       after the split track, on both architectures, with underflow kept
       exact by a probe load** (*decided 2026-12-23*; `docs/Engine_Plan.md`,

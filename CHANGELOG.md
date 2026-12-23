@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+Assembly changed on both architectures.
+
+### Faster: a constant, variable, value or deferred word reached by `execute`
+
+These words, and the children of a `does>` word, now share one short piece
+of code and keep what they push in two cells of data beside it. `to`, `is`,
+`defer!` and `does>` write those cells and no longer write into code. This
+is the first part of separating code from data.
+
+A definition that names such a word already compiled it in place, so
+programs run as fast as before. What gains is the word reached another
+way: by `execute`, through a tick, or as the action of a deferred word.
+
+    a constant, by execute                  5.5 ns to 1.5    14.2 ns to 4.6
+    a deferred word, by execute             6.1 ns to 1.8    34.9 ns to 7.3
+    a constant, as a deferred word's action 5.1 ns to 0.6    11.0 ns to 0.9
+
+(laptop, then Pi 400.)
+
+What changes for a program:
+
+- **Each such word takes about 32 bytes more.** `core.fs` takes 181 KB,
+  was 171 (on ARM64 175, was 170).
+- **Start-up is about 1 ms slower** on a laptop, and 88 ms on a Pi 400
+  where it was 83.
+- **`dis` of such a word** shows the shared code and then its two cells,
+  as `\ pushes: 42` and `\ then: return`.
+- **`>body` of a colon word** gave the first number in its code. It gives
+  a number that means nothing; the standard defines `>body` only for a
+  word made with `create`.
+- **`tutorial Machine-Code`** has a new step, "Data behind the code", and
+  a `does>` example.
+
+### Fixed: `does>` twice on a constant or a value (x86-64)
+
+A second `does>` applied to a word made by `constant` or `value` wrote
+past the end of that word's code, and whatever was laid down next with
+`,` was corrupted. ARM64 was right.
+
 ## v0.25.0 — 2026-12-23
 
 **The compiler optimizes, and the standard's core tests pass.** A
