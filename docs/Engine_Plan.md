@@ -2,7 +2,7 @@
 
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
-optimizer path was reopened on 2026-12-21. Steps 1 to 4 are built; the steps
+optimizer path was reopened on 2026-12-21. Steps 1 to 5 are built; the steps
 after it are not.
 
 The reading behind it is in `docs/Papers/`. The items themselves, with
@@ -411,7 +411,39 @@ A literal waits in place of being compiled at once.
 - **Shows in:** `matrix`, `mandel`, `cd16sim`, `i 4 + drop`.
 
 **Built 2026-12-22,** on both architectures. [Compiler.md](Compiler.md) has the
-rules and the shapes under "Waiting Items".
+rules and the shapes under "Waiting Items". Against the baselines saved
+after step 3, so steps 4 and 5 together; the last two columns are the
+whole plan so far against v0.24.0:
+
+| Row | Laptop | Pi 400 | Laptop, of v0.24.0 | Pi, of v0.24.0 |
+|---|---|---|---|---|
+| `fib` | 77 ms, 0.80x | 262 ms, 0.90x | 0.74x | 0.89x |
+| `siev` | 107 ms, 0.89x | 508 ms, 0.95x | 0.68x | 0.87x |
+| `matrix` | 11.5 ms, 0.88x | 32.3 ms, 0.88x | 0.41x | 0.64x |
+| `bubble` | 66 ms, 1.03x | 500 ms, 1.00x | 0.13x | 0.49x |
+| `mandel` | 28 ms, 0.50x | 168 ms, 1.02x | 0.34x | 0.94x |
+| `cd16sim` | 176 ms, 0.81x | 665 ms, 0.92x | 0.28x | 0.51x |
+| `fcp` | 373 ms, 0.68x | 1917 ms, 0.87x | 0.21x | 0.50x |
+| `i 4 + drop` | 0.65 ns, 0.46x | 1.35 ns, 0.84x | | |
+| `var @ drop` | 0.55 ns, 0.36x | at the floor | | |
+| `1 var +!` | 0.77 ns, 0.76x | 0.57 ns, 0.49x | | |
+
+- **Against gforth-fast 0.7.3 on the laptop** BasicForth is now ahead on
+  six of the seven programs (`fcp` 373 ms against 1216, `mandel` 28
+  against 104); `siev` is behind, 107 ms against 78.
+- **`mandel` does not move on the Pi.** Its loop is stack shuffling and
+  multiplies through called primitives, which this step does not touch
+  and step 7 does.
+- **Start-up grew** from 14.8 ms to about 17.5 on the laptop and from 76
+  to 83 on the Pi since step 3: `postpone` is a Forth word now, and
+  `core.fs` has the CORE EXT words. Not from this step, whose own build
+  starts no slower.
+- **x86-64 primitives are aligned now.** Merged alone, this step ran as
+  fast as before; merged with two unrelated branches that added
+  primitives, `bubble` ran 11% slower, because `2@` had moved across a
+  cache line. Every x86-64 primitive now starts on a 16-byte boundary
+  (`docs/Core_Primitives.md`), which brought `bubble` back and took
+  `fcp` from 0.75x to 0.68x and `cd16sim` from 0.88x to 0.81x.
 
 | `core.fs`, optimizations on | x86-64 | ARM64 |
 |---|---|---|

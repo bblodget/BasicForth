@@ -4,6 +4,63 @@
 
 Assembly changed on both architectures.
 
+### Faster: numbers, constants and variables compile into the next word
+
+A number, a constant or a variable's address is no longer pushed and
+then used. It waits for the word that follows:
+
+    1024 4 *        one number, 4096
+    4 +             one add instruction
+    total @         one load
+    x total !       one store
+    1 total +!      one add to memory
+
+With tail calls, against the build before both, on a laptop and on a
+Pi 400:
+
+    mandelbrot         0.50   1.02
+    chess (fcp)        0.68   0.87
+    fib                0.80   0.90
+    CPU simulator      0.81   0.92
+    matrix multiply    0.88   0.88
+
+Since v0.24.0 the chess program runs in 0.21 of its time on the laptop
+and 0.50 on the Pi. Nothing changes in what a program does; `dis` shows
+the new code. `BASICFORTH_OPTIMIZE=0` turns this off with the rest.
+
+### New: the rest of CORE EXT
+
+Eleven standard words: `2>r` `2r>` `2r@`, `roll`, `buffer:`, `c"`,
+`s\"`, `defer!`, `[compile]`, `save-input` and `restore-input`. Every
+word of the standard's CORE and CORE EXT sets is now defined. Each has a
+`help` page.
+
+    s\" one\ttwo\n" type        a tab between, a line end after
+    1 2 3 2 roll . . .           1 3 2
+    100 buffer: scratch          100 bytes, named
+
+An unknown escape in `s\"` is an error (`bad escape: \d`).
+`examples/dice.fs` called its die `roll`; it is `d4` now.
+
+### Fixed: division overflow, strings run twice, `.(`, and more
+
+- **x86-64: a quotient too big for a cell killed BasicForth.**
+  `-9223372036854775808 1 -1 */ .` ended the process with a floating
+  point exception. `*/` `*/mod` `sm/rem` `fm/mod` and `um/mod` now give
+  what ARM64 gives for every input.
+- **`.(` printed a space in front of its text.** `7 . .( hello)`
+  printed `7  hello` and prints `7 hello`. `examples/hello.fs` prints
+  its lines without the leading space.
+- **`s"`, `."` and `abort"` lost a space when one word ran them twice.**
+  The second text of `: two postpone s" postpone s" ; immediate` lost
+  its first space.
+- **`'` or `postpone` with no name after it** quietly used an unrelated
+  word. It is an error now, and `find` does not find an empty name.
+- **ARM64: `quit` inside `[ ]` left the definition open,** and Ctrl-D
+  did nothing afterwards.
+- **`help` and `apropos` are faster:** ten runs of `help [if]` took
+  0.50 s and take 0.31 s.
+
 ### New: tail calls, and tail recursion that does not use the return stack
 
 A definition that ends by calling another word now jumps to it. A word
@@ -110,8 +167,8 @@ run over any number of lines, in a file or typed at the prompt.
 `make run-standard` runs the core tests that most Forth systems are
 checked with, and `make gates` includes it. 822 of 824 test lines pass;
 the two that do not are `find`, which takes an address and a length
-here, and are listed in `tests/standard/expected-failures.txt`. `make coverage` reports which of the standard's words
-are defined: 231 of 435.
+here, and are listed in `tests/standard/expected-failures.txt`. `make
+coverage` reports which of the standard's words are defined: 242 of 435.
 
 ### Fixed: four bugs the standard tests found
 

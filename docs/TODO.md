@@ -54,6 +54,45 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
+      DONE 2026-12-22.** A number, a constant or a variable's address
+      waits for the next word: `1024 4 *` is one number, `4 +` one add,
+      `v @` one load, `x v !` one store. With step 4, against step 3:
+      laptop `mandel` 0.50x, `fcp` 0.68x, `fib` 0.80x, `cd16sim` 0.81x;
+      Pi 400 `fcp` 0.87x, `matrix` 0.88x, `fib` 0.90x, `cd16sim` 0.92x.
+      Left for later, in `docs/Engine_Plan.md`: `cells` and `cell+` are
+      colon words and still called; a `value` is not an operand yet.
+      Built in a cloud session. With it, every x86-64 primitive starts
+      on a 16-byte boundary.
+
+- [x] **The eleven CORE EXT words that were missing. DONE 2026-12-22.**
+      `2>r` `2r>` `2r@` `buffer:` `c"` `defer!` `roll` `s\"`
+      `[compile]` `save-input` `restore-input`. `make coverage`: CORE
+      EXT 49 of 49, 242 of the standard's 435 names. Built in a cloud
+      session.
+
+- [x] **Six fixes the cloud workers found. DONE 2026-12-22.** x86-64
+      divides without dying when the quotient does not fit; `s"` `."`
+      `abort"` and `.(` drop only the space that ends their name; ARM64
+      `quit` drops an open definition; `find` does not find an empty
+      name; `help` reads its pages a line at a time (it was slow enough
+      under qemu to fail a test); the Ctrl-C test waits for what it
+      needs; the suite runs as root.
+
+- [ ] **Start-up time.** 14.8 ms after step 3, about 17.5 ms now on the
+      laptop (76 to 83 on the Pi 400). `postpone` became a Forth word
+      and `core.fs` grew by the CORE EXT words. Measure where loading
+      `core.fs` spends its time before it grows further.
+
+- [ ] **Seen by the workers and left.** `word` drops a space or a tab
+      after a name where `s"` drops only a space. `(nt-by-name)` answers
+      true for an empty name (`action-of` does not check first). A
+      Ctrl-C that lands when the prompt is up but not yet reading takes
+      the next key with it. Three `help` tests are skipped under qemu as
+      too slow and may be affordable now. `help find` does not say that
+      `find` answers -2 for a compile-only word. `save` does not record
+      what `defer!` did.
+
 - [x] **`[ENGINE]` Engine plan, step 4: tail calls. DONE 2026-12-22.**
       A definition whose last thing is a call ends in a jump, by the
       five decisions in `docs/Engine_Plan.md`. Tail recursion runs in
@@ -74,7 +113,7 @@ carry no such limit and run in parallel freely.
       822 of 824 on both architectures, both modes. `*/` and `*/mod`
       round toward zero; a postponed `;`, `s"`, `."` or `abort"` does
       its compiling whatever STATE is; `word` keeps a space that is
-      text. Left, and queued as `fix/worker-findings`: x86-64 dies on a
+      text. Left then, and fixed since in `fix/worker-findings`: x86-64 dies on a
       quotient that does not fit a cell; `s"` `."` `abort"` drop one
       leading space when run twice by one word. Not planned: `to`, `is`,
       `+to` and `'` postponed and run between `[` and `]` act at once
