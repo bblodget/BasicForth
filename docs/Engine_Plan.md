@@ -901,6 +901,14 @@ From a survey of both architectures, 2026-12-21, less what steps 1 to 3 changed.
     says where each is. The Ctrl-C test asks the regions if that is a
     small change. The gate for writes into code waits for step 6.
   - Strings keep a region of their own.
+  - A full data region keeps the message `dictionary full` until the
+    headers move in step 5.
+  - A program that jumps into data ends as any wild jump does, with the
+    process killed.
+  - A single definition of more than 1 MB of code is refused,
+    `definition too long`, on both architectures. ARM64 needs it, since
+    a conditional branch there reaches 1 MB; x86-64 does it so that a
+    program behaves the same on both.
 - **The sizes: code 64 MB, data 64 MB, strings 4 MB, and headers 16 MB
   when they move.** *Decided 2026-12-23,* in place of 512 KB, 1 MB, 128 KB
   and 256 KB. The regions are zero-filled memory that takes real pages
