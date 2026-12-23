@@ -56,7 +56,7 @@
 # safe: calls to it stay calls.
 .equ F2_CLEAN,      0x10            # a colon word that touches no return address
                                     #   but its own, and calls only such words.
-                                    #   `;` sets it, (does>) clears it
+                                    #   `;` sets it
 .equ F2_CALLED,     0x20            # a primitive that has to be called: it reads
                                     #   or moves its return address, or runs an
                                     #   xt that may
@@ -2184,6 +2184,10 @@ msg_defer_store: .ascii "defer!"      # runs on into the next
 msg_not_defer: .ascii ": not a deferred word\n"
 .equ msg_not_defer_len, . - msg_not_defer
 .equ msg_defer_store_len, . - msg_defer_store
+msg_defer_fetch: .ascii "defer@: not a deferred word\n"
+.equ msg_defer_fetch_len, . - msg_defer_fetch
+msg_does_colon: .ascii "does>: the newest word is a colon definition\n"
+.equ msg_does_colon_len, . - msg_does_colon
 msg_not_value: .ascii ": not a value or deferred word\n"
 .equ msg_not_value_len, . - msg_not_value
 msg_uncaught: .ascii "uncaught exception: "
@@ -6015,13 +6019,26 @@ forth_defer_store:
     jmp forth_abort
 
 # defer@ ( xt1 -- xt2 )  fetch a deferred word's current action, the cell IS
-# writes. Standard Forth 2012. It is what >BODY does: applied to a non-deferred
-# xt it gives a number that means something else, or nothing. Checked callers
-# (action-of, SEE) test the Flags2 type first.
+# writes. Standard Forth 2012. Like defer! it refuses anything else, and tells a
+# deferred word the same way: a record that goes on to EXECUTE.
 .balign 16
 .global forth_defer_fetch
 forth_defer_fetch:
-    jmp forth_to_body
+    mov (%r15), %rax                    # xt1
+    call data_record
+    test %rdx, %rdx
+    jz .Ldf_type_err
+    lea forth_execute(%rip), %rcx
+    cmp %rcx, CELL(%rdx)
+    jne .Ldf_type_err
+    mov (%rdx), %rax
+    mov %rax, (%r15)
+    ret
+.Ldf_type_err:
+    lea msg_defer_fetch(%rip), %rsi
+    mov $msg_defer_fetch_len, %rdx
+    call platform_write
+    jmp forth_abort
 
 # ---------- :NONAME ----------
 # :NONAME ( -- xt )
@@ -7108,10 +7125,10 @@ forth_constant:
 # The word's type code changes with it. It is 0 while that is being done, since a
 # Ctrl-C can stop here and a plain call is right either way.
 #
-# Two kinds of word are not data words. A colon definition has no record: does>
-# puts a jump in the middle of its code, and what is left stays plain code. And
-# after a marker run between CREATE and DOES>, LATEST is not the word that
-# colon_code_len_addr was left at; that one is gone, and nothing is done.
+# Two kinds of word are not data words. A colon definition, or a :noname, has no
+# record and nothing to go on to: that is an error, and its code is left as it
+# was. And after a marker run between CREATE and DOES>, LATEST is not the word
+# that colon_code_len_addr was left at; that one is gone, and nothing is done.
 .balign 16
 .global forth_does_runtime
 forth_does_runtime:
@@ -7133,14 +7150,11 @@ forth_does_runtime:
     mov %rcx, CELL(%rax)
     movb $T_DOES, 9(%r12)
 2:  ret
-1:  # A colon definition: JMP rel32 at offset 13 of finished code
-    andb $~F2_CLEAN, 9(%r12)       # what `;` found is about to be overwritten
-    lea 12(%rax), %rdx             # its code (past CodeLen + 8-byte SrcMeta)
-    movb $0xE9, 13(%rdx)
-    lea 18(%rdx), %rax
-    sub %rax, %rcx                 # does_body - the address after the JMP
-    mov %ecx, 14(%rdx)
-    ret
+1:  # A colon definition: refused
+    lea msg_does_colon(%rip), %rsi
+    mov $msg_does_colon_len, %rdx
+    call platform_write
+    jmp forth_abort
 
 # DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
 # Compile-time: emit CALL (does>) + RET, then continue compiling

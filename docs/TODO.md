@@ -81,11 +81,11 @@ carry no such limit and run in parallel freely.
       at xt-8 (`docs/Engine_Plan.md`, "Steps 1 and 2, Built"). By
       `execute`: 5.5 ns to 1.5 on the laptop, 14.2 to 4.6 on the Pi.
       `make gates-all` and the Pi 400 passed with the switch on and off.
-      **Open, Brandon's:** should `does>` on a word that `create` did
-      not make (a colon definition) be an error? It is the one place
-      that still writes into finished code, so the read-only step needs
-      the answer. And should `defer@` on a word that is not deferred be
-      refused, as `defer!` is? It returns a meaningless number today.
+      **Decided and built 2026-12-23:** `does>` on a colon definition
+      or a `:noname` is an error, so nothing in the engine writes into
+      finished code; and `defer@` refuses a word that is not deferred,
+      as `defer!` does. `does>` on a constant, value or deferred word
+      still works: it writes only data.
       **Seen and left:** `create x`, then a definition that aborts, then
       a `does>` word: `x` silently keeps its plain address, as before
       this change.

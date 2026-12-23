@@ -641,9 +641,6 @@ switch on.
 - **Bytes laid down by hand**, `[ $58 c, ]`: machine code that nothing here can
   judge. A return that an earlier `exit` had already converted stays a jump. That
   is safe, since what matters there is the callee.
-- `does>` run on a finished colon word. It overwrites part of the word, and `(does>)`
-  clears the flag. A reference to LATEST is always a plain call, so nothing can
-  have jumped to that word before.
 
 ### Tail Recursion
 

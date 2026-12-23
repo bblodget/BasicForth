@@ -12133,9 +12133,11 @@ assert_result "type code: a variable is 5"        "variable w $nt"            "1
 assert_result "type code: does> makes it 6"       ": mk create , does> @ ; 5 mk w $nt"  "106"
 assert_result "type code: a 2constant is 6"       "1 2 2constant w $nt"       "106"
 assert_result "type code: does> on a constant"    ": d does> 1+ ; 5 constant w d $nt"   "106"
-# does> on a colon definition overwrites the middle of it: still plain code.
+# does> on a colon definition is refused, and the word is left as it was.
 assert_result "type code: does> leaves a colon word 0" \
-    ": d does> 1+ ; : w 1 2 3 4 5 ; d $nt"  "100"
+    ": d does> 1+ ; : w 1 2 3 4 5 ; d
+$nt"  "does>: the newest word is a colon definition
+100"
 # A marker run between create and does> leaves LATEST at an older word, which is
 # not the word being patched and must keep its own code.
 assert_result "type code: does> spares an unrelated word" \
@@ -12429,7 +12431,7 @@ dw ">body of each created kind"             "' v >body v = . ' c >body c = . ' c
 dw ">body is where the word began, and on a cell" "create x here x = . ' x >body here = . here 7 and ."  "-1 -1 0"
 dw ">body before and after does>"           "create x 5 , ' x >body p1 ' x >body = . ' x >body @ ."  "-1 5"
 dw ">body of a value and a constant"        "' u >body . 8 to u ' u >body . ' k >body ."  "7 8 5"
-dw ">body and defer@ of other words come back" "' dup >body drop ' ones >body drop ' dup defer@ drop ' k defer@ drop depth ."  "0"
+dw ">body of other words comes back"        "' dup >body drop ' ones >body drop depth ."  "0"
 
 # to, is, defer!, defer@ and action-of.
 dw "to, typed: every way to read the value" ": t u ; 8 to u u . t . ' u execute ."  "8 8 8"
@@ -12449,6 +12451,25 @@ for dw_x in 'k' 'v' 'u' 'w' 'ones' 'dup'; do
 u . ' ones ' d defer! d ."  "defer!: not a deferred word 7 1111"
 done
 dw "defer! refuses one that does> has changed" "defer e x1 ' dup ' e defer!"  "defer!: not a deferred word"
+for dw_x in 'k' 'v' 'c' 'u' 'w' 'ones' 'dup'; do
+    dw "defer@ refuses what is no deferred word: $dw_x" "' $dw_x defer@
+depth . ' d defer@ ' ones = ."  "defer@: not a deferred word 0 -1"
+done
+dw "defer@ refuses it when compiled, and can be caught" ": t defer@ ; ' k ' t catch . drop ' d t ' ones = ."  "defer@: not a deferred word -1 -1"
+dw "defer@ refuses one that does> has changed" "defer e ' ones is e x1 ' e defer@"  "defer@: not a deferred word"
+
+# does> on a colon definition or a :noname has nothing to change: an error, and
+# the word still runs as it was written.
+dw "does> refuses a colon definition, which stays as it was" ": x 1 2 3 4 5 6 7 8 + + + + + + + ; q1
+x . q2
+x . : y x ; y ."  "does>: the newest word is a colon definition 36 does>: the newest word is a colon definition 36 36"
+dw "does> refuses an empty colon definition" ": x ; q1
+5 x . depth ."  "does>: the newest word is a colon definition 5 0"
+dw "does> refuses a :noname, which stays as it was" "variable h :noname 1 2 3 4 5 6 7 8 + + + + + + + ; h ! q1
+h @ execute . depth ."  "does>: the newest word is a colon definition 36 0"
+dw "does> refuses the defining word itself" ": x does> 1+ ; x
+5 constant j x j ."  "does>: the newest word is a colon definition 6"
+dw "does> on a colon definition can be caught" ": x 5 ; ' q1 catch . x ."  "does>: the newest word is a colon definition -1 5"
 
 # does>. A reference to a word while it is LATEST, which only `-1 state !` can
 # compile, has to be a call, since does> can still change what the word does.
@@ -12751,11 +12772,13 @@ tc "recurse at exit, with hand-laid code after it" \
 tc "recurse in a does> body calls the defining word" \
     ': mk dup 0= if drop pb exit then create , does> pa @ recurse ; 0 mk 5 mk x : t 0 [ '\'' x drop ] mk ; [[ t ]]'  "[B]"
 
-# --- a colon word that does> patches afterwards ---
-# (On x86-64 the patch lands inside an instruction of such a word, which then
-# cannot be run at all; its clean bit is looked at below.)
-[ $tc_arch = arm64 ] && tc "a patched word that returns past its caller" \
-    ': pt does> drop r> drop ; : w 1 2 3 4 2drop 2drop ; pt : t pa w ; : u t pb ; : v u pc ; [[ v ]]'  "[ABC]"
+# --- a colon word that does> is run on ---
+# It is refused, so the word stays clean and a call that ends a definition is
+# still a jump to it.
+tc "a colon word that does> was run on is as it was" \
+    ': pt does> drop r> drop ; : w pa ; pt
+: t w ; : u t pb ; : v u pc ; [[ v ]]'  "does>: the newest word is a colon definition
+[ABC]"
 
 # --- the switch, moved while running ---
 tc "a word compiled with the switch off keeps its rules" \
@@ -12892,7 +12915,8 @@ tb "room made by allot"                ': t [ 8 allot ] ;'                  n
 tb "bytes laid down after it"          ': t p ; 5 c, 5 ,'                   y
 tb "recurse"                           ': t 1- recurse ;'                   y
 tb "locals"                            ': t {: a b :} a b 2drop ;'          y
-tb "a word does> has patched"          ': pt does> drop ; : t 1 2 3 4 2drop 2drop ; pt'  n
+tb "a word does> was refused on"       ': pt does> drop ; : t 1 2 3 4 2drop 2drop ; pt
+'  y
 tb "a word after an abandoned one"     ': bad r> [ 1 c, ] nosuchword
 : t p ;'                               y
 

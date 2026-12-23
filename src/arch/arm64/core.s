@@ -57,7 +57,7 @@
 // safe: calls to it stay calls.
 .equ F2_CLEAN,      0x10            // a colon word that touches no return address
                                     //   but its own, and calls only such words.
-                                    //   `;` sets it, (does>) clears it
+                                    //   `;` sets it
 .equ F2_CALLED,     0x20            // a primitive that has to be called: it reads
                                     //   or moves its return address or the stack
                                     //   those are on, or runs an xt that may
@@ -2141,6 +2141,10 @@ sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
 msg_undef_defer: .ascii ": uninitialized deferred word\n"
 .equ msg_undef_defer_len, . - msg_undef_defer
+msg_defer_fetch: .ascii "defer@: not a deferred word\n"
+.equ msg_defer_fetch_len, . - msg_defer_fetch
+msg_does_colon: .ascii "does>: the newest word is a colon definition\n"
+.equ msg_does_colon_len, . - msg_does_colon
 msg_defer_store: .ascii "defer!"      // runs on into the next
 msg_not_defer: .ascii ": not a deferred word\n"
 .equ msg_not_defer_len, . - msg_not_defer
@@ -6632,12 +6636,27 @@ forth_defer_store:
     B forth_abort
 
 // defer@ ( xt1 -- xt2 )  fetch a deferred word's current action, the cell IS
-// writes. Standard Forth 2012. It is what >BODY does: applied to a non-deferred
-// xt it gives a number that means something else, or nothing. Checked callers
-// (action-of, SEE) test the Flags2 type first.
+// writes. Standard Forth 2012. Like defer! it refuses anything else, and tells a
+// deferred word the same way: a record that goes on to EXECUTE.
 .global forth_defer_fetch
 forth_defer_fetch:
-    B forth_to_body
+    LDR X9, [X19]                       // xt1
+    STP X29, X30, [SP, #-16]!
+    BL data_record
+    LDP X29, X30, [SP], #16
+    CBZ X10, .Ldf_type_err
+    LDR X11, [X10, #CELL]
+    ADR X12, forth_execute
+    CMP X11, X12
+    B.NE .Ldf_type_err
+    LDR X9, [X10]
+    STR X9, [X19]
+    RET
+.Ldf_type_err:
+    ADR X0, msg_defer_fetch
+    MOV X1, #msg_defer_fetch_len
+    BL platform_write
+    B forth_abort
 
 // ---------- :NONAME ----------
 // :NONAME ( -- xt )
@@ -7753,10 +7772,10 @@ forth_constant:
 // The word's type code changes with it. It is 0 while that is being done, since a
 // Ctrl-C can stop here and a plain call is right either way.
 //
-// Two kinds of word are not data words. A colon definition has no record: does>
-// puts a branch in the middle of its code, and what is left stays plain code. And
-// after a marker run between CREATE and DOES>, LATEST is not the word that
-// colon_code_len_addr was left at; that one is gone, and nothing is done.
+// Two kinds of word are not data words. A colon definition, or a :noname, has no
+// record and nothing to go on to: that is an error, and its code is left as it
+// was. And after a marker run between CREATE and DOES>, LATEST is not the word
+// that colon_code_len_addr was left at; that one is gone, and nothing is done.
 .global forth_does_runtime
 forth_does_runtime:
     STP X29, X30, [SP, #-16]!
@@ -7781,18 +7800,11 @@ forth_does_runtime:
     MOV W9, #T_DOES
     STRB W9, [X22, #9]
 2:  RET
-1:  // A colon definition: B at offset 20 of finished code
-    AND W9, W9, #~F2_CLEAN          // what `;` found is about to be overwritten
-    STRB W9, [X22, #9]
-    ADD X0, X10, #12+20             // past CodeLen + 8-byte SrcMeta, and 20
-    SUB X11, X12, X0                // byte offset = does_body - patch_addr
-    ASR X11, X11, #2                // word offset (B uses word offset)
-    AND W11, W11, #0x3FFFFFF        // mask to 26 bits
-    MOV W12, #0x14000000            // B opcode base
-    ORR W12, W12, W11
-    STR W12, [X0]
-    ADD X1, X0, #4
-    B platform_flush_icache
+1:  // A colon definition: refused
+    ADR X0, msg_does_colon
+    MOV X1, #msg_does_colon_len
+    BL platform_write
+    B forth_abort
 
 // DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
 // Compile-time: emit BL (does>) + epilog, then compile prolog for

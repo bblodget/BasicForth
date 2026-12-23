@@ -206,12 +206,10 @@ Ctrl-C can stop in the middle.
 It works on any data word, not only a `create`d one: on a constant the does-body
 finds the number, on a value its contents, on a deferred word the xt of its action.
 
-**On a colon definition** there is no record. `does>` puts a jump to the does-body
-in the middle of the definition's code, at offset 13 on x86-64 and 20 on ARM64.
-What is left is still plain code, and the word keeps its type code, 0 or
-`T_NONAME`. Its `F2_CLEAN` flag goes, since the code after `does>` may do anything
-(see [Compiler.md](Compiler.md)). This is the one thing that writes to the code of
-a finished word.
+**On a colon definition** or a `:noname` there is no record, and `does>` is
+refused: `does>: the newest word is a colon definition`, and an abort. The word
+is left as it was. So nothing in the engine writes to the code of a finished
+word.
 
 After a `marker` that ran between `create` and `does>`, the word is gone and
 `does>` does nothing.
