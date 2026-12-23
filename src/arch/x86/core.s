@@ -2617,6 +2617,7 @@ wait_flush:
     push %rcx
     push %rdx
     push %rbp
+    push %r10                       # compile_item uses it to copy a comparison
     mov wait_count(%rip), %rbp
     movq $0, wait_count(%rip)       # first: a full dictionary throws from here,
     lea wait_items(%rip), %rbx      #   and THROW flushes
@@ -2626,6 +2627,7 @@ wait_flush:
     add $16, %rbx
     dec %rbp
     jnz 1b
+    pop %r10
     pop %rbp
     pop %rdx
     pop %rcx
