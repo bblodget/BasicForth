@@ -760,10 +760,13 @@ From a survey of both architectures, 2026-12-21.
 
   So of the three, data is the one a program can fill by itself, and code
   has stayed under 200 KB with everything loaded.
+- **The sizes: code 512 KB, headers 256 KB, data 1 MB.** *Decided
+  2026-12-23.* Each is more than twice the most measured above, and the
+  data region holds `cd16sim` three times over.
 - **ARM64 reaches data from code with `ADR` or a literal `LDR`, which
-  span 1 MB** (step 3). Code and data regions that together stay inside
-  1 MB keep those; anything larger needs `ADRP` and a second instruction
-  at each such place.
+  span 1 MB** (step 3). With those sizes code and data together are
+  larger than that, so each such place takes `ADRP` and a second
+  instruction. *Decided 2026-12-23,* for the room to grow.
 
 ## After These
 
