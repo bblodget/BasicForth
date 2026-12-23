@@ -524,14 +524,16 @@ deferred words reached through a stub.
    written, so a string area is the smallest first region.
 4. **The split, with data staying put.** Code moves to its own region
    inside the binary's image; `here`, `,`, `allot` and `create` keep their
-   meaning; only the compiler uses the second pointer.
+   meaning; only the compiler uses the second pointer. Every rollback
+   saves and restores one record with room for three pointers.
+5. **Headers to a region of their own.** The third pointer in that
+   record comes into use; no rollback site changes again.
+6. **Code read-only outside of compiling.** A merge of its own, so that a
+   writer of finished code that was missed shows as a fault there.
 
-**Its slot is chosen after step 4,** with the numbers from steps 1 to 4 in
-hand: before step 5 if a Mac port, the ELF or quotations has become the
-next thing wanted, otherwise after step 7. Steps 5 to 7 add emitters, and
-the split changes the pointer every emitter writes through, so whichever
-comes second converts the other's work; that conversion is mechanical
-either way.
+**Its slot is after step 7** (*decided 2026-12-22*). Steps 6 and 7 add
+emitters, and the split changes the pointer every emitter writes through;
+converting them is mechanical.
 
 ### What the code assumes today
 
@@ -575,11 +577,12 @@ From a survey of both architectures, 2026-12-21.
 
 **Questions the design has to answer:**
 
-- Do headers stay with data or go with code? Lookups work either way;
-  rollback, `marker` and the session mark gain a third pointer if headers
-  get a region of their own, which the standalone ELF would want.
-- Is code read-only from the first step of the split, or does that come
-  later? `does>`, `create` and `defer` all write finished code today.
+- **Headers: a region of their own.** *Decided 2026-12-22.* Three
+  regions is the design, for the standalone ELF, built in two merges:
+  code moves first, headers after.
+- **Code is read-only in a later merge,** not from the first.
+  *Decided 2026-12-22.* A Mac port needs it; the split lands with the
+  code region still writable.
 - A register or a global for the code pointer? Only the compiler uses it,
   but the fault, dictionary-full and break paths have to restore it.
 - How is the 512 KB divided?
