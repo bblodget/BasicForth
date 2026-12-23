@@ -11413,6 +11413,312 @@ hw_check "a worker thread: refill is false, and the file being loaded keeps its 
 rm -rf "$rf_dir"
 
 # =========================================================================
+section "CORE EXT: the return stack pair, roll, strings with escapes, save-input and the rest"
+# =========================================================================
+
+# --- 2>r 2r> 2r@ ---------------------------------------------------------
+assert_result "2>r puts x2 on top: r> brings it back first" \
+    ': t 1 2 2>r r> r> ; t . . depth . ." end"'                "1 2 0 end"
+assert_result "2>r is swap >r >r, 2r> is r> r> swap" \
+    ': a 1 2 2>r r> r> swap ; : b 1 2 swap >r >r 2r> ; a . . b . . ." end"'  "2 1 2 1 end"
+assert_result "2r@ copies the pair and leaves it" \
+    ': t 1 2 2>r 2r@ 2r> depth . ; t . . . . depth . ." end"'  "4 2 1 2 1 0 end"
+assert_result "r@ after 2>r is x2" \
+    ': t 1 2 2>r r@ 2r> 2drop ; t . ." end"'                   "2 end"
+assert_result "a pair and a single item nest either way" \
+    ': t 7 >r 1 2 2>r 8 >r r> 2r> r> ; t . . . . depth . ." end"'  "7 2 1 8 0 end"
+assert_result "two pairs nest" \
+    ': t 1 2 3 4 2>r 2>r 2r@ 2r> 2r> ; t . . . . . . ." end"'  "4 3 2 1 2 1 end"
+assert_result "a pair across a do loop, and one inside each pass" \
+    ': t 5 6 2>r 3 0 do i dup 10 * 2>r 2r@ + . 2r> 2drop loop 2r> . . ; t ." end"' \
+    "0 11 22 6 5 end"
+assert_result "a pair across nested loops with i, j and leave" \
+    ': t 5 6 2>r 2 0 do 9 0 do i 2 = if leave then i j 2>r 2r> . . loop loop 2r> . . ; t ." end"' \
+    "0 0 0 1 1 0 1 1 6 5 end"
+assert_result "a pair beside locals, and an exit with them" \
+    ': t {: a b | c :} a b 2>r 5 to c b a c 2r@ 2r> a 1 = if exit then 99 ; 1 2 t . . . . . . . ." end"' \
+    "2 1 2 1 5 1 2 end"
+assert_result "a pair across calls, a catch and a throw" \
+    ": x 3 4 2>r 9 throw ; : w 10 20 2>r 2r> + ; : t 1 2 2>r w ['] x catch 2r> ; t . . . . depth . .\" end\"" \
+    "2 1 9 30 0 end"
+assert_result "a pair as the last thing before ; in a word that is called last" \
+    ': p 2>r 2r@ 2r> ; : q p ; : r q ; 3 4 r . . . . depth . ." end"'  "4 3 4 3 0 end"
+# Return addresses, taken two at a time: the same as r> r> 2drop, and the same
+# whether or not calls at the end of a word become jumps.
+assert_result "2r> 2drop returns past two callers, as r> r> 2drop does" \
+    ': a 2r> 2drop ; : b a 66 emit ; : c b 67 emit ; : d c 68 emit ;
+: e r> r> 2drop ; : f e 70 emit ; : g f 71 emit ; : h g 72 emit ; d h'     "DH"
+assert_result "...and when each call is the last in its word" \
+    ': a 2r> 2drop ; : b a ; : c b ; : d c 68 emit ; : e d 69 emit ; e'      "DE"
+for cext_w in '2>r' '2r>' '2r@'; do
+    assert_error "$cext_w is compile-only" "1 2 $cext_w"           "compile only: $cext_w"
+done
+
+# --- roll ----------------------------------------------------------------
+assert_result "0 roll does nothing"     '5 6 0 roll . . depth . ." end"'                "6 5 0 end"
+assert_result "1 roll is swap"          '5 6 7 1 roll . . . depth . ." end"'            "6 7 5 0 end"
+assert_result "2 roll is rot"           '4 5 6 7 2 roll . . . . depth . ." end"'        "5 7 6 4 0 end"
+assert_result "3 roll, compiled"        ': t 3 roll ; 4 5 6 7 8 t . . . . . ." end"'    "5 8 7 6 4 end"
+assert_result "roll of the bottom item" '9 0 roll . 8 9 1 roll . . depth . ." end"'     "9 8 9 0 end"
+assert_error  "roll with nothing to roll is an underflow"   '0 roll'                    "stack underflow"
+assert_error  "roll from under the stack is an underflow"   '1 2 5 roll'                "stack underflow"
+assert_error  "...from far under it, too"                   '1 2 600 roll'              "stack underflow"
+assert_error  "...and by a negative count"                  '1 2 -1 roll'               "stack underflow"
+
+# --- s\" -----------------------------------------------------------------
+cext_bytes=': .bytes ( c-addr u -- ) base @ >r decimal dup . ." : " bounds ?do i c@ . loop ." end" r> base ! ;'
+cext_all='\a\b\e\f\l\m\n\q\r\t\v\z\"\x4a\xfF\\ok'
+cext_want='19 : 7 8 27 12 10 13 10 10 34 13 9 11 0 34 74 255 92 111 107 end'
+assert_result 's\": every escape, interpreting'  "$cext_bytes"$'\n'"s\\\" $cext_all\" .bytes"             "$cext_want"
+assert_result 's\": every escape, compiled'      "$cext_bytes"$'\n'": t s\\\" $cext_all\" .bytes ; t"     "$cext_want"
+assert_result 's\": every escape, postponed' "$cext_bytes
+: ps postpone s\\\" ; immediate
+: t ps $cext_all\" .bytes ; t"                                                                         "$cext_want"
+assert_result 's\": postponed, between [ and ]' "$cext_bytes
+: ps postpone s\\\" ;
+: t [ ps $cext_all\" ] .bytes ; t"                                                                     "$cext_want"
+assert_error  's\": postponed, with no definition open' ': ps postpone s\" ;
+ps x"'                                                         "no definition is open: ps"
+assert_result 's\": the text after an escaped quote is text, after the last one is not' \
+    's\" a\"b" type 5 . ." end"'                               'a"b5 end'
+assert_result 's\": the space after it is not text, a second one is' \
+    "$cext_bytes"$'\n''s\"  \x20" .bytes : t s\"  x" .bytes ; t' "2 : 32 32 end2 : 32 120 end"
+assert_result 's\": an empty string, both ways' ': t s\" " nip ; s\" " nip . t . ." end"'  "0 0 end"
+assert_result 's\": text with no escape is what s" gives' \
+    ': t s\" plain" s" plain" compare ; t . s\" plain" s" plain" compare . ." end"'  "0 0 end"
+assert_result 's\": \x is hex in any base, and leaves it alone' "$cext_bytes
+binary s\\\" \\x7e\" .bytes base @ decimal . hex : t s\\\" \\x10\" ; decimal t .bytes .\" stop\""    "1 : 126 end2 1 : 16 endstop"
+assert_error  's\": an unknown escape is refused'              's\" ab\d"'            'bad escape: \d'
+assert_error  's\": ...in a definition too'                    ': t s\" ab\d" ;'      'bad escape: \d'
+assert_result 's\": ...which is given up'                      ': t 1 ;
+: t 2 s\" ab\d" ;
+t . depth . ." end"'                                           "1 0 end"
+assert_result 's\": the letters are lower case'                's\" \N"'              'bad escape: \N'
+assert_result 's\": \x takes two digits, and BASE survives without them' 's\" \x4"
+10 . ." a "
+s\" \x4g"
+10 . ." b"'                                                    'bad escape: \x
+10 a  ok
+bad escape: \x
+10 b'
+assert_error  's\": a compiled one has to end'                 ': t s\" abc'          "? unterminated string"
+assert_error  's\": ...and a quote after a backslash is no end' ': t s\" abc\"'       "? unterminated string"
+assert_error  's\": ...nor is a backslash at the end of a line' ': t s\" abc\'        "? unterminated string"
+assert_result 's\": an interpreted one takes the rest of the line, like s"' 's\" a\tb
+type s" cd
+type'                                                          $'a\tb ok\ncd'
+assert_result 's\": it and s" take turns with two buffers'     's" one" s\" t\x77o" type type'  "twoone"
+assert_result 's\" and c": compiling leaves those buffers alone' \
+    's" one" s\" two" : t s\" x\n" c" y" ; : u s\" x\n" c" y" ; type type'            "twoone"
+assert_result 's\": it does not write over what WORD returned' \
+    'bl word abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz s\" 012345678901234567890" 2drop count type ." |"' \
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz|"
+assert_error  's\": no room left for the text' 'unused 100 - allot
+: t s\" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;'  "dictionary full"
+# The space above HERE holds the start of the text, but not the whole of it.
+for cext_w in 's\"' 'c"'; do
+    assert_result "$cext_w: ...and nothing is written past the end" \
+        ": past 0 here unused + 24 over + swap do  i c@ [char] Q = +  loop ;
+: t [ unused 60 - allot ] $cext_w QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\" ;
+past ."                                                        "dictionary full
+0 "
+done
+
+# --- c" ------------------------------------------------------------------
+assert_result 'c": a counted string'                           ': t c" abc" ; t c@ . t count type ." |" depth .'  "3 abc|0"
+assert_result 'c": an empty one'                               ': t c" " ; t c@ . ." end"'       "0 end"
+assert_result 'c": the space after it is not text, a second one is' ': t c"  x" ; t count type ." |"'  " x|"
+assert_result 'c": in the middle of a definition with locals'  ': t {: a :} a c" pq" count a + ; 5 t . drop . ." end"'  "7 5 end"
+assert_result 'c": a backslash is text'                        ': t c" a\n" ; t count type ." |"'   'a\n|'
+assert_error  'c" is compile-only'                             'c" abc"'                            'compile only: c"'
+assert_error  'c": it has to end'                              ': t c" abc'                         "? unterminated string"
+assert_result 'c": postponed, between [ and ] and in a word a definition runs' ': pc postpone c" ;
+: t [ pc xy" ] count type ;
+: qc postpone c" ; immediate : u qc zw" count type ; t u'      "xyzw"
+assert_error  'c": postponed, with no definition open'         ': pc postpone c" ;
+pc x"'                                                         "no definition is open: pc"
+
+# --- buffer: -------------------------------------------------------------
+assert_result "buffer: reserves its bytes and no more"         '100 buffer: b here b - . depth . ." end"'  "100 0 end"
+assert_result "buffer: gives an aligned address"               '3 allot 5 buffer: b 1 buffer: c b 7 and c 7 and + . ." end"'  "0 end"
+assert_result "buffer: holds what is stored, beside another"   '16 buffer: b 8 buffer: c 1 b ! 2 b cell+ ! 3 c !
+: t b @ . b cell+ @ . c @ . ; t ." end"'                       "1 2 3 end"
+assert_result "buffer: of nothing is a name"                   '0 buffer: b b here = . ." end"'      "-1 end"
+
+# --- defer! --------------------------------------------------------------
+assert_result "defer! installs an action, for callers compiled before too" \
+    ": h 72 emit ; : g 71 emit ; defer d : u d ; ' h ' d defer! u d ' g ' d defer! u d depth ."      "HHGG0"
+assert_result "defer@ gives back what defer! put there"        "defer d ' dup ' d defer! ' d defer@ ' dup = . .\" end\""  "-1 end"
+assert_result "defer! in a definition, with xts from the stack" \
+    ": set ( xt xt -- ) defer! ; defer d ' 1+ ' d set 5 d . .\" end\""                                "6 end"
+cext_i=0
+for cext_def in ': d 42 ;' '42 value d' '42 constant d' 'variable d 42 d !' "' dup value d"; do
+    cext_i=$((cext_i + 1))
+    assert_error "defer! refuses what is not a deferred word ($cext_i)" "$cext_def"$'\n'"' dup ' d defer!"  "defer!: not a deferred word"
+done
+assert_result "...and leaves it as it was"                     ": d 42 ; ' dup ' d ' defer! catch drop
+' dup ' drop defer!
+d . 1 2 drop . .\" end\""                                      "42 1 end"
+
+# --- [compile] -----------------------------------------------------------
+assert_result "[compile] of an immediate word compiles it" \
+    ': endif [compile] then ; immediate : t if 1 . endif 2 . ; 0 t -1 t ." end"'                      "2 1 2 end"
+assert_result "[compile] of an ordinary word is that word" \
+    '5 constant k 6 value v variable w 7 w ! defer d : e 8 ; '"' e ' d defer!"'
+: t [compile] k [compile] v [compile] w [compile] @ [compile] d [compile] e ; t . . . . . depth . ." end"'  "8 8 7 6 5 0 end"
+assert_result "[compile] of a return stack word"               ': t 1 2 [compile] >r 3 [compile] r> ; t . . . ." end"'   "2 3 1 end"
+assert_result '[compile] of s" and s\" compiles a string, between [ and ] too' \
+    ': cs [compile] s" ; : ce [compile] s\" ; : t [ cs ab" ce c\x64" ] type type ; t'                "cdab"
+assert_error  "[compile] is compile-only"                      '[compile] dup'          "compile only: [compile]"
+assert_error  "[compile] names a word it cannot find"          ': t [compile] nosuchword ;'  "? nosuchword"
+
+# --- save-input and restore-input ----------------------------------------
+# rs-save and rs-back keep the cells in memory, so one place can be gone back to
+# more than once and nothing is on the stack in between.
+cext_dir=$(mktemp -d)
+cat > "$cext_dir/place.fs" <<'CE'
+create rs-cells 40 cells allot
+: rs-save ( -- )  save-input  dup 1+ 0 do  rs-cells i cells + !  loop ;
+: rs-back ( -- flag )  0 rs-cells @ do  rs-cells i cells + @  -1 +loop  restore-input ;
+variable rs-n
+: rs-again ( u -- flag )  1 rs-n +!  rs-n @ > ;
+CE
+# cext_load NAME [LINES]: load a file whose first line loads the words above, then
+# type LINES. Only what was printed comes back, on one line, with runs of spaces as one.
+cext_file() { { printf 'include %s/place.fs\n' "$cext_dir"; cat; } > "$cext_dir/$1"; }
+cext_load() {
+    printf '%s\n' "${2:-bye}" |
+        BASICFORTH_SESSION=0 BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH "$cext_dir/$1" 2>&1 |
+        sed '/^> /d; /^>$/d; /^\.\.\. /d' | tr '\n' '~' | tr -s ' '
+}
+cext_words=$(cat "$cext_dir/place.fs")
+
+assert_result "save-input leaves a count and that many cells"  'depth save-input depth over - 2 - . n'      "0 "
+assert_result "restore-input takes them and answers false"     ': t 7 save-input restore-input ; t . . depth . ." end"'  "0 7 0 end"
+assert_result "a typed line: back on the same line" "$cext_words
+rs-save .\" a\" 3 rs-again [if] rs-back [then] .\" b\" depth ."                                      "aaab2"
+assert_result "a typed line: with the flag, false each time" "$cext_words
+rs-save rs-n @ 0= [if] 1 rs-n ! rs-back [then] . .\" end\""                                          "0 end"
+assert_result "a typed line: the place is as it was after a name, for WORD" "$cext_words
+: t rs-save parse-word 2drop 2 rs-again if rs-back drop then [char] ) word .\" |\" count type .\" |\" ;
+t   x y)"                                                      "|  x y|"
+assert_result "the prompt: another line, even one as long, cannot be gone back from" "$cext_words
+rs-save      99 . .\" one\"
+rs-back    . 98 . .\" two\""                                   "99 one ok
+-1 98 two"
+hw_check "a pipe: a refilled line cannot either, and stays as it is" \
+    "$(run_forth "$cext_words
+: t rs-save refill drop rs-back . ;
+t 1 .
+.\" \" 40 2 + ." | sed '/^> /d; /^\.\.\. /d' | tr '\n' '~')"   "-1 42  ok~"
+hw_check "a pipe: a refill that finds nothing leaves the way back open" \
+    "$(printf '%s\n: t rs-save refill . 2 rs-again if rs-back . then ;\nt 40 2 + .\n' "$cext_words" |
+       BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1 | sed '/^> /d' | tr '\n' '~')"  "0 0 42  ok"
+
+cext_file lines.fs <<'CE'
+rs-save .( one )
+: ce-a 1 ; .( two )
+
+: ce-b
+  2 ; .( three )
+3 rs-again [if] rs-back .( not this) [then] .( four )
+rs-bad-word
+CE
+cext_out=$(cext_load lines.fs 'see ce-a
+see ce-b
+where ce-b
+ce-a ce-b + .
+bye')
+hw_check "a file: back over several lines, more than once"     "$cext_out" 'one two three one two three one two three four '
+hw_check "a file: errors after it name the right line"         "$cext_out" "lines.fs:8: ? rs-bad-word"
+sed -i '$d' "$cext_dir/lines.fs"
+cext_out=$(cext_load lines.fs 'see ce-a
+see ce-b
+where ce-b
+ce-a ce-b + .
+bye')
+hw_check "a file: SEE shows a definition that was read again"  "$cext_out" '~: ce-a 1 ; .( two )~'
+hw_check "a file: ...on two lines, too"                        "$cext_out" '~: ce-b~ 2 ; .( three )~'
+hw_check "a file: WHERE is right for it"                       "$cext_out" 'lines.fs:5'
+hw_check "a file: and it runs"                                 "$cext_out" '~3 ok~'
+# The line restore-input leaves holds a definition of its own.
+cext_file ends.fs <<'CE'
+rs-save
+: ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]
+CE
+hw_check "a file: SEE of a definition on the line that was left" \
+    "$(cext_load ends.fs 'see ce-e')"                            ': ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]~'
+cext_file early.fs <<'CE'
+rs-save
+
+: ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]
+.( end )
+CE
+hw_check "a file: ...and when that is several lines further on" \
+    "$(cext_load early.fs 'see ce-e')"                           ': ce-c 1 ; : ce-d 2 ; 2 rs-again [if] : ce-e 5 ; rs-back [then]~ ok'
+cext_file again.fs <<'CE'
+rs-save : ce-f 1 ;
+2 rs-again [if] rs-back [then]
+CE
+hw_check "a file: SEE of a definition on the line that was gone back to" \
+    "$(cext_load again.fs 'see ce-f')"                           'rs-save : ce-f 1 ;~'
+cext_file fwd.fs <<'CE'
+rs-save .( a )
+: ce-next refill drop refill drop ;
+2 rs-again 0= [if] .( b ) [else] ce-next
+nosuchword nosuchword
+.( c ) rs-back [then]
+.( d )
+CE
+hw_check "a file: back from a line that refill took"           "$(cext_load fwd.fs)" 'a c a b d '
+printf 'rs-save .( in )\n2 rs-again [if] rs-back [then]\n' > "$cext_dir/child.fs"
+printf 'rs-back . .( child )\n' > "$cext_dir/other.fs"
+cext_file nest.fs <<CE
+include $cext_dir/child.fs .( out )
+0 rs-n ! rs-save .( x )
+include $cext_dir/other.fs
+s" rs-back . .( string )" evaluate
+s" 1 drop" evaluate 2 rs-again [if] rs-back . [then] .( y )
+CE
+hw_check "a file: a nested one goes back in itself, and not from inside another source" \
+    "$(cext_load nest.fs)"                                       'in in out x -1 child -1 string x -1 child -1 string y '
+cext_file eval.fs <<'CE'
+s" rs-save .( a ) 3 rs-again [if] rs-back [then] .( b )" evaluate .( c )
+rs-back .
+: ce-s s" .( d ) rs-back ." ; ce-s evaluate
+: ce-t 0 rs-n ! s" rs-save .( e ) 2 rs-again [if] rs-back [then] .( f )" evaluate .( g ) ; ce-t
+CE
+hw_check "a string: back in the same one, and not in another or after it" \
+    "$(cext_load eval.fs)"                                       'a a a b c -1 d -1 g e e f '
+# Captured source is replayed through the line walk with SOURCE-ID -1.
+hw_check "a replayed group: back over its lines" \
+    "$( { cat "$cext_dir/place.fs"
+          printf '%s\n' ': t, over + swap ?do i c@ c, loop ; create rs-t' \
+            's" rs-save 1 . " t, 10 c, s" 2 . " t, 10 c, s" 2 rs-again [if] rs-back [then] 3 . " t, here rs-t -' \
+            ': go rs-t swap (evaluate-lines) ;' 'go .( end)' bye; } |
+        BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 | sed '/^> /d' | tr '\n' '~')"  '1 2 1 2 3  end'
+cext_file thread.fs <<'CE'
+require threads.fs
+: ce-work  save-input restore-input rs-n ! ;
+: go  ['] ce-work thread drop join 2drop ;
+7 rs-n ! go rs-n @ . .( and on )
+CE
+hw_check "a worker thread: true, and the file being loaded keeps its place" \
+    "$(cext_load thread.fs)"                                     '-1 and on '
+
+# --- how long a string can be --------------------------------------------
+# From a file, since a typed line is shorter than these.
+cext_250=$(printf '%0250d' 0); cext_n=$(printf '\\n%.0s' $(seq 200))
+cext_long() { printf '%s\n' "$1" > "$cext_dir/long.fs"; cext_load long.fs; }
+hw_check 's\": 256 characters fit an interpreted one'      "$(cext_long "s\\\" ${cext_250}12345\\n\" . 255 + c@ .")"   "256 10 "
+hw_check 's\": and 257 do not'                             "$(cext_long "s\\\" ${cext_250}123456\\n\" . drop")"        "interpreted string too long"
+hw_check 's\": what counts is the text, not how it is written'  "$(cext_long "s\\\" $cext_n\" . drop")"                "200 "
+hw_check 's\": a compiled one can be longer'               "$(cext_long ": t s\\\" ${cext_250}${cext_250}\\n\" ; t . drop t + 1- c@ .")"  "501 10 "
+hw_check 'c": 255 characters'                              "$(cext_long ": t c\" ${cext_250}12345\" ; t c@ . t count + 1- c@ .")"       "255 53 "
+hw_check 'c": and 256 are refused'                         "$(cext_long ": t c\" ${cext_250}123456\" ;")"              "counted string too long"
+rm -rf "$cext_dir"
+
+# =========================================================================
 section "[IF] [ELSE] [THEN] [DEFINED] [UNDEFINED]"
 # =========================================================================
 
@@ -12425,7 +12731,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 240 primitives, 5 have to be called: >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 248 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================

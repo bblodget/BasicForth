@@ -374,6 +374,25 @@ test_to_r_r_fetch_r_from:
     LDP X29, X30, [SP], #16
     RET
 
+// test_two_r_forms: ( x1 x2 -- r1 r2 r3 r4 y1 y2 z1 z2 )
+// 2>R, then 2R@, then R@ R> R> and again with 2R>: what the pair words leave
+// where the single ones can see it, and the other way round.
+.global test_two_r_forms
+test_two_r_forms:
+    STP X29, X30, [SP, #-16]!
+    BL forth_two_to_r           // ( ) ( R: x1 x2 )
+    BL forth_two_r_fetch        // x1 x2
+    BL forth_r_from             // x2
+    BL forth_r_from             // x1
+    LDP X9, X10, [X19, #16]     // X9 = x2, X10 = x1, from the 2R@
+    STP X10, X9, [X19, #-16]!   // ( ... x2 x1 ), so >R >R puts x2 on top
+    BL forth_to_r
+    BL forth_to_r
+    BL forth_two_r_fetch        // x1 x2
+    BL forth_two_r_from         // x1 x2
+    LDP X29, X30, [SP], #16
+    RET
+
 .equ CELL, 8
 
 // --- CATCH/THROW test xts ---
@@ -387,6 +406,29 @@ test_throw7:
     MOV X9, #7
     STR X9, [X19, #-CELL]!
     B forth_throw
+
+// Two words laid out as DEFER lays one out, in memory that can be written: a
+// call, the action's cell at +8, and at +20 a branch, which must go to
+// forth_execute. The second one's goes somewhere else.
+.data
+.balign 8
+.global test_defer_word
+test_defer_word:
+    BL forth_lit
+    NOP
+    .quad 11
+    NOP
+    B forth_execute
+.balign 8
+.global test_not_defer_word
+test_not_defer_word:
+    BL forth_lit
+    NOP
+    .quad 11
+    NOP
+    B forth_dup
+.balign 8
+.text
 
 // test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —
 // CATCH must restore the pre-CATCH stack depth.

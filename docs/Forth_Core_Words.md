@@ -183,7 +183,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | '         | ( "name" -- xt )                              | asm   | (x)    | Find xt (IMMEDIATE)      |
 | EXECUTE   | ( xt -- )                                     | asm   | (x)    | Call execution token     |
 | LITERAL   | ( x -- )                                      | asm   | (x)    | IMMEDIATE+COMPILE_ONLY   |
-| POSTPONE  | ( "name" -- )                                 | both  | (x)    | IMMEDIATE+COMPILE_ONLY; core.fs handles S" ." ABORT" |
+| POSTPONE  | ( "name" -- )                                 | both  | (x)    | IMMEDIATE+COMPILE_ONLY; core.fs handles S" S\" ." ABORT" |
 | RECURSE   | ( -- )                                        | asm   | (x)    | Compile call to self (IMMEDIATE) |
 | STATE     | ( -- a-addr )                                 | asm   | (x)    | Push state variable addr |
 | [         | ( -- )                                        | asm   | (x)    | Switch to interpret (IMM)|
@@ -265,11 +265,22 @@ commonly useful ones:
 | PARSE      | ( char -- c-addr u )                          | (x)    | asm                     |
 | PARSE-NAME | ( -- c-addr u )                               | (x)    | core.fs                 |
 | PICK       | ( xu...x0 u -- xu...x0 xu )                   | (x)    | asm                     |
+| ROLL       | ( xu...x0 u -- xu-1...x0 xu )                 | (x)    | asm                     |
+| 2>R        | ( x1 x2 -- ) (R: -- x1 x2 )                   | (x)    | asm, compile-only       |
+| 2R>        | ( -- x1 x2 ) (R: x1 x2 -- )                   | (x)    | asm, compile-only       |
+| 2R@        | ( -- x1 x2 ) (R: x1 x2 -- x1 x2 )             | (x)    | asm, compile-only       |
+| BUFFER:    | ( u "name" -- )                               | (x)    | core.fs                 |
+| C"         | ( "ccc" -- c-addr )                           | (x)    | core.fs (IMMEDIATE), compile-only |
+| S\"        | ( "ccc" -- c-addr u )                         | (x)    | core.fs (IMMEDIATE); interpreted: transient buffer |
+| DEFER!     | ( xt2 xt1 -- )                                | (x)    | asm; refuses a word not made by DEFER |
+| [COMPILE]  | ( "name" -- )                                 | (x)    | core.fs (IMMEDIATE), compile-only |
 | PAD        | ( -- c-addr )                                 | (x)    | asm                     |
 | ERASE      | ( addr u -- )                                 | (x)    | core.fs                 |
 | UNUSED     | ( -- u )                                      | (x)    | asm                     |
 | SOURCE-ID  | ( -- 0 \| -1 \| fileid )                      | (x)    | asm                     |
 | REFILL     | ( -- flag )                                   | (x)    | asm                     |
+| SAVE-INPUT | ( -- xn...x1 n )                              | (x)    | asm                     |
+| RESTORE-INPUT | ( xn...x1 n -- flag )                      | (x)    | asm                     |
 | .(         | ( "ccc)" -- )                                 | (x)    | core.fs (IMMEDIATE)     |
 | .R         | ( n1 n2 -- )                                  | (x)    | core.fs                 |
 | U.R        | ( u n -- )                                    | (x)    | core.fs                 |

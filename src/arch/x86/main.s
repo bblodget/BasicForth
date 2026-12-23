@@ -460,6 +460,7 @@ repl_loop:
     mov %rax, source_addr(%rip)
     mov %rax, cap_line_addr(%rip)
     movq $0, to_in(%rip)
+    incq input_lines(%rip)
 
     # Drop count
     add $CELL, %r15
@@ -605,6 +606,7 @@ repl_refill:
     mov %rbx, source_addr(%rip)
     mov %rax, source_len(%rip)
     movq $0, to_in(%rip)
+    incq input_lines(%rip)
     mov %rbx, cap_line_addr(%rip)
     mov %rax, cap_line_len(%rip)
     mov $-1, %rax

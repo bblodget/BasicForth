@@ -7,7 +7,7 @@ address* — it has nothing to do with the C language. A *counted* string —
 length byte first, unpacked by `count` — is the old Forth format; a
 NUL-terminated *C* string is a `zaddr`, met only at the FFI border.)
 
-`s"` and `."` work both ways: inside a definition they compile the string
+`s"`, `s\"` and `."` work both ways: inside a definition they compile the string
 into the word; at the prompt they act immediately.
 
 At a glance:
@@ -15,6 +15,8 @@ At a glance:
     .(        ( "text)" -- )            print now, even while compiling
     ."        ( -- )                    print text (compiled into the word)
     s"        ( -- c-addr u )           make a string
+    s\"       ( -- c-addr u )           make a string, with escapes like \n
+    c"        ( -- c-addr )             make a counted string (compile-only)
     type      ( c-addr u -- )           print a string
     count     ( c-addr -- c-addr u )    counted string -> addr/len
     compare   ( c1 u1 c2 u2 -- n )      compare two strings (-1/0/1)
@@ -52,6 +54,35 @@ the second-next interpreted `s"` (two can be live at once; max 256 chars).
     : msg  s" abc" type ;
     msg               \ abc
     s" abc" type      \ abc
+
+## s\" ( -- c-addr u )
+`s"` with escapes: a backslash and what follows it stand for characters that
+cannot be typed into a string.
+
+    \n  newline (10)           \"  double quote
+    \l  line feed (10)         \q  double quote
+    \r  carriage return (13)   \\  backslash
+    \m  the pair 13 10         \z  zero byte
+    \t  tab (9)                \a  bell (7)
+    \v  vertical tab (11)      \b  backspace (8)
+    \f  form feed (12)         \e  escape (27)
+    \x4A  the byte with that value, always two hex digits
+
+The letters are lower case. Any other is an error: `bad escape: \d`. At the
+prompt it uses the same two buffers as `s"`, with the same limit.
+
+    s\" say \"hi\"\n" type     \ say "hi" and a new line
+    s\" \x41\x42" type        \ AB
+
+## c" ( -- c-addr )  (compile-only)
+Compile a *counted* string and, at run time, push the address of its count byte.
+`count` turns that into an address and length. For code written for counted
+strings; elsewhere use `s"`. The text can be 255 characters long, the most a
+byte can count.
+
+    : msg  c" abc" ;
+    msg count type    \ abc
+    msg c@ .          \ 3
 
 ## type ( c-addr u -- )
 Print `u` characters starting at `c-addr`.

@@ -539,6 +539,10 @@ repl_loop:
     STR X10, [X9]
     ADR X9, to_in
     STR XZR, [X9]
+    ADR X9, input_lines
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
 
     // Drop count
     ADD X19, X19, #CELL
@@ -700,6 +704,10 @@ repl_refill:
     STR X0, [X9]
     ADR X9, to_in
     STR XZR, [X9]
+    ADR X9, input_lines
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
     ADR X9, cap_line_addr
     STR X11, [X9]
     ADR X9, cap_line_len

@@ -1252,6 +1252,77 @@ static void test_r_fetch(void)
              stack_depth(dsp_out));
 }
 
+/* 2>R 2R> 2R@: the order of the pair, on the return stack and off it, and the
+ * same slots >R R> use. The helper returns eight cells above what was there. */
+extern void test_two_r_forms(void);
+
+static void test_two_r(void)
+{
+    int64_t *dsp_in, *dsp_out;
+    static const int64_t want[] = { 2, 1, 2, 1, 1, 2, 2, 1, 77 };
+    int ok;
+
+    dsp_in = setup_3(77, 1, 2);
+    call_primitive(test_two_r_forms, dsp_in, &dsp_out);
+    ok = stack_depth(dsp_out) == 9;
+    for (int i = 0; ok && i < 9; i++)       /* [0] is the top */
+        ok = dsp_out[i] == want[i];
+    if (ok)
+        pass("2>R 2R@ 2R>: in order, and in the slots of >R R>");
+    else
+        fail("2>R 2R@ 2R>: in order, and in the slots of >R R>",
+             "depth=%d top=%ld %ld %ld %ld %ld %ld %ld %ld", stack_depth(dsp_out),
+             dsp_out[0], dsp_out[1], dsp_out[2], dsp_out[3],
+             dsp_out[4], dsp_out[5], dsp_out[6], dsp_out[7]);
+}
+
+/* --- ROLL tests --- */
+
+extern void forth_roll(void);
+
+/* Every u from 0 to 40 on 42 items, against a model: the item leaves its place
+ * and lands on top, and the ones below it and the depth do not change. */
+static void test_roll(void)
+{
+    int64_t *dsp_in, *dsp_out;
+
+    for (int u = 0; u <= 40; u++) {
+        dsp_in = (int64_t *)sp0 - 43;       /* 42 items, and u on top */
+        dsp_in[0] = u;
+        for (int i = 0; i < 42; i++)
+            dsp_in[i + 1] = 1000 + i;       /* xi, counting from the top */
+        call_primitive(forth_roll, dsp_in, &dsp_out);
+        int bad = stack_depth(dsp_out) != 42;
+        for (int i = 0; !bad && i < 42; i++) {
+            int64_t want = i == 0 ? 1000 + u : i <= u ? 1000 + i - 1 : 1000 + i;
+            bad = dsp_out[i] != want;
+        }
+        if (bad) {
+            fail("ROLL: 0 to 40, on 42 items", "u=%d depth=%d top=%ld", u,
+                 stack_depth(dsp_out), dsp_out[0]);
+            return;
+        }
+    }
+    pass("ROLL: 0 to 40, on 42 items");
+}
+
+/* The whole stack: u is the bottom item. */
+static void test_roll_bottom(void)
+{
+    int64_t *dsp_in, *dsp_out;
+
+    dsp_in = setup_2(9, 0);
+    call_primitive(forth_roll, dsp_in, &dsp_out);
+    int one = stack_depth(dsp_out) == 1 && dsp_out[0] == 9;
+    dsp_in = setup_3(7, 9, 1);
+    call_primitive(forth_roll, dsp_in, &dsp_out);
+    if (one && stack_depth(dsp_out) == 2 && dsp_out[0] == 7 && dsp_out[1] == 9)
+        pass("ROLL: the bottom item, of one and of two");
+    else
+        fail("ROLL: the bottom item, of one and of two", "one=%d [0]=%ld [1]=%ld",
+             one, dsp_out[0], dsp_out[1]);
+}
+
 /* --- NUMBER tests --- */
 
 /*
@@ -1827,6 +1898,105 @@ static void test_refill_buffer(void)
     is_repl = was_repl;
 }
 
+/* --- SAVE-INPUT and RESTORE-INPUT tests --- */
+
+extern void forth_save_input(void);
+extern void forth_restore_input(void);
+extern int64_t input_lines;
+
+/* Save, run CHANGE, restore. Returns the flag, or 99 if the stack is wrong. */
+static int64_t save_and_restore(void (*change)(void))
+{
+    int64_t *dsp_in, *dsp_out;
+
+    dsp_in = setup_1(42);
+    call_primitive(forth_save_input, dsp_in, &dsp_out);
+    if (dsp_out[0] < 1 || stack_depth(dsp_out) != dsp_out[0] + 2)
+        return 99;
+    change();
+    dsp_in = dsp_out;
+    call_primitive(forth_restore_input, dsp_in, &dsp_out);
+    return stack_depth(dsp_out) == 2 && dsp_out[1] == 42 ? dsp_out[0] : 99;
+}
+
+static void si_nothing(void)  { }
+static void si_parse(void)    { to_in = 9; }
+static void si_line(void)     { input_lines++; to_in = 9; }
+static void si_string(void)   { source_id = -1; to_in = 9; }
+static void si_addr(void)     { source_addr++; to_in = 9; }
+static void si_len(void)      { source_len--; to_in = 9; }
+static void si_walk(void)     { walk_base = 1; to_in = 9; }
+static void si_worker(void)   { is_repl = 0; to_in = 9; }
+static void si_size(void)     { walk_size--; to_in = 9; }
+static void si_forward(void)
+{
+    source_addr += 4; source_len = 1; to_in = 9; walk_next = 6; file_line_num = 3;
+}
+
+static void test_save_input(void)
+{
+    static const char buf[] = "ab c\nd\ne";
+    static const struct {
+        const char *name; int64_t id; int walk; void (*change)(void);
+        int64_t flag;
+    } t[] = {
+        { "nothing happened",            0, 0, si_nothing, 0 },
+        { "typed line: >IN moved",       0, 0, si_parse,   0 },
+        { "typed line: another since",   0, 0, si_line,   -1 },
+        { "typed line: now in a string", 0, 0, si_string, -1 },
+        { "typed line: now in a file",   0, 0, si_walk,   -1 },
+        { "string: >IN moved",          -1, 0, si_parse,   0 },
+        { "string: another address",    -1, 0, si_addr,   -1 },
+        { "string: another length",     -1, 0, si_len,    -1 },
+        { "file: >IN moved",             1, 1, si_parse,   0 },
+        { "file: two lines on",          1, 1, si_forward, 0 },
+        { "file: another size",          1, 1, si_size,   -1 },
+        { "file: now in a string",       1, 1, si_string, -1 },
+        { "replay: two lines on",       -1, 1, si_forward, 0 },
+        { "in a worker thread",          0, 0, si_worker, -1 },
+    };
+    int64_t was_repl = is_repl;
+    char name[80];
+
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        is_repl = 1;
+        source_addr = (int64_t)buf;
+        source_len = 4;
+        to_in = 2;
+        source_id = t[i].id == 1 ? (int64_t)buf : t[i].id;
+        walk_base = t[i].walk ? (int64_t)buf : 0;
+        walk_size = 8;
+        walk_next = 5;
+        file_line_num = 1;
+        int64_t flag = save_and_restore(t[i].change);
+        /* Back where it was, or left as the change had it. */
+        int ok = flag == t[i].flag;
+        if (t[i].flag == 0)
+            ok = ok && to_in == 2 && source_addr == (int64_t)buf && source_len == 4
+                 && walk_next == 5 && file_line_num == 1;
+        else
+            ok = ok && to_in == 9;
+        snprintf(name, sizeof name, "SAVE-INPUT RESTORE-INPUT: %s", t[i].name);
+        if (ok) pass(name);
+        else    fail(name, "flag=%ld to_in=%ld len=%ld next=%ld line=%ld", flag,
+                     to_in, source_len, walk_next, file_line_num);
+    }
+
+    /* A count SAVE-INPUT does not give: that many cells go, and it is refused. */
+    int64_t *dsp_in = setup_3(42, 5, 1), *dsp_out;
+    is_repl = 1;
+    call_primitive(forth_restore_input, dsp_in, &dsp_out);
+    if (stack_depth(dsp_out) == 2 && dsp_out[0] == -1 && dsp_out[1] == 42)
+        pass("RESTORE-INPUT: another count is refused, its cells dropped");
+    else
+        fail("RESTORE-INPUT: another count is refused, its cells dropped",
+             "depth=%d [0]=%ld", stack_depth(dsp_out), dsp_out[0]);
+
+    walk_base = 0;
+    source_id = 0;
+    is_repl = was_repl;
+}
+
 /* --- EXECUTE tests --- */
 
 static void test_execute(void)
@@ -1888,6 +2058,50 @@ static void test_catch_clean(void)
              dsp_out[0],
              stack_depth(dsp_out) >= 2 ? dsp_out[1] : -1,
              stack_depth(dsp_out));
+}
+
+/* --- DEFER! tests --- */
+
+extern void forth_defer_store(void);
+extern void forth_defer_fetch(void);
+extern char test_defer_word[], test_not_defer_word[];
+
+static void test_defer_store(void)
+{
+    static const struct { const char *name; int64_t action; } t[] = {
+        { "an xt",       (int64_t)forth_dup },
+        { "all bits",    -1 },
+        { "the top bit", INT64_MIN },
+        { "zero",        0 },
+    };
+    int64_t *dsp_in, *dsp_out, *got;
+    char before[24], name[60];
+
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        memcpy(before, test_defer_word, 18);
+        dsp_in = setup_3(42, t[i].action, (int64_t)test_defer_word);
+        call_primitive(forth_defer_store, dsp_in, &dsp_out);
+        int ok = stack_depth(dsp_out) == 1 && dsp_out[0] == 42;
+        dsp_in = setup_1((int64_t)test_defer_word);
+        call_primitive(forth_defer_fetch, dsp_in, &got);
+        /* The call in front of the cell is as it was. */
+        ok = ok && got[0] == t[i].action && !memcmp(before, test_defer_word, 4);
+        snprintf(name, sizeof name, "DEFER!: %s, read back by DEFER@", t[i].name);
+        if (ok) pass(name);
+        else    fail(name, "got=%ld", got[0]);
+    }
+
+    /* The same code but for where it jumps: refused, and not written to. */
+    dsp_in = setup_3(5, (int64_t)test_not_defer_word, (int64_t)forth_defer_store);
+    call_primitive(forth_catch, dsp_in, &dsp_out);
+    int64_t thrown = dsp_out[0];
+    dsp_in = setup_1((int64_t)test_not_defer_word);
+    call_primitive(forth_defer_fetch, dsp_in, &got);
+    if (thrown != 0 && got[0] == 11)
+        pass("DEFER!: another word is refused, and left alone");
+    else
+        fail("DEFER!: another word is refused, and left alone",
+             "thrown=%ld cell=%ld", thrown, got[0]);
 }
 
 static void test_catch_throw(void)
@@ -2386,6 +2600,11 @@ int main(void)
     section("Return Stack");
     test_to_r_r_from_round_trip();
     test_r_fetch();
+    test_two_r();
+
+    section("Roll");
+    test_roll();
+    test_roll_bottom();
 
     section("Number Parsing");
     base = 10;
@@ -2419,6 +2638,7 @@ int main(void)
     test_evaluate_expression();
     test_evaluate_preserves_source();
     test_refill_buffer();
+    test_save_input();
 
     section("Execute");
     test_execute();
@@ -2426,6 +2646,7 @@ int main(void)
 
     section("Catch/Throw");
     test_catch_clean();
+    test_defer_store();
     test_catch_throw();
     test_catch_depth_restore();
     test_throw_zero();
