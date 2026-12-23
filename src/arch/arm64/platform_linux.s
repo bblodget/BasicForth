@@ -1493,23 +1493,19 @@ sigsegv_handler:
     STR X3, [X4]
     ADR X3, locals_count
     STR XZR, [X3]                      // the names die with the definition
-    ADR X3, wait_count
-    STP XZR, XZR, [X3]                 // so do the numbers waiting for it
     ADR X3, in_load
     STR XZR, [X3]                      // and any abandoned loader frame
     ADR X3, source_id
     STR XZR, [X3]                      // and its SOURCE-ID, or EVALUATE's
 
-    // Always restore LATEST and HERE — a fault during forth_colon may
+    // Always restore the dictionary — a fault during forth_colon may
     // have partially modified X21/X22 before STATE was set to compiling.
     ADR X3, state
     STR XZR, [X3]                       // state = 0
-    ADR X3, saved_latest
-    LDR X3, [X3]
-    STR X3, [X23, #UC_X22]             // X22 = saved LATEST
-    ADR X3, saved_here
-    LDR X3, [X3]
-    STR X3, [X23, #UC_X21]             // X21 = saved HERE
+    BL dict_anchor_restore             // X21 and X22 here, and what is in memory
+    BL drop_partial_header             // begun on an earlier line, it goes too
+    STR X22, [X23, #UC_X22]            // X22 = saved LATEST
+    STR X21, [X23, #UC_X21]            // X21 = saved HERE
 
 .Lsig_done:
     LDP X23, X24, [SP], #16

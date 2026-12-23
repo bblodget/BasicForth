@@ -102,10 +102,13 @@ user-defined words. HERE starts at the beginning of this space and advances
 as new definitions are compiled. The size is `DICT_SPACE_SIZE`, one `.equ` per
 architecture; being in `.bss` it costs address space rather than binary size.
 
-`core.fs` itself takes about 177 KB of that, leaving roughly 335 KB for your
+`core.fs` itself takes about 173 KB of that, leaving roughly 339 KB for your
 own definitions — `unused` reports it. It was 64 KB originally, 256 KB from
 June 2026, and 512 KB from 2026-08-20, when `include core.fs` — which loads a
 second complete copy into the same arena — came within 54 bytes of failing.
+
+The text of the strings compiled into definitions is not in it. That has a region
+of its own, the 128 KB string space: see [String_Words.md](String_Words.md).
 
 Static (built-in) primitives live in `.data` and are not in the dictionary
 space — they are assembled at build time and linked into the binary.

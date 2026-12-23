@@ -240,7 +240,7 @@ it needs a test in the compiled form specifically.
 
 Recorded so the next attempt does not rediscover them:
 
-1. **The recovery anchor is global.** `saved_latest` / `saved_here` /
+1. **The recovery anchor is global.** `dict_anchor` and
    `colon_dsp` are one anchor that `;` moves forward, not a per-nesting
    snapshot. Saving and restoring them per level segfaults — DSP came back as 0
    across a `core.fs` load.

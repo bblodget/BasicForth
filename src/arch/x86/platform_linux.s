@@ -1333,18 +1333,16 @@ sigsegv_handler:
     mov %fs:lp0@tpoff, %rax
     mov %rax, %fs:lp@tpoff
 
-    # Always restore LATEST and HERE — a fault during forth_colon may
+    # Always restore the dictionary — a fault during forth_colon may
     # have partially modified R12/R13 before STATE was set to compiling.
     movq $0, state(%rip)
     movq $0, locals_count(%rip)         # the names die with the definition
-    movq $0, wait_count(%rip)           # so do the numbers waiting for it
-    movq $0, wait_direct(%rip)
     movq $0, in_load(%rip)              # and any abandoned loader frame
     movq $0, source_id(%rip)            # and its SOURCE-ID, or EVALUATE's
-    mov saved_latest(%rip), %rax
-    mov %rax, GREGS_R12(%rbx)           # R12 = saved LATEST
-    mov saved_here(%rip), %rax
-    mov %rax, GREGS_R13(%rbx)           # R13 = saved HERE
+    call dict_anchor_restore            # R12 and R13 here, and what is in memory
+    call drop_partial_header            # begun on an earlier line, it goes too
+    mov %r12, GREGS_R12(%rbx)           # R12 = saved LATEST
+    mov %r13, GREGS_R13(%rbx)           # R13 = saved HERE
 
 .Lsig_done:
     # Return from signal handler — kernel restores modified ucontext

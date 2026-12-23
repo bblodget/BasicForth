@@ -91,8 +91,7 @@ Whether a call is left is read from the code itself, after the tail calls are
 jumps. One BL or BLR anywhere in the definition, however it got there, keeps
 the pair. So does a second STP (the code after `does>`), and so does finding a
 different number of LDPs than were compiled, which would mean one of them is
-not an instruction. A string in a definition comes with the BL that pushes it,
-so its text is never taken for code.
+not an instruction. The text of a string is not in the code at all.
 
 On the Pi 400 three words that each only call the next (`tail3`) went from
 9.7 ns to between 3.0 and 3.4 ns, and `matrix` and `mandel` to 0.92 of their
@@ -161,7 +160,7 @@ the xt and the flag. With no header, `compile_word` compiles a plain call,
 which is right for any word. It never searches the dictionary for one.
 
 These emit calls that are not references to a word, and use `compile_call` or
-`compile_call_tail` directly: literals (`forth_lit`), `does>`, `s"` and `."`, `to`,
+`compile_call_tail` directly: literals (`forth_lit`), `does>`, the `type` of `."`, `to`,
 what an uninitialized deferred word runs, locals, the primitives `of` and `endcase` lay down, and
 `recurse`, whose target is always the open definition.
 
@@ -349,7 +348,7 @@ value and a type:
 
 | Type | From | Pushed as |
 |---|---|---|
-| `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant | an immediate |
+| `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant, the address and the length of a string | an immediate |
 | `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADR` on ARM64 |
 | `WAIT_COMPARE` | a comparison or a zero test | not pushed: compiled as the flag it leaves |
 
@@ -372,15 +371,15 @@ have seen without a queue.
 
 | Where | What it covers |
 |---|---|
-| the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `does>` `recurse` `[']`, strings, and every immediate word of a program's |
+| the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
 | the outer interpreter, at the end of a line | what runs between lines |
 | `compile_ref` | calls, copied primitives, values, deferred words, `does>` words |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
-Nine immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
+Twelve immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
-write out anything else. `literal` `[char]` `to` `is` `(` and `\` either add an item or
+write out anything else. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `(` and `\` either add an item or
 have nothing to do with the code, so `5 ( five ) +` is still one add. While the
 interpreter runs one of them, `wait_direct` is true. When a program runs one
 instead, `: lit, postpone literal ;`, `wait_direct` is false and the word writes
@@ -610,8 +609,8 @@ leaves the word that ran it, wherever in the definition that was.
 `F2_CALLED` (bit 5) marks the primitives that depend on having been called:
 `>r` `r>` `r@`, `2>r` `2r>` `2r@` and `lit`, which work on what is under their own return address,
 and `execute`. The first six are normally copied and not called. The flag still
-says that what they take may be the return address of the definition they are in. The runtimes of `s"` and `does>` depend on it too. They have no
-header, and the compiler calls them itself with a plain `compile_call`. A new
+says that what they take may be the return address of the definition they are in. The runtime of `does>` depends on it too. It has no
+header, and the compiler calls it itself with a plain `compile_call`. A new
 primitive that pops, moves or reads past its own frame, or jumps to an xt, needs
 the flag: it goes in the `type` argument of `DEFWORD`. `tests/check_called_primitives.py`
 follows every path through every primitive in both `core.s` files and fails the
@@ -661,7 +660,8 @@ With the switch off it does not, and can overflow.
 
 When `:` executes, it:
 
-1. Saves LATEST and HERE for error recovery
+1. Notes where the dictionary is, for error recovery (see
+   [Dictionary Records](#dictionary-records))
 2. Parses the next word (the new word's name)
 3. Aligns HERE to 8 bytes
 4. Builds a dictionary header at HERE:
@@ -743,12 +743,12 @@ interpreter:
 
 1. Prints the error message (`? token`)
 2. Resets STATE to 0 (interpreting)
-3. Restores LATEST and HERE to the values saved by `:` before it started
-   building the header
+3. Puts LATEST, HERE and the string pointer back to where they were before `:`
+   started building the header
 
 This per-definition rollback ensures that:
 
-- The partial definition is fully discarded (LATEST and HERE rewind)
+- The partial definition is fully discarded, with the text of its strings
 - Earlier completed definitions on the same line are preserved
 - The user returns to a clean interpret-mode prompt
 
@@ -760,6 +760,38 @@ Example:
 
 FOO completes successfully.  BAR hits `? typo`, rolls back BAR only.
 FOO survives and is callable.
+
+### Dictionary Records
+
+Where the dictionary is takes more than one pointer, and a rollback has to move
+them all. A record holds them, `DICT_RECORD` bytes:
+
+| Cell | |
+|---|---|
+| `DR_LATEST` | the newest header |
+| `DR_HERE` | the end of the dictionary space in use |
+| `DR_STRINGS` | the end of the string space in use |
+| two more | not in use: for the code and the headers, when they have regions of their own |
+
+`dict_save` fills one in and `dict_restore` goes back to it. **They are the only
+code that knows what is in a record,** so another pointer means a change to those
+two and to nothing that calls them. In Forth they are `(dict-save) ( a -- )` and
+`(dict-restore) ( a -- )`, and `(dict-record) ( -- u )` is the size.
+
+| Record | Taken | Gone back to |
+|---|---|---|
+| `dict_anchor` | when a header is begun, at `;`, at every prompt, after `(dict-restore)` | when an error gives up a definition, and by the fault handler |
+| `dict_open` | when a header is begun | by `drop_partial_header`, for a definition that is still open |
+| `session_mark` | at the end of `core.fs` | by `-session`, `reload` and their kin |
+| the body of a `marker` | when the marker is made | when it runs |
+
+The anchor moves on at every prompt, so in a definition of several lines it is in
+the middle. `dict_open` stays at the start. `drop_partial_header` runs on every
+route that abandons a definition, and gives back all it took.
+
+`dict_restore` writes LATEST last. A Ctrl-C can land between any two of its
+instructions, and until LATEST has moved the definition is still seen to be open
+and is dropped again.
 
 ## RWX Segments
 
@@ -804,8 +836,8 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 |----------------------|--------------------------------------------------|
 | `state`              | 0 = interpreting, non-zero = compiling           |
 | `colon_code_len_addr`| Address of code_len field to fill when `;` runs  |
-| `saved_latest`       | LATEST before current `:` (for error recovery)   |
-| `saved_here`         | HERE before current `:` (for error recovery)     |
+| `dict_anchor`        | where an error goes back to: a [record](#dictionary-records) |
+| `dict_open`          | where the newest header was begun: another       |
 | `do_depth`           | how many DO loops are open                       |
 | `leave_count`, `leave_stack` | the LEAVE branches waiting for their loop to end, at most 32 (`MAX_LEAVES`) |
 | `locals_count`, `locals_names` | the locals this definition has declared  |
@@ -836,12 +868,14 @@ The block is not everything. A nested definition also has to deal with:
   LATEST, and `drop_partial_header` unlinks one hidden header, not two.
 - **HERE.** The inner code lands in the middle of the outer code, which has to
   jump over it.
+- **The string pointer.** The inner definition's text follows the outer's, which is
+  no trouble unless the outer one is given up and the inner one kept.
 - **The data stack.** Open control flow is on it, as address and tag pairs
   between DSP and `colon_dsp`. It can stay there: a new `colon_dsp` below it
   hides it from the inner definition.
-- **The recovery anchor.** `saved_latest` and `saved_here` are one global
+- **The recovery anchor.** `dict_anchor` is one global
   anchor and not a snapshot of the open definition. `;`, every prompt and
-  `(restore-dict)` move it forward, so after an inner `;` it points inside the
+  `(dict-restore)` move it forward, so after an inner `;` it points inside the
   outer definition until the block is restored.
 - **Source spans.** `cur_source_id` and `cur_line_off` say where the input is,
   and are stamped into a header as it is built. `src_finalize` fills in the

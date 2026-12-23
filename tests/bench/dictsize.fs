@@ -10,15 +10,17 @@
 \ Alone, `basicforth tests/bench/dictsize.fs` measures core.fs.
 \
 \ It walks the headers from the newest word down to the first one in the
-\ dictionary space and prints four numbers of bytes: the headers (link, flags,
-\ name, code pointer, code length, source, and in front of the code of a constant,
-\ a variable and their kin 12 bytes for the address of their data), the code (each
-\ word's code length, which includes the text of a string compiled into it), the
-\ rest (bodies, buffers, cells, anything allotted) and their total, which is all that is in
-\ use. docs/Dictionary.md has the layout this reads; docs/Engine_Plan.md, under
+\ dictionary space and prints numbers of bytes: the headers (link, flags,
+\ name, code pointer, code length, source, and in front of the code of a
+\ constant, a variable and their kin 12 bytes for the address of their
+\ data), the code (each word's code length), the rest (bodies, buffers,
+\ cells, anything allotted) and their total, which is all that is in use
+\ there. The last number is the text of the strings compiled into
+\ definitions. That is in a space of its own and not in the total.
+\ docs/Dictionary.md has the layout this reads; docs/Engine_Plan.md, under
 \ the split track, has what it measured.
 
-here (latest@)                      \ before anything here is defined
+(strings) nip  here (latest@)        \ before anything here is defined
 variable (dsz-hdr)  variable (dsz-code)  variable (dsz-rest)  variable (dsz-n)
 : (dsz-cp) ( nt -- a )  dup 8 + c@ 31 and 10 + 7 + -8 and + ;   \ its code pointer
 : (dsz-one) {: upper nt | cs len :}
@@ -33,4 +35,5 @@ variable (dsz-hdr)  variable (dsz-code)  variable (dsz-rest)  variable (dsz-n)
     repeat 2drop ;
 (dsz-walk)
 (dsz-n) @ . ." words  "  (dsz-hdr) @ . ." headers  "  (dsz-code) @ . ." code  "
-(dsz-rest) @ . ." rest  "  (dsz-hdr) @ (dsz-code) @ + (dsz-rest) @ + . ." total" cr
+(dsz-rest) @ . ." rest  "  (dsz-hdr) @ (dsz-code) @ + (dsz-rest) @ + . ." total  "
+. ." strings" cr

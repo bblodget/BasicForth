@@ -57,7 +57,7 @@ they are not kept in this repository. `DIR` holds `cd16sim.fs`,
 `check`, which prints the answer. The programs run with `DIR` as the
 current directory. With them the suite takes about 35 seconds.
 
-`cd16sim` needs about 300 KB of dictionary, which leaves about 80 KB free.
+`cd16sim` needs about 307 KB of dictionary, which leaves about 32 KB free.
 
 ## The Loops
 
@@ -93,7 +93,9 @@ and `b78ac84`, the last being step 5 before the x86-64 primitives were
 aligned), so that each step has a result of its own.
 `split1-laptop.json` and `split1-pi400.json` are the build after the first
 two steps of the split track, the same day, and the first with the
-`execute` rows. `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
+`execute` rows. `split3-laptop.json` is the build after the third, with the text of strings
+outside the code: there `s" abc" 2drop` compiles nothing, so that row measures an
+empty loop. `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.
 
@@ -102,4 +104,5 @@ baseline from one machine says nothing about another: save a new one on the
 machine being measured.
 
 `dictsize.fs` is not a timing. Included after a program, it prints how many
-bytes of the dictionary the headers, the code and the rest take.
+bytes of the dictionary the headers, the code and the rest take, and how many
+the text of the strings takes in its own space.

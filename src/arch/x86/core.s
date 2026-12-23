@@ -3574,9 +3574,52 @@ forth_find_meta:
     movq $0, (%r15)                # flag = not found
     ret
 
+# ---------- Dictionary records ----------
+# Where the dictionary is: everything a rollback has to put back, in one record.
+# A record is taken at `:`, at `;`, at every prompt, by MARKER and at the start of
+# the session. These two routines are the only code that knows what is in one, so
+# a region with a pointer of its own is added here and nowhere else. The last two
+# cells are for the code and the headers, when they have regions of their own.
+.equ DR_LATEST,  0
+.equ DR_HERE,    8
+.equ DR_STRINGS, 16
+.equ DICT_RECORD, 5*CELL
+
+# dict_save — note in the record at RDX where the dictionary is.  Clobbers RCX.
+# dict_anchor_save is for the anchor, which an error goes back to, and
+# dict_open_save, for the start of a definition, for dict_open as well: that one
+# stays while the definition is open, and the anchor moves on at every prompt.
+# Both clobber RCX and RDX.
+dict_open_save:
+    lea dict_open(%rip), %rdx
+    call dict_save
+.global dict_anchor_save
+dict_anchor_save:
+    lea dict_anchor(%rip), %rdx
+dict_save:
+    mov string_here(%rip), %rcx
+    mov %rcx, DR_STRINGS(%rdx)
+    mov %r13, DR_HERE(%rdx)
+    mov %r12, DR_LATEST(%rdx)
+    ret
+
+# dict_restore — put the dictionary back to the record at RDX, or for
+# dict_anchor_restore to the anchor.  LATEST goes last: until it does, an open
+# definition is still seen to be open. Clobbers RCX, and the second RDX.
+# The fault handler calls it too, and moves R12 and R13 on to where they resume.
+.global dict_anchor_restore
+dict_anchor_restore:
+    lea dict_anchor(%rip), %rdx
+dict_restore:
+    mov DR_STRINGS(%rdx), %rcx
+    mov %rcx, string_here(%rip)
+    mov DR_HERE(%rdx), %r13
+    mov DR_LATEST(%rdx), %r12
+    ret
+
 # ---------- build_header (internal helper) ----------
 # Parse the next word and create a dictionary header at HERE.
-# Saves LATEST/HERE for error recovery, updates LATEST to new entry.
+# Notes where the dictionary is for error recovery, updates LATEST to new entry.
 # Entry is marked HIDDEN — caller must clear it when done.
 # On return: HERE points to code area, R12 = new entry (LATEST).
 # Uses RBX, RBP internally (caller must save if needed).
@@ -3588,9 +3631,7 @@ forth_find_meta:
 build_header:
     testb $F_HIDDEN, 8(%r12)        # a definition is still open?
     jnz .Lbh_open_named
-    # Save LATEST and HERE for error recovery
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    call dict_open_save             # where an error goes back to
 
     # Parse name
     call forth_parse_word           # ( -- c-addr u )
@@ -3824,8 +3865,7 @@ redef_load_warn:
 build_header_anon:
     testb $F_HIDDEN, 8(%r12)        # a definition is still open?
     jnz .Lbh_open
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    call dict_open_save
     xor %ecx, %ecx                  # name length 0
     xor %esi, %esi                  # no name bytes (copy loop is skipped)
 
@@ -3923,7 +3963,7 @@ build_header_anon:
 # instructions, and `;` would clear HIDDEN on the newcomer instead of on the
 # word being defined, stranding it hidden and unreachable forever.
 #
-# Refuse before touching saved_latest/saved_here, or the recovery anchor moves
+# Refuse before touching dict_anchor and dict_open, or the recovery anchor moves
 # to a point the rollback must never return to.
 #
 # STATE is not the test: `[` interprets inside an open definition, so a nested
@@ -4055,9 +4095,7 @@ forth_semicolon:
     # A completed definition is a consistent recovery point: a later guard
     # fault rolls the dictionary back to HERE, not to before this definition
     # (build_header's entry snapshot covers a fault DURING one).
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
-    ret
+    jmp dict_anchor_save
 
 .Lsemi_unbalanced:
     # Unresolved control flow. Report through the standard protocol (err_pfx +
@@ -4361,8 +4399,7 @@ forth_interpret_line:
     movq $0, state(%rip)            # reset to interpret mode
     movq $0, locals_count(%rip)     # ...and the names it declared
     mov colon_dsp(%rip), %r15       # restore DSP (drop compile-time stack)
-    mov saved_latest(%rip), %r12    # restore LATEST
-    mov saved_here(%rip), %r13      # restore HERE
+    call dict_anchor_restore        # LATEST, HERE and the string pointer
     call drop_partial_header        # a definition spanning lines leaves one
     movq $0, do_depth(%rip)         # reset DO nesting
     movq $0, leave_count(%rip)      # reset leave chain
@@ -5115,8 +5152,8 @@ forth_included:
     # back to what the caller had, not blindly to 0 — a load that began inside
     # a definition must be handed back still compiling. The dictionary rollback
     # applies only to a definition THIS file opened: a file that merely left
-    # STATE set (see above) has nothing to roll back, colon_dsp/saved_here
-    # would be stale from an earlier `:`, and an inherited definition belongs
+    # STATE set (see above) has nothing to roll back, colon_dsp and the
+    # anchor would be stale from an earlier `:`, and an inherited definition belongs
     # to the caller.
     mov incl_entry_state(%rip), %rax
     mov %rax, state(%rip)
@@ -5126,12 +5163,11 @@ forth_included:
     cmp %rax, %r12
     je .Lincl_err_tail
     mov colon_dsp(%rip), %r15       # restore DSP (drop compile-time stack)
-    mov saved_latest(%rip), %r12    # restore LATEST
-    mov saved_here(%rip), %r13      # restore HERE
+    call dict_anchor_restore        # LATEST, HERE and the string pointer
     # A definition spanning lines leaves a half-built header, and the snapshot
     # points AT it, so the restore above keeps its HIDDEN bit — drop it, or
     # every later "is a definition open?" test answers yes. But only when it is
-    # OURS: saved_latest can BE the caller's still-open definition, because our
+    # OURS: the anchor's LATEST can BE the caller's still-open definition, because our
     # own `:` is what recorded it, and unlinking that deletes work in progress
     # and leaves `;` staring at a broken chain (verified: segfault).
     mov incl_entry_latest(%rip), %rax
@@ -5310,8 +5346,7 @@ cf_check_tag:
     # Abort compilation — restore state and longjmp.
     # Caller must set err_token_addr/len before jumping here.
     mov colon_dsp(%rip), %r15       # restore DSP
-    mov saved_latest(%rip), %r12    # restore LATEST
-    mov saved_here(%rip), %r13      # restore HERE
+    call dict_anchor_restore        # LATEST, HERE and the string pointer
     call drop_partial_header        # a definition spanning lines leaves one
     movq $0, state(%rip)            # interpret mode
     movq $0, locals_count(%rip)     # ...and the names it declared
@@ -6906,40 +6941,51 @@ forth_latest_at:
     mov %r12, (%r15)                # push LATEST (R12)
     ret
 
-# (restore-dict) ( here latest -- )  rewind the dictionary: set HERE and LATEST.
+# (dict-record) ( -- u )  the size of a dictionary record, in bytes.
+.balign 16
+.global forth_dict_record
+forth_dict_record:
+    sub $CELL, %r15
+    movq $DICT_RECORD, (%r15)
+    ret
+
+# (dict-save) ( a -- )  note in the record at a where the dictionary is now.
+.balign 16
+.global forth_dict_save
+forth_dict_save:
+    mov (%r15), %rdx
+    add $CELL, %r15
+    jmp dict_save
+
+# (dict-restore) ( a -- )  rewind the dictionary to the record at a.
 # MARKER's runtime calls this to forget everything defined after the marker.
 .balign 16
-.global forth_restore_dict
-forth_restore_dict:
-    mov (%r15), %r12               # latest (TOS)
-    mov CELL(%r15), %r13          # here
-    add $2*CELL, %r15             # pop both
+.global forth_dict_restore
+forth_dict_restore:
+    mov (%r15), %rdx
+    add $CELL, %r15
+    call dict_restore
     # Re-anchor fault recovery: without this, a guard fault after a forget
     # (-session/marker/reload) would restore the PRE-forget LATEST/HERE and
     # resurrect the forgotten words.
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
-    ret
+    jmp dict_anchor_save
 
-# (session-mark!) ( -- )  record the current HERE/LATEST as the session restore
+# (session-mark!) ( -- )  record where the dictionary is as the session restore
 # point (set once at session startup, just past core.fs).
 .balign 16
 .global forth_session_mark
 forth_session_mark:
-    mov %r13, session_mark_here(%rip)
-    mov %r12, session_mark_latest(%rip)
-    ret
+    lea session_mark(%rip), %rdx
+    jmp dict_save
 
-# (session-restore) ( -- )  rewind HERE/LATEST to the session restore point,
+# (session-restore) ( -- )  rewind the dictionary to the session restore point,
 # forgetting everything defined after it. No-op if no point was recorded.
 .balign 16
 .global forth_session_restore
 forth_session_restore:
-    cmpq $0, session_mark_latest(%rip)
-    je .Lsr_done
-    mov session_mark_here(%rip), %r13
-    mov session_mark_latest(%rip), %r12
-.Lsr_done:
+    lea session_mark(%rip), %rdx
+    cmpq $0, DR_LATEST(%rdx)
+    jne dict_restore
     ret
 
 # (included?) ( c-addr u -- ior )  like INCLUDED, but leaves forth_included's
@@ -8277,13 +8323,14 @@ forth_abort:
 # Safe because only `:`/`:noname` set F_HIDDEN and only `;` clears it, so
 # hidden ⇒ incomplete. Call this ONLY on abort paths: during a live `[ ... ]`
 # inside a definition, STATE is 0 and the header is legitimately still hidden.
+# Clobbers RCX, RDX.
 .global drop_partial_header
 drop_partial_header:
     call tail_reset
     testb $F_HIDDEN, 8(%r12)
     jz .Ldph_done
-    mov %r12, %r13                  # HERE = the abandoned header, space back
-    mov (%r12), %r12                # LATEST = its link
+    lea dict_open(%rip), %rdx       # to where build_header found things
+    jmp dict_restore
 .Ldph_done:
     ret
 
@@ -8565,25 +8612,41 @@ forth_roll:
 
 # ---------- S" and ." ----------
 
-# forth_s_quote_runtime — runtime helper for inline strings.
-# Called via CALL. Reads 8-byte length + string after return address.
-# Pushes ( c-addr u ) to data stack. Adjusts return address to skip string.
-.balign 16
-.global forth_s_quote_runtime
-forth_s_quote_runtime:
-    pop %rax                    # return address
-    mov (%rax), %rcx            # length (8 bytes)
-    lea 8(%rax), %rdx           # c-addr = retaddr + 8
-    lea 8(%rax,%rcx), %rax      # new retaddr = past string
-    push %rax                   # push adjusted return address
-    sub $2*CELL, %r15
-    mov %rdx, CELL(%r15)        # push c-addr (second)
-    mov %rcx, (%r15)            # push u (top)
+# The text of a string in a definition is not in its code. It goes to the string
+# space, each text followed by a zero byte, and what the code holds is numbers: for
+# S" the address and the length, for C" the address of the count.
+
+# strings_init — say where the string space is. Called once, before anything is
+# compiled. The only code that names string_space.  Clobbers RAX.
+.global strings_init
+strings_init:
+    lea string_space(%rip), %rax
+    mov %rax, string_base(%rip)
+    mov %rax, string_here(%rip)
+    add $STRING_SPACE_SIZE, %rax
+    mov %rax, string_limit(%rip)
+    ret
+
+# string_lay — copy a text to the string space: RSI = its address, RAX = its
+# length. Returns RAX = where it is now.  Clobbers RCX, RDX, RSI, RDI.
+# The text may already lie at string_here, as (str-room) has it put together.
+string_lay:
+    mov string_here(%rip), %rdi
+    mov string_limit(%rip), %rcx
+    sub %rdi, %rcx                  # room left
+    cmp %rcx, %rax                  # unsigned, and it needs one more byte
+    jae string_full
+    mov %rax, %rcx
+    mov %rdi, %rax
+    cld
+    rep movsb
+    movb $0, (%rdi)
+    inc %rdi
+    mov %rdi, string_here(%rip)     # last: until now it was free space
     ret
 
 # S" compile helper — shared by S" and ."
-# Parses input for closing ", compiles CALL s_quote_runtime + length + string.
-# Returns with HERE past the string.
+# Parses input for closing ", and compiles the text as compile_string does.
 compile_s_quote:
     push %rbx
     push %rbp
@@ -8621,32 +8684,16 @@ compile_s_quote:
     pop %rbx
     # fall through
 
-# compile_string — compile a string: CALL s_quote_runtime + length + string.
-# RSI = its address, RAX = its length. The text may lie in the free space above
-# HERE, as long as it starts past the call and the length: the copy goes up.
+# compile_string — compile a string: its text to the string space, its address
+# and length as two numbers, which may wait for the next word as any other does.
+# RSI = its address, RAX = its length.
 # Clobbers RAX, RCX, RDX, RSI, RDI.
 compile_string:
-    # Bounds check: need CALL(5) + CELL(8) + string bytes in dict_space
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rcx
-    lea (5+CELL)(%r13,%rax), %rdx  # HERE + 5 + CELL + string_length
-    cmp %rcx, %rdx
-    ja dict_full
-    # Compile CALL forth_s_quote_runtime
-    push %rax                   # save length
-    push %rsi                   # save string addr
-    lea forth_s_quote_runtime(%rip), %rax
-    call compile_call
-    pop %rsi
-    pop %rcx                    # RCX = length
-    # Compile .quad length
-    mov %rcx, (%r13)
-    add $CELL, %r13
-    # Copy string bytes to HERE
-    mov %r13, %rdi              # RDI = HERE (destination)
-    cld
-    rep movsb                   # copy
-    mov %rdi, %r13              # advance HERE past string
-    ret
+    push %rax                       # the length
+    call string_lay
+    call compile_number             # the address
+    pop %rax
+    jmp compile_number
 .Lsq_empty:
 .Lsq_no_close:
     # No closing quote — abort compilation
@@ -8658,21 +8705,61 @@ compile_string:
     jmp .Lcf_abort
 
 # (string,) ( c-addr u -- )  Compile a string that is already in memory, as S"
-# compiles the text it parses. For S\" and C" in core.fs.
+# compiles the text it parses. For S\" in core.fs.
 .balign 16
 .global forth_string_comma
 forth_string_comma:
     mov (%r15), %rax                # u
     mov CELL(%r15), %rsi            # c-addr
     add $2*CELL, %r15
-    jmp compile_string
+    call compile_string
+    jmp wait_settle
+
+# (str,) ( c-addr u -- c-addr' )  Copy a text to the string space, and say where
+# it is. For C" in core.fs.
+.balign 16
+.global forth_str_comma
+forth_str_comma:
+    mov (%r15), %rax                # u
+    mov CELL(%r15), %rsi            # c-addr
+    add $CELL, %r15
+    call string_lay
+    mov %rax, (%r15)
+    ret
+
+# (str-room) ( u -- c-addr )  The free part of the string space, where a text of
+# up to u bytes can be put together for (string,) or (str,) to take. No room for
+# it is the error that laying it down would be.
+.balign 16
+.global forth_str_room
+forth_str_room:
+    mov string_here(%rip), %rax
+    mov string_limit(%rip), %rcx
+    sub %rax, %rcx
+    cmp %rcx, (%r15)
+    jae string_full
+    mov %rax, (%r15)
+    ret
+
+# (strings) ( -- c-addr u )  The part of the string space that is in use. For DIS
+# and the tests.
+.balign 16
+.global forth_strings
+forth_strings:
+    mov string_base(%rip), %rax
+    mov string_here(%rip), %rcx
+    sub %rax, %rcx
+    sub $2*CELL, %r15
+    mov %rax, CELL(%r15)
+    mov %rcx, (%r15)
+    ret
 
 # S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_s_quote
 forth_s_quote:
     call compile_s_quote
-    ret
+    jmp wait_settle
 
 # ." ( -- )  IMMEDIATE, COMPILE_ONLY
 # Like S" but also compiles CALL forth_type after the string.
@@ -8680,6 +8767,7 @@ forth_s_quote:
 .global forth_dot_quote
 forth_dot_quote:
     call compile_s_quote
+    call wait_flush                 # TYPE takes them from the stack
     lea forth_type(%rip), %rax
     call compile_call_tail
     ret
@@ -9099,10 +9187,13 @@ DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMME
 DEFWORD dict_type,       "type",       forth_type,        dict_does
 DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK, 0, COPY
 DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
-DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_str_comma,  "(str,)",     forth_str_comma,   dict_string_comma
+DEFWORD dict_str_room,   "(str-room)", forth_str_room,    dict_str_comma
+DEFWORD dict_strings,    "(strings)",  forth_strings,     dict_str_room
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_strings, 0, F2_PURE, 0, 1, COPY
 DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
@@ -9184,8 +9275,10 @@ DEFWORD dict_entropy,     "entropy",      forth_entropy,     dict_getenv
 DEFWORD dict_mmap_anon,   "(mmap-anon)",  forth_mmap_anon,   dict_entropy
 DEFWORD dict_munmap,      "(munmap)",     forth_munmap,      dict_mmap_anon
 DEFWORD dict_latest_at,   "(latest@)",    forth_latest_at,   dict_munmap
-DEFWORD dict_restore_dict,"(restore-dict)",forth_restore_dict,dict_latest_at
-DEFWORD dict_session_mark,"(session-mark!)",forth_session_mark,dict_restore_dict
+DEFWORD dict_dict_record, "(dict-record)", forth_dict_record, dict_latest_at
+DEFWORD dict_dict_save,   "(dict-save)",  forth_dict_save,   dict_dict_record
+DEFWORD dict_dict_restore,"(dict-restore)",forth_dict_restore,dict_dict_save
+DEFWORD dict_session_mark,"(session-mark!)",forth_session_mark,dict_dict_restore
 DEFWORD dict_session_restore,"(session-restore)",forth_session_restore,dict_session_mark
 DEFWORD dict_included_ior,"(included?)",  forth_included_ior, dict_session_restore
 DEFWORD dict_hook_store,  "(hook!)",      forth_hook_store,  dict_included_ior
@@ -9355,10 +9448,11 @@ guard_page_underflow:
 #   R15 DSP       open control flow (address and tag pairs) is on the data
 #                 stack, between DSP and colon_dsp. It can stay there: a new
 #                 colon_dsp below it hides it from the inner definition.
-#   the anchor    saved_latest/saved_here are the global fault anchor, not a
-#                 snapshot of this definition. `;`, every prompt and
-#                 (restore-dict) move them forward, so an inner `;` leaves them
-#                 inside the outer definition until they are restored.
+#   the anchor    dict_anchor is the global fault anchor, not a snapshot of this
+#                 definition. `;`, every prompt and (dict-restore) move it
+#                 forward, so an inner `;` leaves it inside the outer definition
+#                 until it is restored. dict_open is the snapshot.
+#   strings       string_here: the inner definition's text follows the outer's.
 #   source spans  cur_source_id and cur_line_off say where the input is, not
 #                 what is open, and are stamped into the header as it is built.
 #                 src_finalize fills in Len at the end of the line, and stops
@@ -9384,12 +9478,12 @@ colon_code_len_addr:                # the newest header's CodeLen field: `;` fil
 .global colon_dsp
 colon_dsp:                          # DSP at `:`, for the control-flow balance check
     .space 8
-.global saved_latest
-saved_latest:                       # the fault anchor: LATEST and HERE to go back
-    .space 8                        #   to when a definition is abandoned
-.global saved_here
-saved_here:
-    .space 8
+.global dict_anchor
+dict_anchor:                        # the fault anchor: where to go back to when a
+    .space DICT_RECORD              #   definition is abandoned (dict_save)
+.global dict_open
+dict_open:                          # where the newest header was started, for
+    .space DICT_RECORD              #   drop_partial_header
 .global do_depth
 do_depth:                           # DO nesting depth (for LEAVE validation)
     .space 8
@@ -9474,6 +9568,14 @@ dict_space:
     .space DICT_SPACE_SIZE
 .global dict_space_end
 dict_space_end:
+
+# ---------- String Space ----------
+# The text of the strings compiled into definitions (string_lay). Data: it is
+# written while compiling and never executed. Only strings_init names it; the rest
+# goes by string_base and string_limit, so that it can be moved.
+.equ STRING_SPACE_SIZE, 131072  # 128KB
+string_space:
+    .space STRING_SPACE_SIZE
 
 # ---------- Per-thread variables (TLS) ----------
 # These three must read differently in each thread, so they live in thread-local
@@ -9591,11 +9693,15 @@ session_hooks:                      # [0]=session-boot [1]=capture-line [2]=capt
     .quad 0
     .quad 0
     .quad 0
-.global session_mark_here
-session_mark_here:                  # session restore point (HERE) — 0 = unset
+.global session_mark
+session_mark:                       # session restore point, a dictionary record.
+    .space DICT_RECORD              #   LATEST 0 = unset
+.global string_here
+string_here:                        # where the next compiled string goes
     .quad 0
-.global session_mark_latest
-session_mark_latest:                # session restore point (LATEST) — 0 = unset
+string_base:                        # where the string space starts and ends. Set by
+    .quad 0                         #   strings_init, and what everything that
+string_limit:                       #   asks about the space goes by
     .quad 0
 .global rp0
 rp0:                                # Return stack pointer at repl_loop entry

@@ -234,7 +234,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | ABORT"        | ( flag "ccc" -- )                             | forth | (x)    | core.fs (IMMEDIATE); interpreted: acts now |
 | QUIT          | ( -- )                                        | asm   | (x)    | Reset RSP, enter REPL    |
 | ENVIRONMENT?  | ( c-addr u -- false \| i*x true )             | forth | (x)    | core.fs (always false)   |
-| S"            | ( "ccc" -- c-addr u )                         | both  | (x)    | Inline string literal; interpreted: transient buffer |
+| S"            | ( "ccc" -- c-addr u )                         | both  | (x)    | String literal, text in the string space; interpreted: transient buffer |
 
 ## Core Extension Words (6.2)
 

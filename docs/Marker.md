@@ -30,9 +30,9 @@ cue that the word *removes* things.
 
 ## What gets forgotten
 
-Running the marker restores `HERE` (the dictionary allocation pointer) and
-`LATEST` (the newest-word pointer) to their values from just before the marker
-was created. So everything defined *after* the marker — words, `variable`s,
+Running the marker restores `HERE` (the dictionary allocation pointer),
+`LATEST` (the newest-word pointer) and the end of the string space to their values
+from just before the marker was created. So everything defined *after* the marker — words, `variable`s,
 `create`d data, the marker itself — is forgotten, and `HERE` returns to exactly
 its earlier value, making the space available again:
 
@@ -65,20 +65,27 @@ stays pure definitions and is cleanly reloadable after a hand-edit. See
 ## How it works
 
 `MARKER` is defined in `core.fs` with `CREATE ... DOES>`, much like `CONSTANT`,
-but it snapshots `HERE`/`LATEST` *before* `CREATE` builds its own header, stores
-them in the new word's body, and on execution restores them instead of fetching:
+but its body is a dictionary record, taken *before* `CREATE` builds its own
+header, and on execution it goes back to that instead of fetching:
 
 ```forth
+create (mark-rec)  (dict-record) allot
 : marker ( "name" -- )
-    here (latest@)  create swap , ,     \ body = [saved-here][saved-latest]
-  does> dup @ swap cell+ @ (restore-dict) ;
+    (mark-rec) (dict-save)
+    create  (mark-rec) here  (dict-record) dup allot  move
+  does> ( body -- )  (dict-restore) ;
 ```
 
-Two small assembly primitives back it (both architectures):
+Three small assembly primitives back it (both architectures):
 
-- `(latest@) ( -- a )` — push the `LATEST` register (mirrors `here`).
-- `(restore-dict) ( here latest -- )` — set the `HERE` and `LATEST` registers.
+- `(dict-record) ( -- u )` — the size of a record.
+- `(dict-save) ( a -- )` — note in the record at `a` where the dictionary is.
+- `(dict-restore) ( a -- )` — go back to it.
 
-When the marker runs, `(restore-dict)` moves the registers back; the marker's own
+What is in a record is described under "Dictionary Records" in
+[Compiler.md](Compiler.md). No rollback in the system moves a pointer in any other
+way.
+
+When the marker runs, `(dict-restore)` moves the pointers back; the marker's own
 now-orphaned code sits just above the new `HERE` and is overwritten by the next
 definition.

@@ -5954,7 +5954,7 @@ else
 fi
 
 # A guard fault on the SAME LINE as a forget must not resurrect the forgotten
-# words: (restore-dict) re-anchors the recovery snapshot.
+# words: (dict-restore) re-anchors the recovery snapshot.
 fm_out=$( printf 'marker m\n: x 1 ;\nm +\nx .\n: y 2 ;\ny .\nbye\n' \
     | BASICFORTH_SESSION=1 timeout 5 $FORTH 2>&1 )
 if [[ "$fm_out" == *"stack underflow"* && "$fm_out" == *"? x"* && "$fm_out" == *"2  ok"* ]]; then
@@ -8958,8 +8958,16 @@ dis $dis_w" | sed '/^> /d')
     # per architecture (movq $0x5 against movz #5), and this suite runs on both.
     assert_absent "dis: a number compiles no call to lit" \
         "$(printf '%s\n: five 5 ;\ndis five' "$dis_pre")"  "literal: 5"
-    assert_contains "dis decodes inline strings" \
-        "$(printf '%s\n: greet ." hi there" ;\ndis greet' "$dis_pre")"  's" hi there"'
+    # The text of a string is found by the address the code holds.
+    for dis_w in 's"|hi there"|s" hi there"' '."|hi there"|s" hi there"' 'abort"|hi there"|s" hi there"' \
+                 'c"|hi there"|c" hi there"' 's\"|hi\tth\"re"|s" hi.th"re"' 's"|"|s" "' \
+                 's"|0123456789012345678901234567890123456789abc"|s" 0123456789012345678901234567890123456789..."'; do
+        IFS='|' read -r dis_w dis_a dis_b <<< "$dis_w"
+        dis_out=$(run_forth "$dis_pre
+: greet $dis_w $dis_a ;
+dis greet" | sed '/^> /d')
+        hw_check "dis shows the text of a string: $dis_w $dis_a"  "$dis_out"  "\\ $dis_b"
+    done
     assert_contains "dis names an xt literal" \
         "$(printf "%s\n: runner ['] dup execute ;\ndis runner" "$dis_pre")"  "xt: dup"
     # An address compiled in place has the word's name looked up for it. The
@@ -9003,7 +9011,7 @@ dis t" | sed '/^> /d' | grep -c 'buf + ')"  "0"
         "$(dis_in "postpone vv 5 0= drop" | grep -c '[\] nt: vv') $(dis_in "postpone vv" | grep -c '[\] nt: vv') $(dis_in "{: a b :} postpone vv" | grep -c '[\] nt: vv')"  "1 1 1"
     hw_check "dis reads a word of every kind to its end" \
         "$(run_forth "$dis_kinds
-: t kk vv uu dd ww s\" xyz\" 2drop 5 ;
+: t kk vv uu dd ww s\" xyz\" type 5 ;
 dis t" | sed '/^> /d' | grep -E 'bytes at|s" xyz|ret' | wc -l)"  "3"
     assert_error  "dis unknown word" \
         "$(printf '%s\ndis nosuchword' "$dis_pre")"  "? nosuchword"
@@ -9168,7 +9176,7 @@ else
 fi
 # A file that merely leaves STATE set has no definition to name and nothing to
 # roll back — it must still report, and must not restore the dictionary from a
-# stale colon_dsp/saved_here. A stray `]` was the usual way to get there until
+# stale colon_dsp/dict_anchor. A stray `]` was the usual way to get there until
 # `]` began refusing with no definition open (2026-12-14); storing to STATE is
 # what is left, and the stray `]` is now reported on its own line instead.
 unb_out=$(printf 'state @ .\nok1 .\nbye\n' | BASICFORTH_SESSION=1 \
@@ -9227,12 +9235,12 @@ if [[ "$unm_out" == *"definition not closed: bad"* && "$unm_out" == *"0  ok"* \
 else
     printf "  ${RED}FAIL${NC}  multi-line unclosed partial header\n    Got: %q\n" "$unm_out"; ((failed++))
 fi
-# ...and dropping that header must not reach an INHERITED one. saved_latest
+# ...and dropping that header must not reach an INHERITED one. dict_anchor
 # can BE the caller's still-open definition, since the included file's own `:`
 # is what recorded it — unlinking that deletes work in progress and leaves `;`
 # with a broken chain (it segfaulted). The file is included twice on purpose:
 # the second load adds no require sentinel, so LATEST is not shifted and
-# saved_latest lands squarely on the caller's open definition.
+# dict_anchor lands squarely on the caller's open definition.
 # REWRITTEN 2026-08-16, and honestly labeled: the version before this one used
 # `include` for both loads, and `include` is the FORTH wrapper, which refuses
 # outright when a definition is open ("load it before, or after, the
@@ -11548,16 +11556,7 @@ assert_result 's\" and c": compiling leaves those buffers alone' \
 assert_result 's\": it does not write over what WORD returned' \
     'bl word abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz s\" 012345678901234567890" 2drop count type ." |"' \
     "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz|"
-assert_error  's\": no room left for the text' 'unused 100 - allot
-: t s\" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;'  "dictionary full"
-# The space above HERE holds the start of the text, but not the whole of it.
-for cext_w in 's\"' 'c"'; do
-    assert_result "$cext_w: ...and nothing is written past the end" \
-        ": past 0 here unused + 24 over + swap do  i c@ [char] Q = +  loop ;
-: t [ unused 60 - allot ] $cext_w QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\" ;
-past ."                                                        "dictionary full
-0 "
-done
+# ...the end of the string space is under "Strings Outside The Code".
 
 # --- c" ------------------------------------------------------------------
 assert_result 'c": a counted string'                           ': t c" abc" ; t c@ . t count type ." |" depth .'  "3 abc|0"
@@ -12940,7 +12939,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 248 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 253 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -13247,7 +13246,7 @@ wx "the switch, turned while something waits" "$wz_pre
 ck_out=$(python3 "$REPO_ROOT/tests/check_known_primitives.py" \
     "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
 hw_check "the primitives that can be worked out are marked, the same on both architectures" \
-    "$ck_status $ck_out"  "0 43 are pure, 31 have a short form, 9 see to what waits"
+    "$ck_status $ck_out"  "0 43 are pure, 31 have a short form, 10 see to what waits"
 
 # =========================================================================
 section "Compare And Branch: Results"
@@ -13686,7 +13685,8 @@ nf "locals"                          ': t {: a b :} a b + ;'       none 0  '3 4 
 nf "the return stack keeps it"       ': t >r 1+ r> ;'              frame 1
 nf "a word that drops a return"      ': t r> drop ;'               frame 1
 nf "execute keeps it"                ': t execute ;'               frame 1
-nf "a string keeps it"               ': t s" abc" ;'               frame 1
+nf "a string is only numbers"        ': t s" abc" ;'               none 0  't type'  'abc'
+nf "a string that is printed"        ': t ." abc" 1 ;'             frame 1
 nf "recurse that is a call"          ': t dup 0> if 1- recurse then ;'  frame 1
 nf "recurse that became a jump"      ': t dup 0> if 1- recurse exit then ;'  none 0  '1000000 t .'  '0'
 nf "does> keeps both"                ': t create , does> @ ;'      frame 2
@@ -13702,6 +13702,195 @@ else
     # Not a skip: there is nothing on x86-64 to test, on any machine.
     printf "  (x86-64 has no such pair: nothing to test)\n"
 fi
+
+# =========================================================================
+section "Strings Outside The Code"
+# =========================================================================
+# The text of a string in a definition goes to a space of its own, and the code
+# holds its address and length as numbers (docs/String_Words.md).
+
+# at: where the text is in a piece of memory. Its own text is in the string space
+# too, so that is searched from where it ended before the definition.
+str_pre=': code ( xt -- a u )  dup 12 - l@ ;
+: in? ( addr a u -- f )  over + within ;
+: at ( a u -- a2 | 0 )  over + swap ?do  i 5 s" zebra" compare 0= if  i unloop exit  then loop 0 ;'
+# st NAME SOURCE EXPECTED -- with the switch on, and with it off
+st() {
+    local m out=""
+    for m in true false; do
+        out+="$(run_forth "$str_pre
+$m (optimize) !
+$2" | sed '/^> /d; /^\.\.\. /d; s/ *ok$//' | tr -s '\n ' ' ')|"
+    done
+    hw_check "strings: $1"  "[$out]"  "[$3 |$3 |]"
+}
+
+# Every word that puts text into a definition: how it is written | how it is run.
+# Is the text in the code? In the string space, is it what the word uses? The last
+# is asked by changing the text there and running the word. A fourth field is the xt
+# whose code holds the string, where that is not t's.
+while IFS='|' read -r str_n str_d str_r str_x; do
+    st "$str_n leaves no text in the code"  "$str_d
+${str_x:-"' t"} code at 0= ."  "-1"
+    st "$str_n puts it in the string space, and uses it there"  "(strings) + $str_d
+char Z over 100 at c! drop
+$str_r"  "Zebra"
+done <<'END'
+s"|: t s" zebra" ;|t type
+s\"|: t s\" z\x65bra" ;|t type
+."|: t ." zebra" ;|t
+c"|: t c" zebra" ;|t count type
+abort"|: t abort" zebra" ;|1 ' t catch drop drop
+s", postponed|: p postpone s" ; immediate : t p zebra" ;|t type
+s\", postponed|: p postpone s\" ; immediate : t p zebra" ;|t type
+.", postponed|: p postpone ." ; immediate : t p zebra" ;|t
+c", postponed|: p postpone c" ; immediate : t p zebra" ;|t count type
+abort", postponed|: p postpone abort" ; immediate : t p zebra" ;|1 ' t catch drop drop
+s" in a :noname|:noname s" zebra" ; constant x : t x execute ;|t type|x
+s" behind does>|: mk create does> drop s" zebra" ; mk t|t type|' mk
+END
+for str_w in 's" zebra" drop' 's\" zebra" drop' 'c" zebra"'; do
+    st "the address is in the string space and not in the code: $str_w" \
+        ": t $str_w ; t (strings) in? . t ' t code in? ."  "-1 0"
+done
+
+# What is compiled is two numbers.
+st "the length is a number the next word can use"  ': t s" abc" nip ; t . : u 5 s" ab" rot + . drop ; u'  "3 7"
+st "a comparison in front of one"           ': t < s" ab" type if ." y" else ." n" then ; 1 2 t 2 1 t'  "abyabn"
+st "more waiting than there is room for"    ': t 1 2 3 4 5 6 7 s" abc" 8 9 ; t . . type . . . . . . .'  "9 8 abc7 6 5 4 3 2 1"
+st "in a loop, with locals and an exit"     ': t {: n :} n 0 do s" ab" type i 1 = if s" c" type unloop exit then loop ; 5 t'  "ababc"
+st "in the middle of case and begin"        ': t 2 begin dup while dup case 1 of s" one" endof 2 of s" two" endof >r s" " r> endcase type 1- repeat drop ; t'  "twoone"
+st "typed at the prompt, one is not in the string space"  "(strings) nip s\" quagga\" 2drop .\" yes \" (strings) nip = ."  "yes -1"
+if [ "$OPT_MODE" = "on" ]; then
+    assert_result "strings: what waits in front of one goes on waiting" \
+        ': e 8 ; : t 5 s" abc" nip + ; '"' t 12 - l@ ' e 12 - l@ = . t ."  "-1 8"
+    assert_result "strings: one that is dropped compiles nothing" \
+        ': e ; : t s" abc" 2drop ; '"' t 12 - l@ ' e 12 - l@ = ."  "-1"
+fi
+
+# The text comes through whole.
+st "an empty one, of every kind" \
+    ': a s" " ; : b s\" " ; : c c" " ; : d ." " ; a nip . b nip . c c@ . d a drop c@ . ." end"'  "0 0 0 0 end"
+st "two definitions, and two in one, do not overlap" \
+    ': a s" first" ; : b s" second" s" third" ; : c c" fourth" ; a type b type type c count type a + b drop 2drop u< space .'  "firstthirdsecondfourth -1"
+str_dir="$(mktemp -d)"
+str_255=$(printf 'abcde%.0s' {1..51})
+printf ': a c" %s" ;\n: b s" next" ;\n' "$str_255" > "$str_dir/255.fs"
+st "a counted one of 255 characters" \
+    "s\" $str_dir/255.fs\" included : sum 0 -rot bounds ?do i c@ + loop ; a c@ . a count sum . b type"  "255 25245 next"
+{ printf ': long s" '; head -c 5000 /dev/zero | tr '\0' 'x'; printf 'y" ;\n: after s" after" ;\n'; } > "$str_dir/long.fs"
+st "one of 5001 characters, from a file" \
+    "s\" $str_dir/long.fs\" included : sum 0 -rot bounds ?do i c@ + loop ; long nip . long sum . after type"  "5001 600121 after"
+
+# --- rolling back --------------------------------------------------------
+# A definition that is given up gives its strings back, by whatever way it goes.
+# After it the pointer is where it was, a new string is whole, and so is one from
+# before. The bad lines may say anything, but the last line is checked whole.
+printf ': f1 1 ;\n: f2 s" lost lost lost"\n  s" more" ;\n: f3 s" lost" nosuchword ;\n' > "$str_dir/err.fs"
+printf ': f2 s" lost lost lost"\n  s" more"\n' > "$str_dir/open.fs"
+sr() {
+    local m out=""
+    for m in true false; do
+        out+="$(run_forth "$m (optimize) !
+: old s\" older\" ;  variable n  : sp (strings) nip ;  : used sp n @ - . ;
+sp n !
+$2
+.\" !\" used : fresh s\" newer\" ; fresh type old type space used .\" !\"" \
+            | sed '/^> /d; /^\.\.\. /d; s/ *ok$//' | tr -s '\n ' ' ' | sed 's/^[^!]*!/!/')|"
+    done
+    hw_check "strings rolled back: $1"  "[$out]"  "[!0 newerolder 6 ! |!0 newerolder 6 ! |]"
+}
+str_l=': t s" lost lost lost" 2drop'
+sr "a word that is not found"             "$str_l nosuchword ;"
+sr "...on a later line"                   "$str_l
+s\" more\" type
+s\" and more\" nosuchword"
+sr "control flow that does not match"     "$str_l then ;"
+sr "...on a later line"                   "$str_l
+c\" more\" then"
+sr "control flow that is not closed"      "$str_l if ;"
+sr "a string that is not closed"          "$str_l s\" more"
+sr "an escape that there is not"          "$str_l
+s\\\" more\\d\" ;"
+sr "a tick between brackets"              "$str_l
+[ ' nosuchword ] ;"
+sr "a definition begun inside it"         "$str_l
+: u ;"
+sr "a throw"                              "$str_l [ 5 throw ] ;"
+sr "...on a later line"                   "$str_l
+s\" more\" type [ 5 throw ] ;"
+sr "abort"                                "$str_l
+[ abort ]"
+sr "quit"                                 "$str_l
+[ quit ]"
+sr "a fault"                              "$str_l [ drop drop ] ;"
+sr "...on a later line"                   "$str_l
+s\" more\" type [ drop drop ] ;"
+sr "the dictionary full"                  "$str_l [ unused 8 - allot ] s\" more\" type ;"
+sr "...on a later line"                   "$str_l
+[ unused 1+ allot ] ;"
+sr "the string space full"                "$str_l [ 200000 (str-room) ] ;"
+sr "...on a later line"                   "$str_l
+[ here 200000 (str,) ] ;"
+sr "a :noname"                            ":noname s\" lost\" type
+s\" more\" nosuchword"
+sr "a marker"                             "marker m $str_l ; : u .\" lost\" c\" x\" ; m"
+sr "...run by a definition"               "marker m $str_l ; : u .\" lost\" m ; u"
+sr "...one inside another"                "marker m $str_l ; marker m2 : u .\" lost\" ; m2 : u c\" x\" ; m"
+sr "a file that does not close one"       "s\" $str_dir/open.fs\" included"
+sr "the session mark"                     "(session-mark!) $str_l ; : u .\" lost\" ; (session-restore)"
+# What was finished before the error stays, with its strings.
+sr "a file with an error in it, and a marker" "marker m
+s\" $str_dir/err.fs\" included
+f2 type f2 2drop type
+m"
+rm -rf "$str_dir"
+st "what an error leaves is whole" \
+    ': a s" one" ; : b s" two" ; : c s" lost" nosuch
+: d s" four" ; a type b type d type'  "? nosuch onetwofour"
+st "a marker leaves older strings and those that follow whole" \
+    ': a s" one" ; marker m : b s" two" ; m : c s" three" ; a type c type'  "onethree"
+
+# --- the string space full -----------------------------------------------
+# (left) is how much is free, and `only` leaves so much.
+str_fill=': (left) 131072 (strings) nip - ;
+: only ( u -- )  (left) swap - 1- here swap (str,) drop ;
+: past ( -- u )  0 (strings) drop 131072 + 32 bounds do i c@ + loop ;  variable was'
+str_full() {
+    st "$1"  "$str_fill
+$2"  "$3"
+}
+for str_w in 's"' '."' 'abort"'; do
+    str_full "full: $str_w with a byte too few, and with just enough" "past was ! 5 only
+: t $str_w zebra\" ;
+(left) . : t $str_w zebr\" ;
+(left) . past was @ = ."  "string space full 5 0 -1"
+done
+# These two put the text together at the free end first. What is right behind the
+# space is in use and changes, so the text is long and the look is further on.
+str_dir="$(mktemp -d)"
+for str_w in 's\"' 'c"'; do
+    { printf ': t %s ' "$str_w"; printf 'zebra%.0s' {1..50}; printf '" ;%2000s\n' ' '; } > "$str_dir/far.fs"
+    str_full "full: $str_w writes nothing past the end" ": far ( -- u )  0 (strings) drop 131072 + 60 + 100 bounds do i c@ + loop ;
+far was ! 20 only
+s\" $str_dir/far.fs\" included
+(left) . far was @ = ."  "string space full 20 -1"
+done
+rm -rf "$str_dir"
+str_full "full: with nothing left at all" '0 only
+: t s" " ;
+(left) . : t 5 ; t . 4 5 + .'  "string space full 0 5 9"
+str_full "full: a typed string needs none" '0 only s" zebra" type'  "zebra"
+# Filled by definitions, as a program would, and then used.
+str_dir="$(mktemp -d)"
+for ((i = 0; i < 800; i++)); do
+    printf ': w%d s" %0200d" ;\n' "$i" "$i"
+done > "$str_dir/fill.fs"
+str_full "full: by a file of definitions" "marker m
+s\" $str_dir/fill.fs\" included
+(left) 201 u< . w600 + 3 - 3 type
+: t s\" x\" ; t type m (left) 100000 u> . : t s\" y\" ; t type"  "string space full -1 600 x-1 y"
+rm -rf "$str_dir"
 
 # =========================================================================
 # Summary
