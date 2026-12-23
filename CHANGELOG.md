@@ -1,23 +1,31 @@
 # Changelog
 
-## Unreleased
+## v0.25.0 — 2026-12-23
 
-Assembly changed on both architectures.
+**The compiler optimizes, and the standard's core tests pass.** A
+definition's numbers, constants, variables and comparisons compile into
+the word that uses them, short words are copied in place, and a call
+that ends a definition is a jump. Since v0.24.0 a program runs in this
+much of its time, on a laptop and on a Pi 400:
 
-### Faster on ARM64: a word that calls nothing does not save its return address
+    bubble sort        0.07   0.39
+    chess (fcp)        0.11   0.46
+    matrix multiply    0.12   0.59
+    CPU simulator      0.14   0.50
+    mandelbrot         0.14   0.84
+    fib                0.21   0.61
+    sieve              0.25   0.77
 
-A definition used to open by saving X29 and X30 and load them back at
-each way out. One with no call left in it has a `nop` in each of those
-places:
+Starting up takes longer: 19 ms on the laptop, was 16, and 83 ms on the
+Pi, was 76. `BASICFORTH_OPTIMIZE=0` in the environment turns the
+optimizations off (`help optimizing`).
 
-    : sq dup * ;        nop ; dup ; * ; nop ; ret
-    : a2 a1 ;           nop ; nop ; b a1
+Every word of the standard's CORE and CORE EXT sets is defined, and
+822 of the 824 lines of the standard's core tests pass.
 
-A word that uses `>r`, `r>` or `r@`, or calls a word that might, keeps
-the pair. On a Pi 400 a chain of three words that each only call the
-next takes 3.1 ns, was 9.7; the matrix multiply and mandelbrot run in
-0.92 of their time. `dis` shows the `nop`s. `BASICFORTH_OPTIMIZE=0`
-turns it off with the rest. x86-64 never had the pair.
+Assembly changed on both architectures; the suites ran at `bb96508` on
+x86-64, under qemu, and on the Pi 400, and only release notes changed
+after it.
 
 ### Faster: short words are copied into a definition, not called
 
@@ -39,9 +47,6 @@ Against the build before it, on a laptop and on a Pi 400:
 The laptop gains two to three times. The Pi gains on two programs and
 runs the CPU simulator 3% slower.
 
-Since v0.24.0 the chess program runs in 0.11 of its time on the laptop
-and 0.47 on the Pi.
-
 What changes for a program:
 
 - **Nothing in what it does.** `BASICFORTH_OPTIMIZE=0` turns this off
@@ -53,7 +58,8 @@ What changes for a program:
   `r@ or i`; `1 +` shows as `1+`.
 - **The Locals lesson's timing step says something else now.** A word
   that juggles the stack is a little faster than the same word with
-  locals: on the Pi 400, 0.166 s against 0.257 s for ten million calls.
+  locals: for ten million calls, 0.022 s against 0.033 s on the laptop
+  and 0.17 s against 0.27 s on the Pi 400.
 
 ### Faster: numbers, constants, variables and comparisons compile into the next word
 
@@ -84,79 +90,8 @@ and jump, on a laptop and on a Pi 400:
     CPU simulator      0.81   0.92
     matrix multiply    0.88   0.88
 
-Since v0.24.0 the chess program runs in 0.21 of its time on the laptop
-and 0.50 on the Pi. Nothing changes in what a program does; `dis`
+Nothing changes in what a program does; `dis`
 (`require disasm.fs`) shows the new code. `BASICFORTH_OPTIMIZE=0` turns this off with the rest.
-
-### New: the rest of CORE EXT
-
-Eleven standard words: `2>r` `2r>` `2r@`, `roll`, `buffer:`, `c"`,
-`s\"`, `defer!`, `[compile]`, `save-input` and `restore-input`. Every
-word of the standard's CORE and CORE EXT sets is now defined. Each has a
-`help` page.
-
-    s\" one\ttwo\n" type        a tab between, a line end after
-    1 2 3 2 roll . . .           1 3 2
-    100 buffer: scratch          100 bytes, named
-
-An unknown escape in `s\"` is an error (`bad escape: \d`).
-`examples/dice.fs` called its die `roll`; it is `d4` now.
-
-### Fixed: division overflow, strings run twice, `.(`, and more
-
-- **x86-64: a quotient too big for a cell killed BasicForth.**
-  `-9223372036854775808 1 -1 */ .` ended the process with a floating
-  point exception. `*/` `*/mod` `sm/rem` `fm/mod` and `um/mod` now give
-  what ARM64 gives for every input.
-- **`.(` printed a space in front of its text.** `7 . .( hello)`
-  printed `7  hello` and prints `7 hello`. `examples/hello.fs` prints
-  its lines without the leading space.
-- **`s"`, `."` and `abort"` lost a space when one word ran them twice.**
-  The second text of `: two postpone s" postpone s" ; immediate` lost
-  its first space.
-- **`'` or `postpone` with no name after it** quietly used an unrelated
-  word. It is an error now, and `find` does not find an empty name.
-- **ARM64: `quit` inside `[ ]` left the definition open,** and Ctrl-D
-  did nothing afterwards.
-- **`help` read its pages one character at a time.** Under ARM64
-  emulation `help [if]` took 20 s; it takes 1.
-
-### New: tail calls, and tail recursion that does not use the return stack
-
-A definition that ends by calling another word now jumps to it. A word
-that calls itself last, with `recurse`, loops:
-
-    : countdown  dup 0> if 1- recurse exit then drop ;
-    10000000 countdown
-
-runs ten million deep, where it overflowed the return stack. An endless
-`: forever recurse ;` runs until Ctrl-C.
-
-A word that reaches for return addresses (`r> drop` to leave its caller,
-and the like) keeps working: the compiler follows which words do that,
-and leaves their calls as calls. `dis` shows the jump in place of the
-call and the `ret`.
-
-With `BASICFORTH_OPTIMIZE=0` in the environment no call becomes a jump,
-so a deeply tail-recursive word can overflow there. That variable turns
-off this and the other compiler optimizations; it is for finding out
-whether one of them is behind a problem.
-
-### Changed: `*/`, `;`, `s"`, `."`, `abort"` and `word`, to the standard
-
-- **`*/` and `*/mod` round toward zero,** as `/`, `mod` and `/mod` do.
-  Only a negative result with a remainder changes: `-7 2 3 */ .` was
-  -5 and is -4, and `-7 2 3 */mod . .` was `-5 1` and is `-4 -2`.
-- **A postponed `;`, `s"`, `."` or `abort"` compiles whatever STATE is.**
-  A word that postpones `;` can end a definition from between `[` and
-  `]`. Typed ones are as before, at the prompt too. One thing that
-  worked is now refused: an immediate word that postpones `s"`, `."` or
-  `abort"`, run at the prompt with no definition open, says `no
-  definition is open` where it used to interpret.
-- **`word` keeps a space that is part of the text.** It dropped one
-  space before every parse, and drops only the one that ends a name:
-  `: two 2 0 do [char] , word count type [char] | emit loop ;` then
-  `two one, two,` printed `one|two|` and prints `one| two|`.
 
 ### Faster: constants, variables, values and deferred words
 
@@ -200,16 +135,63 @@ reports a primitive where it showed Forth source.
 
 Nothing changes in what any of these words do.
 
-### New: `refill`
+### Faster on ARM64: a word that calls nothing does not save its return address
 
-`refill ( -- flag )` takes the next line of the input and makes it the
-line being read: the next line of a file being loaded, another line from
-the keyboard (under the `... ` prompt) or from a pipe. It answers false
-when there is no more, and always inside `evaluate`. A word can now read
-past the end of its own line, which is what `[if]` will be built on.
+A definition used to open by saving X29 and X30 and load them back at
+each way out. One with no call left in it has a `nop` in each of those
+places:
 
-Lines read this way at the prompt are kept with the line that started
-them, so `see`, `save` and `redo` have the whole group. `help refill`.
+    : sq dup * ;        nop ; dup ; * ; nop ; ret
+    : a2 a1 ;           nop ; nop ; b a1
+
+A word that uses `>r`, `r>` or `r@`, or calls a word that might, keeps
+the pair. On a Pi 400 a chain of three words that each only call the
+next takes 3.1 ns, was 9.7; the matrix multiply and mandelbrot run in
+0.92 of their time. `dis` shows the `nop`s. `BASICFORTH_OPTIMIZE=0`
+turns it off with the rest. x86-64 never had the pair.
+
+### New: tail calls, and tail recursion that does not use the return stack
+
+A definition that ends by calling another word now jumps to it. A word
+that calls itself last, with `recurse`, loops:
+
+    : countdown  dup 0> if 1- recurse exit then drop ;
+    10000000 countdown
+
+runs ten million deep, where it overflowed the return stack. An endless
+`: forever recurse ;` runs until Ctrl-C.
+
+A word that reaches for return addresses (`r> drop` to leave its caller,
+and the like) keeps working: the compiler follows which words do that,
+and leaves their calls as calls. `dis` shows the jump in place of the
+call and the `ret`.
+
+With `BASICFORTH_OPTIMIZE=0` in the environment no call becomes a jump,
+so a deeply tail-recursive word can overflow there. That variable turns
+off this and the other compiler optimizations; it is for finding out
+whether one of them is behind a problem.
+
+### New: the standard core tests
+
+`make run-standard` runs the core tests that most Forth systems are
+checked with, and `make gates` includes it. 822 of 824 test lines pass;
+the two that do not are `find`, which takes an address and a length
+here, and are listed in `tests/standard/expected-failures.txt`. `make
+coverage` reports which of the standard's words are defined: 242 of 435.
+
+### New: the rest of CORE EXT
+
+Eleven standard words: `2>r` `2r>` `2r@`, `roll`, `buffer:`, `c"`,
+`s\"`, `defer!`, `[compile]`, `save-input` and `restore-input`. Every
+word of the standard's CORE and CORE EXT sets is now defined. Each has a
+`help` page.
+
+    s\" one\ttwo\n" type        a tab between, a line end after
+    1 2 3 2 roll . . .           1 3 2
+    100 buffer: scratch          100 bytes, named
+
+An unknown escape in `s\"` is an error (`bad escape: \d`).
+`examples/dice.fs` called its die `roll`; it is `d4` now.
 
 ### New: `[if]` `[else]` `[then]` `[defined]` `[undefined]`
 
@@ -222,13 +204,51 @@ Conditional compilation, as the standard has it. A file can now say
 and the definition is read only where it is needed. The skipped text can
 run over any number of lines, in a file or typed at the prompt.
 
-### New: the standard core tests
+### New: `refill`
 
-`make run-standard` runs the core tests that most Forth systems are
-checked with, and `make gates` includes it. 822 of 824 test lines pass;
-the two that do not are `find`, which takes an address and a length
-here, and are listed in `tests/standard/expected-failures.txt`. `make
-coverage` reports which of the standard's words are defined: 242 of 435.
+`refill ( -- flag )` takes the next line of the input and makes it the
+line being read: the next line of a file being loaded, another line from
+the keyboard (under the `... ` prompt) or from a pipe. It answers false
+when there is no more, and always inside `evaluate`. A word can now read
+past the end of its own line, which is what `[if]` will be built on.
+
+Lines read this way at the prompt are kept with the line that started
+them, so `see`, `save` and `redo` have the whole group. `help refill`.
+
+### Changed: `*/`, `;`, `s"`, `."`, `abort"` and `word`, to the standard
+
+- **`*/` and `*/mod` round toward zero,** as `/`, `mod` and `/mod` do.
+  Only a negative result with a remainder changes: `-7 2 3 */ .` was
+  -5 and is -4, and `-7 2 3 */mod . .` was `-5 1` and is `-4 -2`.
+- **A postponed `;`, `s"`, `."` or `abort"` compiles whatever STATE is.**
+  A word that postpones `;` can end a definition from between `[` and
+  `]`. Typed ones are as before, at the prompt too. One thing that
+  worked is now refused: an immediate word that postpones `s"`, `."` or
+  `abort"`, run at the prompt with no definition open, says `no
+  definition is open` where it used to interpret.
+- **`word` keeps a space that is part of the text.** It dropped one
+  space before every parse, and drops only the one that ends a name:
+  `: two 2 0 do [char] , word count type [char] | emit loop ;` then
+  `two one, two,` printed `one|two|` and prints `one| two|`.
+
+### Fixed: division overflow, strings run twice, `.(`, and more
+
+- **x86-64: a quotient too big for a cell killed BasicForth.**
+  `-9223372036854775808 1 -1 */ .` ended the process with a floating
+  point exception. `*/` `*/mod` `sm/rem` `fm/mod` and `um/mod` now give
+  what ARM64 gives for every input.
+- **`.(` printed a space in front of its text.** `7 . .( hello)`
+  printed `7  hello` and prints `7 hello`. `examples/hello.fs` prints
+  its lines without the leading space.
+- **`s"`, `."` and `abort"` lost a space when one word ran them twice.**
+  The second text of `: two postpone s" postpone s" ; immediate` lost
+  its first space.
+- **`'` or `postpone` with no name after it** quietly used an unrelated
+  word. It is an error now, and `find` does not find an empty name.
+- **ARM64: `quit` inside `[ ]` left the definition open,** and Ctrl-D
+  did nothing afterwards.
+- **`help` read its pages one character at a time.** Under ARM64
+  emulation `help [if]` took 20 s; it takes 1.
 
 ### Fixed: four bugs the standard tests found
 
