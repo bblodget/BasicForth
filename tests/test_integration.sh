@@ -12857,13 +12857,21 @@ tj "a defining word called last"           '5 mk'              1
 
 # A reference to a deferred word is not a call to it, so its size is asked another
 # way: the second of two takes as much room as the first.
-tj_two() {  # <name> <word> <0: the last is a call too, 1: a jump>
+tj_two() {  # <name> <word> <0: the last is a call too, 1: a jump> [<lines to run first>]
     assert_result "$1" "$tj_pre
+$4
 true (optimize) ! : t0 ; (code-here) ' t0 -  : t1 $2 ; (code-here) ' t1 -  : t2 $2 $2 ; (code-here) ' t2 -
 swap 2* - + unit / 100 + ."  "$((100 + $3))"
 }
 tj_two "a deferred word last"              'd'                 0
 tj_two "a colon word last"                 'p'                 1
+# The code a does> child goes on to is the defining word's, and it is that word
+# which is clean or not, whatever else was defined in between.
+tj_dm=': u2 r ; : mk2 create does> drop p ; : u3 r ; : mk3 create does> r> 2drop ; : u4 p ;'
+tj_two "a does> child last"                'x1'                1  "$tj_dm mk2 x1"
+tj_two "...of a word that is not clean"    'x1'                0  "$tj_dm mk3 x1"
+tj_two "...with words defined after it"    'x1'                1  "$tj_dm mk2 x1 mk3 x2 : u5 r ; : mk4 create does> r> 2drop ;"
+tj_two "...and the same, not clean"        'x2'                0  "$tj_dm mk2 x1 mk3 x2 : u5 p ; : mk4 create does> drop p ;"
 
 # The newest word may still be patched by does>, which can only be reached with no
 # definition open: the first of these calls it, the second calls it once it is
@@ -12894,6 +12902,8 @@ tb ">r r> in balance"                  ': t 1 >r 2 r> 2drop ;'              n
 tb "r@"                                ': t 1 r@ drop ;'                    n
 tb "a call to a word that is not"      ': t p r p ;'                        n
 tb "a deferred word"                   ': t d ;'                            n
+tb "a does> child"                     ': mk create does> drop p ; : u r ; mk x : u2 r ; : t x ;'  y
+tb "a does> child of a word that is not" ': mk create does> r> 2drop ; : u p ; mk x : u2 p ; : t x ;'  n
 tb "execute"                           ": t ['] p execute ;"                n
 tb "compile,"                          ": t [ ' p compile, ] ;"             n
 tb "a loop"                            ': t 3 0 do i drop loop ;'           y

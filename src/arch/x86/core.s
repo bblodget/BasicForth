@@ -2344,14 +2344,19 @@ tail_judge:
     jae .Ltj_unclean
     jmp .Ltj_may
 .Ltj_does:                          # the code is the word's that holds its does>:
-    mov -CELL(%rax), %rcx           #   the newest header at or below it
-    mov CELL(%rcx), %rcx
+    mov -CELL(%rax), %rcx           #   the newest whose code starts at or below
+    mov CELL(%rcx), %rcx            #   it, since code is laid in order
     mov %rdx, %rdi
 1:  mov (%rdi), %rdi
-    cmp %rcx, %rdi
-    ja 1b
     test %rdi, %rdi
     jz .Ltj_unclean
+    movzbl 8(%rdi), %esi
+    and $F_LENMASK, %esi
+    lea 17(%rdi,%rsi), %rsi
+    and $~7, %rsi                   # its CodePtr, as in meta_from_entry
+    cmp %rcx, (%rsi)
+    ja 1b
+    xor %esi, %esi
     testb $F2_CLEAN, 9(%rdi)
     jz .Ltj_unclean
 .Ltj_may:
@@ -4081,7 +4086,7 @@ forth_semicolon:
     mov colon_code_len_addr(%rip), %rax   # RAX = code_len field address
     test %rax, %rax
     jz .Lsemi_noname                      # :NONAME has no code_len field
-    lea 12(%rax), %rcx                    # RCX = code start (past CodeLen + 8-byte SrcMeta)
+    mov -CELL(%rax), %rcx                 # RCX = code start, from CodePtr
     mov %r13, %rdx                        # RDX = HERE (right after compiled code)
     sub %rcx, %rdx                        # RDX = code length
     mov %edx, (%rax)                      # write code_len (32-bit)

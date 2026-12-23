@@ -2298,13 +2298,19 @@ tail_judge:
     B.HS .Ltj_unclean
     B .Ltj_may
 .Ltj_does:                          // the code is the word's that holds its does>:
-    LDR X9, [X0, #-CELL]            //   the newest header at or below it
-    LDR X9, [X9, #CELL]
+    LDR X9, [X0, #-CELL]            //   the newest whose code starts at or below
+    LDR X9, [X9, #CELL]             //   it, since code is laid in order
     MOV X11, X1
 1:  LDR X11, [X11]
-    CMP X11, X9
-    B.HI 1b
     CBZ X11, .Ltj_unclean
+    LDRB W10, [X11, #8]
+    AND X10, X10, #F_LENMASK
+    ADD X10, X10, #17
+    ADD X10, X10, X11
+    AND X10, X10, #~7               // its CodePtr, as in meta_from_entry
+    LDR X10, [X10]
+    CMP X10, X9
+    B.HI 1b
     LDRB W9, [X11, #9]
     TST W9, #F2_CLEAN
     B.EQ .Ltj_unclean
@@ -2459,7 +2465,7 @@ tail_no_frame:
     ADR X9, colon_code_len_addr
     LDR X9, [X9]
     CBZ X9, .Ltnf_done              // :noname
-    ADD X9, X9, #12                 // the code, as `;` finds it
+    LDR X9, [X9, #-CELL]            // the code, from CodePtr
     MOV W11, #0x7BFD                // STP X29, X30, [SP, #-16]! = 0xA9BF7BFD
     MOVK W11, #0xA9BF, LSL #16
     MOV W12, #0x7BFD                // LDP X29, X30, [SP], #16 = 0xA8C17BFD
@@ -4371,7 +4377,7 @@ forth_semicolon:
     ADR X9, colon_code_len_addr
     LDR X9, [X9]                    // X9 = code_len field address
     CBZ X9, .Lsemi_noname           // :NONAME has no code_len field
-    ADD X10, X9, #12                // X10 = code start (past CodeLen + 8-byte SrcMeta)
+    LDR X10, [X9, #-CELL]           // X10 = code start, from CodePtr
     SUB X11, X21, X10               // X11 = code length
     STR W11, [X9]                   // write code_len (32-bit)
 
