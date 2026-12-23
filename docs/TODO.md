@@ -116,6 +116,33 @@ carry no such limit and run in parallel freely.
       and `=` that `of` lays down, and what `endcase` lays down, are
       calls the assembly compiles itself.
 
+- [ ] **`[ENGINE]` Ideas from the SwiftForth ARM64 talk. Not decided.**
+      From slides of a talk at SVFIG, November 2026, sent by the papers
+      session on 2026-12-23. None is built or timed.
+  - **`dup <number> <compare> if` compares the original.** `: digit
+    dup 9 > if 7 + then [char] 0 + ;` is 9 instructions and 33 bytes on
+    x86-64 at `890fd4f`: `dup` makes a copy, which is compared and
+    dropped. `cmpq $9,(%r15)` and the branch alone would be 5
+    instructions, and an empty stack would still fault, since the same
+    slot is read. `dup 0= if` is the same case. A rough count in
+    `core.fs` source: 61 places with a number and 95 with a comparison
+    against zero. Does not depend on the split or on step 8.
+  - **`drop <number>`** lays down `add $8,%r15` and then `sub $8,%r15`
+    (seen in the same listing). It could be one store.
+  - **The loop index and limit in registers.** They are popped and
+    pushed on every pass today. A candidate for after step 8. `catch`
+    and `throw`, calls back from C, threads and nested loops would have
+    to save and restore them.
+  - **HERE and LATEST out of their registers,** which would free two
+    for the loop. A large edit: `%r13` is on about 420 lines of the
+    x86-64 `core.s`.
+  - **A C function declared with its stack comment,** as in
+    `FUNCTION: read ( fd buf count -- n )`, in place of `dlsym` and
+    `(ccall)` by hand. A language feature, so Brandon's to decide.
+  - Their layout is 64 MB of code directly below 64 MB of data with a
+    register where they meet. Ours keeps `ADRP` and no register
+    (*decided 2026-12-23*).
+
 - [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
       512 KB used after step 7, 43 KB left. The total may be raised
       (*decided 2026-12-22*). How it divides was measured 2026-12-23
