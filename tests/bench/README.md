@@ -81,6 +81,10 @@ figures side by side.
 `docs/Engine_Plan.md` merged. A step compares against the one before it to
 see its own gain, and against the v0.24.0 files to see the whole of it.
 `noframe-pi400.json` is the Pi after the ARM64 change that followed step 7
-(a word with no call saves no return address); x86-64 has no such change. The gforth-fast runs varied a
-lot, so treat its numbers as approximate. A baseline from one machine says
-nothing about another: save a new one on the machine being measured.
+(a word with no call saves no return address); x86-64 has no such change.
+The gforth-fast runs varied a lot, so treat its numbers as approximate. A
+baseline from one machine says nothing about another: save a new one on the
+machine being measured.
+
+`dictsize.fs` is not a timing. Included after a program, it prints how many
+bytes of the dictionary the headers, the code and the rest take.

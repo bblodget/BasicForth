@@ -737,10 +737,33 @@ From a survey of both architectures, 2026-12-21.
   code region still writable.
 - A register or a global for the code pointer? Only the compiler uses it,
   but the fault, dictionary-full and break paths have to restore it.
-- How is the dictionary divided? Measured first, on `core.fs`, the
-  libraries and the largest programs. A region cannot borrow from another,
+- How is the dictionary divided? A region cannot borrow from another,
   so the 512 KB total grows if a region would be tight; it was never more
-  than a round number. *Decided 2026-12-22.*
+  than a round number. *Decided 2026-12-22.* Measured 2026-12-23 with
+  `tests/bench/dictsize.fs`, x86-64, in bytes (ARM64 is within 4% on
+  every figure):
+
+| Loaded | Words | Headers | Code | The rest | Total |
+|---|---|---|---|---|---|
+| `core.fs` | 793 | 33,436 | 94,973 | 42,719 | 171,128 |
+| and nine libraries | 1,708 | 73,936 | 197,015 | 58,062 | 329,013 |
+| and `fcp` | 1,215 | 50,956 | 133,154 | 108,127 | 292,237 |
+| and `cd16sim` | 1,083 | 44,164 | 125,757 | 310,724 | 480,645 |
+
+  The nine libraries are `disasm` `threads` `shellutil` `pkg` `graphics`
+  `sound` `pad` `speech` `voice`. The rest is what `create`, `variable`
+  and `allot` take: in `core.fs` 37 KB of it is 17 buffers of 500 bytes
+  or more (one of 16 KB, one of 8 KB), and in `cd16sim` 262 KB is two
+  arrays of 128 KB. A header averages 42 bytes. The code figure includes
+  the text of the strings compiled into it: 6,913 bytes in 328 strings
+  in `core.fs`.
+
+  So of the three, data is the one a program can fill by itself, and code
+  has stayed under 200 KB with everything loaded.
+- **ARM64 reaches data from code with `ADR` or a literal `LDR`, which
+  span 1 MB** (step 3). Code and data regions that together stay inside
+  1 MB keep those; anything larger needs `ADRP` and a second instruction
+  at each such place.
 
 ## After These
 
