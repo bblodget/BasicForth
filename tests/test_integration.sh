@@ -13521,7 +13521,8 @@ assert_result "no frame: a throw through one" "$nf_pre
 true (optimize) ! : th 1 throw ; : t dup 0= if drop th then ;
 : u ['] t catch ; 0 u . 5 u . ."  "1 0 5"
 else
-    printf "  ${YELLOW}SKIP${NC}  no saved return address (ARM64 only)\n"
+    # Not a skip: there is nothing on x86-64 to test, on any machine.
+    printf "  (x86-64 has no such pair: nothing to test)\n"
 fi
 
 # =========================================================================

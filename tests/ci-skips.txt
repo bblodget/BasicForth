@@ -7,4 +7,3 @@ real engine render+decode (no engine: install piper, or export VOICE_ENGINE_CMD 
 
 # A runner has the assembler of its own architecture only. The laptop has both.
 the copied primitives of the other architecture (no binutils for it)
-no saved return address (ARM64 only)
