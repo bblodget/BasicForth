@@ -2403,8 +2403,9 @@ static int last_way_out(const char *src)
 #else
     uint32_t *e = (uint32_t *)end;
     #define REL26(w) ((int64_t)((int32_t)((w) << 6) >> 6) * 4)
-    if (end - 8 >= xt && e[-2] == 0xA8C17BFD && (e[-1] & 0xFC000000) == 0x14000000
-        && end - 4 + REL26(e[-1]) == callee)
+    /* A definition left with no call has a NOP where the LDP was. */
+    if (end - 8 >= xt && (e[-2] == 0xA8C17BFD || e[-2] == 0xD503201F)
+        && (e[-1] & 0xFC000000) == 0x14000000 && end - 4 + REL26(e[-1]) == callee)
         return 'j';
     if (end - 12 >= xt && e[-1] == 0xD65F03C0 && e[-2] == 0xA8C17BFD
         && (e[-3] & 0xFC000000) == 0x94000000 && end - 12 + REL26(e[-3]) == callee)
@@ -2495,7 +2496,7 @@ static void test_waiting_shapes(void)
 #define PUT  "F9000269 "            /* STR X9, [X19] */
 #define PUSH "F81F8E69 "            /* STR X9, [X19, #-8]! */
 #define POP  "F8408669 "            /* LDR X9, [X19], #8 */
-#define OUT  "A8C17BFD D65F03C0 "   /* LDP X29, X30, [SP], #16 ; RET */
+#define OUT  "D503201F D65F03C0 "   /* NOP ; RET: none of these makes a call */
 #define PUSHX "4983EF08498907"      /* sub $8, %r15 ; mov %rax, (%r15) */
 #define DROPX "4983C708"            /* add $8, %r15 */
     static const struct { const char *name, *src, *want; } t[] = {

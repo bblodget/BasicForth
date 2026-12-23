@@ -365,9 +365,9 @@ baselines saved after step 3 (`tests/bench/step3-*.json`):
   only call the next. Each now saves its return address and loads it
   back in the next instruction, then jumps, and the Cortex-A72 pays for
   a load that follows its own store that closely. A word that makes no
-  call of its own needs no saved return address at all: dropping the
-  pair for such a word is the fix, and it is worth most after step 7,
-  when short primitives stop being calls.
+  call of its own needs no saved return address at all, and since
+  2026-12-23 has none ([Compiler.md](Compiler.md), "ARM64: No Saved Return
+  Address Without a Call"): `tail3` is 3.0 ns.
 
 | `core.fs`, optimizations on | x86-64 | ARM64 |
 |---|---|---|
@@ -610,9 +610,11 @@ each build:
   `cell+` is one add and a return.
 - **The primitives that `of` and `endcase` lay down are still calls.** They are
   compiled by the assembly itself and not as references.
-- **ARM64 definitions that no longer call anything** still save and restore the
-  return address. That is the fix described under step 4, and there are more of
-  them now.
+- **ARM64 definitions that no longer call anything** do not save and restore
+  the return address (built 2026-12-23, after this step; the step 7 columns
+  here are from before it). On the Pi 400 against step 7: `tail3` 0.31x,
+  `matrix` and `mandel` 0.92x, `cd16sim` 0.94x, `fcp` 0.97x, the rest within
+  spread.
 - **With the switch off** the dictionary is byte for byte what it was, apart from
   the addresses of primitives that moved in the binary.
 - **On the Pi 400 it moved two programs and left the rest.** Three runs,
