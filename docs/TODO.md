@@ -54,6 +54,35 @@ carry no such limit and run in parallel freely.
 
 ### Queued
 
+- [x] **`[ENGINE]` Engine plan, step 7: short primitives copied in
+      place. DONE 2026-12-22.** A reference to one of 62 short
+      primitives (`dup` `drop` `+` `@` `!` `>r` `r>` and the like, up to
+      24 bytes or 6 instructions) is the primitive's own instructions
+      and not a call. Against step 6 on the laptop: `matrix` 0.31x,
+      `fib` 0.32x, `siev` 0.40x, `mandel` 0.41x, `cd16sim` 0.48x, `fcp`
+      0.53x, `bubble` 0.74x. On the Pi 400: `fib` 0.79x, `siev` 0.89x,
+      the rest within 3%, and `cd16sim` 1.03x (slower). `core.fs` takes
+      171 KB of the dictionary, was 157 (ARM64 170, was 150).
+      `make gates-all` and the Pi passed with the switch on and off.
+
+- [ ] **`[ENGINE]` After step 7: what the Pi 400 showed.** Step 7 moved
+      `fib` and `siev` there and little else; `i 1+ 1+ 1+ 1+ drop` is
+      13.4 ns with the calls and without. `docs/Engine_Plan.md`, step 7,
+      has the table and the reading: the time is in loading and storing
+      the top of the stack. Step 8 starts from that. `cd16sim` is 3%
+      slower on the Pi and nobody knows why yet.
+
+- [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
+      are colon words. `base`, `>in` and `state` push the address of a
+      variable and could compile as one. `?dup` has a branch. The `over`
+      and `=` that `of` lays down, and what `endcase` lays down, are
+      calls the assembly compiles itself.
+
+- [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
+      512 KB used after step 7, 43 KB left. The total may be raised
+      (*decided 2026-12-22*); the split track's first task measures how
+      it divides.
+
 - [x] **`[ENGINE]` Engine plan, step 6: compare and branch as one. DONE
       2026-12-22.** A comparison directly in front of `if`, `while` or
       `until` is one compare and one conditional jump: 451 of the 813
@@ -103,7 +132,10 @@ carry no such limit and run in parallel freely.
       the next key with it. Three `help` tests are skipped under qemu as
       too slow and may be affordable now. `help find` does not say that
       `find` answers -2 for a compile-only word. `save` does not record
-      what `defer!` did.
+      what `defer!` did. A return stack that overflows kills the
+      process with a segmentation fault where the data stack reports and
+      returns to the prompt: `: t 1 2 begin dup >r again ; t`. So does
+      `0 @`.
 
 - [x] **`[ENGINE]` Engine plan, step 4: tail calls. DONE 2026-12-22.**
       A definition whose last thing is a call ends in a jump, by the
@@ -118,8 +150,8 @@ carry no such limit and run in parallel freely.
       no call.** Found with step 4 on the Pi 400: a word that only jumps
       to another saves X29 and X30 and loads them straight back, and
       `tail3` went from 6.7 to 9.8 ns. A definition with no `BL` in it
-      can do without the pair. After step 7, when it applies to far more
-      words.
+      can do without the pair. Step 7 is in, and far more words make
+      no call now.
 
 - [x] **The standard core tests: all pass but `find`. DONE 2026-12-22.**
       822 of 824 on both architectures, both modes. `*/` and `*/mod`

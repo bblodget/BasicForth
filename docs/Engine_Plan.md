@@ -615,7 +615,32 @@ each build:
   them now.
 - **With the switch off** the dictionary is byte for byte what it was, apart from
   the addresses of primitives that moved in the binary.
-- **Not yet measured on the Pi 400.**
+- **On the Pi 400 it moved two programs and left the rest.** Three runs,
+  against step 6:
+
+| Row | Step 6 | Step 7 | Of step 6 |
+|---|---|---|---|
+| `fib` | 228 ms | 180 to 181 ms | 0.79x |
+| `siev` | 508 ms | 450 ms | 0.89x |
+| `matrix` | 32.5 ms | 32.0 to 32.4 ms | 0.99x to 1.00x |
+| `bubble` | 408 ms | 395 to 409 ms | 0.97x to 1.00x |
+| `mandel` | 168 ms | 163 ms | 0.97x |
+| `cd16sim` | 652 ms | 673 to 675 ms | 1.03x |
+| `fcp` | 1845 ms | 1800 to 1807 ms | 0.98x |
+| `i dup drop drop` | 4.0 ns | 1.1 ns | 0.27x |
+| `i 1+ 1+ 1+ 1+ drop` | 13.5 ns | 13.4 ns | 0.99x |
+
+  The return stack words change none of these rows there, and neither does
+  the limit: 12, 16 and 24 bytes gave the same times within 2%. Four `1+`
+  take 13.4 ns with the calls and without them. Each one loads the top of
+  the stack from memory, adds, and stores it back, and the next has to wait
+  for that store; on the Cortex-A72 the time is in that chain and the calls
+  ran beside it. That is the reading, not a measurement, and it is the case
+  for the top of the stack in a register (step 8).
+- **`cd16sim` is 3% slower on the Pi 400,** in every run, with either limit
+  and with or without the return stack words. Not tracked down.
+- **Against gforth-fast on the laptop** (the baseline table above): every
+  program row is now the faster one, `fcp` 193 ms against 1213.
 
 ### 8. Measure again, then decide
 

@@ -4,6 +4,42 @@
 
 Assembly changed on both architectures.
 
+### Faster: short words are copied into a definition, not called
+
+`dup`, `drop`, `swap`, `+`, `@`, `!`, `>r`, `r>` and 54 more short
+primitives no longer compile as a call. Their own instructions are
+copied to where they are used, so on x86-64 `: sq dup * ;` is
+seven instructions and a return, and makes no call.
+
+Against the build before it, on a laptop and on a Pi 400:
+
+    matrix multiply    0.31   1.00
+    fib                0.32   0.79
+    sieve              0.40   0.89
+    mandelbrot         0.41   0.97
+    CPU simulator      0.48   1.03
+    chess (fcp)        0.53   0.98
+    bubble sort        0.74   0.97
+
+The laptop gains two to three times. The Pi gains on two programs and
+runs the CPU simulator 3% slower.
+
+Since v0.24.0 the chess program runs in 0.11 of its time on the laptop
+and 0.47 on the Pi.
+
+What changes for a program:
+
+- **Nothing in what it does.** `BASICFORTH_OPTIMIZE=0` turns this off
+  with the rest.
+- **It takes more of the dictionary.** `core.fs` takes 171 KB, was 157
+  (on ARM64 170, was 150).
+- **`dis` shows the copied instructions,** each group with the name of
+  its word. `i` and `r@` are the same instructions and show as
+  `r@ or i`; `1 +` shows as `1+`.
+- **The Locals lesson's timing step says something else now.** A word
+  that juggles the stack is a little faster than the same word with
+  locals: on the Pi 400, 0.166 s against 0.257 s for ten million calls.
+
 ### Faster: numbers, constants, variables and comparisons compile into the next word
 
 A number, a constant or a variable's address is no longer pushed and

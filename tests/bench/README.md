@@ -76,7 +76,7 @@ with `--more` and `--loops 20000000`; the Pi has no Gforth, so the four
 programs were given with `--programs`. `docs/Engine_Plan.md` has the
 figures side by side.
 
-`step3-`, `step5-` and `step6-laptop.json` and `-pi400.json` were saved on
+`step3-`, `step5-`, `step6-` and `step7-laptop.json` and `-pi400.json` were saved on
 2026-12-22 on the same two machines, each at the commit where that step of
 `docs/Engine_Plan.md` merged. A step compares against the one before it to
 see its own gain, and against the v0.24.0 files to see the whole of it. The gforth-fast runs varied a
