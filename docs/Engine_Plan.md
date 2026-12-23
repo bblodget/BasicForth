@@ -612,9 +612,9 @@ each build:
   compiled by the assembly itself and not as references.
 - **ARM64 definitions that no longer call anything** do not save and restore
   the return address (built 2026-12-23, after this step; the step 7 columns
-  here are from before it). On the Pi 400 against step 7: `tail3` 0.31x,
-  `matrix` and `mandel` 0.92x, `cd16sim` 0.94x, `fcp` 0.97x, the rest within
-  spread.
+  here are from before it). On the Pi 400 against step 7, three runs: `tail3`
+  0.31x to 0.35x, `matrix` and `mandel` 0.92x to 0.93x, `fcp` 0.97x, `cd16sim`
+  0.94x, 0.94x and 1.00x, the rest within spread.
 - **With the switch off** the dictionary is byte for byte what it was, apart from
   the addresses of primitives that moved in the binary.
 - **On the Pi 400 it moved two programs and left the rest.** Three runs,

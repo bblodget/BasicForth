@@ -95,7 +95,8 @@ not an instruction. A string in a definition comes with the BL that pushes it,
 so its text is never taken for code.
 
 On the Pi 400 three words that each only call the next (`tail3`) went from
-9.7 ns to 3.0 ns, and `matrix` and `mandel` to 0.92 of their time.
+9.7 ns to between 3.0 and 3.4 ns, and `matrix` and `mandel` to 0.92 of their
+time.
 
 ## STATE Variable
 

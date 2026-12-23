@@ -4,6 +4,21 @@
 
 Assembly changed on both architectures.
 
+### Faster on ARM64: a word that calls nothing does not save its return address
+
+A definition used to open by saving X29 and X30 and load them back at
+each way out. One with no call left in it has a `nop` in each of those
+places:
+
+    : sq dup * ;        nop ; dup ; * ; nop ; ret
+    : a2 a1 ;           nop ; nop ; b a1
+
+A word that uses `>r`, `r>` or `r@`, or calls a word that might, keeps
+the pair. On a Pi 400 a chain of three words that each only call the
+next takes 3.1 ns, was 9.7; the matrix multiply and mandelbrot run in
+0.92 of their time. `dis` shows the `nop`s. `BASICFORTH_OPTIMIZE=0`
+turns it off with the rest. x86-64 never had the pair.
+
 ### Faster: short words are copied into a definition, not called
 
 `dup`, `drop`, `swap`, `+`, `@`, `!`, `>r`, `r>` and 54 more short
