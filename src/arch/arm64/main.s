@@ -1121,3 +1121,7 @@ derived_path:
     .space DERIVED_BUF_MAX
 derived_docs:
     .space DERIVED_BUF_MAX
+
+// Nothing here needs an executable stack. The linker asks for one unless every
+// object file says so.
+.section .note.GNU-stack,"",%progbits

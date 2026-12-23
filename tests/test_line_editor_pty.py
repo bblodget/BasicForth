@@ -577,13 +577,26 @@ report("ctrl-c stops a printing loop", t.stop(after=0) and t.alive(), t.last)
 t.keys(b"quiet\r")
 report("ctrl-c stops a silent loop", t.stop() and t.alive(), t.last)
 # Nothing in this loop is a call: the primitives are copied into it, so the press
-# lands in the dictionary, between any two of their instructions.
+# lands in the code region, between any two of their instructions.
 t.run(b": churn  1 2 3  begin rot swap over + 1- nip dup 2dup 2drop again ;")
 churned = True
 for i in range(5):
     t.keys(b"churn\r")
     churned = t.stop(after=0.05 + 0.03 * i) and t.alive() and churned
 report("ctrl-c stops a loop of copied primitives, wherever it lands", churned, t.last)
+# Nearly all of the time here goes by inside FILL, in this program's own code.
+t.run(b"40000000 allocate drop constant big")
+t.run(b": filler  begin big 40000000 7 fill again ;")
+t.keys(b"filler\r")
+report("ctrl-c stops a loop inside a primitive", t.stop() and t.alive(), t.last)
+# The whole of the code region counts as Forth: what follows is compiled in the last
+# MB of it, by way of a dictionary record that says to go on from there.
+t.run(b"create rec (dict-record) allot  rec (dict-save)")
+t.run(b"(regions) 8 + @ 1048576 - rec 24 + !  rec (dict-restore)")
+t.run(b": quiet2  begin again ;")
+t.keys(b"quiet2\r")
+report("ctrl-c stops a loop at the far end of the code region",
+       t.stop() and t.alive(b"' quiet2 (regions) 8 + @ 1048577 - u> 43 + .", b"42  ok"), t.last)
 t.keys(b"key drop\r")
 report("ctrl-c stops a program waiting for a key", t.stop() and t.alive(), t.last)
 t.keys(b"600000 ms\r")

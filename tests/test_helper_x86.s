@@ -494,3 +494,7 @@ script_running: .quad 0
 platform_break_report:
     ret
 
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

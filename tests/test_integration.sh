@@ -13967,6 +13967,12 @@ rg_pre=': rg ( n -- a )  cells (regions) + ;  0 rg constant code<  1 rg constant
 rg() { assert_result "regions: $1" "$rg_pre
 $2"  "$3"; }
 
+# A return is 1 byte on x86-64 and 4 on ARM64.
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
+    101*) rg_arch=x86 ;;
+    *)    rg_arch=arm64 ;;
+esac
+
 rg "they are apart, in the order code, strings, data" \
     '0 rg @ 1 rg @ < . 1 rg @ 2 rg @ > . 2 rg @ 3 rg @ < . 3 rg @ 4 rg @ > . 4 rg @ 5 rg @ < . (strings) + 3 rg @ < .'  "-1 0 -1 0 -1 -1"
 rg "here is in data and (code-here) in code"  'here in-data? . here in-code? . (code-here) in-code? . (code-here) in-data? .'  "-1 0 -1 0"
@@ -14058,6 +14064,45 @@ rg "what just fits does fit" \
 here 1- c@ . unused . (code-here) 8 + code> ! 1 8 (code,) code> @ (code-here) - . 1 1 (code,)'  "0 dictionary full
 2 0 0 code space full"
 
+# --- what may be run -----------------------------------------------------
+# Only the code region holds code, and only it can be executed. A program that jumps
+# into data dies of it like any other wild jump: r holds a return instruction, for
+# the architecture it is on, and running it must not come back. The other half of
+# the test puts the same instruction in the code region, where it does.
+#
+# An emulator may let data be run, and qemu-user 6.2 does. Its /proc/self/maps does
+# not tell the regions apart either. Both checks want the machine itself.
+rx_run() {  # <where r is>  -> the output and the exit status
+    { printf '%s\n' "$rg_pre" "$1" 'r execute .( came back)' 'bye' \
+        | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>/dev/null | sed '/^> /d' | tr -d '\n'
+      echo " ${PIPESTATUS[1]}"; } 2>/dev/null
+}
+rx_ret='$c3'; [ "$rg_arch" = x86 ] || rx_ret='$d65f03c0'
+rx_code=$(rx_run "(code-here)  $rx_ret 4 (code,)  constant r")
+rx_data=$(rx_run "create r $rx_ret ,")
+hw_check "regions: a return laid by hand in the code region runs"  "$rx_code"  "came back okGoodbye! 0"
+if [[ "$FORTH" == *qemu* && "$rx_data" == *"came back"* ]]; then
+    printf "  ${YELLOW}SKIP${NC}  regions: data cannot be run (this qemu runs it; natively it is checked)\n"
+else
+    hw_check "regions: the same one in data cannot be run, and ends the program"  "$rx_data"  " 139"
+fi
+rx_maps='create mb 300 allot  variable lo  variable hi
+: num ( c-addr u -- c-addr u n )  0 0 2swap >number 2swap drop ;
+: over? ( a -- f )  lo @ hi @ within ;
+: line ( c-addr u -- )  num lo !  1 /string  num hi !  1 /string
+    code< @ over? if 2dup drop 3 type space then  code> @ 1- over? if 2dup drop 3 type space then
+    2 rg @ over? if 2dup drop 3 type space then  data< @ over? if 2dup drop 3 type space then
+    data> @ 1- over? if 2dup drop 3 type space then  2dup dup 7 - 0 max /string s" [stack]" compare 0= if drop 3 type space else 2drop then ;
+: maps s" /proc/self/maps" r/o open-file throw >r
+    begin mb 300 r@ read-line throw while mb swap line repeat drop r> close-file drop ; hex'
+if [[ "$FORTH" == *qemu* ]]; then
+    printf "  ${YELLOW}SKIP${NC}  regions: the kernel's map (this qemu does not tell the regions apart)\n"
+else
+    rg "the kernel's map: code can be run; strings, data and the stack cannot" \
+        "$rx_maps
+maps"  "rwx rwx rw- rw- rw- rw-"
+fi
+
 # --- reach ---------------------------------------------------------------
 # From the last page of the code region: a call and a jump to a primitive and to
 # the first word there is, and data of each kind.
@@ -14074,10 +14119,6 @@ r (dict-save)  code> @ 4096 - r 24 + !  r (dict-restore)
 
 # ARM64 branches 1 MB at most when there is a condition, so a definition may have
 # that much code, on both architectures. e# is how long an empty one is.
-case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
-    101*) rg_arch=x86 ;;
-    *)    rg_arch=arm64 ;;
-esac
 rg_long="$rg_pre
 : nop8 $([ "$rg_arch" = x86 ] && echo '$9090909090909090' || echo '$d503201fd503201f') ;
 "': lay ( n -- )  dup 8 / 0 ?do nop8 8 (code,) loop  7 and nop8 swap (code,) ;

@@ -9861,3 +9861,7 @@ source_id:                          # Input source identifier (0=keyboard, -1=EV
 .global pad
 pad:
     .space PAD_SIZE
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

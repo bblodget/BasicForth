@@ -45,3 +45,7 @@ regions_init:
     lea data_space_end(%rip), %rax
     mov %rax, data_limit(%rip)
     ret
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

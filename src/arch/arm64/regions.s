@@ -54,3 +54,7 @@ regions_init:
     SET_REGION data_here, data_space
     SET_REGION data_limit, data_space_end
     RET
+
+// Nothing here needs an executable stack. The linker asks for one unless every
+// object file says so.
+.section .note.GNU-stack,"",%progbits

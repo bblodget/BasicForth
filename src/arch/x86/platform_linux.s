@@ -923,12 +923,13 @@ platform_init_guard_pages:
     test %rax, %rax
     jnz .Lguard_fail
 
-    # mprotect(code_base, data_limit - code_base, RWX)
-    # STC compiles machine code into the dictionary; the dynamically-linked
-    # binary maps .bss read-write only (unlike the old `ld -N` RWX segment).
+    # mprotect(code_base, code_limit - code_base, RWX)
+    # The compiler writes machine code into the code region, which is .bss and so
+    # readable and writable only. The other regions stay as they are: what is in
+    # them is not code, and a jump there faults.
     mov $SYS_mprotect, %rax
     mov code_base(%rip), %rdi
-    mov data_limit(%rip), %rsi
+    mov code_limit(%rip), %rsi
     sub %rdi, %rsi
     mov $7, %rdx                # PROT_READ|PROT_WRITE|PROT_EXEC
     syscall
@@ -994,7 +995,7 @@ sa_restorer_trampoline:
 # Four places cannot be stopped where they stand:
 #   - a child process has the terminal: the key was meant for the child.
 #   - the REPL is reading a line: the line is dropped, nothing is thrown.
-#   - C code (anything outside this program's own image), or a stretch that
+#   - C code (anything but this program's own and what it compiled), or a stretch that
 #     set break_hold: noted in break_pending, answered at break_check.
 #   - another thread took the signal: passed on to the REPL thread.
 
@@ -1079,13 +1080,18 @@ sigint_handler:
 
     cmpq $0, break_hold(%rip)
     jne .Lint_defer
-    mov GREGS_RIP(%rbx), %rdx       # in our own image (the dictionary is in
-    lea __executable_start(%rip), %rax      # .bss, so it counts) or in C?
+    mov GREGS_RIP(%rbx), %rdx       # in Forth, or in C? Forth is what the
+    cmp code_base(%rip), %rdx       #   compiler wrote...
+    jb 1f
+    cmp code_limit(%rip), %rdx
+    jb .Lint_forth
+1:  lea __executable_start(%rip), %rax      # ...and our own program
     cmp %rax, %rdx
     jb .Lint_defer
-    lea _end(%rip), %rax
+    lea _etext(%rip), %rax
     cmp %rax, %rdx
     jae .Lint_defer
+.Lint_forth:
 
     mov %rbp, break_last(%rip)
     cmp $BREAK_QUICK_MS, %rcx
@@ -2495,3 +2501,7 @@ ansi_cursor_on:
     .byte 0x1b
     .ascii "[?25h"
 .equ ansi_cursor_on_len, . - ansi_cursor_on
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits
