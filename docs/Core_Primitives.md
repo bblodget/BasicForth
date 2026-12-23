@@ -139,8 +139,8 @@ them if they apply, on both architectures:
 |---|---|
 | `F2_CALLED` | it works on the return stack below its own frame, or jumps to an xt, so a definition may not end in a jump to it |
 | `F2_PURE`, with the number of inputs | it only works on the data stack and registers and cannot trap, so with known inputs the compiler runs it and keeps the answer |
-| `F2_WAITS` | an immediate word that writes out the numbers waiting to be compiled itself, or has no need to |
-| a `K_` code | the compiler has a form of it with the top operand built in (`known_table`) |
+| `F2_WAITS` | an immediate word that sees to what is waiting to be compiled itself, or has no need to |
+| a `K_` code | the compiler has a form of it with the top operand built in (`known_table`), or it is a comparison, which can join the branch after it |
 
 ```
 DEFWORD dict_add, "+", forth_add, dict_rot, 0, F2_PURE, K_ADD, 2

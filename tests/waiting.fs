@@ -130,3 +130,49 @@ variable v   0 value u   variable w
         a @ plain @ execute want grab
         word{ a @ n+ }word execute got grab  ok?
     loop  19 0 do drop loop  mark-1 rewind  report ;
+
+\ --- a comparison in front of a branch ---
+\ With IF, WHILE or UNTIL right behind it a comparison leaves no flag: the two
+\ become one compare and jump. Each word below asks the same question in one of
+\ the three ways, with both operands on the stack, one known, and both known.
+\ What it has to answer is the flag that the word alone leaves. (An UNTIL whose
+\ comparison is false goes round once more, and finds MISSED set.)
+variable missed   3 cells constant /ways   create ways /ways allot
+: }if    ( -- xt )  op+ s"  if true else false then ;" t+ xt ;
+: until{ ( -- )  t0 s" :noname 0 missed ! begin missed @ if false exit then 1 missed ! " t+ ;
+: }until ( -- xt )  op+ s"  until true ;" t+ xt ;
+: while{ ( -- )  t0 s" :noname begin " t+ ;
+: }while ( -- xt )  op+ s"  while true exit repeat false ;" t+ xt ;
+defer operands
+: 3ways  ( a -- )          \ compile the three words, and keep their xts at a
+    >r  word{ operands }if r@ !  while{ operands }while r@ cell+ !
+    until{ operands }until r> 2 cells + ! ;
+create on-stack /ways allot   create one-known /ways allot   create all-known /ways allot
+: none ;   : b-known b @ n+ ;   : ab-known a @ n+ b @ n+ ;   : a-known a @ n+ ;
+variable putter
+: ask ( xt a -- )          \ xt puts the operands on the stack for each of them
+    swap putter !  /ways over + swap do
+        putter @ execute i @ execute got grab ok?  8 +loop ;
+: a-only a @ ;
+: branches ( c-addr u -- ) \ a comparison of two operands
+    begin-op  mark-1 mark  word{ }word plain !  ['] none is operands on-stack 3ways
+    depth base-depth !
+    #vals 0 do  i val b !
+        mark-2 mark  ['] b-known is operands one-known 3ways
+        #vals 0 do  i val a !
+            ab plain @ execute want grab
+            ['] ab on-stack ask  ['] a-only one-known ask
+        loop
+        \ both known: enough to do for a few, since the flag is worked out first
+        b @ 4 + a !  ['] ab-known is operands all-known 3ways
+        ab plain @ execute want grab  ['] none all-known ask
+        mark-2 rewind
+    loop  mark-1 rewind  report ;
+: zero-branches ( c-addr u -- )   \ one of the zero tests
+    begin-op  mark-1 mark  word{ }word plain !  ['] none is operands on-stack 3ways
+    depth base-depth !
+    #vals 0 do  i val a !
+        a @ plain @ execute want grab  ['] a-only on-stack ask
+        mark-2 mark  ['] a-known is operands all-known 3ways
+        ['] none all-known ask  mark-2 rewind
+    loop  mark-1 rewind  report ;
