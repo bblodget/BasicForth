@@ -8913,15 +8913,25 @@ else
         "$(printf '%s\n: sq dup * ;\ndis sq' "$dis_pre")"  "bytes at"
     assert_contains "dis colon word: call targets annotated" \
         "$(printf '%s\n: sq dup * ;\ndis sq' "$dis_pre")"  '\ dup'
-    # `sq` ends in a jump to `*`, or in a call to it and a return.
     assert_contains "dis colon word: ends at ret" \
         "$(printf '%s\n: sq dup 5 ;\ndis sq' "$dis_pre")"  "ret"
-    dis_sq=$(run_forth "$dis_pre
-: sq dup * ;
-dis sq" | grep -F '\ ')
+    # `two` ends in a jump to `depth`, or in a call to it and a return.
+    dis_two=$(run_forth "$dis_pre
+: two dup depth ;
+dis two" | grep -F '\ ')
     if [ "$OPT_MODE" = "off" ]; then dis_exp='call|bl'; else dis_exp='jmp|b'; fi
     hw_check "dis colon word: a last call is a jump, and named" \
-        "$(echo "$dis_sq" | tail -1 | grep -cE "[[:space:]]($dis_exp)[[:space:]].*[\] \*$")"  "1"
+        "$(echo "$dis_two" | tail -1 | grep -cE "[[:space:]]($dis_exp)[[:space:]].*[\] depth$")"  "1"
+    # A primitive copied in place is no call: its first instruction has its name,
+    # once, and the others have none. With the switch off they are calls, and named.
+    dis_names() { run_forth "$dis_pre
+variable v : q ; : t $1 ;
+dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
+    hw_check "dis names each primitive that was copied" \
+        "$(dis_names "dup swap over nip q rot 2drop @ * + 1+ = drop v")"  \
+        '\ dup \ swap \ over \ nip \ q \ rot \ 2drop \ @ \ * \ + \ 1+ \ = \ drop \ v '
+    hw_check "dis does not take an if for a drop" \
+        "$(dis_names "if drop then v")"  '\ drop \ v '
     assert_contains "dis primitive: bounded by symbol" \
         "$(printf '%s\ndis dup' "$dis_pre")"  "<forth_dup>:"
     assert_contains "dis primitive: banner" \
@@ -12620,8 +12630,10 @@ section "Tail Calls: What Gets Compiled"
 # call, 1 byte on x86-64 and 4 on ARM64. The definitions set the switch
 # themselves, so these hold in both modes, and the answers are the same on both
 # architectures. The words p and r are clean and not clean. (A comparison in front
-# of an if would change the size as well, so there is none here.)
+# of an if would change the size as well, and so would a primitive that is copied
+# in place, so there are none here: iv, du, mi and dr are words that call them.)
 tj_pre=': p 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
+: iv invert ; : du dup ; : mi 1- ; : dr drop ;
 : mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
 : u1 ; here '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
 tj() {  # <name> <body> <ways out that are jumps> [<lines to run first>]
@@ -12631,7 +12643,7 @@ $4
 true (optimize) ! : t2 $2 ; here ' t2 - - unit / 100 + ."  "$((100 + $3))"
 }
 tj "a colon word"                          'p'                 1
-tj "a primitive"                           'dup'               1
+tj "a primitive"                           'depth'             1
 tj "a word that is not clean"              'r'                 0
 tj "a word that calls one that is not"     'q'                 0
 tj "execute"                               "['] p execute"     0
@@ -12641,14 +12653,14 @@ tj "nothing, after a call"                 'p 5'               0
 tj "an empty definition"                   ''                  0
 tj "a string after its call"               's" abc"'           0
 tj "type, after a string"                  '." abc"'           1
-tj "exit in an if, and the end"            'invert if p exit then p'  2
-tj "exit twice"                            'dup if p exit then dup if p exit then p'  3
-tj "a return that then lands on"           'invert if p then'      0
-tj "a return that else and then land on"   'invert if p else p then'  0
-tj "a call after then"                     'invert if dup drop then p'  1
-tj "exit in a begin"                       'begin dup if p exit then 1- again'  1
-tj "after until"                           'begin dup until p'  1
-tj "a return that until falls to"          'begin p dup until'  0
+tj "exit in an if, and the end"            'iv if p exit then p'  2
+tj "exit twice"                            'du if p exit then du if p exit then p'  3
+tj "a return that then lands on"           'iv if p then'      0
+tj "a return that else and then land on"   'iv if p else p then'  0
+tj "a call after then"                     'iv if du dr then p'  1
+tj "exit in a begin"                       'begin du if p exit then mi again'  1
+tj "after until"                           'begin du until p'  1
+tj "a return that until falls to"          'begin p du until'  0
 tj "after a loop"                          '5 0 do p loop p'   1
 tj "a return that leave lands on"          '5 0 do p leave loop'  0
 tj "exit in a loop, unlooped"              '5 0 do unloop p exit loop'  1
@@ -12656,15 +12668,15 @@ tj "exit in a loop, not unlooped"          '5 0 do p exit loop'  1
 tj "after endcase"                         'case 1 of p endof endcase p'  1
 tj "one word with locals"                  '{: a :} a p'       1
 tj "exit and end with locals"              '{: a :} a if p exit then p'  2
-tj "recurse at the end"                    'dup if 1- recurse then p'  1
-tj "recurse, in the word's last place"     '1- recurse'        1
-tj "recurse in a word that is not clean"   'r> drop recurse'   0
+tj "recurse at the end"                    'du if mi recurse then p'  1
+tj "recurse, in the word's last place"     'mi recurse'        1
+tj "recurse in a word that is not clean"   'r recurse'   0
 tj "code laid by hand"                     'p [ here 0 c, -1 allot drop ] p'  0
 tj "c, once the definition is closed"      'p'                 1  ': x p ; 5 c, 5 , here drop'
 tj "a does> child is no word to jump to by its xt" "[ ' w compile, ]"  0
 # (does>) is followed by a return that does> compiles, and children enter behind
 # it: the call must stay a call. What follows does> is a way out like another.
-tj "a defining word"                       'create , does> @ drop p'  1
+tj "a defining word"                       'create , does> p'  1
 tj "a defining word called last"           '5 mk'              1
 
 # A reference to a deferred word is not a call to it, so its size is asked another
@@ -12782,7 +12794,7 @@ wk() {  # <runner> <how many cases each> <words...>
 s\" $w\" $runner"; done
     out=$(run_forth "$src" | sed '/^> /d')
     for w in "$@"; do
-        hw_check "$w: the same with its operands known ($cases cases)" \
+        hw_check "$w: the same ${wk_when:-with its operands known} ($cases cases)" \
             "$(awk -v w="$w: " 'index($0, w) == 1' <<< "$out")"  "$w: 0 wrong of $cases"
     done
 }
@@ -13226,21 +13238,207 @@ wcode '5 < ( so ) if then'    "49833f05 4d8d7f08 0f8d00000000"            "f8408
 wcode 'if then'               "498b07 4983c708 4885c0 0f8400000000"       "f8408669 b4000029"
 wcode '5 < [ ] if then'       "31c9 49833f05 0f9cc1 48f7d9 49890f 498b07 4983c708 4885c0 0f8400000000" \
                               "f9400269 f100153f da9fa3e9 f9000269 f8408669 b4000029"
-wz_same() {  # <what> <definition> <definition>: these compile to as much code
-    wx "$1"  "$wz_pre
-: t1 $2 ; here ' t1 - : t2 $3 ; here ' t2 - - 100 + ."  "100"
-}
-wz_same "a comparison whose flag is kept is a call"          '< drop'         'max drop'
-wz_same "a comparison whose flag is kept, last, is a jump"   '<'              'max'
-wz_same "a zero test whose flag is kept is a call"           '0= drop'        '1+ drop'
 # The sizes x86-64 and ARM64 come to, less those of an empty definition.
 wsz 'case 5 of endof endcase'   52 36
-wsz '5 < drop'                  19 16
+wsz '5 < depth'                 19 16
 # A call that a branch lands behind stays a call, and one that exit or the end
 # follows directly is a jump.
-wsz '0= if dup then'            19 12
-wsz '0= if dup exit then dup'   23 16
-wsz '5 < if dup else dup then'  29 24
+wsz '0= if depth then'          19 12
+wsz '0= if depth exit then depth'  23 16
+wsz '5 < if depth else depth then'  29 24
+
+# =========================================================================
+section "Copied Primitives: Results"
+# =========================================================================
+# With the optimizations on, a reference to a short primitive compiles as the
+# primitive's own instructions, with no call (docs/Compiler.md, "Primitives
+# Copied in Place"). tests/waiting.fs compiles each one alone, first, last and
+# between two calls, and compares what those leave with what the primitive leaves
+# when it is reached by its xt, over the ends of every range. As above, nothing
+# here says what was compiled, so all of it prints the same with the switch off.
+wk_when="copied and called"
+wk copies 5476   dup drop swap
+wk copies 5476   over + -
+wk copies 5476   '*' negate 1+
+wk copies 5476   1- abs min
+wk copies 5476   max and or
+wk copies 5476   xor invert rot
+wk copies 5476   nip tuck 2dup
+wk copies 5476   2drop = '<>'
+wk copies 5476   '<' '>' '<='
+wk copies 5476   '>=' 'u<' 'u<='
+wk copies 5476   'u>=' 0= '0<>'
+wk copies 5476   '0<' '0>' 's>d'
+wk copies 5476   'um*' 'm*' lshift
+wk copies 5476   rshift 2/
+wk fetch-copies 68     @ c@ w@ l@ 2@
+wk store-copies 2664   ! c! w!
+wk store-copies 2664   l! +! 2!
+wk_when=
+wx "pick, copied and called"  "$wk_pre
+pick-copies"  "pick: 0 wrong of 32"
+wx "here, >body and defer@, copied and called" \
+    "create cr 5 , defer d ' cr is d : t1 here ; : t2 >body ; : t3 defer@ ; t1 here = . ' cr t2 cr = . ' d t3 ' cr = . ' cr >body @ ."  "-1 -1 -1 5"
+
+wq() { wx "copied primitives: $1" ": y 121 emit ; : n 110 emit ; : sq dup * ; variable v 7 constant k 3 value u
+$2"  "$3"; }
+wq "one after another"           ': t dup * swap dup * + 1+ negate ; 3 4 t .'       "-26"
+wq "alone, first and last"       ': d1 dup ; : s1 swap sq ; : s2 sq swap ; 5 d1 . . 2 3 s1 . . 2 3 s2 . .'  "5 5 4 3 2 9"
+wq "in both arms of an if"       ': t if dup else over then . . ; 1 2 -1 t . 1 2 0 t .'  "2 2 1 1 2 1"
+wq "where branches land"         ': t dup if 1+ then dup 5 > if 1- else 1+ then 2dup ; 1 0 t . . . . 1 9 t . . . .'  "1 1 1 1 9 1 9 1"
+wq "right after then, at the end" ': t if swap then - ; 9 2 0 t . 9 2 -1 t .'       "7 -7"
+wq "in a do loop"                ': t 0 swap 0 do i + loop ; 10 t . : t2 5 0 do i dup * i swap - . loop ; t2'  "45 0 0 -2 -6 -12"
+wq "in nested do loops"          ': t 0 3 0 do 3 0 do i j * + dup drop loop loop ; t .'  "9"
+wq "with leave and unloop"       ': t 9 0 do dup i = if drop i leave then loop ; 4 t . : t2 9 0 do dup i = if drop i 1+ unloop exit then loop nip ; 6 t2 .'  "4 7"
+wq "in a +loop and a ?do"        ': t 0 swap 0 ?do i + 2 +loop ; 9 t . 0 t .'       "20 0"
+wq "in begin loops"              ': t begin dup while dup . 1- repeat drop ; 3 t : t2 begin 1+ dup 7 and 0= until ; 9 t2 . : t3 begin 2dup > while 1+ repeat nip ; 5 1 t3 .'  "3 2 1 16 5"
+wq "with locals"                 ': t {: a b :} a b over swap - * b a rot + + ; 5 3 t .'  "18"
+wq "last, with locals"           ': t {: a b :} a b swap ; 5 3 t . . (lp@) (lp0@) = .'  "5 3 -1"
+wq "with locals and exit"        ': t {: a :} a dup 0< if negate exit then 1+ ; -5 t . 5 t . (lp@) (lp0@) = .'  "5 6 -1"
+wq "with recurse"                ': t dup 1 > if dup 1- recurse * then ; 10 t . : f dup 2 < if drop 1 else dup 1- recurse swap 2 - recurse + then ; 15 f .'  "3628800 987"
+wq "before exit"                 ': t dup if dup exit then 1- ; 3 t . . 0 t . : t2 swap exit ; 1 2 t2 . .'  "3 3 -1 1 2"
+wq "after a known operand"       ': t 4 + dup 3 * swap v ! v @ + ; 1 t .'           "20"
+wq "before a known operand"      ': t dup 4 + swap 1 lshift + k + ; 5 t .'          "26"
+wq "between a number and its use" ': t 5 swap - 7 over + ; 2 t . .'                 "10 3"
+wq "before a comparison and a branch" ': t dup 5 < if y else n then over < if y else n then ; 9 4 t 1 6 t'  "yynn"
+wq "after a comparison"          ': t 5 < negate swap 0= + . ; 0 4 t 1 9 t : t2 < 1+ ; 1 2 t2 . 2 1 t2 .'  "0 0 0 1"
+wq "a comparison, its flag kept" ': t < dup and ; 1 2 t . 2 1 t . : t2 0= ; 0 t2 . 5 t2 . : t3 0> swap u< ; 1 0 5 t3 . 1 -1 -1 t3 .'  "-1 0 -1 0 0 -1"
+wq "with a value and a deferred word" "defer d ' sq is d : t u dup d + d dup u - ; t . ."  "141 144"
+wq "of a variable's address"     ': t v dup @ 1+ over ! @ ; 6 v ! t .'              "7"
+wq "with case"                   ': t case 1 1+ of 10 1+ endof 3 of 20 1- endof 1+ dup endcase ; 2 t . 3 t . 7 t .'  "11 19 8"
+wq "postponed"                   ': m postpone dup postpone * ; immediate : t 1+ m 1+ ; 4 t . : m2 postpone swap ; : t2 [ m2 ] ; immediate'  "26"
+wq "by compile,"                 ": t [ ' dup compile, ' * compile, ] 1+ ; 5 t ."  "26"
+wq "by execute, ' and [']"       ": t ['] dup execute ['] + execute ; 4 t . 4 ' dup execute * . : x execute ; 9 ' 1+ x ."  "8 16 10"
+wq "as a deferred word's action" "defer d ' dup is d : t d * ; 6 t . ' negate is d : t2 d ; 6 t2 . action-of d ' negate = ."  "36 -6 -1"
+wq "with [ ] between"            ': t dup [ ] * [ 1 2 + drop ] 1+ ; 4 t .'          "17"
+wq "at the end of a line"        ': t dup
+* swap
+[ here drop ] dup
+* + ; 3 4 t .'  "25"
+wq "a macro that reads here"     ': m here ; immediate : t dup m [ here = 100 + . ] * ; 4 t .'  "99 16"
+wq "evaluated"                   ': m s" dup *" evaluate ; immediate : t m 1+ m ; 2 t .'  "25"
+wq "under a word of the same name" ': t dup ; : dup 5 ; : t2 dup ; 1 t . . t2 .'    "1 1 5"
+wq "the switch turned in between" ': t dup [ 0 (optimize) ! ] dup * [ true (optimize) ! ] + dup ; 4 t . .'  "20 20"
+wq "in a :noname and after does>" ':noname dup * ; constant x 5 x execute . : mk create , does> @ swap - ; 3 mk ch 10 ch .'  "25 -7"
+wq "a lot of them"               ": t 0
+$(for i in {1..300}; do echo '1+ dup 1+ swap drop 1-'; done) ; t .
+: t2 5 0 do i 3 = if leave then
+$(for i in {1..300}; do echo 'dup drop swap swap'; done) loop ; 1 2 t2 . ."  "300 2 1"
+
+# A copy at the end of a definition is not the last call. A call before it is not
+# one either, and its return may not be taken for a jump.
+wt "a copy after a call"                  ': t pa dup ; : u t pb ; [[ 7 u ]] . .'  "[AB] 7 7"
+wt "a copy after a word that returns past its caller"  ': a1 pa r> drop ; : t a1 dup ; : u t pb ; [[ u ]] depth .'  "[AB] 0"
+wt "a copy, then a call"                  ': t dup pa ; : u t pb ; [[ 7 u ]] . .'  "[AB] 7 7"
+wt "a copy between a call and an exit"    ': t if pa dup exit then pb over ; : u t pb ; [[ 1 2 -1 u ]] . . . [[ 1 2 0 u ]] . . .'  "[AB] 2 2 1 [BB] 1 2 1"
+wt "a copy, where an if and a call meet"  ': t if pa then drop ; : u t pb ; [[ 5 1 u 5 0 u ]] depth .'  "[ABB] 0"
+
+# --- faults ---
+# Each word with one item too few. The fault is inside the definition and not in
+# the primitive, and has to be the same stack underflow.
+wcu_words=("dup" "drop" "1 swap" "1 over" "1 +" "1 -" "negate" "1 *" "1+" "1-" "abs" "1 min" "1 max" "1 =" "1 <>" "1 <" "1 >" "1 <=" "1 >="
+    "0=" "0<>" "0<" "0>" "1 and" "1 or" "1 xor" "invert" "1 2 rot" "1 nip" "1 tuck" "1 2dup" "1 2drop" "1 lshift" "1 rshift" "2/"
+    "1 u<" "1 u<=" "1 u>=" "s>d" "1 um*" "1 m*" "@" "c@" "w@" "l@" "2@" "v !" "v c!" "v w!" "v l!" "v +!" "1 v 2!" "pick" ">body" "defer@")
+wcu_src='variable v 8 allot'
+for w in "${wcu_words[@]}"; do
+    # the operands go in by another word, so that nothing is known and it is a copy
+    if [ "${w% *}" = "$w" ]; then wcu_w="$w"; wcu_in=""; else wcu_w="${w##* }"; wcu_in="${w% *}"; fi
+    wcu_src="$wcu_src
+: in $wcu_in ; : t in $wcu_w ; t 1 .\" not caught: $w \"
+depth ."; done
+wcu_out=$(run_forth "$wcu_src" | sed '/^> /d')
+hw_check "one item too few underflows, in ${#wcu_words[@]} copied primitives" \
+    "$(grep -c 'stack underflow' <<< "$wcu_out") $(grep -c '^0 ' <<< "$wcu_out") $(grep 'not caught' <<< "$wcu_out")" \
+    "${#wcu_words[@]} ${#wcu_words[@]} "
+for w in drop + 2drop '!' = rot; do
+    wx "...and in the middle of a definition, and in a loop: $w" \
+        ": p ; : t 65 emit p $w 66 emit ; t
+7 . : t2 3 0 do $w loop ; t2
+8 ."  "Astack underflow 7 stack underflow 8"
+done
+wx "...with locals, which are given back" ": t {: a :} drop drop ; 5 t
+(lp@) (lp0@) = . depth ."  "stack underflow -1 0"
+wx "...and caught it is a throw as before"  ": t drop ; : c ['] t catch . ; c
+: t2 ['] drop catch . ; t2"  "$(run_forth ": t2 ['] drop catch . ; t2" | sed '/^> /d; s/ *ok$//') $(run_forth ": t2 ['] drop catch . ; t2" | sed '/^> /d; s/ *ok$//')"
+wx "a full stack overflows in a copied dup"  ': t begin dup again ; 1 t
+depth .'  "stack overflow 0"
+
+# --- giving up a definition, and running out of room ---
+wf "a copied word, then an unknown word"   ': bad dup swap nosuchword'
+wf "a copied word, then a throw"           ': bad dup boom'
+wf "numbers and copied words"              ': bad 5 dup swap 6 over nosuchword'
+# Every number of bytes left, so the end falls at each place in a copy. The line
+# stops there: P3 would say that the copies went on past the end.
+wcf_src=': fill unused swap - allot ;'
+for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32; do
+    wcf_src="$wcf_src
+marker gone 130 $i + fill : t $(printf 'rot %.0s' {1..45}) [ 80 emit 1 2 + . ] ;
+gone : t2 dup * ; 3 t2 100 + . unused 100000 > ."
+done
+wcf_out=$(run_forth "$wcf_src" | sed '/^> /d')
+hw_check "the dictionary is full in the middle of a copy, at 33 places" \
+    "$(grep -c '^dictionary full' <<< "$wcf_out") $(grep -c '109 -1' <<< "$wcf_out") $(grep -c 'P3' <<< "$wcf_out")"  "33 33 0"
+
+# =========================================================================
+section "Copied Primitives: What Gets Compiled"
+# =========================================================================
+# The code of a definition that holds one of them is the primitive's, byte for
+# byte, and this long: x86-64 first, then ARM64.
+wcp=('dup 10 8' 'drop 7 8' 'swap 14 16' 'over 11 8' '+ 10 16' '- 10 16' 'negate 3 12' '@ 9 12' '! 14 12' '+! 17 20'
+     '2! 22 16' '2@ 20 12' 'c@ 9 12' 'c! 13 12' '* 13 16' '1+ 4 12' '1- 4 12' 'abs 14 16' 'min 20 20' 'max 20 20'
+     '= 21 20' '<> 21 20' '< 21 20' '> 21 20' '<= 21 20' '>= 21 20' '0= 15 16' '0<> 15 16' '0< 10 12' '0> 15 16'
+     'and 10 16' 'or 10 16' 'xor 10 16' 'invert 3 12' 'rot 22 24' 'nip 10 8' 'tuck 22 24' '2dup 18 20' '2drop 11 12'
+     'here 7 4' 'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
+     'u< 21 20' 'u<= 21 20' 'u>= 21 20' '>body 10 12' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12' 'defer@ 10 12')
+wcp_src="$wk_pre
+true (optimize) !"
+for w in "${wcp[@]}"; do wcp_src="$wcp_src
+s\" ${w%% *}\" copied?"; done
+wcp_out=$(run_forth "$wcp_src" | sed '/^> /d')
+for w in "${wcp[@]}"; do
+    read -r w wcp_n wcp_arm <<< "$w"
+    [ $wk_arch = arm64 ] && wcp_n=$wcp_arm
+    hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n same"
+done
+# Beside other things: the sizes add up, less those of an empty definition.
+wsz 'dup *'                     23 24
+wsz 'dup * dup'                 33 32
+wsz '5 swap'                    25 24
+wsz '4 + dup'                   14 20
+wsz 'dup 4 +'                   14 20
+wsz 'dup v !'                   24 20
+wsz '= drop'                    28 28
+wsz '= 0= drop'                 43 44
+wsz 'dup if drop then'          33 24
+wsz 'dup exit dup'              21 24
+wsz 'recurse dup'               15 12
+wsz '[ '\'' dup compile, ] dup' 15 12
+# A call in front of a copy stays a call, and the copy is no call to turn into a
+# jump: `depth` is called, `dup` is not.
+wsz 'depth dup'                 15 12
+wsz 'dup depth'                 14 8
+wsz 'depth dup exit'            16 20
+wx "postpone copies as well"  "$wz_pre
+: m postpone dup ; immediate : t1 m m ; here ' t1 - : t2 dup dup ; here ' t2 - - 100 + ."  "100"
+wx "with the switch off, a call each"  "$wz_pre
+0 (optimize) ! : e ; here ' e - constant e#
+: t1 dup ; here ' t1 - e# - constant call#  : t2 dup rot + here ; here ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
+    "100 $([ $wk_arch = arm64 ] && echo 104 || echo 105)"
+wx "the newest word is called, whatever it is"  "$wz_pre
+here -1 state ! t0 [ here swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
+
+# --- the marks ---
+# Which primitives may be copied, from their machine code, and whether both
+# architectures say the same. It needs both assemblers: with one it checks what it
+# can, and says so.
+ck_out=$(python3 "$REPO_ROOT/tests/check_copied_primitives.py" \
+    "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
+if [ $ck_status = 3 ]; then
+    printf "  ${YELLOW}SKIP${NC}  the copied primitives of the other architecture (no binutils for it)\n"
+    ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
+fi
+hw_check "the primitives that can be copied are marked, the same on both architectures" \
+    "$ck_status ${ck_out%%:*}"  "0 56 may be copied"
 
 # =========================================================================
 # Summary

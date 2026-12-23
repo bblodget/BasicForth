@@ -101,6 +101,11 @@
 .equ K_LSTORE, 29
 .equ K_PLUS_STORE, 30
 .equ K_PICK, 31
+// The last argument of DEFWORD: the primitive is straight-line code that means the
+// same wherever it sits, so a reference to it can be a copy of it (copy_word). One
+// longer than COPY_MAX bytes is called all the same.
+.equ COPY, 1
+.equ COPY_MAX, 24                   // 6 instructions
 // THROW code for an interpreter error that has ALREADY been reported by the
 // word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 // token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -224,9 +229,11 @@
 //   type:  optional Flags2 byte
 //   known: optional K_ code: how it compiles with its top operand known
 //   inputs: with F2_PURE, how many stack items it takes
-// A primitive has no source, so the last two go where a loaded word has its
-// source offset.
-.macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0
+//   copy:  COPY if a reference to it may be its own instructions and not a call.
+//          They end at a label, .L<label>_end, in front of the RET
+// A primitive has no source, so the last three go where a loaded word has its
+// source offset; what is kept for the third is how many bytes to copy.
+.macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0, copy=0
 .section .data
 .balign 8
 \entry:
@@ -249,7 +256,11 @@
     .hword 0                        // Len:2
 \entry\()_off:
     .byte \known, \inputs
+    .if \copy
+    .byte .L\label\()_end - \label, 0
+    .else
     .hword 0
+    .endif
     .balign 4
 .text
 .endm
@@ -263,6 +274,7 @@ forth_dup:
 
     LDR X9, [X19]
     STR X9, [X19, #-CELL]!
+.Lforth_dup_end:
     RET
 
 // DROP ( a -- )
@@ -270,6 +282,7 @@ forth_dup:
 forth_drop:
     LDR X9, [X19]              // touch top item (triggers guard page if empty)
     ADD X19, X19, #CELL
+.Lforth_drop_end:
     RET
 
 // SWAP ( a b -- b a )
@@ -280,6 +293,7 @@ forth_swap:
     LDR X10, [X19, #CELL]     // a (second)
     STR X10, [X19]             // top = a
     STR X9, [X19, #CELL]      // second = b
+.Lforth_swap_end:
     RET
 
 // OVER ( a b -- a b a )
@@ -289,6 +303,7 @@ forth_over:
 
     LDR X9, [X19, #CELL]      // a (second item)
     STR X9, [X19, #-CELL]!    // push a
+.Lforth_over_end:
     RET
 
 // ROT ( a b c -- b c a )
@@ -301,6 +316,7 @@ forth_rot:
     STR X10, [X19, #2*CELL]    // bottom = b
     STR X9, [X19, #CELL]       // middle = c
     STR X11, [X19]             // top = a
+.Lforth_rot_end:
     RET
 
 // NIP ( a b -- b )
@@ -309,6 +325,7 @@ forth_nip:
 
     LDR X9, [X19], #CELL       // pop b
     STR X9, [X19]              // top = b
+.Lforth_nip_end:
     RET
 
 // TUCK ( a b -- b a b )
@@ -321,6 +338,7 @@ forth_tuck:
     SUB X19, X19, #CELL         // make room
     STR X9, [X19]              // top = b
     STR X10, [X19, #CELL]      // middle = a
+.Lforth_tuck_end:
     RET
 
 // 2DUP ( a b -- a b a b )
@@ -332,6 +350,7 @@ forth_two_dup:
     SUB X19, X19, #2*CELL       // make room for 2
     STR X9, [X19]              // top = b
     STR X10, [X19, #CELL]      // second = a
+.Lforth_two_dup_end:
     RET
 
 // 2DROP ( a b -- )
@@ -341,6 +360,7 @@ forth_two_drop:
     LDR X9, [X19]              // touch top (guard page trigger)
     LDR X9, [X19, #CELL]       // touch second (guard page trigger)
     ADD X19, X19, #2*CELL
+.Lforth_two_drop_end:
     RET
 
 // DEPTH ( -- n )
@@ -432,6 +452,7 @@ forth_add:
     LDR X10, [X19]             // a
     ADD X10, X10, X9
     STR X10, [X19]             // top = a+b
+.Lforth_add_end:
     RET
 
 // - ( a b -- a-b )
@@ -442,6 +463,7 @@ forth_sub:
     LDR X10, [X19]             // a
     SUB X10, X10, X9
     STR X10, [X19]             // top = a-b
+.Lforth_sub_end:
     RET
 
 // NEGATE ( a -- -a )
@@ -451,6 +473,7 @@ forth_negate:
     LDR X9, [X19]
     NEG X9, X9
     STR X9, [X19]
+.Lforth_negate_end:
     RET
 
 // * ( a b -- a*b )
@@ -461,6 +484,7 @@ forth_mul:
     LDR X10, [X19]              // a
     MUL X10, X10, X9
     STR X10, [X19]              // top = a*b
+.Lforth_mul_end:
     RET
 
 // /MOD ( a b -- rem quot )
@@ -492,6 +516,7 @@ forth_s_to_d:
     SUB X19, X19, #CELL         // make room
     STR X9, [X19, #CELL]        // low word (second)
     STR X10, [X19]              // high word (top)
+.Lforth_s_to_d_end:
     RET
 
 // UM* ( u1 u2 -- ud )  Unsigned multiply, 128-bit result.
@@ -504,6 +529,7 @@ forth_um_star:
     UMULH X12, X10, X9          // high 64 bits (unsigned)
     STR X11, [X19, #CELL]       // low word (second)
     STR X12, [X19]              // high word (top)
+.Lforth_um_star_end:
     RET
 
 // M* ( n1 n2 -- d )  Signed multiply, 128-bit result.
@@ -516,6 +542,7 @@ forth_m_star:
     SMULH X12, X10, X9          // high 64 bits (signed)
     STR X11, [X19, #CELL]       // low word (second)
     STR X12, [X19]              // high word (top)
+.Lforth_m_star_end:
     RET
 
 // UM/MOD ( ud u1 -- u2 u3 )  Unsigned double / single → remainder quotient.
@@ -729,6 +756,7 @@ forth_one_plus:
     LDR X9, [X19]
     ADD X9, X9, #1
     STR X9, [X19]
+.Lforth_one_plus_end:
     RET
 
 // 1- ( a -- a-1 )
@@ -738,6 +766,7 @@ forth_one_minus:
     LDR X9, [X19]
     SUB X9, X9, #1
     STR X9, [X19]
+.Lforth_one_minus_end:
     RET
 
 // ABS ( n -- |n| )
@@ -748,6 +777,7 @@ forth_abs:
     CMP X9, #0
     CNEG X9, X9, LT            // negate if negative
     STR X9, [X19]
+.Lforth_abs_end:
     RET
 
 // MIN ( a b -- min )
@@ -759,6 +789,7 @@ forth_min:
     CMP X10, X9
     CSEL X10, X10, X9, LE      // X10 = (a <= b) ? a : b
     STR X10, [X19]
+.Lforth_min_end:
     RET
 
 // MAX ( a b -- max )
@@ -770,6 +801,7 @@ forth_max:
     CMP X10, X9
     CSEL X10, X10, X9, GE      // X10 = (a >= b) ? a : b
     STR X10, [X19]
+.Lforth_max_end:
     RET
 
 // = ( a b -- flag )
@@ -781,6 +813,7 @@ forth_equal:
     CMP X10, X9
     CSETM X10, EQ              // -1 if equal, 0 otherwise
     STR X10, [X19]
+.Lforth_equal_end:
     RET
 
 // <> ( a b -- flag )
@@ -792,6 +825,7 @@ forth_not_equal:
     CMP X10, X9
     CSETM X10, NE              // -1 if not equal, 0 otherwise
     STR X10, [X19]
+.Lforth_not_equal_end:
     RET
 
 // < ( a b -- flag )
@@ -803,6 +837,7 @@ forth_less:
     CMP X10, X9
     CSETM X10, LT              // -1 if a < b, 0 otherwise
     STR X10, [X19]
+.Lforth_less_end:
     RET
 
 // > ( a b -- flag )
@@ -814,6 +849,7 @@ forth_greater:
     CMP X10, X9
     CSETM X10, GT              // -1 if a > b, 0 otherwise
     STR X10, [X19]
+.Lforth_greater_end:
     RET
 
 // <= ( a b -- flag )
@@ -827,6 +863,7 @@ forth_le:
     CMP X10, X9
     CSETM X10, LE              // -1 if a <= b, 0 otherwise
     STR X10, [X19]
+.Lforth_le_end:
     RET
 
 // >= ( a b -- flag )
@@ -838,6 +875,7 @@ forth_ge:
     CMP X10, X9
     CSETM X10, GE              // -1 if a >= b, 0 otherwise
     STR X10, [X19]
+.Lforth_ge_end:
     RET
 
 // 0= ( a -- flag )
@@ -848,6 +886,7 @@ forth_zero_equal:
     CMP X9, #0
     CSETM X9, EQ               // -1 if zero, 0 otherwise
     STR X9, [X19]
+.Lforth_zero_equal_end:
     RET
 
 // 0<> ( a -- flag )
@@ -858,6 +897,7 @@ forth_zero_not_equal:
     CMP X9, #0
     CSETM X9, NE               // -1 if not zero, 0 otherwise
     STR X9, [X19]
+.Lforth_zero_not_equal_end:
     RET
 
 // 0< ( a -- flag )
@@ -867,6 +907,7 @@ forth_zero_less:
     LDR X9, [X19]
     ASR X9, X9, #63            // -1 if negative, 0 if non-negative
     STR X9, [X19]
+.Lforth_zero_less_end:
     RET
 
 // 0> ( a -- flag )
@@ -877,6 +918,7 @@ forth_zero_greater:
     CMP X9, #0
     CSETM X9, GT               // -1 if greater than zero, 0 otherwise
     STR X9, [X19]
+.Lforth_zero_greater_end:
     RET
 
 // AND ( a b -- a&b )
@@ -887,6 +929,7 @@ forth_and:
     LDR X10, [X19]              // a
     AND X10, X10, X9
     STR X10, [X19]
+.Lforth_and_end:
     RET
 
 // OR ( a b -- a|b )
@@ -897,6 +940,7 @@ forth_or:
     LDR X10, [X19]              // a
     ORR X10, X10, X9
     STR X10, [X19]
+.Lforth_or_end:
     RET
 
 // XOR ( a b -- a^b )
@@ -907,6 +951,7 @@ forth_xor:
     LDR X10, [X19]              // a
     EOR X10, X10, X9
     STR X10, [X19]
+.Lforth_xor_end:
     RET
 
 // INVERT ( a -- ~a )
@@ -916,6 +961,7 @@ forth_invert:
     LDR X9, [X19]
     MVN X9, X9
     STR X9, [X19]
+.Lforth_invert_end:
     RET
 
 // POPCOUNT ( x -- n )
@@ -942,6 +988,7 @@ forth_lshift:
     LDR X10, [X19]              // x1
     LSL X10, X10, X9
     STR X10, [X19]
+.Lforth_lshift_end:
     RET
 
 // RSHIFT ( x1 u -- x2 )
@@ -953,6 +1000,7 @@ forth_rshift:
     LDR X10, [X19]              // x1
     LSR X10, X10, X9
     STR X10, [X19]
+.Lforth_rshift_end:
     RET
 
 // 2/ ( x -- x/2 )
@@ -963,6 +1011,7 @@ forth_two_div:
     LDR X9, [X19]
     ASR X9, X9, #1
     STR X9, [X19]
+.Lforth_two_div_end:
     RET
 
 // U< ( u1 u2 -- flag )
@@ -975,6 +1024,7 @@ forth_u_less:
     CMP X10, X9
     CSETM X10, LO              // -1 if u1 < u2 (unsigned), 0 otherwise
     STR X10, [X19]
+.Lforth_u_less_end:
     RET
 
 // U<= ( u1 u2 -- flag )
@@ -987,6 +1037,7 @@ forth_u_le:
     CMP X10, X9
     CSETM X10, LS              // -1 if u1 <= u2 (unsigned), 0 otherwise
     STR X10, [X19]
+.Lforth_u_le_end:
     RET
 
 // U>= ( u1 u2 -- flag )
@@ -999,6 +1050,7 @@ forth_u_ge:
     CMP X10, X9
     CSETM X10, HS              // -1 if u1 >= u2 (unsigned), 0 otherwise
     STR X10, [X19]
+.Lforth_u_ge_end:
     RET
 
 // ---------- Memory ----------
@@ -1011,6 +1063,7 @@ forth_fetch:
     LDR X9, [X19]              // addr
     LDR X9, [X9]               // [addr]
     STR X9, [X19]              // replace top
+.Lforth_fetch_end:
     RET
 
 // ! (store) ( x addr -- )
@@ -1021,6 +1074,7 @@ forth_store:
     LDR X9, [X19], #CELL      // pop addr
     LDR X10, [X19], #CELL     // pop x
     STR X10, [X9]              // [addr] = x
+.Lforth_store_end:
     RET
 
 // +! ( n addr -- )
@@ -1033,6 +1087,7 @@ forth_plus_store:
     LDR X11, [X9]
     ADD X11, X11, X10
     STR X11, [X9]              // [addr] += n
+.Lforth_plus_store_end:
     RET
 
 // 2! ( x1 x2 addr -- )
@@ -1045,6 +1100,7 @@ forth_two_store:
     LDR X11, [X19, #2*CELL]    // X11 = x1
     STP X10, X11, [X9]         // [addr] = x2, [addr+CELL] = x1
     ADD X19, X19, #3*CELL      // pop all three
+.Lforth_two_store_end:
     RET
 
 // 2@ ( addr -- x1 x2 )
@@ -1055,6 +1111,7 @@ forth_two_fetch:
     LDR X9, [X19]              // addr
     LDP X10, X11, [X9]         // X10 = x2 = [addr], X11 = x1 = [addr+CELL]
     STP X10, X11, [X19, #-CELL]!  // push: x2 on top, x1 replaces addr
+.Lforth_two_fetch_end:
     RET
 
 // C@ (char fetch) ( addr -- byte )
@@ -1065,6 +1122,7 @@ forth_cfetch:
     LDR X9, [X19]
     LDRB W9, [X9]
     STR X9, [X19]
+.Lforth_cfetch_end:
     RET
 
 // C! (char store) ( byte addr -- )
@@ -1075,6 +1133,7 @@ forth_cstore:
     LDR X9, [X19], #CELL      // pop addr
     LDR X10, [X19], #CELL     // pop byte
     STRB W10, [X9]
+.Lforth_cstore_end:
     RET
 
 // W@ (16-bit fetch, zero-extended) ( addr -- u )
@@ -1083,6 +1142,7 @@ forth_wfetch:
     LDR X9, [X19]
     LDRH W9, [X9]
     STR X9, [X19]
+.Lforth_wfetch_end:
     RET
 
 // W! (16-bit store, low 16 bits) ( x addr -- )
@@ -1091,6 +1151,7 @@ forth_wstore:
     LDR X9, [X19], #CELL      // pop addr
     LDR X10, [X19], #CELL     // pop x
     STRH W10, [X9]
+.Lforth_wstore_end:
     RET
 
 // L@ (32-bit fetch, zero-extended) ( addr -- u )
@@ -1099,6 +1160,7 @@ forth_lfetch:
     LDR X9, [X19]
     LDR W9, [X9]              // 32-bit load zero-extends into X9
     STR X9, [X19]
+.Lforth_lfetch_end:
     RET
 
 // L! (32-bit store, low 32 bits) ( x addr -- )
@@ -1107,6 +1169,7 @@ forth_lstore:
     LDR X9, [X19], #CELL      // pop addr
     LDR X10, [X19], #CELL     // pop x
     STR W10, [X9]
+.Lforth_lstore_end:
     RET
 
 // (ioctl) ( fd request argp -- ret )
@@ -2493,7 +2556,8 @@ ref_blr_tmpl:
 // An item is a value and a type, and the type is one of these:
 .equ WAIT_NUMBER,  0
 .equ WAIT_ADDRESS, 1                // points into the dictionary
-.equ WAIT_COMPARE, 2                // a comparison, with its K_ code in bits 8-15.
+.equ WAIT_COMPARE, 2                // a comparison, with its K_ code in bits 8-15
+                                    //   and in 16-23 the bytes to copy (copy_word).
                                     //   The value is its known operand, and bit 0
                                     //   says if that is an address
 .equ WAIT_STACK,   4                // with WAIT_COMPARE: all its operands are on
@@ -2577,11 +2641,13 @@ wait_flush:
     RET
 
 // compile_item — X0 = value, X1 = type. A number or an address is pushed, by 2 to
-// 5 instructions. A comparison leaves its flag: the call, if its operands are on
-// the stack, or else the instructions that hold the one that is known.
+// 5 instructions. A comparison leaves its flag: its own code or a call to it, if
+// its operands are on the stack, or else the instructions that hold the one that
+// is known.
 // Clobbers X0-X2, X9-X11.
 compile_item:
-    TBNZ X1, #2, compile_call_tail  // WAIT_STACK: no comparison is F2_CALLED
+    UBFX X2, X1, #16, #8            // bytes to copy
+    TBNZ X1, #2, copy_or_call       // WAIT_STACK
     TBNZ X1, #1, lay_flag           // WAIT_COMPARE
     CHECK_DICT 20
     STP X29, X30, [SP, #-16]!
@@ -2616,12 +2682,37 @@ lay_address:
 lay_adr_tmpl:
     ADR X0, .
 
+// ---------- copy_word (internal) ----------
+// Compile a reference to a primitive as a copy of the primitive: X0 = xt, X2 =
+// how many bytes of it there are before its RET, from its header, or 0 if it may
+// not be copied. The instructions come from the routine itself, so the two cannot
+// differ. `;` flushes the I-cache over them with the rest of the definition.
+// If it is not copied it is a call, and copy_word goes by X12 as compile_plain_ref
+// does. copy_or_call is for a comparison, and none of those is F2_CALLED.
+// Clobbers X0, X2, X9, X10.
+copy_word:
+    SUB X9, X2, #1                  // 0 is over the limit too
+    CMP X9, #COPY_MAX
+    B.HS .Lcpr_call
+    B .Lcw_copy
+copy_or_call:
+    SUB X9, X2, #1
+    CMP X9, #COPY_MAX
+    B.HS compile_call_tail
+.Lcw_copy:
+    CHECK_DICT COPY_MAX
+1:  LDR W9, [X0], #4
+    STR W9, [X21], #4
+    SUBS X2, X2, #4
+    B.NE 1b
+    RET
+
 // ---------- known_word (internal) ----------
 // A reference to a primitive. One that is a pure function of its inputs, all of
 // them waiting, runs now, and its results wait in their place. A comparison
 // waits. One with a K_ code compiles as instructions that hold what is on top of
-// the stack, if that is known. Anything else is a call, with everything written
-// out first.
+// the stack, if that is known. Anything else has everything written out first, and
+// then is a copy of the primitive if it is marked COPY, or a call.
 // In: X0 = xt, X1 = header, X12 as for compile_plain_ref.
 known_word:
     STP X29, X30, [SP, #-16]!
@@ -2630,6 +2721,7 @@ known_word:
     BL meta_from_entry              // clobbers X11
     LDRB W13, [X10, #4]             // the K_ code
     LDRB W14, [X10, #5]             // how many inputs
+    LDRB W15, [X10, #6]             // bytes to copy; nothing below changes X15
     LDRB W9, [X1, #9]
     TST W9, #F2_PURE
     B.EQ 1f
@@ -2668,9 +2760,10 @@ known_not:                          // it has no short form for this one
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
 .Lkw_call:
-    BL wait_flush
+    BL wait_flush                   // no comparison: wait_flag saw to that
     LDP X29, X30, [SP], #16
-    B .Lcpr_call
+    MOV X2, X15
+    B copy_word
 
 // wait_compare — the end of known_word for a comparison, X13 = its K_ code. It
 // takes the known operand off the queue if there is one, and waits.
@@ -2689,7 +2782,8 @@ wait_compare:
     LDP X0, X10, [X11]
     ORR X1, X1, X10                 // is it an address?
     B 2f
-1:  ORR X1, X1, #WAIT_STACK         // X0 = the xt
+1:  ORR X1, X1, X15, LSL #16
+    ORR X1, X1, #WAIT_STACK         // X0 = the xt
 2:  BL wait_flush                   // keeps X0 and X1
     LDP X29, X30, [SP], #16
     B wait_append
@@ -6427,6 +6521,7 @@ forth_defer_fetch:
     LDR X9, [X19]
     LDR X9, [X9, #8]
     STR X9, [X19]
+.Lforth_defer_fetch_end:
     RET
 
 // ---------- :NONAME ----------
@@ -7431,6 +7526,7 @@ forth_cursor_on:
 .global forth_here
 forth_here:
     STR X21, [X19, #-CELL]!        // push HERE (X21)
+.Lforth_here_end:
     RET
 
 // ALLOT ( n -- )
@@ -7818,6 +7914,7 @@ forth_to_body:
     LDR X9, [X19]                  // xt
     LDR X9, [X9, #8]              // read inline value (data field address)
     STR X9, [X19]
+.Lforth_to_body_end:
     RET
 
 // >IN ( -- a-addr )  Push address of >IN variable.
@@ -9108,6 +9205,7 @@ forth_pick:
     ADD X9, X9, #1              // u+1
     LDR X9, [X19, X9, LSL #3]  // DSP[(u+1)*CELL]
     STR X9, [X19]               // overwrite u with result
+.Lforth_pick_end:
     RET
 
 // ROLL ( xu xu-1 ... x0 u -- xu-1 ... x0 xu )
@@ -9636,20 +9734,20 @@ forth_unloop:
 
 // ---------- Static Dictionary ----------
 
-DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1
-DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1
-DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2
-DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2
-DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2
-DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2
-DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1
-DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH
-DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE
-DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE
-DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store
-DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store
-DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH
-DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE
+DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2, COPY
+DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2, COPY
+DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH, 0, COPY
+DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE, 0, COPY
+DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE, 0, COPY
+DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store, 0, 0, 0, 0, COPY
+DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store, 0, 0, 0, 0, COPY
+DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH, 0, COPY
+DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE, 0, COPY
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
 DEFWORD dict_key,     "key",     forth_key,     dict_emit
 DEFWORD dict_accept,  "accept",  forth_accept,  dict_key
@@ -9664,33 +9762,33 @@ DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN, F2_
 DEFWORD dict_colon,      ":",          forth_colon,      dict_lit
 DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
-DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2
+DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2, COPY
 DEFWORD dict_divmod,     "/mod",       forth_divmod,      dict_mul
-DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1
-DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1
-DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1
-DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2
-DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2
-DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2
-DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2
-DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2
-DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2
-DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2
-DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2
-DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, K_ZEQ, 1
-DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, K_ZNE, 1
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, K_ZLT, 1
-DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, K_ZGT, 1
-DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2
-DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2
-DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2
-DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1
+DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2, COPY
+DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2, COPY
+DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2, COPY
+DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2, COPY
+DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2, COPY
+DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2, COPY
+DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, K_ZEQ, 1, COPY
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, K_ZNE, 1, COPY
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, K_ZLT, 1, COPY
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, K_ZGT, 1, COPY
+DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2, COPY
+DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2, COPY
+DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2, COPY
+DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY
 DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
-DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2
-DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2
-DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2
-DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2
+DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3, COPY
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
@@ -9714,7 +9812,7 @@ DEFWORD dict_again,      "again",      forth_again,       dict_until,     F_IMME
 DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_repeat,     "repeat",     forth_repeat,      dict_while,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_recurse,    "recurse",    forth_recurse,     dict_repeat,    F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_here,       "here",       forth_here,        dict_recurse
+DEFWORD dict_here,       "here",       forth_here,        dict_recurse, 0, 0, 0, 0, COPY
 DEFWORD dict_allot,      "allot",      forth_allot,       dict_here
 DEFWORD dict_comma,      ",",          forth_comma,       dict_allot
 DEFWORD dict_c_comma,    "c,",         forth_c_comma,     dict_comma
@@ -9729,14 +9827,14 @@ DEFWORD dict_unloop,     "unloop",     forth_unloop,      dict_j,         F_IMME
 DEFWORD dict_leave,      "leave",      forth_leave,       dict_unloop,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_type,       "type",       forth_type,        dict_does
-DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK
+DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK, 0, COPY
 DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
 DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1
-DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2
-DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
 DEFWORD dict_sm_rem,     "sm/rem",     forth_sm_rem,      dict_um_divmod
 DEFWORD dict_fm_mod,     "fm/mod",     forth_fm_mod,      dict_sm_rem
@@ -9744,12 +9842,12 @@ DEFWORD dict_base,       "base",       forth_base,        dict_fm_mod
 DEFWORD dict_seed,       "seed",       forth_seed,        dict_base
 DEFWORD dict_pad,        "pad",        forth_pad,         dict_seed
 DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
-DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2
-DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2
-DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1
-DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2
-DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2
-DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2
+DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2, COPY
+DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2, COPY
+DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2, COPY
+DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2, COPY
+DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2, COPY
 DEFWORD dict_state,      "state",      forth_state,       dict_u_ge
 DEFWORD dict_redef_quiet, "(redef-quiet)", forth_redef_quiet, dict_state
 DEFWORD dict_lbracket,   "[",          forth_left_bracket, dict_redef_quiet, F_IMMEDIATE
@@ -9760,7 +9858,7 @@ DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_
 DEFWORD dict_exit,       "exit",       forth_exit,        dict_bracket_char, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_compile_comma, "compile,", forth_compile_comma, dict_exit
 DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
+DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone, 0, 0, 0, 0, COPY
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
 DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
@@ -9833,17 +9931,17 @@ DEFWORD dict_exec_q,      "(exec?)",      forth_exec_q,      dict_chdir
 DEFWORD dict_startup_dir, "(startup-dir)", forth_startup_dir, dict_exec_q
 DEFWORD dict_cwd,         "(cwd)",        forth_cwd,         dict_startup_dir
 DEFWORD dict_home_dir,    "(home-dir)",   forth_home_dir,    dict_cwd
-DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir, 0, 0, K_WFETCH
-DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch, 0, 0, K_WSTORE
-DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore, 0, 0, K_LFETCH
-DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch, 0, 0, K_LSTORE
+DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir, 0, 0, K_WFETCH, 0, COPY
+DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch, 0, 0, K_WSTORE, 0, COPY
+DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore, 0, 0, K_LFETCH, 0, COPY
+DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch, 0, 0, K_LSTORE, 0, COPY
 DEFWORD dict_ioctl,       "(ioctl)",      forth_ioctl,       dict_lstore
 DEFWORD dict_mmap_dev,    "(mmap-dev)",   forth_mmap_dev,    dict_ioctl
 DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
 DEFWORD dict_system,      "(system)",     forth_system,      dict_tty
 DEFWORD dict_popen,       "(popen)",      forth_popen,       dict_system
 DEFWORD dict_pclose,      "(pclose)",     forth_pclose,      dict_popen
-DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose
+DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose, 0, 0, 0, 0, COPY
 DEFWORD dict_defer_store, "defer!",       forth_defer_store, dict_defer_fetch
 DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_store
 DEFWORD dict_dlopen,      "(dlopen)",     forth_dlopen,      dict_fill32

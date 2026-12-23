@@ -2419,7 +2419,7 @@ static void test_tail_calls(void)
         { "tail call: a colon word is jumped to",
           ": p 1 drop ; : t p ; ' t here ' p", 1, 'j' },
         { "tail call: a primitive is jumped to",
-          ": t drop ; ' t here ' drop", 1, 'j' },
+          ": t depth ; ' t here ' depth", 1, 'j' },
         { "tail call: recurse is jumped to",
           ": t 1 drop recurse ; ' t here over", 1, 'j' },
         { "tail call: r> stays a call",
@@ -2535,6 +2535,13 @@ static void test_waiting_shapes(void)
           SHAPE("488305@01C3", "ADR11@ F9400169 91000529 F9000169 " OUT) },
         { "waiting: v alone is its address", T("v"),
           SHAPE(NULL, "ADR9@ " PUSH OUT) },
+        { "copied: dup is its own instructions", T("dup"),
+          SHAPE("498B07" PUSHX "C3", TOP PUSH OUT) },
+        { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
+          SHAPE("4983EF0849C70705000000" "4983EF0849C707FAFFFFFF" "488B05@" PUSHX
+                "498B07498B4F0849890F49894708C3",
+                "D28000A9 " PUSH "928000A9 " PUSH "LDR9@ " PUSH
+                TOP "F940066A F900026A F9000669 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
           SHAPE("498B4710" PUSHX "C3", "F9400A69 " PUSH OUT) },
     };
