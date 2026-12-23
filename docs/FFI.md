@@ -109,13 +109,13 @@ process. Keep the C prototype next to the binding.
 - `platform_dlopen`/`platform_dlsym` are the only platform functions that
   call libc. They align the stack to 16 bytes around the call, as the C ABI
   requires (the Forth return stack carries no such guarantee).
-- The engine registers (DSP/HERE/LATEST) live in callee-saved registers
+- The engine registers (DSP, the code pointer and LATEST) live in callee-saved registers
   (R15/R13/R12 on x86-64, X19/X21/X22 on ARM64) precisely so they survive
   any C call unscathed.
 - Dynamic linking cost one build change elsewhere: the old `ld -N` link put
-  the whole binary in one RWX segment, which is what made the STC dictionary
-  executable. Now `.bss` is mapped read-write only, so startup `mprotect`s
-  the (page-aligned) dictionary to RWX — see `platform_init_guard_pages`.
+  the whole binary in one RWX segment, which is what made compiled code
+  executable. Now `.bss` is mapped read-write only, so startup makes the code
+  region executable with `mprotect` — see `platform_init_guard_pages`.
 
 ## Testing
 

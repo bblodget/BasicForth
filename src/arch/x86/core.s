@@ -7373,7 +7373,7 @@ sharp_digit:
     movb $48, (%rsi)
     ret
 
-# UNUSED ( -- u )  Return number of free bytes in dictionary space.
+# UNUSED ( -- u )  Return number of free bytes in the data region.
 .balign 16
 .global forth_unused
 forth_unused:

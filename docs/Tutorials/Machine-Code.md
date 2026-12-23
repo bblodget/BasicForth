@@ -119,20 +119,21 @@ out by itself, so it did, and compiled the answer: 4096, which objdump writes as
 runs. (With `BASICFORTH_OPTIMIZE=0` both numbers and the `*` are there.)
 `next`.
 
-## Data behind the code
+## Data apart from the code
 
 Some words have data of their own as well as code. A constant is one:
 
     42 constant answer
     dis answer
 
-The instructions fetch something from memory, push it, and jump. They are followed
-by two lines that are not instructions: 8 bytes of data each. The first is the
+The instructions fetch something from memory, push it, and jump. After them
+come two lines that are not instructions: 8 bytes of data each. The first is the
 number itself, `\ pushes: 42`. The second is the address of the code to go on to,
 and for a constant there is nothing more to do: `\ then: return`.
 
-A plain disassembler would chew those bytes into garbage instructions, but `dis`
-knows where the code ends and prints what follows as what it is. `next`.
+Look at the addresses of those two lines: they are far from the ones above. Code and
+data are kept in separate places, and only the place for code can be run. `dis`
+knows where a word's data is and prints it as what it is. `next`.
 
 ## Text becomes two numbers
 

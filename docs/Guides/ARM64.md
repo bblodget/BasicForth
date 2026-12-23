@@ -13,7 +13,7 @@ set itself see `docs/ARM64_Quick_Reference.md` in the source tree, and
 At a glance:
 
     X19    DSP      data stack pointer — the top item is [X19]
-    X21    HERE     next free byte of dictionary space
+    X21    CODE     where the next compiled code goes
     X22    LATEST   most recent dictionary entry
     SP     return stack — the hardware stack, used as Forth's
     X30    LR, the link register — written by every BL
@@ -48,7 +48,7 @@ Four registers carry engine state, and they hold it across every call:
 | Register | Holds                       | Notes                              |
 |----------|-----------------------------|------------------------------------|
 | `X19`      | DSP, the data stack pointer | Points **at** the top item             |
-| `X21`      | HERE, dictionary free space | Where the next compiled byte lands |
+| `X21`      | The code pointer            | Where the next compiled byte lands |
 | `X22`      | LATEST, newest dict entry   | Head of the chain `find` walks       |
 | `SP`       | The return stack            | The machine stack, used as Forth's |
 
@@ -128,7 +128,7 @@ here rarely spill anything.
 | `X18`      | `W18`         | Platform register — **avoid**                        |
 | `X19`      | `W19`         | **Reserved: DSP**                                    |
 | `X20`      | `W20`         | Callee-saved scratch — holds `ctx` in workers      |
-| `X21`      | `W21`         | **Reserved: HERE**                                   |
+| `X21`      | `W21`         | **Reserved: the code pointer**                       |
 | `X22`      | `W22`         | **Reserved: LATEST**                                 |
 | `X23`–`X28`  | `W23`–`W28`     | Callee-saved scratch — save what you borrow      |
 | `X29`      | `W29`         | Frame pointer; spilled for SP alignment          |
@@ -253,14 +253,20 @@ definition, and `dis` puts its name beside the first of them:
 **A word that holds data is not called.** Its number or address is built in
 where it is used, and `dis` names the word the address belongs to:
 
-    adr x9, 0x461c68  \ hits   // variable, create: push the body's address
-    str x9, [x19, #-8]!
+    adrp x9, 0x4866000            // variable, create: push the body's address
+    add  x9, x9, #0xce0   \ hits
+    str  x9, [x19, #-8]!
 
-    ldr x9, 0x461c9c  \ lives  // value: load its cell
-    str x9, [x19, #-8]!
+    adrp x10, 0x4866000           // value: load its cell
+    ldr  x9, [x10, #3408] \ lives
+    str  x9, [x19, #-8]!
 
-    ldr x9, 0x461cdc  \ brain  // deferred word: call through its cell
-    blr x9
+    adrp x10, 0x4866000           // deferred word: call through its cell
+    ldr  x9, [x10, #3464] \ brain
+    blr  x9
+
+The data is too far from the code for one instruction to reach. `adrp` makes the
+address of the 4 KB page it is on, and the next instruction adds the place in the page.
 
 A constant is just its number, with no name to show. A word made with `does>`
 is its body's address and then a call to the code after `does>`, shown as
@@ -356,21 +362,21 @@ A whole definition, end to end:
     > : far-row 80 * + . ;
     > : t dup 3 * + far-row ;
     > dis t
-    t: 56 bytes at 0046D504 (dictionary)
-      46d504:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      46d508:  f9400269  ldr  x9, [x19]  \ dup
-      46d50c:  f81f8e69  str  x9, [x19, #-8]!
-      46d510:  f9400269  ldr  x9, [x19]
-      46d514:  d280006a  mov  x10, #0x3
-      46d518:  9b0a7d29  mul  x9, x9, x10
-      46d51c:  f9000269  str  x9, [x19]
-      46d520:  f8408669  ldr  x9, [x19], #8  \ +
-      46d524:  f940026a  ldr  x10, [x19]
-      46d528:  8b09014a  add  x10, x10, x9
-      46d52c:  f900026a  str  x10, [x19]
-      46d530:  97ffffdf  bl   0x46d4ac  \ far-row
-      46d534:  a8c17bfd  ldp  x29, x30, [sp], #16
-      46d538:  d65f03c0  ret
+    t: 56 bytes at 0046C030 (dictionary)
+      46c030:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      46c034:  f9400269  ldr  x9, [x19]  \ dup
+      46c038:  f81f8e69  str  x9, [x19, #-8]!
+      46c03c:  f9400269  ldr  x9, [x19]
+      46c040:  d280006a  mov  x10, #0x3
+      46c044:  9b0a7d29  mul  x9, x9, x10
+      46c048:  f9000269  str  x9, [x19]
+      46c04c:  f8408669  ldr  x9, [x19], #8  \ +
+      46c050:  f940026a  ldr  x10, [x19]
+      46c054:  8b09014a  add  x10, x10, x9
+      46c058:  f900026a  str  x10, [x19]
+      46c05c:  97ffffe9  bl   0x46c000  \ far-row
+      46c060:  a8c17bfd  ldp  x29, x30, [sp], #16
+      46c064:  d65f03c0  ret
 
 Line by line: save the link register; the two instructions of `dup`; the 3 and
 the `*` together, a multiply between a load and a store; the four instructions of
@@ -381,16 +387,16 @@ addresses climb by four all the way down, which is a useful sanity check
 that you are looking at code and not at data.
 
 The header line tells you which of the two worlds you are in.
-`(dictionary)` means the code lives in the RWX dictionary mapping, compiled
-at runtime. The other case is a primitive, which lives in the binary's
+`(dictionary)` means the word was compiled at run time, and its code lives in the
+code region. The other case is a primitive, which lives in the binary's
 `.text` and comes with a real symbol:
 
     > dis dup
-    dup: primitive at 00400B38 (in the binary)
-    0000000000400b38 <forth_dup>:
-      400b38:  f9400269  ldr  x9, [x19]
-      400b3c:  f81f8e69  str  x9, [x19, #-8]!
-      400b40:  d65f03c0  ret
+    dup: primitive at 00400DA8 (in the binary)
+    0000000000400da8 <forth_dup>:
+      400da8:  f9400269  ldr  x9, [x19]
+      400dac:  f81f8e69  str  x9, [x19, #-8]!
+      400db0:  d65f03c0  ret
 
 Read TOS, push it back. No prologue, because `dup` calls nothing. `dup` is
 three instructions.

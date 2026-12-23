@@ -8,7 +8,7 @@
 \
 \   require disasm.fs
 \   dis dup        \ a primitive: code lives in the binary's .text
-\   dis half       \ a colon word: code lives in the dictionary
+\   dis half       \ a colon word: code lives in the code region
 \
 \ Two paths, because BasicForth code lives in two places:
 \  - dictionary words (header CodeLen != 0): the word is scanned for the
@@ -44,7 +44,7 @@ wants-cmd objdump         install binutils
 
 \ --- dictionary header navigation ---
 \ Entry layout (docs/Defining_Words.md):
-\ [Link:8][Flags+Len:1][Flags2:1][Name:N][align8][CodePtr:8][CodeLen:4][SrcMeta:8][code...]
+\ [Link:8][Flags+Len:1][Flags2:1][Name:N][align8][CodePtr:8][CodeLen:4][SrcMeta:8]
 : (nt>flags) ( nt -- flags ) 8 + c@ ;
 : (nt>name)  ( nt -- c-addr u ) dup 10 +  swap (nt>flags) 31 and ;
 : (nt>xtf)   ( nt -- a-addr )   \ address of the CodePtr field

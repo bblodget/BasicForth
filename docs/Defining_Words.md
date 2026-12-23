@@ -28,16 +28,16 @@ Every word in the dictionary has this layout:
 | align    | 0-7     | Padding to 8-byte boundary                        |
 | CodePtr  | 8 bytes | Pointer to the start of compiled code              |
 | CodeLen  | 4 bytes | Length of compiled code in bytes                   |
-| code     | varies  | The compiled machine code                          |
+| source   | 8 bytes | Where the definition was read: file, length, offset |
 
 The `build_header` helper creates this structure. It is shared by `:`,
-CREATE, and CONSTANT — each calls `build_header` then compiles different
-code into the entry.
+CREATE, and CONSTANT — each calls `build_header` then compiles different code.
 
-The code of a colon word starts right behind the header. That of a constant, a
-variable or another data word starts 12 bytes further on, and CodePtr says so.
-Only `build_header` counts from the header to the code; everything else goes
-through CodePtr.
+The header is in the data region and the code in the code region
+([Dictionary.md](Dictionary.md#the-regions)). The code of a colon word starts on a
+multiple of 16. That of a constant, a variable or another data word starts 8 bytes
+behind one, with the address of its record in between. Nothing works out where the
+code is from where the header is: everything goes through CodePtr.
 
 ### The Type Code
 
@@ -124,7 +124,8 @@ Offset 12: BR  X10
 - **Whatever has an xt or a header finds the record** through xt-8: `>body`,
   `to`, `is`, `defer!`, `defer@`, `action-of`, `does>`, `dis`, and the compiler.
 - **Nothing assumes where the record is.** `data_stub_close` decides, in one
-  place: at HERE, right behind the code, on a cell boundary. The ARM64 stub gets
+  place: at HERE, on a cell boundary, in the data region and right behind the
+  word's header. The ARM64 stub gets
   the address from its own code and so reaches a record at any distance; the
   x86-64 one reaches 2 GB.
 - **An aligned cell** is written and read in one piece on both architectures, so a
@@ -135,8 +136,8 @@ and `data_stub_close` lays down both and the record, fills in CodeLen and the ty
 code and clears HIDDEN. `data_record` says for any xt whether it is a data word's,
 by looking for the stub.
 
-In the dictionary a record takes 16 bytes, its address 8, the stub 20 or 16, and
-alignment up to 12.
+A record takes 16 bytes of data. In the code region its address takes 8 and the stub 20
+or 16, and what follows starts on a multiple of 16.
 
 ## CREATE
 
@@ -245,19 +246,19 @@ B forth_fetch                 ; @, the last call, so ; compiles a jump
 ### The Record, Before and After
 
 When `42 myconst answer` runs, `create` makes the word and `(does>)` changes one
-cell. `dis` shows them behind the code:
+cell. `dis` shows them after the code:
 
 ```
 > 42 myconst answer
  ok
 > dis answer
-answer: 20 bytes at 004617B0 (dictionary)
-  4617b0:  48 8b 05 11 00 00 00     mov    0x11(%rip),%rax        # 0x4617c8
-  4617b7:  49 83 ef 08              sub    $0x8,%r15
-  4617bb:  49 89 07                 mov    %rax,(%r15)
-  4617be:  ff 25 0c 00 00 00        jmp    *0xc(%rip)        # 0x4617d0
-  4617c8:  d8 17 46 00 00 00 00 00  \ pushes: its body
-  4617d0:  74 17 46 00 00 00 00 00  \ then: does> of myconst
+answer: 20 bytes at 0045C098 (dictionary)
+  45c098:  48 8b 05 61 ac 3f 04     mov    0x43fac61(%rip),%rax        # 0x4856d00
+  45c09f:  49 83 ef 08              sub    $0x8,%r15
+  45c0a3:  49 89 07                 mov    %rax,(%r15)
+  45c0a6:  ff 25 5c ac 3f 04        jmp    *0x43fac5c(%rip)        # 0x4856d08
+  4856d00:  10 6d 85 04 00 00 00 00  \ pushes: its body
+  4856d08:  80 c0 45 00 00 00 00 00  \ then: does> of myconst
 ```
 
 Without `does>` the last line is `\ then: return`.
@@ -301,16 +302,17 @@ does-body. Runtime: make the most recently CREATE'd word go on to the
 does-body after pushing its data field address.
 
 ### HERE ( -- addr )
-Push the current dictionary free-space pointer.
+Push the address where the next data goes, in the data region. Inside a definition
+too: its code is in another region.
 
 ### ALLOT ( n -- )
-Reserve n bytes of dictionary space. Bounds-checked in both directions.
+Reserve n bytes of data space. Bounds-checked in both directions.
 
 ### , ( x -- )
-Compile a cell (8 bytes) into dictionary space at HERE.
+Store a cell (8 bytes) in data space at HERE, and advance HERE.
 
 ### C, ( c -- )
-Compile a byte into dictionary space at HERE.
+Store a byte in data space at HERE, and advance HERE.
 
 ## Examples
 

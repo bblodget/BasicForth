@@ -66,10 +66,10 @@ could care what waits in front of them. The primitive has the flag in its
 
 ## The String Space
 
-The text of every string compiled into a definition is in one region,
-`string_space`: 128 KB (`STRING_SPACE_SIZE`, one `.equ` for each architecture) in
-`.bss`, inside the binary's image, right after the dictionary. It is data. It is
-not executable, and nothing writes to a text once it is there.
+The text of every string compiled into a definition is in one region, 4 MB
+(`STRING_SPACE_SIZE` in `src/config.inc`), between the code and the data
+([Dictionary.md](Dictionary.md#the-regions)). It is not executable, and nothing
+writes to a text once it is there.
 
 - **A text is its bytes and a zero byte after them.** There is no alignment and
   no length in front. The length is a number in the code; the zero byte tells

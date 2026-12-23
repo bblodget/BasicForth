@@ -30,7 +30,7 @@ cue that the word *removes* things.
 
 ## What gets forgotten
 
-Running the marker restores `HERE` (the dictionary allocation pointer),
+Running the marker restores `HERE` (where the next data goes), the code pointer,
 `LATEST` (the newest-word pointer) and the end of the string space to their values
 from just before the marker was created. So everything defined *after* the marker — words, `variable`s,
 `create`d data, the marker itself — is forgotten, and `HERE` returns to exactly
@@ -87,5 +87,5 @@ What is in a record is described under "Dictionary Records" in
 way.
 
 When the marker runs, `(dict-restore)` moves the pointers back; the marker's own
-now-orphaned code sits just above the new `HERE` and is overwritten by the next
-definition.
+header, record and code are then above them, and the next definition overwrites
+them.

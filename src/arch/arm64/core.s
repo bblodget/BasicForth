@@ -8015,7 +8015,7 @@ sharp_digit:
     SUB X1, X1, #1
     BR X15
 
-// UNUSED ( -- u )  Return number of free bytes in dictionary space.
+// UNUSED ( -- u )  Return number of free bytes in the data region.
 .global forth_unused
 forth_unused:
     ADR X9, data_limit
@@ -9542,6 +9542,7 @@ forth_code_comma:
     TAIL_BY_HAND
     LDR X10, [X19], #CELL           // u
     LDR X9, [X19], #CELL            // x
+    MOV X0, X21
 .Lcode_comma_next:
     CBZ X10, .Lcode_comma_done
     STRB W9, [X21], #1
@@ -9549,7 +9550,9 @@ forth_code_comma:
     SUB X10, X10, #1
     B .Lcode_comma_next
 .Lcode_comma_done:
-    RET
+    // `;` flushes a definition, but this may have been laid outside of one.
+    MOV X1, X21
+    B platform_flush_icache
 
 // (regions) ( -- addr )  The region table, for tools and tests: six cells, the
 // start and the end of code, strings and data.

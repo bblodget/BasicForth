@@ -136,7 +136,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | ALIGN   | ( -- )                                        | forth | (x)    | core.fs                 |
 | ALIGNED | ( addr -- a-addr )                            | forth | (x)    | core.fs                 |
 | ALLOT   | ( n -- )                                      | asm   | (x)    | Bounds-checked both directions |
-| HERE    | ( -- addr )                                   | asm   | (x)    | Push HERE register      |
+| HERE    | ( -- addr )                                   | asm   | (x)    | Push where the next data goes |
 | ,       | ( x -- )                                      | asm   | (x)    | Store x at HERE, advance |
 | C,      | ( char -- )                                   | asm   | (x)    | Store byte at HERE      |
 

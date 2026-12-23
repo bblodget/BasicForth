@@ -14022,6 +14022,13 @@ rg "a thread has the same HERE as the REPL" \
     'require threads.fs
 variable th  : w here th ! ; '\'' w thread drop join 2drop th @ here = . 1 , '\'' w thread drop join 2drop th @ here = .'  "-1 -1"
 
+rg "a marker puts HERE and the code pointer back" \
+    '(code-here) here marker m : aa s" x" type ; variable vv 5 , m here = . (code-here) = .'  "-1 -1"
+rg "...and so does the end of a session" \
+    '(code-here) here : aa s" x" type ; variable vv 5 , -session here - 0<> . (code-here) - 0<> .
+: gg (regions) @ (code-here) < ; (code-here) here -session : gg (regions) @ (code-here) < ; here = . (code-here) = . gg .'  "-1 -1  ok
+-1 -1 -1"
+
 # --- a region full -------------------------------------------------------
 # Each kind of thing that is laid down, at 33 places in front of the end of the
 # region. The limit is moved to where the end should be, and the bytes behind it
