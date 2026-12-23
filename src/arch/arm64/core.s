@@ -61,6 +61,42 @@
 .equ F2_CALLED,     0x20            // a primitive that has to be called: it reads
                                     //   or moves its return address or the stack
                                     //   those are on, or runs an xt that may
+// The other two say what may still be waiting when the word is met (wait_push).
+.equ F2_PURE,       0x40            // a primitive whose results depend on its
+                                    //   inputs alone and which cannot trap: with
+                                    //   all of them known, the compiler runs it
+.equ F2_WAITS,      0x80            // an immediate word that sees to the waiting
+                                    //   items itself
+// How a primitive compiles when what is on top of the stack is known: the last
+// argument but one of DEFWORD, and an index into known_table. The numbers are the
+// same on both architectures.
+.equ K_ADD, 1
+.equ K_SUB, 2
+.equ K_MUL, 3
+.equ K_AND, 4
+.equ K_OR, 5
+.equ K_XOR, 6
+.equ K_LSHIFT, 7
+.equ K_RSHIFT, 8
+.equ K_EQ, 9
+.equ K_NE, 10
+.equ K_LT, 11
+.equ K_GT, 12
+.equ K_LE, 13
+.equ K_GE, 14
+.equ K_ULT, 15
+.equ K_ULE, 16
+.equ K_UGE, 17
+.equ K_FETCH, 18
+.equ K_CFETCH, 19
+.equ K_WFETCH, 20
+.equ K_LFETCH, 21
+.equ K_STORE, 22
+.equ K_CSTORE, 23
+.equ K_WSTORE, 24
+.equ K_LSTORE, 25
+.equ K_PLUS_STORE, 26
+.equ K_PICK, 27
 // THROW code for an interpreter error that has ALREADY been reported by the
 // word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 // token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -110,6 +146,8 @@
     STR XZR, [X16]
     ADR X16, leave_count
     STR XZR, [X16]
+    ADR X16, wait_count             // and wait_direct
+    STP XZR, XZR, [X16]
 .endm
 
 // TAIL_FLOW: a branch is compiled here, or lands here. One that starts or ends
@@ -179,7 +217,12 @@
 //   label: the assembly code address
 //   link:  label of previous entry (0 for first)
 //   flags: optional flags byte (default 0)
-.macro DEFWORD entry, name, label, link, flags=0, type=0
+//   type:  optional Flags2 byte
+//   known: optional K_ code: how it compiles with its top operand known
+//   inputs: with F2_PURE, how many stack items it takes
+// A primitive has no source, so the last two go where a loaded word has its
+// source offset.
+.macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0
 .section .data
 .balign 8
 \entry:
@@ -201,7 +244,8 @@
 \entry\()_len:
     .hword 0                        // Len:2
 \entry\()_off:
-    .long 0                         // Off:4
+    .byte \known, \inputs
+    .hword 0
     .balign 4
 .text
 .endm
@@ -2070,8 +2114,12 @@ compile_call:
 
 // ---------- compile_word (internal) ----------
 // The one place that decides how a reference to a word compiles. The outer
-// interpreter, POSTPONE, what it leaves to run and COMPILE, all come here; the
-// calls the compiler makes to its own helpers (forth_lit, the runtime behind
+// interpreter comes in at compile_ref, which may leave a number or an address
+// waiting (wait_push). POSTPONE, what it leaves to run and COMPILE, come in at
+// compile_word, which leaves nothing: a program's own code runs next, and that
+// may look at HERE.
+//
+// The calls the compiler makes to its own helpers (forth_lit, the runtime behind
 // does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
 // references and use compile_call directly.
 //
@@ -2080,14 +2128,21 @@ compile_call:
 //     always right. So is LATEST, the one word (does>) can still change: inside
 //     a definition LATEST is that definition, but `-1 state !` can compile with
 //     none open.
-// Clobbers X0, X9, X10, X11, X12.
+// Clobbers X0-X2, X9-X17.
 .global compile_word
 compile_word:
+    STP X29, X30, [SP, #-16]!
+    BL compile_ref
+    LDP X29, X30, [SP], #16
+    B wait_flush
+
+.global compile_ref
+compile_ref:
     CBNZ X1, 1f
     ADR X9, tail_unclean            // an xt alone could be any word
     MOV X10, #1
     STR X10, [X9]
-    B compile_call
+    B .Lcref_call
 1:  STP X29, X30, [SP, #-16]!
     BL tail_judge                   // X12 = may a call to it become a jump?
     LDP X29, X30, [SP], #16
@@ -2095,12 +2150,17 @@ compile_word:
     LDR X9, [X9]
     CBZ X9, compile_call
     CMP X1, X22
-    B.EQ compile_call
+    B.EQ .Lcref_call
     LDRB W9, [X1, #9]              // Flags2
     AND W9, W9, #F2_TYPE_MASK
     ADR X10, compile_table
     LDR X10, [X10, X9, LSL #3]
-    BR X10                         // X0 = xt
+    BR X10                         // X0 = xt, X1 = header
+.Lcref_call:
+    STP X29, X30, [SP, #-16]!
+    BL wait_flush                   // keeps X0
+    LDP X29, X30, [SP], #16
+    B compile_call
 
 // How each type code compiles, one entry for every value the code can hold, so
 // no header can index past the end. The routines read the word's stub: its cell
@@ -2123,7 +2183,12 @@ compile_table:
 
 // A call, and one that may end the definition as a jump if X12 says so.
 //                                                                1 instruction
+// With something waiting, a primitive may not need the call (known_word).
 compile_plain_ref:
+    ADR X9, wait_count
+    LDR X9, [X9]
+    CBNZ X9, known_word
+.Lcpr_call:
     CBZ X12, compile_call
     // fall through
 
@@ -2326,27 +2391,25 @@ tail_self_exits:
 // body it names are both in dict_space, so its size is what keeps them in reach
 // (checked where the space is reserved).
 
-// Push the number, as an immediate.                        2 to 5 instructions
+// A constant's number and a created word's body address wait like a number that
+// was typed. The stub's cell has it, and nothing writes that cell once the word
+// is complete.  2 to 5 instructions if a number is pushed after all, 2 for an
+// address: ADR X9, body ; STR X9, [X19, #-8]!
 compile_constant_ref:
     LDR X0, [X0, #8]
-    B compile_literal_imm
-
-// Push the body address.  ADR X9, body ; STR X9, [X19, #-8]!     2 instructions
+    MOV X1, #WAIT_NUMBER
+    B wait_push
 compile_create_ref:
-    CHECK_DICT 8
     LDR X0, [X0, #8]
-    SUB X9, X0, X21                 // byte offset from the ADR
-    AND X10, X9, #3                 // immlo, bits 30:29
-    UBFX X9, X9, #2, #19            // immhi, bits 23:5
-    ADR X11, ref_adr_tmpl
-    LDR W11, [X11]
-    ORR W11, W11, W10, LSL #29
-    ORR W11, W11, W9, LSL #5
-    B .Lcref_push
+    MOV X1, #WAIT_ADDRESS
+    B wait_push
 
 // Load the cell when the code runs, since `to` may write it at any time.
 //   LDR X9, cell ; STR X9, [X19, #-8]!                           2 instructions
 compile_value_ref:
+    STP X29, X30, [SP, #-16]!
+    BL wait_flush                   // keeps X0
+    LDP X29, X30, [SP], #16
     CHECK_DICT 8
     ADD X0, X0, #8                  // the cell
     SUB X9, X0, X21
@@ -2354,7 +2417,6 @@ compile_value_ref:
     ADR X11, ref_ldr_tmpl
     LDR W11, [X11]
     ORR W11, W11, W9, LSL #5
-.Lcref_push:
     STR W11, [X21], #4
     ADR X9, lit_push_tmpl
     LDR W11, [X9]
@@ -2365,6 +2427,9 @@ compile_value_ref:
 // cell holds the stub that reports the word as uninitialized.
 //   LDR X9, cell ; BLR X9                                        2 instructions
 compile_defer_ref:
+    STP X29, X30, [SP, #-16]!
+    BL wait_flush                   // keeps X0
+    LDP X29, X30, [SP], #16
     CHECK_DICT 8
     ADD X0, X0, #8
     SUB X9, X0, X21
@@ -2382,8 +2447,11 @@ compile_defer_ref:
 //                                                                3 instructions
 compile_does_ref:
     STP X29, X30, [SP, #-16]!
+    BL wait_flush                   // keeps X0 and X12
     STP X0, XZR, [SP, #-16]!
-    BL compile_create_ref
+    LDR X0, [X0, #8]
+    MOV X1, #WAIT_ADDRESS
+    BL compile_item
     LDP X9, X10, [SP], #16
     LDP X29, X30, [SP], #16
     ADD X0, X9, #20                 // the stub's B...
@@ -2393,12 +2461,558 @@ compile_does_ref:
     B compile_plain_ref
 
 // Templates for the above, as for compile_literal_imm.
-ref_adr_tmpl:
-    ADR X9, .
 ref_ldr_tmpl:
     LDR X9, .
 ref_blr_tmpl:
     BLR X9
+
+// ---------- Waiting items ----------
+// A number or an address is not compiled when it is met. It waits here, so that
+// the next word can use it: `1024 4 *` compiles one number, and `4 +` one add.
+// Constants, the body addresses of created words, [char], literal, and the cell
+// that `to` writes come in the same way.
+//
+// The rule: everything waiting is written out before any call or branch, any
+// place a branch lands, any immediate word without F2_WAITS, a local, and the
+// end of the line. So the queue is empty whenever anything but the outer
+// interpreter's own loop is running, and HERE can be trusted there.
+//
+// Each item has a type. A new one (a comparison, for IF to use) needs a case in
+// wait_flush and has to be one that the known_ routines and known_fold refuse or
+// turn into a number first.
+.equ WAIT_NUMBER,  0
+.equ WAIT_ADDRESS, 1                // points into the dictionary
+.equ MAX_WAITING,  8
+
+// compile_number — a number the program gives: X0.  Clobbers X0, X1, X9-X11.
+compile_number:
+    ADR X9, optimize
+    LDR X9, [X9]
+    CBZ X9, compile_literal_imm
+    MOV X1, #WAIT_NUMBER
+    // fall through
+
+// wait_push — X0 = value, X1 = type. If there is no room, the others are
+// written out first.  Clobbers X9-X11.
+wait_push:
+    ADR X9, wait_count
+    LDR X10, [X9]
+    CMP X10, #MAX_WAITING
+    B.LO wait_append
+    STP X29, X30, [SP, #-16]!
+    BL wait_flush
+    LDP X29, X30, [SP], #16
+wait_append:
+    ADR X9, wait_count
+    LDR X10, [X9]
+    ADR X11, wait_items
+    ADD X11, X11, X10, LSL #4
+    STP X0, X1, [X11]
+    ADD X10, X10, #1
+    STR X10, [X9]
+    RET
+
+// wait_settle — the end of a word with F2_WAITS that may leave something waiting.
+// Only the outer interpreter knows what comes next. If a program ran the word
+// (`postpone literal`), its own code comes next, and that may look at HERE.
+wait_settle:
+    ADR X9, wait_direct
+    LDR X9, [X9]
+    CBZ X9, wait_flush
+    RET
+
+// wait_flush — write out everything that waits, oldest first.
+// Clobbers X9, X10, X11.
+.global wait_flush
+wait_flush:
+    ADR X9, wait_count
+    LDR X10, [X9]
+    CBNZ X10, 1f
+    RET
+1:  STR XZR, [X9]                   // first: a full dictionary throws from here,
+    STP X29, X30, [SP, #-16]!       //   and THROW flushes
+    STP X0, X1, [SP, #-16]!
+    STP X2, X12, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    MOV X24, X10
+    ADR X23, wait_items
+2:  LDP X0, X1, [X23], #16
+    BL compile_item
+    SUB X24, X24, #1
+    CBNZ X24, 2b
+    LDP X23, X24, [SP], #16
+    LDP X2, X12, [SP], #16
+    LDP X0, X1, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+
+// compile_item — push one item: X0 = value, X1 = type.  2 to 5 instructions
+// Clobbers X0-X2, X9-X11.
+compile_item:
+    CHECK_DICT 20
+    STP X29, X30, [SP, #-16]!
+    MOV X2, #9
+    BL lay_value
+    LDP X29, X30, [SP], #16
+lay_push:                           // STR X9, [X19, #-8]!
+    LDR W9, lit_push_tmpl
+    STR W9, [X21], #4
+    RET
+
+// lay_value — put X0, of type X1, in the register numbered X2. An address is an
+// ADR and a number moves, 1 to 4 of them.  Clobbers X0, X9-X11.
+lay_value:
+    CBZ X1, lay_number
+    // fall through
+
+// lay_address — the same for an address of any kind: an ADR if it reaches.
+lay_address:
+    SUB X9, X0, X21                 // byte offset from the ADR
+    ASR X10, X9, #20                // within 1 MB either way?
+    CMP X10, X9, ASR #63
+    B.NE lay_number
+    AND X10, X9, #3                 // immlo, bits 30:29
+    UBFX X9, X9, #2, #19            // immhi, bits 23:5
+    LDR W11, lay_adr_tmpl
+    ORR W11, W11, W10, LSL #29
+    ORR W11, W11, W9, LSL #5
+    ORR W11, W11, W2                // Rd
+    STR W11, [X21], #4
+    RET
+lay_adr_tmpl:
+    ADR X0, .
+
+// ---------- known_word (internal) ----------
+// A reference to plain code with something waiting. A primitive that is a pure
+// function of its inputs, all of them waiting, runs now, and its results wait in
+// their place. One with a K_ code compiles as instructions that hold what is on
+// top of the stack. Anything else is a call, with everything written out first.
+// In: X0 = xt, X1 = header, X12 as for compile_plain_ref.
+known_word:
+    STP X29, X30, [SP, #-16]!
+    ADRP X10, dict_space            // a colon word's header has a source offset
+    ADD  X10, X10, :lo12:dict_space //   where a primitive has its codes
+    CMP X0, X10
+    B.HS .Lkw_call
+    MOV X10, X1
+    BL meta_from_entry              // clobbers X11
+    LDRB W13, [X10, #4]             // the K_ code
+    LDRB W14, [X10, #5]             // how many inputs
+    LDRB W9, [X1, #9]
+    TST W9, #F2_PURE
+    B.EQ 1f
+    ADR X9, wait_count
+    LDR X9, [X9]
+    CMP X14, X9
+    B.HI 1f                         // not all of them are known
+    CMP X9, #MAX_WAITING
+    B.HS 1f                         // DUP and the like have to have room
+    LDP X29, X30, [SP], #16
+    B known_fold
+1:  CBZ X13, .Lkw_call
+    // The known_ routines use X23-X26 and call others freely, so they are
+    // branched to and come back by a branch, to one of the two places below.
+    STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
+    STP X0, X12, [SP, #-16]!
+    ADR X9, known_table - 16
+    ADD X9, X9, X13, LSL #4
+    LDP X10, X26, [X9]              // X26 = what sets this word apart
+    BR X10
+known_done:
+    ADD SP, SP, #16
+    LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+known_not:                          // it has no short form for this one
+    LDP X0, X12, [SP], #16
+    LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+.Lkw_call:
+    BL wait_flush
+    LDP X29, X30, [SP], #16
+    B .Lcpr_call
+
+// known_fold — run the primitive at X0 on the X14 newest items. The answer is
+// the primitive's own, so it cannot differ from what the call would leave.
+// An answer that still points into the dictionary, worked out from an address,
+// is an address.
+known_fold:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
+    MOV X23, X19
+    ADR X9, wait_count
+    LDR X10, [X9]
+    SUB X10, X10, X14
+    STR X10, [X9]
+    ADR X11, wait_items
+    ADD X11, X11, X10, LSL #4       // the deepest of them
+    MOV X24, XZR
+1:  LDP X9, X10, [X11], #16
+    STR X9, [X19, #-CELL]!
+    ORR X24, X24, X10               // X24 = was any of them an address?
+    SUB X14, X14, #1
+    CBNZ X14, 1b
+    BLR X0
+    MOV X25, X23                    // from the deepest result to the top
+2:  CMP X25, X19
+    B.LS 4f
+    LDR X0, [X25, #-CELL]!
+    MOV X1, X24
+    ADRP X9, dict_space
+    ADD  X9, X9, :lo12:dict_space
+    CMP X0, X9
+    B.LO 3f
+    ADRP X9, dict_space_end
+    ADD  X9, X9, :lo12:dict_space_end
+    CMP X0, X9
+    B.LO 5f
+3:  MOV X1, #WAIT_NUMBER
+5:  BL wait_append
+    B 2b
+4:  MOV X19, X23
+    LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+
+// What to do for each K_ code: the routine, and what sets the word apart. They
+// compile what the primitive does with the value built in, and touch the deepest
+// stack item that it touches. The second column is the address of templates,
+// real instructions with zero in the fields that known_ routines fill in.
+.section .data.rel.ro,"aw"
+.balign 8
+known_table:
+    .quad known_arith, kt_add       // K_ADD
+    .quad known_arith, kt_sub       // K_SUB
+    .quad known_mul, 0
+    .quad known_logic, kt_and       // K_AND
+    .quad known_logic, kt_orr       // K_OR
+    .quad known_logic, kt_eor       // K_XOR
+    .quad known_lshift, 0
+    .quad known_rshift, 0
+    .quad known_compare, kt_eq      // K_EQ
+    .quad known_compare, kt_ne      // K_NE
+    .quad known_compare, kt_lt      // K_LT
+    .quad known_compare, kt_gt      // K_GT
+    .quad known_compare, kt_le      // K_LE
+    .quad known_compare, kt_ge      // K_GE
+    .quad known_compare, kt_lo      // K_ULT
+    .quad known_compare, kt_ls      // K_ULE
+    .quad known_compare, kt_hs      // K_UGE
+    .quad known_fetch, kt_fetch     // K_FETCH
+    .quad known_fetch, kt_cfetch    // K_CFETCH
+    .quad known_fetch, kt_wfetch    // K_WFETCH
+    .quad known_fetch, kt_lfetch    // K_LFETCH
+    .quad known_store, kt_store     // K_STORE
+    .quad known_store, kt_cstore    // K_CSTORE
+    .quad known_store, kt_wstore    // K_WSTORE
+    .quad known_store, kt_lstore    // K_LSTORE
+    .quad known_plus_store, 0
+    .quad known_pick, 0
+.text
+
+// With an immediate, with the immediate negated, and with a register.
+kt_add:
+    ADD X9, X9, #0
+    SUB X9, X9, #0
+    ADD X9, X9, X10
+kt_sub:
+    SUB X9, X9, #0
+    ADD X9, X9, #0
+    SUB X9, X9, X10
+kt_cmp:
+    CMP X9, #0
+    CMN X9, #0
+    CMP X9, X10
+// With an immediate and with a register. #1 is a run of one 1, not rotated: zero
+// in both the fields that say how long the run is and how far it is rotated.
+kt_and:
+    AND X9, X9, #1
+    AND X9, X9, X10
+kt_orr:
+    ORR X9, X9, #1
+    ORR X9, X9, X10
+kt_eor:
+    EOR X9, X9, #1
+    EOR X9, X9, X10
+kt_eq:  CSETM X9, EQ
+kt_ne:  CSETM X9, NE
+kt_lt:  CSETM X9, LT
+kt_gt:  CSETM X9, GT
+kt_le:  CSETM X9, LE
+kt_ge:  CSETM X9, GE
+kt_lo:  CSETM X9, LO
+kt_ls:  CSETM X9, LS
+kt_hs:  CSETM X9, HS
+// Through a register, and from a word-aligned address in reach, if there is one.
+kt_fetch:
+    LDR X9, [X10]
+    LDR X9, .
+kt_cfetch:
+    LDRB W9, [X10]
+    .word 0
+kt_wfetch:
+    LDRH W9, [X10]
+    .word 0
+kt_lfetch:
+    LDR W9, [X10]
+    LDR W9, .
+kt_store:   STR X9, [X10]
+kt_cstore:  STRB W9, [X10]
+kt_wstore:  STRH W9, [X10]
+kt_lstore:  STR W9, [X10]
+kt_mul:     MUL X9, X9, X10
+kt_lsl:     UBFM X9, X9, #0, #0     // LSL and LSR are both this
+kt_top:     LDR X9, [X19]
+kt_put:     STR X9, [X19]
+kt_pop:     LDR X9, [X19], #CELL
+kt_ldr9:    LDR X9, [X11]
+kt_ldr10:   LDR X10, [X11]
+kt_add10:   ADD X9, X9, X10
+kt_str9:    STR X9, [X11]
+
+.equ KNOWN_MAX, 48                  // more than any of them lays down
+
+// LAY tmpl: compile the instruction at tmpl.  Clobbers X9.
+.macro LAY tmpl
+    LDR W9, \tmpl
+    STR W9, [X21], #4
+.endm
+
+// known_take — X23 = the top item, X24 = its type; the others are written out,
+// and there is room.  known_pop only takes it.  Clobber X9-X11.
+known_take:
+    STP X29, X30, [SP, #-16]!
+    BL known_pop
+    BL wait_flush
+    LDP X29, X30, [SP], #16
+known_room:
+    CHECK_DICT KNOWN_MAX
+    RET
+known_pop:
+    ADR X9, wait_count
+    LDR X10, [X9]
+    SUB X10, X10, #1
+    STR X10, [X9]
+    ADR X11, wait_items
+    ADD X11, X11, X10, LSL #4
+    LDP X23, X24, [X11]
+    RET
+
+// lay_arith — an add, subtract or compare of X9 and the item in X23 and X24, with
+// the templates at X26. The immediate is 12 bits, or 12 bits times 4096, either
+// sign. Anything else goes through X10.  Clobbers X0-X2, X9-X11.
+lay_arith:
+    CBNZ X24, 3f                    // an address
+    MOV X10, X26
+    MOV X9, X23
+    TBZ X9, #63, 1f
+    NEG X9, X9
+    ADD X10, X10, #4                // the opposite operation
+1:  LDR W11, [X10]
+    LSR X10, X9, #12
+    CBZ X10, 2f
+    TST X9, #0xFFF
+    B.NE 3f
+    LSR X9, X10, #12
+    CBNZ X9, 3f
+    MOV X9, X10
+    ORR W11, W11, #(1 << 22)        // LSL #12
+2:  ORR W11, W11, W9, LSL #10
+    STR W11, [X21], #4
+    RET
+3:  ADD X26, X26, #8
+    // fall through
+
+// lay_by_reg — the item in X10, then the one instruction at X26.
+lay_by_reg:
+    STP X29, X30, [SP, #-16]!
+    MOV X0, X23
+    MOV X1, X24
+    MOV X2, #10
+    BL lay_value
+    LDP X29, X30, [SP], #16
+    LDR W9, [X26]
+    STR W9, [X21], #4
+    RET
+
+//   LDR X9, [X19] ; ADD X9, X9, #n ; STR X9, [X19]          3 to 7 instructions
+known_arith:
+    BL known_take
+    LAY kt_top
+    BL lay_arith
+    B .Lkn_put
+
+//   LDR X9, [X19] ; MOV X10, #n ; MUL X9, X9, X10 ; STR X9, [X19]        4 to 7
+known_mul:
+    BL known_take
+    LAY kt_top
+    ADR X26, kt_mul
+    BL lay_by_reg
+.Lkn_put:
+    LAY kt_put
+    B known_done
+
+// The immediate is a run of ones, wherever it starts; other numbers go through
+// X10.  LDR X9, [X19] ; AND X9, X9, #n ; STR X9, [X19]                 3 to 7
+known_logic:
+    BL known_take
+    LAY kt_top
+    CBNZ X24, 1f                    // an address
+    CBZ X23, 1f
+    CMN X23, #1                     // neither all zeros nor all ones has a form
+    B.EQ 1f
+    RBIT X9, X23
+    CLZ X9, X9                      // where the run starts
+    LSR X10, X23, X9
+    ADD X11, X10, #1
+    TST X10, X11
+    B.NE 1f                         // more than one run
+    CLZ X10, X10
+    MOV X11, #63
+    SUB X11, X11, X10               // its length - 1
+    NEG X9, X9
+    AND X9, X9, #63                 // rotated right into place
+    LDR W10, [X26]
+    ORR W10, W10, W9, LSL #16
+    ORR W10, W10, W11, LSL #10
+    STR W10, [X21], #4
+    B .Lkn_put
+1:  ADD X26, X26, #4
+    BL lay_by_reg
+    B .Lkn_put
+
+// The count is taken modulo 64, as LSLV and LSRV take it.
+//   LDR X9, [X19] ; LSL X9, X9, #n ; STR X9, [X19]                          3
+known_lshift:
+    BL known_take
+    LAY kt_top
+    AND X10, X23, #63
+    NEG X9, X10
+    AND X9, X9, #63                 // immr = -n mod 64
+    MOV X11, #63
+    SUB X10, X11, X10               // imms = 63 - n
+.Lkn_shift:
+    LDR W11, kt_lsl
+    ORR W11, W11, W9, LSL #16
+    ORR W11, W11, W10, LSL #10
+    STR W11, [X21], #4
+    B .Lkn_put
+known_rshift:
+    BL known_take
+    LAY kt_top
+    AND X9, X23, #63                // immr = n
+    MOV X10, #63                    // imms = 63
+    B .Lkn_shift
+
+//   LDR X9, [X19] ; CMP X9, #n ; CSETM X9, cc ; STR X9, [X19]          4 to 8
+known_compare:
+    BL known_take
+    LAY kt_top
+    MOV X25, X26
+    ADR X26, kt_cmp
+    BL lay_arith
+    LDR W9, [X25]
+    STR W9, [X21], #4
+    B .Lkn_put
+
+//   LDR X9, address ; STR X9, [X19, #-8]!                                   2
+//   ADR X10, address ; LDRB W9, [X10] ; STR X9, [X19, #-8]!            3 to 6
+known_fetch:
+    BL known_take
+    LDR W10, [X26, #4]
+    CBZ W10, 1f
+    TST X23, #3
+    B.NE 1f
+    SUB X9, X23, X21
+    ASR X11, X9, #20                // within 1 MB either way?
+    CMP X11, X9, ASR #63
+    B.NE 1f
+    UBFX X9, X9, #2, #19
+    ORR W10, W10, W9, LSL #5
+    STR W10, [X21], #4
+    B 2f
+1:  MOV X0, X23
+    MOV X2, #10
+    BL lay_address
+    LDR W9, [X26]
+    STR W9, [X21], #4
+2:  BL lay_push
+    B known_done
+
+// With the value on the stack:
+//   LDR X9, [X19], #8 ; ADR X10, address ; STR X9, [X10]                3 to 6
+// With the value known too:
+//   MOV X9, #n ; ADR X10, address ; STR X9, [X10]                       3 to 9
+known_store:
+    BL known_pop
+    MOV X25, X23                    // the address
+    ADR X9, wait_count
+    LDR X9, [X9]
+    CBNZ X9, 1f
+    BL known_room
+    LAY kt_pop
+    B 2f
+1:  BL known_take
+    MOV X0, X23
+    MOV X1, X24
+    MOV X2, #9
+    BL lay_value
+2:  MOV X0, X25
+    MOV X2, #10
+    BL lay_address
+    LDR W9, [X26]
+    STR W9, [X21], #4
+    B known_done
+
+// With the number on the stack:
+//   LDR X9, [X19], #8 ; ADR X11, address ; LDR X10, [X11]
+//   ADD X9, X9, X10 ; STR X9, [X11]                                     5 to 8
+// With the number known too:
+//   ADR X11, address ; LDR X9, [X11] ; ADD X9, X9, #n ; STR X9, [X11]  4 to 11
+known_plus_store:
+    BL known_pop
+    MOV X25, X23                    // the address
+    ADR X9, wait_count
+    LDR X9, [X9]
+    CBNZ X9, 1f
+    BL known_room
+    LAY kt_pop
+    MOV X0, X25
+    MOV X2, #11
+    BL lay_address
+    LAY kt_ldr10
+    LAY kt_add10
+    B 2f
+1:  BL known_take
+    MOV X0, X25
+    MOV X2, #11
+    BL lay_address
+    LAY kt_ldr9
+    ADR X26, kt_add
+    BL lay_arith
+2:  LAY kt_str9
+    B known_done
+
+// The item at that depth, if the instruction can hold how deep it is.
+//   LDR X9, [X19, #n*8] ; STR X9, [X19, #-8]!                               2
+known_pick:
+    ADR X9, wait_count
+    LDR X9, [X9]
+    ADR X10, wait_items - 16
+    ADD X10, X10, X9, LSL #4
+    LDR X10, [X10]
+    CMP X10, #4095
+    B.HI known_not
+    BL known_take
+    LDR W9, kt_top
+    ORR W9, W9, W23, LSL #10
+    STR W9, [X21], #4
+    BL lay_push
+    B known_done
 
 // ---------- compile_prolog (internal) ----------
 // Compile STP X29, X30, [SP, #-16]! at HERE.  Advances HERE by 4 bytes.
@@ -2465,6 +3079,14 @@ compile_ret:
 compile_literal_imm:
     CHECK_DICT 20                   // worst case: 4 moves + the push
     STP X29, X30, [SP, #-16]!
+    MOV X2, #9
+    BL lay_number
+    LDP X29, X30, [SP], #16
+    B lay_push
+
+// lay_number — the moves alone, into the register numbered X2. X0 = value.
+// Clobbers X9-X11.
+lay_number:
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
     MOV X23, X0                     // the value
@@ -2478,7 +3100,7 @@ compile_literal_imm:
     MOV X26, XZR                    // 0 until the MOVZ has been emitted
 .Lcli_chunks:
     CMP X25, #4
-    B.HS .Lcli_push
+    B.HS .Lcli_done
     LSL X9, X25, #4                 // shift = chunk * 16
     LSR X10, X23, X9
     AND X10, X10, #0xFFFF           // this chunk
@@ -2493,6 +3115,7 @@ compile_literal_imm:
     LDR W11, [X9]
     ORR W11, W11, W10, LSL #5       // imm16
     ORR W11, W11, W25, LSL #21      // hw = chunk index
+    ORR W11, W11, W2                // Rd
     STR W11, [X21], #4
 .Lcli_next:
     ADD X25, X25, #1
@@ -2507,24 +3130,21 @@ compile_literal_imm:
 .Lcli_one:
     LDR W11, [X9]
     ORR W11, W11, W10, LSL #5
+    ORR W11, W11, W2
     STR W11, [X21], #4
-.Lcli_push:
-    ADR X9, lit_push_tmpl
-    LDR W11, [X9]
-    STR W11, [X21], #4
+.Lcli_done:
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
-    LDP X29, X30, [SP], #16
     RET
 
 // Templates for the above: real instructions with zero immediates, so the
 // assembler owns every bit we do not deliberately set.
 lit_movz_tmpl:
-    MOVZ X9, #0
+    MOVZ X0, #0
 lit_movn_tmpl:
-    MOVN X9, #0
+    MOVN X0, #0
 lit_movk_tmpl:
-    MOVK X9, #0
+    MOVK X0, #0
 lit_push_tmpl:
     STR X9, [X19, #-CELL]!
 
@@ -3644,6 +4264,7 @@ forth_interpret_line:
     CMN X0, #1
     B.EQ .Lil_not_local
     ADD X19, X19, #2*CELL           // drop c-addr u
+    BL wait_flush                   // keeps X0
     BL compile_local_fetch
     B .Lil_loop
 .Lil_not_local:
@@ -3666,15 +4287,34 @@ forth_interpret_line:
     // Compiling — check IMMEDIATE flag (flag==1 or flag==2)
     LDR X9, [X19]
     CMP X9, #1
-    B.EQ .Lil_found_execute         // IMMEDIATE → execute
+    B.EQ .Lil_immediate             // IMMEDIATE → execute
     CMP X9, #2
-    B.EQ .Lil_found_execute         // IMMEDIATE+COMPILE_ONLY → execute
+    B.EQ .Lil_immediate             // IMMEDIATE+COMPILE_ONLY → execute
 
     // Normal word in compile mode — compile a reference to it. X1 is still the
     // header forth_find left there.
     ADD X19, X19, #CELL             // drop flag
     LDR X0, [X19], #CELL            // pop xt into X0
-    BL compile_word
+    BL compile_ref
+    B .Lil_loop
+
+    // An immediate word can do anything: read HERE, lay down bytes, compile a
+    // branch. So what is waiting is written out first, and nothing waits while a
+    // program's own code runs. The few with F2_WAITS see to it themselves, and
+    // wait_direct tells them that it was the interpreter that ran them.
+.Lil_immediate:
+    LDRB W9, [X1, #9]               // X1 = header, from forth_find
+    TST W9, #F2_WAITS
+    B.NE 1f
+    BL wait_flush
+    B .Lil_found_execute
+1:  ADR X9, wait_direct
+    MOV X10, #1
+    STR X10, [X9]
+    ADD X19, X19, #CELL             // drop flag
+    BL forth_execute
+    ADR X9, wait_direct
+    STR XZR, [X9]
     B .Lil_loop
 
 .Lil_found_interpret:
@@ -3711,7 +4351,7 @@ forth_interpret_line:
 
     // Compiling — compile literal
     LDR X0, [X19], #CELL            // pop number into X0
-    BL compile_literal_imm          // push the number; nothing reads it back
+    BL compile_number               // push the number; nothing reads it back
     B .Lil_loop
 
 .Lil_not_found:
@@ -3790,6 +4430,7 @@ forth_interpret_line:
     RET
 
 .Lil_done:
+    BL wait_flush                   // what runs between lines may look at HERE
     // End of line — drop 0 0 from PARSE-WORD
     ADD X19, X19, #2*CELL
     MOV X0, XZR                     // return 0 = success
@@ -5377,6 +6018,7 @@ forth_to:
     LDR X9, [X9]
     CBNZ X9, .Lto_is_local
     ADD X19, X19, #2*CELL           // drop the name
+    BL wait_flush                   // keeps X0
     BL compile_local_store
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -5446,8 +6088,21 @@ forth_to:
     RET
 
 .Lto_compile:
-    // Compile mode: compile LITERAL(addr) + BL(forth_store)
+    // Compile mode: what `cell !` would compile, the cell's address known
     MOV X0, X23
+    ADR X9, optimize
+    LDR X9, [X9]
+    CBZ X9, .Lto_plain
+    MOV X1, #WAIT_ADDRESS
+    BL wait_push
+    ADR X0, forth_store
+    ADRP X1, dict_store
+    ADD  X1, X1, :lo12:dict_store
+    BL compile_ref
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    B wait_settle
+.Lto_plain:                         // LITERAL(addr) + BL(forth_store)
     BL compile_literal_imm
     ADR X0, forth_store
     BL compile_call_tail
@@ -7853,6 +8508,18 @@ throw_x9:                           // break_entry joins here, with n in X9
     TLS_ADDR X14, is_repl           // a worker's snapshot is reserved, not real
     LDR X14, [X14]                  //   -- discard it rather than write it back
     CBZ X14, .Lthrow_no_source
+    // `to` can throw with items waiting, inside a definition that this CATCH
+    // leaves open: it has them compiled, as it would with nothing waiting. A
+    // Ctrl-C can come at any point, and then they are forgotten.
+    ADR X10, wait_direct
+    STR XZR, [X10]
+    CMN X9, #-THROW_BREAK
+    B.NE 1f
+    ADR X10, wait_count
+    STR XZR, [X10]
+1:  STP X9, X13, [SP, #-16]!
+    BL wait_flush
+    LDP X9, X13, [SP], #16
     ADR X10, cur_line_off
     STR X13, [X10]                  // restore input source + error context
     LDP X15, X13, [SP], #16         // X15 = term_reads as it was at CATCH
@@ -8136,9 +8803,9 @@ forth_right_bracket:
 forth_literal:
     STP X29, X30, [SP, #-16]!
     LDR X0, [X19], #CELL           // pop value
-    BL compile_literal_imm
+    BL compile_number
     LDP X29, X30, [SP], #16
-    RET
+    B wait_settle
 
 // ['] ( "<spaces>name" -- )  Compile xt as literal.  IMMEDIATE+COMPILE_ONLY.
 .global forth_bracket_tick
@@ -8171,9 +8838,9 @@ forth_bracket_char:
     CBZ X10, .Lbc_compile           // u == 0 → compile 0, do NOT deref c-addr
     LDRB W0, [X9]                   // first character
 .Lbc_compile:
-    BL compile_literal_imm
+    BL compile_number
     LDP X29, X30, [SP], #16
-    RET
+    B wait_settle
 
 // EXIT ( -- )  Compile a return instruction.  IMMEDIATE+COMPILE_ONLY.
 .global forth_exit
@@ -8819,20 +9486,20 @@ forth_unloop:
 
 // ---------- Static Dictionary ----------
 
-DEFWORD dict_dup,     "dup",     forth_dup,     0
-DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup
-DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop
-DEFWORD dict_over,    "over",    forth_over,    dict_swap
-DEFWORD dict_add,     "+",       forth_add,     dict_over
-DEFWORD dict_sub,     "-",       forth_sub,     dict_add
-DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub
-DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate
-DEFWORD dict_store,   "!",       forth_store,   dict_fetch
-DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store
+DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1
+DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1
+DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2
+DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2
+DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2
+DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2
+DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1
+DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH
+DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE
+DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE
 DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store
 DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store
-DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch
-DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch
+DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH
+DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
 DEFWORD dict_key,     "key",     forth_key,     dict_emit
 DEFWORD dict_accept,  "accept",  forth_accept,  dict_key
@@ -8847,35 +9514,35 @@ DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN, F2_
 DEFWORD dict_colon,      ":",          forth_colon,      dict_lit
 DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
-DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate
+DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2
 DEFWORD dict_divmod,     "/mod",       forth_divmod,      dict_mul
-DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod
-DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus
-DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus
-DEFWORD dict_min,        "min",        forth_min,         dict_abs
-DEFWORD dict_max,        "max",        forth_max,         dict_min
-DEFWORD dict_equal,      "=",          forth_equal,       dict_max
-DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal
-DEFWORD dict_less,       "<",          forth_less,        dict_not_equal
-DEFWORD dict_greater,    ">",          forth_greater,     dict_less
-DEFWORD dict_le,         "<=",         forth_le,          dict_greater
-DEFWORD dict_ge,         ">=",         forth_ge,          dict_le
-DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge
-DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal
-DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less
-DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater
-DEFWORD dict_or,         "or",         forth_or,          dict_and
-DEFWORD dict_xor,        "xor",        forth_xor,         dict_or
-DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor
-DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert
-DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot
-DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip
-DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck
-DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup
+DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1
+DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1
+DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1
+DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2
+DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2
+DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2
+DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2
+DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2
+DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2
+DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2
+DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2
+DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, 0, 1
+DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2
+DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2
+DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2
+DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1
+DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
+DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2
+DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2
+DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2
+DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
-DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth
+DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED
@@ -8883,8 +9550,8 @@ DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPIL
 DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_tick,       "'",          forth_tick,        dict_two_r_fetch, F_IMMEDIATE
-DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
-DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
+DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE, F2_WAITS
+DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE, F2_WAITS
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
 DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
 DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
@@ -8912,14 +9579,14 @@ DEFWORD dict_unloop,     "unloop",     forth_unloop,      dict_j,         F_IMME
 DEFWORD dict_leave,      "leave",      forth_leave,       dict_unloop,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_type,       "type",       forth_type,        dict_does
-DEFWORD dict_pick,       "pick",       forth_pick,        dict_type
+DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK
 DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
 DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma
-DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d
-DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1
+DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2
+DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
 DEFWORD dict_sm_rem,     "sm/rem",     forth_sm_rem,      dict_um_divmod
 DEFWORD dict_fm_mod,     "fm/mod",     forth_fm_mod,      dict_sm_rem
@@ -8927,19 +9594,19 @@ DEFWORD dict_base,       "base",       forth_base,        dict_fm_mod
 DEFWORD dict_seed,       "seed",       forth_seed,        dict_base
 DEFWORD dict_pad,        "pad",        forth_pad,         dict_seed
 DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
-DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld
-DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift
-DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift
-DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div
-DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less
-DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le
+DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2
+DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2
+DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1
+DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2
+DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2
+DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2
 DEFWORD dict_state,      "state",      forth_state,       dict_u_ge
 DEFWORD dict_redef_quiet, "(redef-quiet)", forth_redef_quiet, dict_state
 DEFWORD dict_lbracket,   "[",          forth_left_bracket, dict_redef_quiet, F_IMMEDIATE
 DEFWORD dict_rbracket,   "]",          forth_right_bracket, dict_lbracket
-DEFWORD dict_literal,    "literal",    forth_literal,     dict_rbracket, F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_literal,    "literal",    forth_literal,     dict_rbracket, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_bracket_tick, "[']",      forth_bracket_tick, dict_literal, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_exit,       "exit",       forth_exit,        dict_bracket_char, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_compile_comma, "compile,", forth_compile_comma, dict_exit
 DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_IMMEDIATE+F_COMPILE_ONLY
@@ -8960,7 +9627,7 @@ DEFWORD dict_endcase,    "endcase",    forth_endcase,     dict_endof,     F_IMME
 DEFWORD dict_parse,      "parse",      forth_parse,       dict_endcase
 DEFWORD dict_source_id,  "source-id",  forth_source_id,   dict_parse
 DEFWORD dict_value,      "value",      forth_value,       dict_source_id
-DEFWORD dict_to,         "to",         forth_to,          dict_value,     F_IMMEDIATE
+DEFWORD dict_to,         "to",         forth_to,          dict_value,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_noname,     ":noname",    forth_noname,      dict_to
 DEFWORD dict_question_do,"?do",        forth_question_do, dict_noname,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_words,      "words",      forth_words,       dict_question_do
@@ -9009,17 +9676,17 @@ DEFWORD dict_cur_src,     "(cur-src)",    forth_cur_src,     dict_source_path
 DEFWORD dict_find_meta,   "(find-meta)",  forth_find_meta,   dict_cur_src
 DEFWORD dict_version_str, "(version-str)", forth_version_str, dict_find_meta
 DEFWORD dict_defer,       "defer",        forth_defer,       dict_version_str
-DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE
+DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_assign_query,"(assign?)",    forth_assign_query, dict_is
 DEFWORD dict_chdir,       "chdir",        forth_chdir,       dict_assign_query
 DEFWORD dict_exec_q,      "(exec?)",      forth_exec_q,      dict_chdir
 DEFWORD dict_startup_dir, "(startup-dir)", forth_startup_dir, dict_exec_q
 DEFWORD dict_cwd,         "(cwd)",        forth_cwd,         dict_startup_dir
 DEFWORD dict_home_dir,    "(home-dir)",   forth_home_dir,    dict_cwd
-DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir
-DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch
-DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore
-DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch
+DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir, 0, 0, K_WFETCH
+DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch, 0, 0, K_WSTORE
+DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore, 0, 0, K_LFETCH
+DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch, 0, 0, K_LSTORE
 DEFWORD dict_ioctl,       "(ioctl)",      forth_ioctl,       dict_lstore
 DEFWORD dict_mmap_dev,    "(mmap-dev)",   forth_mmap_dev,    dict_ioctl
 DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
@@ -9242,6 +9909,17 @@ tail_self_count:                    // `recurse exit`s waiting for `;`...
 .global tail_self_sites
 tail_self_sites:                    // ...each its call and its return
     .space MAX_SELF_EXITS * 16
+// What is waiting to be compiled (wait_push). TAIL_RESET forgets it, and counts
+// on the order of the first two.
+.global wait_count
+wait_count:                         // how many items
+    .space 8
+.global wait_direct
+wait_direct:                        // true: the interpreter itself is running a
+    .space 8                        //   word with F2_WAITS, so it may leave some
+.global wait_items
+wait_items:                         // each its value and its type, oldest first
+    .space (MAX_WAITING + 2) * 16   //   two more: DUP and the like add some
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state

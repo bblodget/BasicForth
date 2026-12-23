@@ -410,6 +410,38 @@ A literal waits in place of being compiled at once.
   for step 6.
 - **Shows in:** `matrix`, `mandel`, `cd16sim`, `i 4 + drop`.
 
+**Built 2026-12-22,** on both architectures. [Compiler.md](Compiler.md) has the
+rules and the shapes under "Waiting Items".
+
+| `core.fs`, optimizations on | x86-64 | ARM64 |
+|---|---|---|
+| folds | 8 | 8 |
+| primitives compiled with an operand built in | 1529 | 1529 |
+| ... `@` | 758 | 758 |
+| ... `!` | 441 | 441 |
+| ... `=` `<>` `<` `>` and `u<` | 160 | 160 |
+| ... `+` and `-` | 77 | 77 |
+| ... `+!` | 48 | 48 |
+| ... everything else | 45 | 45 |
+| dictionary, bytes | 158,404, was 163,773 | 150,108, was 152,792 |
+
+- **`core.fs` folds little.** Its sums on two numbers are nearly all `cells`,
+  and that is a colon word, as `cell+` is. In 47 places a known operand meets one
+  of the two, and both are still called. So are `mod` (5 places) and `2*` (3).
+  Making `cells` and `cell+` primitives, or inlining short colon words, is what
+  would change it.
+- **Left as calls with a known operand:** `min` and `max`, in 14 places, since
+  each needs a compare and a move as well as the constant. `2@` and `2!` never
+  meet a known address in `core.fs`. `of` is an immediate word, so the number in
+  front of it is written out first.
+- **A value is not an operand yet.** `b +` still pushes `b` and calls `+`. The
+  queue holds numbers and addresses, and a value would be a third type: the
+  contents of a cell, to be loaded.
+- **`+!` compiled in place is a single add to memory on x86-64.** The primitive
+  stays a load, an add and a store, for the reason given under step 2: the single
+  add was slow where a variable sat beside its own running stub. A compiled
+  reference no longer runs the stub.
+
 ### 6. Compare and branch as one
 
 `5 < if` becomes a compare and a conditional jump.

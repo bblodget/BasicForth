@@ -1337,6 +1337,8 @@ sigsegv_handler:
     # have partially modified R12/R13 before STATE was set to compiling.
     movq $0, state(%rip)
     movq $0, locals_count(%rip)         # the names die with the definition
+    movq $0, wait_count(%rip)           # so do the numbers waiting for it
+    movq $0, wait_direct(%rip)
     movq $0, in_load(%rip)              # and any abandoned loader frame
     movq $0, source_id(%rip)            # and its SOURCE-ID, or EVALUATE's
     mov saved_latest(%rip), %rax

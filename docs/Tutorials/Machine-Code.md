@@ -96,6 +96,20 @@ disassembly where you can read it. That is the cheapest thing it could
 possibly do: nothing is fetched, nothing is called. And here is the `ret`:
 there is no last call to jump to. `next`.
 
+## A sum becomes a number
+
+What if the numbers are only there to be worked out?
+
+    : four-k  1024 4 * ;
+    dis four-k
+
+Normally there is no `*` in the listing, and no 1024 either. The compiler holds
+a number back until it sees what comes next. Here that was a word it can work
+out by itself, so it did, and compiled the answer: 4096, which objdump writes as
+`0x1000`. Write a sum the way you think of it; it costs nothing when the word
+runs. (With `BASICFORTH_OPTIMIZE=0` both numbers and the `*` are there.)
+`next`.
+
 ## Data hiding in the instruction stream
 
 Some words really do carry data among their instructions. A constant is
@@ -121,7 +135,9 @@ your text back out of the code. `next`.
     : odd?  1 and if 1 else 0 then ;
     dis odd?
 
-After the `call` to `and` comes a short test-and-branch sequence, and the
+First comes `1 and`. There is normally no `call` for it: the compiler held the
+1 back, saw `and`, and compiled an instruction that does the whole job with the
+1 inside. Then comes a short test-and-branch sequence, and the
 jump's target is an address *inside this same listing* — skip ahead and
 you'll find the instruction it lands on. `if`/`else`/`then` vanish at
 compile time; only jumps remain. (The three numbers are built into
@@ -151,7 +167,12 @@ What happens when another word uses it?
 `call`. The compiler knows where the cell is and that it will never move, so
 it builds the address in, just as it built in the 5. Running `hits` itself is
 for when you type its name. A constant's number and a `value`'s contents are
-reached the same way, with no call. `next`.
+reached the same way, with no call.
+
+There is normally no call to `+!` either. The 1 and the address were both held
+back when `+!` came along, so on x86-64 the whole of `bump` is one `addq` and a
+`ret`. ARM64 cannot add to memory directly: it loads the cell, adds 1 and
+stores it back. `next`.
 
 ## Reading a big one
 

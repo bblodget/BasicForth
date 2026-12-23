@@ -176,6 +176,21 @@ their own frame. Those need `F2_CALLED` in their header (see "Tail Calls" in
 It needs no build, and says which primitive is wrong and which instruction shows
 it. A new primitive is checked without being added to any list.
 
+## Which primitives the compiler may work out
+
+`tests/check_known_primitives.py` reads both `core.s` files and follows every path
+through every primitive, to find the ones that do nothing but work on the data
+stack and registers. Those carry `F2_PURE` in their header, with the number of
+items they take (see "Waiting Items" in [Compiler.md](Compiler.md)). It also
+checks that the two architectures agree on every flag and code. The integration
+suite runs it:
+
+    python3 tests/check_known_primitives.py src/arch/x86/core.s src/arch/arm64/core.s
+
+`tests/waiting.fs` checks the results. It compiles each of those words with its
+operands on the stack, with one known and with both known, over values from the
+ends of every range, and counts how often the three disagree.
+
 ## Standard word coverage
 
 `make coverage` asks the native build which words of the Forth 2012 standard it

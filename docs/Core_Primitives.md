@@ -129,6 +129,28 @@ add $CELL, %r15                # reclaim space
 x86 doesn't have pre-decrement/post-increment addressing modes, so push
 and pop are each two instructions.
 
+## What the Header Says About a Primitive
+
+The last arguments of a primitive's `DEFWORD` tell the compiler what it may do
+instead of calling it (see [Compiler.md](Compiler.md)). A new primitive needs
+them if they apply, on both architectures:
+
+| Argument | Meaning |
+|---|---|
+| `F2_CALLED` | it works on the return stack below its own frame, or jumps to an xt, so a definition may not end in a jump to it |
+| `F2_PURE`, with the number of inputs | it only works on the data stack and registers and cannot trap, so with known inputs the compiler runs it and keeps the answer |
+| `F2_WAITS` | an immediate word that writes out the numbers waiting to be compiled itself, or has no need to |
+| a `K_` code | the compiler has a form of it with the top operand built in (`known_table`) |
+
+```
+DEFWORD dict_add, "+", forth_add, dict_rot, 0, F2_PURE, K_ADD, 2
+```
+
+`tests/check_called_primitives.py` and `tests/check_known_primitives.py` compare
+the flags with the code, and run as part of the integration suite. A `K_` form
+has to do exactly what the primitive does, for every input: `tests/waiting.fs`
+compares them.
+
 ## Current Primitives
 
 ### Stack Operations

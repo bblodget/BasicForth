@@ -60,6 +60,42 @@
 .equ F2_CALLED,     0x20            # a primitive that has to be called: it reads
                                     #   or moves its return address, or runs an
                                     #   xt that may
+# The other two say what may still be waiting when the word is met (wait_push).
+.equ F2_PURE,       0x40            # a primitive whose results depend on its
+                                    #   inputs alone and which cannot trap: with
+                                    #   all of them known, the compiler runs it
+.equ F2_WAITS,      0x80            # an immediate word that sees to the waiting
+                                    #   items itself
+# How a primitive compiles when what is on top of the stack is known: the last
+# argument but one of DEFWORD, and an index into known_table. The numbers are the
+# same on both architectures.
+.equ K_ADD, 1
+.equ K_SUB, 2
+.equ K_MUL, 3
+.equ K_AND, 4
+.equ K_OR, 5
+.equ K_XOR, 6
+.equ K_LSHIFT, 7
+.equ K_RSHIFT, 8
+.equ K_EQ, 9
+.equ K_NE, 10
+.equ K_LT, 11
+.equ K_GT, 12
+.equ K_LE, 13
+.equ K_GE, 14
+.equ K_ULT, 15
+.equ K_ULE, 16
+.equ K_UGE, 17
+.equ K_FETCH, 18
+.equ K_CFETCH, 19
+.equ K_WFETCH, 20
+.equ K_LFETCH, 21
+.equ K_STORE, 22
+.equ K_CSTORE, 23
+.equ K_WSTORE, 24
+.equ K_LSTORE, 25
+.equ K_PLUS_STORE, 26
+.equ K_PICK, 27
 # THROW code for an interpreter error that has ALREADY been reported by the
 # word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 # token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -102,7 +138,12 @@
 #   label: the assembly code address
 #   link:  label of previous entry (0 for first)
 #   flags: optional flags byte (default 0)
-.macro DEFWORD entry, name, label, link, flags=0, type=0
+#   type:  optional Flags2 byte
+#   known: optional K_ code: how it compiles with its top operand known
+#   inputs: with F2_PURE, how many stack items it takes
+# A primitive has no source, so the last two go where a loaded word has its
+# source offset.
+.macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0
 .section .data
 .balign 8
 \entry:
@@ -124,7 +165,8 @@
 \entry\()_len:
     .word 0
 \entry\()_off:
-    .long 0
+    .byte \known, \inputs
+    .word 0
     .balign 4
 .text
 .endm
@@ -1977,8 +2019,12 @@ compile_call:
 
 # ---------- compile_word (internal) ----------
 # The one place that decides how a reference to a word compiles. The outer
-# interpreter, POSTPONE, what it leaves to run and COMPILE, all come here; the
-# calls the compiler makes to its own helpers (forth_lit, the runtime behind
+# interpreter comes in at compile_ref, which may leave a number or an address
+# waiting (wait_push). POSTPONE, what it leaves to run and COMPILE, come in at
+# compile_word, which leaves nothing: a program's own code runs next, and that
+# may look at HERE.
+#
+# The calls the compiler makes to its own helpers (forth_lit, the runtime behind
 # does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
 # references and use compile_call directly.
 #
@@ -1987,22 +2033,31 @@ compile_call:
 #     always right. So is LATEST, the one word (does>) can still change: inside
 #     a definition LATEST is that definition, but `-1 state !` can compile with
 #     none open.
-# Clobbers RAX, RCX, RDX, RSI, RDI.
+# Clobbers RAX, RCX, RDX, RSI, RDI, R8, R9, R11.
 .global compile_word
 compile_word:
+    call compile_ref
+    jmp wait_flush
+
+.global compile_ref
+compile_ref:
     test %rdx, %rdx
     jnz 1f
     movq $1, tail_unclean(%rip)     # an xt alone could be any word
-    jmp compile_call
+    jmp .Lcref_call
 1:  call tail_judge                 # RSI = may a call to it become a jump?
     cmpq $0, optimize(%rip)
     je compile_call
     cmp %r12, %rdx
-    je compile_call
-    movzbl 9(%rdx), %edx            # Flags2
-    and $F2_TYPE_MASK, %edx
+    je .Lcref_call
+    movzbl 9(%rdx), %edi            # Flags2
+    and $F2_TYPE_MASK, %edi
     lea compile_table(%rip), %rcx
-    jmp *(%rcx,%rdx,8)              # RAX = xt
+    mov (%rcx,%rdi,8), %rcx
+    jmp *%rcx                       # RAX = xt, RDX = header
+.Lcref_call:
+    call wait_flush
+    jmp compile_call
 
 # How each type code compiles, one entry for every value the code can hold, so
 # no header can index past the end. The routines read the word's stub: its cell
@@ -2015,8 +2070,8 @@ compile_table:
     .quad compile_defer_ref         # T_DEFER
     .quad compile_value_ref         # T_VALUE
     .quad compile_plain_ref         # T_NONAME
-    .quad compile_cell_imm          # T_CONSTANT: its number
-    .quad compile_cell_imm          # T_CREATE: its body address
+    .quad compile_constant_ref      # T_CONSTANT
+    .quad compile_create_ref        # T_CREATE
     .quad compile_does_ref          # T_DOES
     .rept F2_TYPE_MASK - T_DOES
     .quad compile_plain_ref         # unassigned
@@ -2024,7 +2079,11 @@ compile_table:
 .text
 
 # A call, and one that may end the definition as a jump if RSI says so.  5 bytes
+# With something waiting, a primitive may not need the call (known_word).
 compile_plain_ref:
+    cmpq $0, wait_count(%rip)
+    jne known_word
+.Lcpr_call:
     test %rsi, %rsi
     jz compile_call
     # fall through
@@ -2101,6 +2160,8 @@ tail_reset:
     movq $0, tail_unclean(%rip)
     movq $0, tail_by_hand(%rip)
     movq $0, tail_self_count(%rip)
+    movq $0, wait_count(%rip)
+    movq $0, wait_direct(%rip)
     movq $0, do_depth(%rip)
     movq $0, leave_count(%rip)
     ret
@@ -2192,15 +2253,22 @@ tail_self_exits:
 .Ltse_done:
     ret
 
-# Push what the stub's cell holds now, as an immediate. For a cell that nothing
-# writes once the word is complete.  11 bytes, or 17 for a wide number.
-compile_cell_imm:
+# A constant's number and a created word's body address wait like a number that
+# was typed. The stub's cell has it, and nothing writes that cell once the word
+# is complete.  11 bytes if it is pushed after all, or 17 for a wide number
+compile_constant_ref:
     mov 5(%rax), %rax
-    jmp compile_literal_imm
+    xor %ecx, %ecx                  # WAIT_NUMBER
+    jmp wait_push
+compile_create_ref:
+    mov 5(%rax), %rax
+    mov $WAIT_ADDRESS, %ecx
+    jmp wait_push
 
 # Load the cell when the code runs, since `to` may write it at any time.
 #   mov cell(%rip),%rax ; sub $8,%r15 ; mov %rax,(%r15)             14 bytes
 compile_value_ref:
+    call wait_flush
     CHECK_DICT 14
     movb $0x48, 0(%r13)             # mov rel32(%rip), %rax
     movb $0x8B, 1(%r13)
@@ -2223,6 +2291,7 @@ compile_value_ref:
 # cell holds the stub that reports the word as uninitialized.
 #   call *cell(%rip)                                                 6 bytes
 compile_defer_ref:
+    call wait_flush
     CHECK_DICT 6
     movb $0xFF, 0(%r13)
     movb $0x15, 1(%r13)
@@ -2235,12 +2304,478 @@ compile_defer_ref:
 
 # Push the body address, then call the does> code the stub jumps to.  16 bytes
 compile_does_ref:
+    call wait_flush
     push %rax
-    call compile_cell_imm
+    mov 5(%rax), %rax
+    call compile_literal_imm
     pop %rcx
     movslq 14(%rcx), %rax           # the stub's jmp rel32...
     lea 18(%rcx,%rax), %rax         # ...counts from the end of the jmp
     jmp compile_plain_ref
+
+# ---------- Waiting items ----------
+# A number or an address is not compiled when it is met. It waits here, so that
+# the next word can use it: `1024 4 *` compiles one number, and `4 +` one add.
+# Constants, the body addresses of created words, [char], literal, and the cell
+# that `to` writes come in the same way.
+#
+# The rule: everything waiting is written out before any call or branch, any
+# place a branch lands, any immediate word without F2_WAITS, a local, and the
+# end of the line. So the queue is empty whenever anything but the outer
+# interpreter's own loop is running, and HERE can be trusted there.
+#
+# Each item has a type. A new one (a comparison, for IF to use) needs a case in
+# wait_flush and has to be one that the known_ routines and known_fold refuse or
+# turn into a number first.
+.equ WAIT_NUMBER,  0
+.equ WAIT_ADDRESS, 1                # points into the dictionary
+.equ MAX_WAITING,  8
+
+# compile_number — a number the program gives: RAX.  Clobbers RAX, RCX, RDX, RSI.
+compile_number:
+    cmpq $0, optimize(%rip)
+    je compile_literal_imm
+    xor %ecx, %ecx                  # WAIT_NUMBER
+    # fall through
+
+# wait_push — RAX = value, RCX = type. If there is no room, the others are
+# written out first.  Clobbers RDX, RSI.
+wait_push:
+    cmpq $MAX_WAITING, wait_count(%rip)
+    jb wait_append
+    call wait_flush
+wait_append:
+    mov wait_count(%rip), %rdx
+    shl $4, %rdx
+    lea wait_items(%rip), %rsi
+    mov %rax, (%rsi,%rdx)
+    mov %rcx, 8(%rsi,%rdx)
+    incq wait_count(%rip)
+    ret
+
+# wait_top — RAX = the newest item's value.  wait_pop takes it off as well.
+# Neither changes any other register.
+wait_top:
+    push %rcx
+    mov wait_count(%rip), %rcx
+    shl $4, %rcx
+    lea wait_items-16(%rip), %rax
+    mov (%rax,%rcx), %rax
+    pop %rcx
+    ret
+wait_pop:
+    call wait_top
+    decq wait_count(%rip)
+    ret
+
+# wait_settle — the end of a word with F2_WAITS that may leave something waiting.
+# Only the outer interpreter knows what comes next. If a program ran the word
+# (`postpone literal`), its own code comes next, and that may look at HERE.
+wait_settle:
+    cmpq $0, wait_direct(%rip)
+    je wait_flush
+    ret
+
+# wait_flush — write out everything that waits, oldest first.
+# Changes no register but the flags.
+.global wait_flush
+wait_flush:
+    cmpq $0, wait_count(%rip)
+    je 2f
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rbp
+    mov wait_count(%rip), %rbp
+    movq $0, wait_count(%rip)       # first: a full dictionary throws from here,
+    lea wait_items(%rip), %rbx      #   and THROW flushes
+1:  mov (%rbx), %rax                # a number or an address: here both are
+    call compile_literal_imm        #   compiled as an immediate
+    add $16, %rbx
+    dec %rbp
+    jnz 1b
+    pop %rbp
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+2:  ret
+
+# ---------- known_word (internal) ----------
+# A reference to plain code with something waiting. A primitive that is a pure
+# function of its inputs, all of them waiting, runs now, and its results wait in
+# their place. One with a K_ code compiles as instructions that hold what is on
+# top of the stack. Anything else is a call, with everything written out first.
+# In: RAX = xt, RDX = header, RSI as for compile_plain_ref.
+known_word:
+    lea dict_space(%rip), %rcx      # a colon word's header has a source offset
+    cmp %rcx, %rax                  #   where a primitive has its codes
+    jae .Lkw_call
+    push %rax
+    push %rsi
+    mov %rdx, %rax
+    call meta_from_entry            # clobbers RCX
+    movzwl 4(%rax), %ecx            # CL = K_ code, CH = inputs
+    testb $F2_PURE, 9(%rdx)
+    jz 1f
+    movzbl %ch, %edi
+    cmp wait_count(%rip), %rdi
+    ja 1f                           # not all of them are known
+    cmpq $MAX_WAITING, wait_count(%rip)
+    jae 1f                          # DUP and the like have to have room
+    pop %rsi
+    pop %rax
+    jmp known_fold
+1:  movzbl %cl, %ecx
+    test %ecx, %ecx
+    jz .Lkw_none
+    shl $4, %ecx
+    lea known_table-16(%rip), %rdi
+    mov 8(%rdi,%rcx), %rdx          # what sets this word apart from its kind
+    call *(%rdi,%rcx)               # RAX = 0: it has no short form for this one
+    test %eax, %eax
+    jz .Lkw_none
+    pop %rsi
+    pop %rax
+    ret
+.Lkw_none:
+    pop %rsi
+    pop %rax
+.Lkw_call:
+    call wait_flush
+    jmp .Lcpr_call
+
+# known_fold — run the primitive at RAX on the RDI newest items. The answer is
+# the primitive's own, so it cannot differ from what the call would leave.
+# An answer that still points into the dictionary, worked out from an address,
+# is an address.
+known_fold:
+    push %rbx
+    push %rbp
+    mov %r15, %rbx
+    mov wait_count(%rip), %rcx
+    sub %rdi, %rcx
+    mov %rcx, wait_count(%rip)
+    shl $4, %rcx
+    lea wait_items(%rip), %rsi
+    add %rcx, %rsi                  # the deepest of them
+    xor %ebp, %ebp
+1:  mov (%rsi), %rcx
+    sub $CELL, %r15
+    mov %rcx, (%r15)
+    or 8(%rsi), %rbp                # RBP = was any of them an address?
+    add $16, %rsi
+    dec %rdi
+    jnz 1b
+    call *%rax
+    mov %rbx, %rdi                  # RDI goes from the deepest result to the top
+2:  cmp %r15, %rdi
+    jbe 4f
+    sub $CELL, %rdi
+    mov (%rdi), %rax
+    mov %rbp, %rcx
+    lea dict_space(%rip), %rdx
+    cmp %rdx, %rax
+    jb 3f
+    lea dict_space+DICT_SPACE_SIZE(%rip), %rdx
+    cmp %rdx, %rax
+    jb 5f
+3:  xor %ecx, %ecx                  # WAIT_NUMBER
+5:  call wait_append
+    jmp 2b
+4:  mov %rbx, %r15
+    pop %rbp
+    pop %rbx
+    ret
+
+# What to do for each K_ code: the routine, and what sets the word apart. They
+# compile what the primitive does with the value built in, touch the deepest
+# stack item that it touches, and return RAX = 1. RDX = the second column.
+#   An opcode: the bytes of it in bits 0-15, how many in bits 24-31, and in
+#   bits 16-23 how many bytes of an immediate follow the address.
+.section .data.rel.ro,"aw"
+.balign 8
+known_table:
+    .quad known_alu, 0x00           # K_ADD: the /digit of 81 and 83, times 8
+    .quad known_alu, 0x28           # K_SUB
+    .quad known_mul, 0
+    .quad known_alu, 0x20           # K_AND
+    .quad known_alu, 0x08           # K_OR
+    .quad known_alu, 0x30           # K_XOR
+    .quad known_shift, 0x27         # K_LSHIFT: the ModRM byte of C1
+    .quad known_shift, 0x2F         # K_RSHIFT
+    .quad known_compare, 0x94       # K_EQ: the second byte of SETcc
+    .quad known_compare, 0x95       # K_NE
+    .quad known_compare, 0x9C       # K_LT
+    .quad known_compare, 0x9F       # K_GT
+    .quad known_compare, 0x9E       # K_LE
+    .quad known_compare, 0x9D       # K_GE
+    .quad known_compare, 0x92       # K_ULT
+    .quad known_compare, 0x96       # K_ULE
+    .quad known_compare, 0x93       # K_UGE
+    .quad known_fetch, 0x02008B48   # K_FETCH:  mov    mem, %rax
+    .quad known_fetch, 0x0200B60F   # K_CFETCH: movzbl mem, %eax
+    .quad known_fetch, 0x0200B70F   # K_WFETCH: movzwl mem, %eax
+    .quad known_fetch, 0x0100008B   # K_LFETCH: mov    mem, %eax
+    # stores: with the value in RCX, and with it an immediate
+    .quad known_store, 0x0204C74802008948   # K_STORE
+    .quad known_store, 0x010100C601000088   # K_CSTORE
+    .quad known_store, 0x0202C76602008966   # K_WSTORE
+    .quad known_store, 0x010400C701000089   # K_LSTORE
+    .quad known_plus_store, 0
+    .quad known_pick, 0
+.text
+
+.equ KNOWN_MAX, 48                  # more than any of them lays down
+
+# known_take — RAX = the top item; the others are written out, and there is room.
+# Keeps RDX.  Clobbers RCX.
+known_take:
+    call wait_pop
+    call wait_flush
+known_room:
+    push %rdx
+    CHECK_DICT KNOWN_MAX
+    pop %rdx
+    ret
+
+# lay_push — sub $8,%r15 ; mov %rax,(%r15)                             7 bytes
+lay_push:
+    movl $0x08EF8349, (%r13)
+    movl $0x00078949, 4(%r13)
+    add $7, %r13
+    ret
+
+# lay_alu — <op>q $RAX, (%r15), with RDX = the operation, as in 81 /digit.
+#   4 bytes if it fits a signed byte, 7 if it fits 32 bits, or 13 through RAX
+# Clobbers RCX.
+lay_alu:
+    movsbq %al, %rcx
+    cmp %rax, %rcx
+    jne 1f
+    movw $0x8349, (%r13)
+    lea 0x07(%rdx), %ecx
+    movb %cl, 2(%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    ret
+1:  movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne 2f
+    movw $0x8149, (%r13)
+    lea 0x07(%rdx), %ecx
+    movb %cl, 2(%r13)
+    mov %eax, 3(%r13)
+    add $7, %r13
+    ret
+2:  movw $0xB848, (%r13)            # mov $imm64, %rax
+    mov %rax, 2(%r13)
+    movb $0x49, 10(%r13)            # <op> %rax, (%r15)
+    lea 0x01(%rdx), %ecx
+    movb %cl, 11(%r13)
+    movb $0x07, 12(%r13)
+    add $13, %r13
+    ret
+
+# lay_mem — an instruction with the opcode RDX, the register field R9 (times 8),
+# and the memory at RAX as its operand. Any address does: one too far from here
+# goes through the register RAX, which the instruction may then not use as well.
+# Clobbers RCX, R8, R11.
+lay_mem:
+    mov %edx, %r8d
+    shr $24, %r8d                   # bytes of opcode
+    lea 5(%r13,%r8), %r11           # where the instruction ends
+    mov %edx, %ecx
+    shr $16, %ecx
+    movzbl %cl, %ecx                # with the immediate that follows
+    add %rcx, %r11
+    mov %rax, %rcx
+    sub %r11, %rcx
+    movslq %ecx, %r11
+    cmp %rcx, %r11
+    jne 1f
+    mov %edx, (%r13)
+    add %r8, %r13
+    lea 0x05(%r9), %r11d            # disp32(%rip)
+    movb %r11b, (%r13)
+    mov %ecx, 1(%r13)
+    add $5, %r13
+    ret
+1:  movw $0xB848, (%r13)            # mov $imm64, %rax
+    mov %rax, 2(%r13)
+    mov %edx, 10(%r13)
+    lea 10(%r13,%r8), %r13
+    movb %r9b, (%r13)               # (%rax)
+    inc %r13
+    ret
+
+known_alu:
+    call known_take
+    call lay_alu
+    mov $1, %eax
+    ret
+
+#   imul $n, (%r15), %rax ; mov %rax, (%r15)             7, 10 or 17 bytes
+known_mul:
+    call known_take
+    movsbq %al, %rcx
+    cmp %rax, %rcx
+    jne 1f
+    movl $0x00076B49, (%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    jmp 3f
+1:  movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne 2f
+    movl $0x00076949, (%r13)
+    mov %eax, 3(%r13)
+    add $7, %r13
+    jmp 3f
+2:  movw $0xB848, (%r13)            # mov $imm64, %rax
+    mov %rax, 2(%r13)
+    movl $0x07AF0F49, 10(%r13)      # imul (%r15), %rax
+    add $14, %r13
+3:  movl $0x00078949, (%r13)
+    add $3, %r13
+    mov $1, %eax
+    ret
+
+# The count is taken modulo 64, as the primitive's shift by CL takes it.
+#   shlq $n, (%r15)                                                 4 bytes
+known_shift:
+    call known_take
+    and $63, %eax
+    movw $0xC149, (%r13)
+    movb %dl, 2(%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    mov $1, %eax
+    ret
+
+#   xor %ecx, %ecx ; cmpq $n, (%r15) ; setCC %cl ; neg %rcx ; mov %rcx, (%r15)
+#                                                       15, 18 or 24 bytes
+known_compare:
+    call known_take
+    movw $0xC931, (%r13)
+    add $2, %r13
+    push %rdx
+    mov $0x38, %edx                 # CMP is 81 /7
+    call lay_alu
+    pop %rdx
+    movb $0x0F, (%r13)
+    movb %dl, 1(%r13)
+    movb $0xC1, 2(%r13)
+    movl $0x49D9F748, 3(%r13)
+    movw $0x0F89, 7(%r13)
+    add $9, %r13
+    mov $1, %eax
+    ret
+
+#   mov addr, %rax ; sub $8, %r15 ; mov %rax, (%r15)            13 or 14 bytes
+known_fetch:
+    call known_take
+    xor %r9d, %r9d
+    call lay_mem
+    call lay_push
+    mov $1, %eax
+    ret
+
+# With the value on the stack:
+#   mov (%r15), %rcx ; mov %rcx, addr ; add $8, %r15             13 or 14 bytes
+# With the value known too:
+#   movq $value, addr                                             7 to 11 bytes
+known_store:
+    call wait_pop
+    mov %rax, %rsi                  # the address
+    cmpq $0, wait_count(%rip)
+    je known_store_top
+    call known_take                 # the value
+    cmp $0x48, %dl                  # K_STORE: only a whole cell can be too wide for its
+    jne 1f                          #   immediate, which is signed
+    movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne known_store_wide
+1:  shr $32, %rdx
+known_store_imm:                    # +! joins here, and at the next two,
+    mov %rax, %rdi                  #   with the opcode of an ADD
+    mov %rsi, %rax
+    xor %r9d, %r9d
+    call lay_mem
+    mov %edi, (%r13)
+    shr $16, %edx
+    movzbl %dl, %edx
+    add %rdx, %r13
+    mov $1, %eax
+    ret
+known_store_wide:
+    movw $0xB948, (%r13)            # mov $imm64, %rcx
+    mov %rax, 2(%r13)
+    add $10, %r13
+    mov %rsi, %rax
+    mov $0x08, %r9d                 # RCX
+    call lay_mem
+    mov $1, %eax
+    ret
+known_store_top:
+    call known_room
+    movl $0x000F8B49, (%r13)        # mov (%r15), %rcx
+    add $3, %r13
+    mov %rsi, %rax
+    mov $0x08, %r9d                 # RCX
+    call lay_mem
+    movl $0x08C78349, (%r13)        # add $8, %r15
+    add $4, %r13
+    mov $1, %eax
+    ret
+
+# With the number on the stack:
+#   mov (%r15), %rcx ; add %rcx, addr ; add $8, %r15                  14 bytes
+# With the number known too:
+#   addq $n, addr                                                8 or 11 bytes
+known_plus_store:
+    call wait_pop
+    mov %rax, %rsi
+    mov $0x02000148, %edx           # add %rcx, mem
+    cmpq $0, wait_count(%rip)
+    je known_store_top
+    call known_take                 # the number
+    movsbq %al, %rcx
+    cmp %rax, %rcx
+    mov $0x02018348, %ecx           # addq $imm8, mem
+    je 1f
+    movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne known_store_wide
+    mov $0x02048148, %ecx           # addq $imm32, mem
+1:  mov %ecx, %edx
+    jmp known_store_imm
+
+# The item at that depth, if the instruction can hold how deep it is.
+#   mov n*8(%r15), %rax ; sub $8, %r15 ; mov %rax, (%r15)       11 or 14 bytes
+known_pick:
+    call wait_top
+    cmp $4095, %rax                 # as far as ARM64's LDR reaches
+    ja 2f
+    call known_take
+    shl $3, %eax
+    cmp $127, %eax
+    ja 1f
+    movl $0x00478B49, (%r13)
+    movb %al, 3(%r13)
+    add $4, %r13
+    call lay_push
+    mov $1, %eax
+    ret
+1:  movl $0x00878B49, (%r13)
+    mov %eax, 3(%r13)
+    add $7, %r13
+    call lay_push
+    mov $1, %eax
+    ret
+2:  xor %eax, %eax
+    ret
 
 # ---------- compile_ret (internal) ----------
 # Compile a RET instruction at HERE.  Advances HERE by 1 byte.
@@ -3323,6 +3858,7 @@ forth_interpret_line:
     cmp $-1, %rax
     je .Lil_not_local
     add $2*CELL, %r15               # drop c-addr u
+    call wait_flush                 # keeps RAX
     call compile_local_fetch
     jmp .Lil_loop
 .Lil_not_local:
@@ -3344,16 +3880,31 @@ forth_interpret_line:
 
     # Compiling — check IMMEDIATE flag (flag==1 or flag==2)
     cmpq $1, (%r15)
-    je .Lil_found_execute           # IMMEDIATE → execute
+    je .Lil_immediate               # IMMEDIATE → execute
     cmpq $2, (%r15)
-    je .Lil_found_execute           # IMMEDIATE+COMPILE_ONLY → execute
+    je .Lil_immediate               # IMMEDIATE+COMPILE_ONLY → execute
 
     # Normal word in compile mode — compile a reference to it. RDX is still the
     # header forth_find left there.
     add $CELL, %r15                 # drop flag
     mov (%r15), %rax                # RAX = xt
     add $CELL, %r15                 # drop xt
-    call compile_word
+    call compile_ref
+    jmp .Lil_loop
+
+    # An immediate word can do anything: read HERE, lay down bytes, compile a
+    # branch. So what is waiting is written out first, and nothing waits while a
+    # program's own code runs. The few with F2_WAITS see to it themselves, and
+    # wait_direct tells them that it was the interpreter that ran them.
+.Lil_immediate:
+    testb $F2_WAITS, 9(%rdx)        # RDX = header, from forth_find
+    jnz 1f
+    call wait_flush
+    jmp .Lil_found_execute
+1:  movq $1, wait_direct(%rip)
+    add $CELL, %r15                 # drop flag
+    call forth_execute
+    movq $0, wait_direct(%rip)
     jmp .Lil_loop
 
 .Lil_found_interpret:
@@ -3390,7 +3941,7 @@ forth_interpret_line:
     # Compiling — compile literal
     mov (%r15), %rax                # RAX = number
     add $CELL, %r15                 # pop number
-    call compile_literal_imm        # push the number; nothing reads it back
+    call compile_number             # push the number; nothing reads it back
     jmp .Lil_loop
 
 .Lil_not_found:
@@ -3454,6 +4005,7 @@ forth_interpret_line:
     ret
 
 .Lil_done:
+    call wait_flush                 # what runs between lines may look at HERE
     # End of line — drop 0 0 from PARSE-WORD
     add $2*CELL, %r15
     xor %eax, %eax                  # return 0 = success
@@ -4779,6 +5331,7 @@ forth_to:
     cmpq $0, tois_mode(%rip)
     jne .Lto_is_local
     add $2*CELL, %r15               # drop the name
+    call wait_flush                 # keeps RAX
     call compile_local_store
     pop %rbx
     ret
@@ -4836,8 +5389,18 @@ forth_to:
     ret
 
 .Lto_compile:
-    # Compile mode: compile LITERAL(addr) + CALL(forth_store)
+    # Compile mode: what `cell !` would compile, the cell's address known
     mov %rbx, %rax                  # addr of inline value
+    cmpq $0, optimize(%rip)
+    je .Lto_plain
+    mov $WAIT_ADDRESS, %ecx
+    call wait_push
+    lea dict_store(%rip), %rdx
+    lea forth_store(%rip), %rax
+    call compile_ref
+    pop %rbx
+    jmp wait_settle
+.Lto_plain:                         # LITERAL(addr) + CALL(forth_store)
     call compile_literal_imm        # compile addr as an immediate
     lea forth_store(%rip), %rax
     call compile_call_tail          # compile call to !
@@ -7022,6 +7585,14 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq %fs:handler@tpoff              # relink the previous handler
     cmpq $0, %fs:is_repl@tpoff      # a worker's snapshot is reserved, not real
     je .Lthrow_no_source            #   -- discard it rather than write it back
+    # `to` can throw with items waiting, inside a definition that this CATCH
+    # leaves open: it has them compiled, as it would with nothing waiting. A
+    # Ctrl-C can come at any point, and then they are forgotten.
+    movq $0, wait_direct(%rip)
+    cmp $THROW_BREAK, %rax
+    jne 1f
+    movq $0, wait_count(%rip)
+1:  call wait_flush                 # keeps RAX
     popq %rcx                       # term_reads as it was at CATCH
     popq walk_next(%rip)            # loading resumes after the line CATCH was on
     popq walk_size(%rip)
@@ -7270,8 +7841,8 @@ forth_right_bracket:
 forth_literal:
     mov (%r15), %rax
     add $CELL, %r15
-    call compile_literal_imm
-    ret
+    call compile_number
+    jmp wait_settle
 
 # ['] ( "<spaces>name" -- )  Compile xt as literal.  IMMEDIATE+COMPILE_ONLY.
 # Same as ' but always compiles (compile-only).
@@ -7307,8 +7878,8 @@ forth_bracket_char:
 .Lbc_zero:
     xor %eax, %eax
 .Lbc_compile:
-    call compile_literal_imm        # compile char as an immediate
-    ret
+    call compile_number             # compile char as an immediate
+    jmp wait_settle
 
 # EXIT ( -- )  Compile a return instruction.  IMMEDIATE+COMPILE_ONLY.
 .global forth_exit
@@ -7865,20 +8436,20 @@ forth_unloop:
 
 # ---------- Static Dictionary ----------
 
-DEFWORD dict_dup,     "dup",     forth_dup,     0
-DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup
-DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop
-DEFWORD dict_over,    "over",    forth_over,    dict_swap
-DEFWORD dict_add,     "+",       forth_add,     dict_over
-DEFWORD dict_sub,     "-",       forth_sub,     dict_add
-DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub
-DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate
-DEFWORD dict_store,   "!",       forth_store,   dict_fetch
-DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store
+DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1
+DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1
+DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2
+DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2
+DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2
+DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2
+DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1
+DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH
+DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE
+DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE
 DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store
 DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store
-DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch
-DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch
+DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH
+DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
 DEFWORD dict_key,     "key",     forth_key,     dict_emit
 DEFWORD dict_accept,  "accept",  forth_accept,  dict_key
@@ -7893,35 +8464,35 @@ DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN, F2_
 DEFWORD dict_colon,      ":",          forth_colon,      dict_lit
 DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
-DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate
+DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2
 DEFWORD dict_divmod,     "/mod",       forth_divmod,      dict_mul
-DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod
-DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus
-DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus
-DEFWORD dict_min,        "min",        forth_min,         dict_abs
-DEFWORD dict_max,        "max",        forth_max,         dict_min
-DEFWORD dict_equal,      "=",          forth_equal,       dict_max
-DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal
-DEFWORD dict_less,       "<",          forth_less,        dict_not_equal
-DEFWORD dict_greater,    ">",          forth_greater,     dict_less
-DEFWORD dict_le,         "<=",         forth_le,          dict_greater
-DEFWORD dict_ge,         ">=",         forth_ge,          dict_le
-DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge
-DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal
-DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less
-DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater
-DEFWORD dict_or,         "or",         forth_or,          dict_and
-DEFWORD dict_xor,        "xor",        forth_xor,         dict_or
-DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor
-DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert
-DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot
-DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip
-DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck
-DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup
+DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1
+DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1
+DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1
+DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2
+DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2
+DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2
+DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2
+DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2
+DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2
+DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2
+DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2
+DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, 0, 1
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, 0, 1
+DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2
+DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2
+DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2
+DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1
+DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
+DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2
+DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2
+DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2
+DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
-DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth
+DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED
@@ -7929,8 +8500,8 @@ DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPIL
 DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED
 DEFWORD dict_tick,       "'",          forth_tick,        dict_two_r_fetch, F_IMMEDIATE
-DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE
-DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE
+DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE, F2_WAITS
+DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE, F2_WAITS
 DEFWORD dict_evaluate,   "evaluate",   forth_evaluate,    dict_backslash
 DEFWORD dict_eval_lines, "(evaluate-lines)", forth_evaluate_lines, dict_evaluate
 DEFWORD dict_included,   "included",   forth_included,    dict_eval_lines
@@ -7958,14 +8529,14 @@ DEFWORD dict_unloop,     "unloop",     forth_unloop,      dict_j,         F_IMME
 DEFWORD dict_leave,      "leave",      forth_leave,       dict_unloop,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_type,       "type",       forth_type,        dict_does
-DEFWORD dict_pick,       "pick",       forth_pick,        dict_type
+DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK
 DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
 DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma
-DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d
-DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1
+DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2
+DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
 DEFWORD dict_sm_rem,     "sm/rem",     forth_sm_rem,      dict_um_divmod
 DEFWORD dict_fm_mod,     "fm/mod",     forth_fm_mod,      dict_sm_rem
@@ -7973,19 +8544,19 @@ DEFWORD dict_base,       "base",       forth_base,        dict_fm_mod
 DEFWORD dict_seed,       "seed",       forth_seed,        dict_base
 DEFWORD dict_pad,        "pad",        forth_pad,         dict_seed
 DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
-DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld
-DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift
-DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift
-DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div
-DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less
-DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le
+DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2
+DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2
+DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1
+DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2
+DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2
+DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2
 DEFWORD dict_state,      "state",      forth_state,       dict_u_ge
 DEFWORD dict_redef_quiet, "(redef-quiet)", forth_redef_quiet, dict_state
 DEFWORD dict_lbracket,   "[",          forth_left_bracket, dict_redef_quiet, F_IMMEDIATE
 DEFWORD dict_rbracket,   "]",          forth_right_bracket, dict_lbracket
-DEFWORD dict_literal,    "literal",    forth_literal,     dict_rbracket, F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_literal,    "literal",    forth_literal,     dict_rbracket, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_bracket_tick, "[']",      forth_bracket_tick, dict_literal, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_exit,       "exit",       forth_exit,        dict_bracket_char, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_compile_comma, "compile,", forth_compile_comma, dict_exit
 DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_IMMEDIATE+F_COMPILE_ONLY
@@ -8006,7 +8577,7 @@ DEFWORD dict_endcase,    "endcase",    forth_endcase,     dict_endof,     F_IMME
 DEFWORD dict_parse,      "parse",      forth_parse,       dict_endcase
 DEFWORD dict_source_id,  "source-id",  forth_source_id,   dict_parse
 DEFWORD dict_value,      "value",      forth_value,       dict_source_id
-DEFWORD dict_to,         "to",         forth_to,          dict_value,     F_IMMEDIATE
+DEFWORD dict_to,         "to",         forth_to,          dict_value,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_noname,     ":noname",    forth_noname,      dict_to
 DEFWORD dict_question_do,"?do",        forth_question_do, dict_noname,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_words,      "words",      forth_words,       dict_question_do
@@ -8055,17 +8626,17 @@ DEFWORD dict_cur_src,     "(cur-src)",    forth_cur_src,     dict_source_path
 DEFWORD dict_find_meta,   "(find-meta)",  forth_find_meta,   dict_cur_src
 DEFWORD dict_version_str, "(version-str)", forth_version_str, dict_find_meta
 DEFWORD dict_defer,       "defer",        forth_defer,       dict_version_str
-DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE
+DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_assign_query,"(assign?)",    forth_assign_query, dict_is
 DEFWORD dict_chdir,       "chdir",        forth_chdir,       dict_assign_query
 DEFWORD dict_exec_q,      "(exec?)",      forth_exec_q,      dict_chdir
 DEFWORD dict_startup_dir, "(startup-dir)", forth_startup_dir, dict_exec_q
 DEFWORD dict_cwd,         "(cwd)",        forth_cwd,         dict_startup_dir
 DEFWORD dict_home_dir,    "(home-dir)",   forth_home_dir,    dict_cwd
-DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir
-DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch
-DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore
-DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch
+DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir, 0, 0, K_WFETCH
+DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch, 0, 0, K_WSTORE
+DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore, 0, 0, K_LFETCH
+DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch, 0, 0, K_LSTORE
 DEFWORD dict_ioctl,       "(ioctl)",      forth_ioctl,       dict_lstore
 DEFWORD dict_mmap_dev,    "(mmap-dev)",   forth_mmap_dev,    dict_ioctl
 DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
@@ -8290,6 +8861,16 @@ tail_self_count:                    # `recurse exit`s waiting for `;`...
 .global tail_self_sites
 tail_self_sites:                    # ...each its call and its return
     .space MAX_SELF_EXITS * 16
+# What is waiting to be compiled (wait_push). tail_reset forgets it.
+.global wait_count
+wait_count:                         # how many items
+    .space 8
+.global wait_direct
+wait_direct:                        # true: the interpreter itself is running a
+    .space 8                        #   word with F2_WAITS, so it may leave some
+.global wait_items
+wait_items:                         # each its value and its type, oldest first
+    .space (MAX_WAITING + 2) * 16   #   two more: DUP and the like add some
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state
