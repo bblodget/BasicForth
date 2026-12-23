@@ -880,13 +880,27 @@ From a survey of both architectures, 2026-12-21, less what steps 1 to 3 changed.
 - **Code is read-only in a later merge,** not from the first.
   *Decided 2026-12-22.* A Mac port needs it; the split lands with the
   code region still writable.
-- **The code pointer is a global,** not a register. *Decided
-  2026-12-23.* Only the compiler uses it, and only the REPL thread
-  compiles (`docs/Threading.md`), so one value for the process is right;
-  a register would be a stale copy in every worker, as HERE is today,
-  and step 8 needs the registers. The fault, dictionary-full and break
-  paths have to restore it. If workers ever compile it moves into
-  thread-local storage, as `base` did.
+- **The compiler keeps the register, and HERE becomes a global.**
+  *Decided 2026-12-23,* in place of a global code pointer decided the
+  same day. On x86-64 about 330 lines write code through the register
+  and far fewer touch data, so this is the smaller edit. Only the REPL
+  thread compiles (`docs/Threading.md`), so the register is unused in a
+  worker, and a worker that reads `here` gets the true value where it
+  had a stale copy. The fault, dictionary-full and break paths restore
+  both. If workers ever compile, the pointers move into thread-local
+  storage, as `base` did.
+- **For step 4,** *decided 2026-12-23:*
+  - `c,` and `,` write data, inside a definition too. Code laid by hand
+    (`[ $C3 c, ]`) gets an internal word of its own, which `help` does
+    not list.
+  - The data region is not executable from this step on, so that code
+    laid in data by mistake faults at once.
+  - A full code region is an error like a full dictionary: `code space
+    full`. `unused` reports data space.
+  - The regions lie side by side in one block and one start-up routine
+    says where each is. The Ctrl-C test asks the regions if that is a
+    small change. The gate for writes into code waits for step 6.
+  - Strings keep a region of their own.
 - **Threads and the split.** A worker may run `to` or `is`; since step 1
   they write only data. Making
   code read-only (step 6) may add and remove write permission but never
