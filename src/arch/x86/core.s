@@ -2159,6 +2159,8 @@ msg_no_def: .ascii "no definition is open: "
 .equ msg_no_def_len, . - msg_no_def
 msg_unbalanced: .ascii "unresolved control flow: "
 .equ msg_unbalanced_len, . - msg_unbalanced
+msg_too_long: .ascii "definition too long: "
+.equ msg_too_long_len, . - msg_too_long
 msg_is_local: .ascii "is: that name is a local, not a deferred word: "
 .equ msg_is_local_len, . - msg_is_local
 msg_does_locals: .ascii "does> cannot see the defining word's locals: "
@@ -4069,6 +4071,17 @@ forth_semicolon:
     call compile_return
     movq $0, locals_count(%rip)
 
+    # Its size is final. ARM64 cannot branch across more than this, and a program
+    # that one of the two takes should not be refused by the other.
+    mov colon_code_len_addr(%rip), %rax
+    test %rax, %rax
+    jz 1f
+    mov %r13, %rcx
+    sub -CELL(%rax), %rcx
+    cmp $MAX_DEFINITION, %rcx
+    ja .Lsemi_too_long
+1:
+
     # Nothing in it reached past its own return address: say so in the header,
     # and let its own tail recursions jump.
     cmpq $0, tail_unclean(%rip)
@@ -4102,16 +4115,25 @@ forth_semicolon:
     # (build_header's entry snapshot covers a fault DURING one).
     jmp dict_anchor_save
 
+.Lsemi_too_long:
+    lea msg_too_long(%rip), %rax
+    mov $msg_too_long_len, %edx
+    jmp .Lsemi_refuse
 .Lsemi_unbalanced:
-    # Unresolved control flow. Report through the standard protocol (err_pfx +
-    # err_token) rather than printing here, so a load gets its "file:line:"
+    lea msg_unbalanced(%rip), %rax
+    mov $msg_unbalanced_len, %edx
+.Lsemi_refuse:
+    # RAX and RDX = what is wrong with it. Report through the standard protocol
+    # (err_pfx + err_token) rather than printing here, so a load gets its "file:line:"
     # prefix -- and that same error return STOPS the load. This label used to
     # print bare and `ret`, so the file went on loading against a word that
     # never got defined: one missing THEN reported with no location at all,
     # then a second, unrelated-looking "? name" wherever it was first used,
     # dozens of lines away. (Found 2026-08-11 in a large program: line 167
     # was the typo, line 213 was the only line number printed.)
-    #
+    mov %rax, err_pfx_addr(%rip)
+    mov %rdx, err_pfx_len(%rip)
+
     # Name the definition, copied OUT of the partial header -- .Lcf_abort drops
     # that header and HERE moves back over it, so err_token must not point into
     # reclaimed space. Two guards: F_HIDDEN, because only a header we opened is
@@ -4121,19 +4143,15 @@ forth_semicolon:
     # way it falls back to whatever the interpreter parsed, which is `;`.
     # Name bytes start at +10: the flags byte is at +8 and Flags2 at +9.
     testb $F_HIDDEN, 8(%r12)
-    jz .Lsemi_ub_say
+    jz .Lcf_abort
     movzbl 8(%r12), %ecx
     and $F_LENMASK, %ecx
-    jz .Lsemi_ub_say                # anonymous -- no name to give
+    jz .Lcf_abort                   # anonymous -- no name to give
     mov %rcx, err_token_len(%rip)
     lea 10(%r12), %rsi
     lea err_name_buf(%rip), %rdi
     mov %rdi, err_token_addr(%rip)
     rep movsb
-.Lsemi_ub_say:
-    lea msg_unbalanced(%rip), %rax
-    mov %rax, err_pfx_addr(%rip)
-    movq $msg_unbalanced_len, err_pfx_len(%rip)
     jmp .Lcf_abort                  # performs the identical rollback this
                                     #   label used to open-code
 

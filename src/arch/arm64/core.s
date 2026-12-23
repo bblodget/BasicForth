@@ -2098,6 +2098,8 @@ msg_no_def: .ascii "no definition is open: "
 .equ msg_no_def_len, . - msg_no_def
 msg_unbalanced: .ascii "unresolved control flow: "
 .equ msg_unbalanced_len, . - msg_unbalanced
+msg_too_long: .ascii "definition too long: "
+.equ msg_too_long_len, . - msg_too_long
 msg_is_local: .ascii "is: that name is a local, not a deferred word: "
 .equ msg_is_local_len, . - msg_is_local
 msg_does_locals: .ascii "does> cannot see the defining word's locals: "
@@ -4365,6 +4367,18 @@ forth_semicolon:
     ADR X9, locals_count
     STR XZR, [X9]
 
+    // Its size is final. IF, WHILE, UNTIL and ?DO branch 1 MB at most (.Lpf_19bit),
+    // and none of them leaves its definition, so this one test covers them all.
+    ADR X9, colon_code_len_addr
+    LDR X9, [X9]
+    CBZ X9, 1f
+    LDR X9, [X9, #-CELL]
+    SUB X9, X21, X9
+    MOV X10, #MAX_DEFINITION
+    CMP X9, X10
+    B.HI .Lsemi_too_long
+1:
+
     // Nothing in it reached past its own return address: say so in the header,
     // and let its own tail recursions jump.
     ADR X9, tail_unclean
@@ -4423,16 +4437,27 @@ forth_semicolon:
     LDP X29, X30, [SP], #16
     RET
 
+.Lsemi_too_long:
+    ADR X9, msg_too_long
+    MOV X10, #msg_too_long_len
+    B .Lsemi_refuse
 .Lsemi_unbalanced:
-    // Unresolved control flow. Report through the standard protocol (err_pfx +
-    // err_token) rather than printing here, so a load gets its "file:line:"
+    ADR X9, msg_unbalanced
+    MOV X10, #msg_unbalanced_len
+.Lsemi_refuse:
+    // X9 and X10 = what is wrong with it. Report through the standard protocol
+    // (err_pfx + err_token) rather than printing here, so a load gets its "file:line:"
     // prefix -- and that same error return STOPS the load. This label used to
     // print bare and RET, so the file went on loading against a word that
     // never got defined: one missing THEN reported with no location at all,
     // then a second, unrelated-looking "? name" wherever it was first used,
     // dozens of lines away. (Found 2026-08-11 in a large program: line 167
     // was the typo, line 213 was the only line number printed.)
-    //
+    ADR X11, err_pfx_addr
+    STR X9, [X11]
+    ADR X11, err_pfx_len
+    STR X10, [X11]
+
     // Name the definition, copied OUT of the partial header -- .Lcf_abort drops
     // that header and HERE moves back over it, so err_token must not point into
     // reclaimed space. Two guards: F_HIDDEN, because only a header we opened is
@@ -4443,9 +4468,9 @@ forth_semicolon:
     // Name bytes start at +10: the flags byte is at +8 and Flags2 at +9.
     LDRB W9, [X22, #8]
     TST W9, #F_HIDDEN
-    B.EQ .Lsemi_ub_say
+    B.EQ .Lcf_abort
     AND X9, X9, #F_LENMASK
-    CBZ X9, .Lsemi_ub_say           // anonymous -- no name to give
+    CBZ X9, .Lcf_abort              // anonymous -- no name to give
     ADR X10, err_token_len
     STR X9, [X10]
     ADD X10, X22, #10               // source: the name bytes
@@ -4457,13 +4482,6 @@ forth_semicolon:
     STRB W12, [X11], #1
     SUBS X9, X9, #1
     B.NE .Lsemi_ub_copy
-.Lsemi_ub_say:
-    ADR X9, err_pfx_addr
-    ADR X10, msg_unbalanced
-    STR X10, [X9]
-    ADR X9, err_pfx_len
-    MOV X10, #msg_unbalanced_len
-    STR X10, [X9]
     B .Lcf_abort                    // performs the identical rollback this
                                     //   label used to open-code
 

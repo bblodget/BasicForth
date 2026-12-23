@@ -60,6 +60,14 @@
                                    handed to it by the kernel, so there is
                                    nothing here to unify it with. */
 
+/* --- the compiler -------------------------------------------------------- */
+
+.equ MAX_DEFINITION,    0x100000 /* The most code one definition may have. A
+                                   conditional branch on ARM64 reaches 1 MB.
+                                   x86-64 has no such limit and keeps to the
+                                   same one, so that both take the same
+                                   programs. */
+
 /* The REPL's stacks are reserved in .bss by core.s; a worker's are carved from
  * the single allocate block in threads.fs. Different mechanisms, same numbers:
  * threads.fs repeats none of them, reading each back through the
