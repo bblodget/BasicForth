@@ -347,22 +347,30 @@ executes `svc` is talking to the kernel.
 
 A whole definition, end to end:
 
-    > : sq dup 3 * + ;
-    > dis sq
-    sq: 28 bytes at 0045C83C (dictionary)
-      45c83c:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      45c840:  97fe90be  bl   0x400b38  \ dup
-      45c844:  d2800069  mov  x9, #0x3
-      45c848:  f81f8e69  str  x9, [x19, #-8]!
-      45c84c:  97fe9107  bl   0x400c68  \ *
-      45c850:  a8c17bfd  ldp  x29, x30, [sp], #16
-      45c854:  17fe90f7  b    0x400c30  \ +
+    > : far-row 80 * + . ;
+    > : t dup 3 * + far-row ;
+    > dis t
+    t: 56 bytes at 0046D504 (dictionary)
+      46d504:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      46d508:  f9400269  ldr  x9, [x19]  \ dup
+      46d50c:  f81f8e69  str  x9, [x19, #-8]!
+      46d510:  f9400269  ldr  x9, [x19]
+      46d514:  d280006a  mov  x10, #0x3
+      46d518:  9b0a7d29  mul  x9, x9, x10
+      46d51c:  f9000269  str  x9, [x19]
+      46d520:  f8408669  ldr  x9, [x19], #8  \ +
+      46d524:  f940026a  ldr  x10, [x19]
+      46d528:  8b09014a  add  x10, x10, x9
+      46d52c:  f900026a  str  x10, [x19]
+      46d530:  97ffffdf  bl   0x46d4ac  \ far-row
+      46d534:  a8c17bfd  ldp  x29, x30, [sp], #16
+      46d538:  d65f03c0  ret
 
-Line by line: save the link register; call `dup`; build the literal 3 and
-push it; call `*`; restore the link register; jump to `+`, which returns to
-whoever called `sq`. Five source
-words, five pieces of machine code, in order, wrapped in the frame that
-keeps the way home. Note every instruction is exactly four bytes — the
+Line by line: save the link register; the two instructions of `dup`; the 3 and
+the `*` together, a multiply between a load and a store; the four instructions of
+`+`; a call to `far-row`; restore the link register; return. The source, in order,
+wrapped in the frame that keeps the way home. (The call is not a jump because
+`far-row` ends in `.`, which uses the return stack.) Note every instruction is exactly four bytes — the
 addresses climb by four all the way down, which is a useful sanity check
 that you are looking at code and not at data.
 
