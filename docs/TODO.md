@@ -139,9 +139,13 @@ carry no such limit and run in parallel freely.
   - **A C function declared with its stack comment,** as in
     `FUNCTION: read ( fd buf count -- n )`, in place of `dlsym` and
     `(ccall)` by hand. A language feature, so Brandon's to decide.
-  - Their layout is 64 MB of code directly below 64 MB of data with a
-    register where they meet. Ours keeps `ADRP` and no register
-    (*decided 2026-12-23*).
+  - Their memory is a mirror and not a split: the whole dictionary,
+    code included, is in a read/write block, and newly compiled code is
+    copied into a read/execute block directly below it, where it runs.
+    A register holds the base, since the load address differs each
+    run. It is a fallback for a Mac port and not a reason to change
+    the split. What it suggests for the split is in
+    `docs/Engine_Plan.md`, "Relocation and macOS".
 
 - [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
       512 KB used after step 7, 43 KB left. The total may be raised
