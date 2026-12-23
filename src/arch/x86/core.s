@@ -104,6 +104,7 @@
 # same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 # longer than COPY_MAX bytes is called all the same.
 .equ COPY, 1
+.equ COPY_FORM, 2
 .equ COPY_MAX, 24
 # THROW code for an interpreter error that has ALREADY been reported by the
 # word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
@@ -151,9 +152,12 @@
 #   known: optional K_ code: how it compiles with its top operand known
 #   inputs: with F2_PURE, how many stack items it takes
 #   copy:  COPY if a reference to it may be its own instructions and not a call.
-#          They end at a label, .L<label>_end, in front of the ret
+#          They end at a label, .L<label>_end, in front of the ret.
+#          COPY_FORM if other instructions do it instead: those from .L<label>_form
+#          to .L<label>_form_end, after the routine
 # A primitive has no source, so the last three go where a loaded word has its
-# source offset; what is kept for the third is how many bytes to copy.
+# source offset; what is kept for the third is how many bytes to copy, and how far
+# into the routine they start.
 .macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0, copy=0
 .section .data
 .balign 8
@@ -177,7 +181,9 @@
     .word 0
 \entry\()_off:
     .byte \known, \inputs
-    .if \copy
+    .if \copy == COPY_FORM
+    .byte .L\label\()_form_end - .L\label\()_form, .L\label\()_form - \label
+    .elseif \copy == COPY
     .byte .L\label\()_end - \label, 0
     .else
     .word 0
@@ -351,7 +357,8 @@ forth_question_dup:
 
 # >R ( x -- ) ( R: -- x )
 # Move top of data stack to return stack.
-# Must juggle around the return address left by CALL.
+# Must juggle around the return address left by CALL. In a definition there is
+# none in the way, so what is copied there (COPY_FORM) is the code at _form.
 # Marked F_COMPILE_ONLY — outer interpreter rejects in interpret mode.
 .balign 16
 .global forth_to_r
@@ -362,6 +369,12 @@ forth_to_r:
     add $CELL, %r15             # pop data stack
     push %rcx                   # push x to return stack
     push %rax                   # restore return address
+    ret
+.Lforth_to_r_form:
+    mov (%r15), %rax
+    add $CELL, %r15
+    push %rax
+.Lforth_to_r_form_end:
     ret
 
 # R> ( -- x ) ( R: x -- )
@@ -376,6 +389,12 @@ forth_r_from:
     sub $CELL, %r15
     mov %rcx, (%r15)            # push x to data stack
     ret
+.Lforth_r_from_form:
+    pop %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
+.Lforth_r_from_form_end:
+    ret
 
 # R@ ( -- x ) ( R: x -- x )
 # Copy top of return stack to data stack (non-destructive).
@@ -386,6 +405,12 @@ forth_r_fetch:
     mov 8(%rsp), %rax           # x is just below the return address
     sub $CELL, %r15
     mov %rax, (%r15)
+    ret
+.Lforth_r_fetch_form:
+    mov (%rsp), %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
+.Lforth_r_fetch_form_end:
     ret
 
 # 2>R ( x1 x2 -- ) ( R: -- x1 x2 )
@@ -399,6 +424,12 @@ forth_two_to_r:
     pushq (%r15)                # x2, on top
     add $2*CELL, %r15           # pop both
     push %rax                   # restore return address
+    ret
+.Lforth_two_to_r_form:
+    pushq CELL(%r15)
+    pushq (%r15)
+    add $2*CELL, %r15
+.Lforth_two_to_r_form_end:
     ret
 
 # 2R> ( -- x1 x2 ) ( R: x1 x2 -- )
@@ -415,6 +446,14 @@ forth_two_r_from:
     mov %rdx, CELL(%r15)
     mov %rcx, (%r15)
     ret
+.Lforth_two_r_from_form:
+    pop %rcx
+    pop %rdx
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+.Lforth_two_r_from_form_end:
+    ret
 
 # 2R@ ( -- x1 x2 ) ( R: x1 x2 -- x1 x2 )
 # Copy the top pair of the return stack: R> R> 2DUP >R >R SWAP.
@@ -427,6 +466,14 @@ forth_two_r_fetch:
     sub $2*CELL, %r15
     mov %rdx, CELL(%r15)
     mov %rcx, (%r15)
+    ret
+.Lforth_two_r_fetch_form:
+    mov (%rsp), %rcx
+    mov CELL(%rsp), %rdx
+    sub $2*CELL, %r15
+    mov %rdx, CELL(%r15)
+    mov %rcx, (%r15)
+.Lforth_two_r_fetch_form_end:
     ret
 
 # + ( a b -- a+b )
@@ -2605,11 +2652,15 @@ compile_item:
 # how many bytes of it there are before its ret, from its header, or 0 if it may
 # not be copied. The instructions come from the routine itself, so the two cannot
 # differ.
+# The words on the return stack find a return address in their way when they are
+# called and none in a definition. Theirs is a form of its own, beside the routine,
+# and bits 8-15 of R10 say how far into the routine it starts.
 # If it is not copied it is a call, and copy_word goes by RSI as compile_plain_ref
 # does. copy_or_call is for a comparison, and none of those is F2_CALLED.
-# Clobbers RAX, RCX, RDX.
+# Clobbers RAX, RCX, RDX, R10.
 copy_word:
-    lea -1(%r10), %ecx              # 0 is over the limit too
+    movzbl %r10b, %ecx
+    dec %ecx                        # 0 is over the limit too
     cmp $COPY_MAX, %ecx
     jae .Lcpr_call
     jmp .Lcw_copy
@@ -2621,9 +2672,10 @@ copy_or_call:
     CHECK_DICT COPY_MAX
     push %rsi
     push %rdi
-    mov %rax, %rsi
+    movzbl %r10b, %ecx
+    shr $8, %r10d
+    lea (%rax,%r10), %rsi
     mov %r13, %rdi
-    mov %r10d, %ecx
     cld
     rep movsb
     mov %rdi, %r13
@@ -2645,7 +2697,7 @@ known_word:
     mov %rdx, %rax
     call meta_from_entry            # clobbers RCX
     movzwl 4(%rax), %ecx            # CL = K_ code, CH = inputs
-    movzbl 6(%rax), %r10d           # bytes to copy; nothing below changes R10
+    movzwl 6(%rax), %r10d           # what copy_word takes; nothing below changes R10
     testb $F2_PURE, 9(%rdx)
     jz 1f
     movzbl %ch, %edi
@@ -8970,12 +9022,12 @@ DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE,
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
-DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
+DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM
 DEFWORD dict_tick,       "'",          forth_tick,        dict_two_r_fetch, F_IMMEDIATE
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE, F2_WAITS
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE, F2_WAITS

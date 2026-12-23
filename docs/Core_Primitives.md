@@ -142,6 +142,7 @@ them if they apply, on both architectures:
 | `F2_WAITS` | an immediate word that sees to what is waiting to be compiled itself, or has no need to |
 | a `K_` code | the compiler has a form of it with the top operand built in (`known_table`), or it is a comparison, which can join the branch after it |
 | `COPY` | it is short, runs straight through to one `ret`, and means the same at any address, so a definition gets a copy of its instructions. It also needs the label `.L<label>_end:` in front of the `ret` |
+| `COPY_FORM` | x86-64, a word on the return stack: what is copied is a form of it that expects no return address there |
 
 ```
 DEFWORD dict_add, "+", forth_add, dict_rot, 0, F2_PURE, K_ADD, 2, COPY

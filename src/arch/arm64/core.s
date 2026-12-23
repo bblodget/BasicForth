@@ -384,7 +384,8 @@ forth_question_dup:
 1:  RET
 
 // >R ( x -- ) ( R: -- x )
-// Move top of data stack to return stack.
+// Move top of data stack to return stack. The return address is in X30 and not in
+// the way, so these six do the same when they are copied into a definition.
 // ARM64: BL puts return address in X30, not on SP, so we can push directly.
 // Uses 16-byte slots to maintain SP alignment.
 // Marked F_COMPILE_ONLY — outer interpreter rejects in interpret mode.
@@ -393,6 +394,7 @@ forth_to_r:
 
     LDR X9, [X19], #CELL       // pop x from data stack
     STR X9, [SP, #-16]!        // push x to return stack (16-byte aligned)
+.Lforth_to_r_end:
     RET
 
 // R> ( -- x ) ( R: x -- )
@@ -402,6 +404,7 @@ forth_r_from:
 
     LDR X9, [SP], #16          // pop x from return stack
     STR X9, [X19, #-CELL]!     // push x to data stack
+.Lforth_r_from_end:
     RET
 
 // R@ ( -- x ) ( R: x -- x )
@@ -411,6 +414,7 @@ forth_r_fetch:
 
     LDR X9, [SP]               // peek x from return stack
     STR X9, [X19, #-CELL]!     // push x to data stack
+.Lforth_r_fetch_end:
     RET
 
 // 2>R ( x1 x2 -- ) ( R: -- x1 x2 )
@@ -422,6 +426,7 @@ forth_two_to_r:
     LDP X9, X10, [X19], #2*CELL // X9 = x2 (top), X10 = x1
     STR X10, [SP, #-16]!       // x1
     STR X9, [SP, #-16]!        // x2, on top
+.Lforth_two_to_r_end:
     RET
 
 // 2R> ( -- x1 x2 ) ( R: x1 x2 -- )
@@ -432,6 +437,7 @@ forth_two_r_from:
     LDR X9, [SP], #16          // X9 = x2
     LDR X10, [SP], #16         // X10 = x1
     STP X9, X10, [X19, #-2*CELL]!
+.Lforth_two_r_from_end:
     RET
 
 // 2R@ ( -- x1 x2 ) ( R: x1 x2 -- x1 x2 )
@@ -442,6 +448,7 @@ forth_two_r_fetch:
     LDR X9, [SP]               // X9 = x2
     LDR X10, [SP, #16]         // X10 = x1, one slot down
     STP X9, X10, [X19, #-2*CELL]!
+.Lforth_two_r_fetch_end:
     RET
 
 // + ( a b -- a+b )
@@ -9791,12 +9798,12 @@ DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE,
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
-DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED
-DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED
+DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
+DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
+DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
+DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
+DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
+DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
 DEFWORD dict_tick,       "'",          forth_tick,        dict_two_r_fetch, F_IMMEDIATE
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE, F2_WAITS
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE, F2_WAITS

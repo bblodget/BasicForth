@@ -12647,7 +12647,7 @@ tj "a primitive"                           'depth'             1
 tj "a word that is not clean"              'r'                 0
 tj "a word that calls one that is not"     'q'                 0
 tj "execute"                               "['] p execute"     0
-tj "a primitive that has to be called"     '1 >r r>'           0
+tj "a primitive that has to be called"     "1 [ ' >r compile, ' r> compile, ]"  0
 tj "a word compiled by its xt"             "[ ' p compile, ]"  0
 tj "nothing, after a call"                 'p 5'               0
 tj "an empty definition"                   ''                  0
@@ -13333,12 +13333,41 @@ wt "a copy, then a call"                  ': t dup pa ; : u t pb ; [[ 7 u ]] . .
 wt "a copy between a call and an exit"    ': t if pa dup exit then pb over ; : u t pb ; [[ 1 2 -1 u ]] . . . [[ 1 2 0 u ]] . . .'  "[AB] 2 2 1 [BB] 1 2 1"
 wt "a copy, where an if and a call meet"  ': t if pa then drop ; : u t pb ; [[ 5 1 u 5 0 u ]] depth .'  "[ABB] 0"
 
+# --- the return stack ---
+# These six find their caller's return address on the return stack when they are
+# called, and none when they are copied. Each line runs both kinds on the same
+# numbers: a word compiled as usual, and one that calls them by their xts.
+wcr() { wx "return stack words: $1"  ": cc parse-word find drop compile, ; immediate
+: a $2 ; : b $3 ;
+11 22 33 44 a . . . . . depth 100 + . 11 22 33 44 b . . . . . depth 100 + ."  "$4 100 $4 100"; }
+wcr ">r and r>"        '>r >r 1 r> r>'                'cc >r cc >r 1 cc r> cc r>'               "44 33 1 22 11"
+wcr "r@"               '>r r@ r> 1+'                  'cc >r cc r@ cc r> 1+'                    "45 44 33 22 11"
+wcr "2>r and 2r>"      '2>r 1 2r>'                    'cc 2>r 1 cc 2r>'                         "44 33 1 22 11"
+wcr "2r@"              '2>r 2r@ 2r> 2drop 1'          'cc 2>r cc 2r@ cc 2r> 2drop 1'            "1 44 33 22 11"
+wcr "a pair, one by one"  '2>r r@ r> r> + + 1 2 rot'  'cc 2>r cc r@ cc r> cc r> + + 1 2 rot'    "121 2 1 22 11"
+wcr "one by one, a pair"  '>r >r 2r> 1'               'cc >r cc >r cc 2r> 1'                    "1 33 44 22 11"
+wcr "one kind, then the other"  '>r 2>r cc 2r> cc r> 1' 'cc >r cc 2>r 2r> r> 1'                 "1 44 33 22 11"
+wq "r> drop, past its caller"    ': r1 65 emit r> drop ; : t r1 66 emit ; : u t 67 emit ; u : t2 r1 ; : u2 t2 68 emit ; u2'  "ACAD"
+wq "exit between them"           ': t >r r@ 5 > if r> 1+ exit then r> 1- ; 9 t . 3 t .'  "10 2"
+wq "exit in a loop, past them"   ': t >r 9 0 do i 4 = if i unloop r> + exit then loop r> ; 100 t .'  "104"
+wq "around a loop, and in one"   ': t >r 0 3 0 do i >r 10 0 do 1+ loop r> + loop r> + ; 100 t .'  "133"
+wq "with i in a loop"            ': t 3 0 do i dup >r 1+ r> * . i . loop ; t'  "0 0 2 1 6 2"
+wq "with locals"                 ': t {: a b :} a >r b >r a b + r> r> - * ; 7 3 t . (lp@) (lp0@) = .'  "-40 -1"
+wq "with locals, and exit"       ': t {: a :} a >r a 5 > if r> exit then r> negate ; 7 t . 3 t . (lp@) (lp0@) = .'  "7 -3 -1"
+wq "with recurse"                ': t dup if dup >r 1- recurse r> + then ; 100 t .'  "5050"
+wq "of a known number"           ': t 5 >r v >r 7 r> ! r> v @ + ; t .'  "12"
+wq "across a branch"             ': t swap >r if r> 1+ else r> 1- then ; 5 0 t . 5 1 t .'  "4 6"
+wq "around a call"               ': t >r 2 sq r> sq ; 5 t . .'  "25 4"
+wq "postponed"                   ': m postpone >r ; immediate : m2 postpone r> ; immediate : t m 1 m2 ; 8 t . .'  "8 1"
+wq "around catch"                ': t >r '"['] sq catch r> ; 4 9 t . . . : t2 >r ['] abort catch r> ; 9 t2 . ."  "9 0 16 9 -1"
+wq "not to be jumped to"         ': r1 r> drop ; : t 1 >r r> drop r1 ; : u t 5 . ; u 6 .'  "5 6"
+
 # --- faults ---
 # Each word with one item too few. The fault is inside the definition and not in
 # the primitive, and has to be the same stack underflow.
 wcu_words=("dup" "drop" "1 swap" "1 over" "1 +" "1 -" "negate" "1 *" "1+" "1-" "abs" "1 min" "1 max" "1 =" "1 <>" "1 <" "1 >" "1 <=" "1 >="
     "0=" "0<>" "0<" "0>" "1 and" "1 or" "1 xor" "invert" "1 2 rot" "1 nip" "1 tuck" "1 2dup" "1 2drop" "1 lshift" "1 rshift" "2/"
-    "1 u<" "1 u<=" "1 u>=" "s>d" "1 um*" "1 m*" "@" "c@" "w@" "l@" "2@" "v !" "v c!" "v w!" "v l!" "v +!" "1 v 2!" "pick" ">body" "defer@")
+    "1 u<" "1 u<=" "1 u>=" "s>d" "1 um*" "1 m*" "@" "c@" "w@" "l@" "2@" "v !" "v c!" "v w!" "v l!" "v +!" "1 v 2!" "pick" ">body" "defer@" ">r" "1 2>r")
 wcu_src='variable v 8 allot'
 for w in "${wcu_words[@]}"; do
     # the operands go in by another word, so that nothing is known and it is a copy
@@ -13383,13 +13412,15 @@ hw_check "the dictionary is full in the middle of a copy, at 33 places" \
 section "Copied Primitives: What Gets Compiled"
 # =========================================================================
 # The code of a definition that holds one of them is the primitive's, byte for
-# byte, and this long: x86-64 first, then ARM64.
+# byte, and this long: x86-64 first, then ARM64. The return stack words of x86-64
+# are the exception: the first instructions differ, for want of a return address.
 wcp=('dup 10 8' 'drop 7 8' 'swap 14 16' 'over 11 8' '+ 10 16' '- 10 16' 'negate 3 12' '@ 9 12' '! 14 12' '+! 17 20'
      '2! 22 16' '2@ 20 12' 'c@ 9 12' 'c! 13 12' '* 13 16' '1+ 4 12' '1- 4 12' 'abs 14 16' 'min 20 20' 'max 20 20'
      '= 21 20' '<> 21 20' '< 21 20' '> 21 20' '<= 21 20' '>= 21 20' '0= 15 16' '0<> 15 16' '0< 10 12' '0> 15 16'
      'and 10 16' 'or 10 16' 'xor 10 16' 'invert 3 12' 'rot 22 24' 'nip 10 8' 'tuck 22 24' '2dup 18 20' '2drop 11 12'
      'here 7 4' 'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
-     'u< 21 20' 'u<= 21 20' 'u>= 21 20' '>body 10 12' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12' 'defer@ 10 12')
+     'u< 21 20' 'u<= 21 20' 'u>= 21 20' '>body 10 12' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12' 'defer@ 10 12'
+     '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 12' '2r> 13 12' '2r@ 20 12')
 wcp_src="$wk_pre
 true (optimize) !"
 for w in "${wcp[@]}"; do wcp_src="$wcp_src
@@ -13397,8 +13428,9 @@ s\" ${w%% *}\" copied?"; done
 wcp_out=$(run_forth "$wcp_src" | sed '/^> /d')
 for w in "${wcp[@]}"; do
     read -r w wcp_n wcp_arm <<< "$w"
+    wcp_as=same; [[ $wk_arch = x86 && $w =~ ^2?(\>r|r[\>@])$ ]] && wcp_as=DIFFERS
     [ $wk_arch = arm64 ] && wcp_n=$wcp_arm
-    hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n same"
+    hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
 done
 # Beside other things: the sizes add up, less those of an empty definition.
 wsz 'dup *'                     23 24
@@ -13438,7 +13470,7 @@ if [ $ck_status = 3 ]; then
     ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
-    "$ck_status ${ck_out%%:*}"  "0 56 may be copied"
+    "$ck_status ${ck_out%%:*}"  "0 62 may be copied"
 
 # =========================================================================
 # Summary

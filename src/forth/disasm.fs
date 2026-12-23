@@ -259,11 +259,13 @@ variable (d-past)                           \ lines before this are named alread
 variable (d-best)
 : (nt>copy) ( nt -- u )                     \ bytes a reference copies, or 0
     (nt>xtf) dup 12 + w@ $FFFF = if 18 + c@ else drop 0 then ;
+: (nt>form) ( nt -- addr )                  \ where the bytes to copy start
+    dup (nt>xt) swap (nt>xtf) 19 + c@ + ;
 \ On x86-64 `if` starts as `drop` does, and goes on to test %rax.
 : (d-if?) ( addr -- f )  (d-x86?) if l@ $FFFFFF and $C08548 = else drop false then ;
 : (d-copy?) ( addr nt -- f )                \ is this primitive laid down here?
     dup (nt>copy) ?dup 0= if 2drop false exit then
-    swap (nt>xt) swap >r                    ( addr xt ) ( R: u )
+    swap (nt>form) swap >r                  ( addr form ) ( R: u )
     over r@ + dup (d-lim) @ >  swap (d-if?) or if 2drop r> drop false exit then
     r@ swap r> compare 0= ;
 : (d-copy>nt) ( addr -- nt | 0 )
@@ -278,7 +280,8 @@ variable (d-best)
     dup (d-past) @ < if drop type cr exit then
     dup (d-copy>nt) ?dup 0= if drop (d-annotate) exit then
     tuck (nt>copy) + (d-past) !                                 ( a u nt )
-    -rot type ."   \ " (nt>name) type cr ;
+    -rot type ."   \ " (nt>name) 2dup type
+    s" r@" compare 0= if ."  or i" then cr ;    \ in a loop, the index is there
 
 \ --- dictionary words: split into code spans (objdump) + data spans ---
 : (d-rm-tmp) ( -- ) (d-tmp) (d-tmp#) @ (sh-rm) ;

@@ -123,10 +123,11 @@ DEFWORD entry, "name", label, link, flags, type, known, inputs, copy
 | `type`    | Optional Flags2 byte (default 0): `F2_CALLED`, `F2_PURE`, `F2_WAITS` |
 | `known`   | Optional `K_` code (default 0): how the word compiles when its top operand is known |
 | `inputs`  | With `F2_PURE`, how many stack items the word takes |
-| `copy`    | Optional `COPY`: a definition gets a copy of the code and not a call to it. The label `.L<label>_end` has to stand in front of the `ret` |
+| `copy`    | Optional `COPY`: a definition gets a copy of the code and not a call to it. The label `.L<label>_end` has to stand in front of the `ret`. `COPY_FORM` on x86-64: the copy is of the code from `.L<label>_form` to `.L<label>_form_end`, after the routine |
 
 A primitive has no source text, so the four bytes of the header's source offset
-hold `known`, `inputs`, the number of bytes to copy (0 without `COPY`), and a 0.
+hold `known`, `inputs`, the number of bytes to copy (0 without `COPY`), and how far
+into the routine they start (0 without `COPY_FORM`).
 See "Primitives Copied in Place" in [Compiler.md](Compiler.md).
 
 Entries are chained newest-first. The last entry defined is the head of the

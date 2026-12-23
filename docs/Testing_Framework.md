@@ -197,6 +197,8 @@ ends of every range, and counts how often the three disagree.
 `tests/check_copied_primitives.py` assembles both `core.s` files and reads the
 machine code of every primitive, to find the ones whose instructions work
 anywhere: no jump, no call, no address, no return stack, one return at the end.
+The words that work on the return stack may use it, and may not look for a return
+address there.
 Those may carry `COPY` in their header (see "Primitives Copied in Place" in
 [Compiler.md](Compiler.md)). The integration suite runs it:
 

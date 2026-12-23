@@ -13,6 +13,11 @@ wherever it sits and does not look at how it was reached: no call, no jump, no
 operand that is relative to the instruction, nothing done to the return stack or
 the return address, and one return, at the end.
 
+The words that work on the return stack, marked F2_CALLED, are the exception to
+the last of these. What is copied may use it, but may not look for a return
+address. On x86-64 that is other code than the routine's, COPY_FORM, laid down
+after it. On ARM64 the routine leaves X30 alone and is copied as it is.
+
 So this assembles each core.s and disassembles what comes out: the same code that
 is linked into the binary, with a relocation left in it wherever an instruction
 holds an address. It checks each marked primitive, that the number of bytes
@@ -67,13 +72,13 @@ def tools(arm):
 
 
 def marks(path):
-    """name -> (entry, label, marked?), in the order of the source."""
+    """name -> (entry, label, mark or "", F2_CALLED?), in the order of the source."""
     found = {}
     for line in open(path):
         if line.startswith("DEFWORD "):
             f = re.findall(r'"(?:\\.|[^"])*"|[^,\s]+', line[8:])
             found[f[1].strip('"').replace("\\\\", "\\").replace('\\"', '"')] = \
-                (f[0], f[2], "COPY" in f[8:])
+                (f[0], f[2], f[8] if len(f) > 8 else "", "F2_CALLED" in f)
     return found
 
 
@@ -82,7 +87,7 @@ def limit(path):
 
 
 def routines(path, prefix, arm):
-    """(label -> [(bytes, instruction, relocated?)], entry -> bytes to copy)."""
+    """(label -> [(bytes, instruction, relocated?)], entry -> (bytes to copy, from))."""
     def run(tool, *args):
         return subprocess.run([prefix + tool, *args], check=True, text=True,
                               capture_output=True, cwd=os.path.dirname(path)).stdout
@@ -110,11 +115,12 @@ def routines(path, prefix, arm):
         for line in run("nm", obj).splitlines():
             m = re.match(r"([0-9a-f]+) d (dict_\w+)_off$", line)
             if m:
-                sizes[m.group(2)] = blob[int(m.group(1), 16) + 2]
+                at = int(m.group(1), 16)
+                sizes[m.group(2)] = blob[at + 2], blob[at + 3]
     return code, sizes
 
 
-def body(code, arm):
+def body(code, arm, rstack):
     """(why it may not be copied, or None; the bytes in front of its return)."""
     length = 0
     for size, text, moved in code:
@@ -123,15 +129,28 @@ def body(code, arm):
         if op in ("ret", "retq"):
             return None, length
         length += size
-        if not (SAFE_ARM if arm else SAFE_X86).match(op):
+        if not (SAFE_ARM if arm else SAFE_X86).match(op) \
+                and not (rstack and re.match(r"(push|pop)q?$", op)):
             return "has `%s`" % text, length
         if moved or "(%rip)" in args:
             return "holds an address: `%s`" % text, length
-        if re.search(r"\bsp\b|\b[xw]30\b|\bx29\b" if arm else r"%[er]?[sb]pl?\b", args):
+        if arm and re.search(r"\b[xw]30\b|\bx29\b", args):
+            return "uses the return address: `%s`" % text, length
+        if not rstack and re.search(r"\bsp\b" if arm else r"%[er]?[sb]pl?\b", args):
             return "uses the return stack: `%s`" % text, length
         if arm and op == "ldr" and "[" not in args:
             return "holds an address: `%s`" % text, length
     return "has no return", length
+
+
+def skip(code, start):
+    """The instructions from START bytes in, or none if one does not start there."""
+    at = 0
+    for i, (size, _, _) in enumerate(code):
+        if at >= start:
+            return code[i:] if at == start else []
+        at += size
+    return []
 
 
 def main():
@@ -147,8 +166,12 @@ def main():
             continue
         code, sizes = routines(os.path.abspath(path), prefix, arm)
         most, good = limit(path), set()
-        for name, (entry, label, marked) in what.items():
-            why, length = body(code.get(label, []), arm)
+        for name, (entry, label, marked, called) in what.items():
+            length, start = sizes[entry]
+            form = marked == "COPY_FORM"
+            held = length
+            why, length = body(skip(code.get(label, []), start), arm,
+                               called and (arm or form))
             if not why and length <= most:
                 good.add(name)
             say = None
@@ -156,13 +179,15 @@ def main():
                 say = "is marked COPY, and " + why
             elif marked and length > most:
                 say = "is marked COPY, and is %d bytes long: the limit is %d" % (length, most)
-            elif sizes[entry] != (length if marked else 0):
-                say = "is %d bytes long, and its header says %d" % (length, sizes[entry])
+            elif held != (length if marked else 0):
+                say = "is %d bytes long, and its header says %d" % (length, held)
+            elif bool(start) != form:
+                say = "starts %d bytes in, and is marked %s" % (start, marked or "nothing")
             if say:
                 wrong.append("%s: %s %s" % (arch, name, say))
         fits.append(good)
     for name in sorted(set(words[0]) | set(words[1])):
-        have = [w.get(name, (0, 0, False))[2] for w in words]
+        have = [bool(w.get(name, (0, 0, ""))[2]) for w in words]
         if have[0] != have[1]:
             wrong.append("%s is marked COPY on one architecture only" % name)
         elif not have[0] and fits and all(name in f for f in fits) \
@@ -174,7 +199,7 @@ def main():
         print(line)
     if missing:
         print("not disassembled, for want of its binutils: " + " ".join(missing))
-    print("%d may be copied: %s" % (sum(m for _, _, m in words[0].values()),
+    print("%d may be copied: %s" % (sum(bool(w[2]) for w in words[0].values()),
                                     " ".join(n for n, w in words[0].items() if w[2])))
     return 1 if wrong else 3 if missing else 0
 

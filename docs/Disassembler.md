@@ -86,11 +86,13 @@ That turns the listing into a readable decompile of the definition.
 Copied in Place"). The first instruction of the copy has the primitive's name
 beside it, and the rest of it follows with none, as `dup` and `*` do above. The
 compiler keeps no record of a copy: `dis` compares the bytes of the listing with
-every primitive that may be copied and takes the longest that matches. Two
+every primitive that may be copied and takes the longest that matches. Three
 things follow from that:
 
 - **Other code with the same bytes gets the name.** `1 +` compiles to the one
   instruction that `1+` is, and is shown as `\ 1+`.
+- **`i` and `r@` are the same instructions,** since the index of a loop is on top of
+  the return stack. Both are shown as `\ r@ or i`.
 - **The code of an `if` starts like a `drop`** on x86-64. The `test` that comes
   after it tells them apart, so an `if` has no name.
 

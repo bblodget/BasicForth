@@ -190,7 +190,7 @@ The bytes come from the primitive itself, in the running binary. There is no
 second version of it to keep in step, so a copy does what a call does, down to
 the item it reads first and the `stack underflow` that ends in.
 
-These are copied, 56 of them, the same on both architectures:
+These are copied, 62 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
@@ -200,11 +200,32 @@ These are copied, 56 of them, the same on both architectures:
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 | memory | `@` `!` `+!` `2@` `2!` `c@` `c!` `w@` `w!` `l@` `l!` |
 | dictionary | `here` `>body` `defer@` |
+| return stack | `>r` `r>` `r@` `2>r` `2r>` `2r@` |
 
 **Which primitives can be.** One whose code means the same at another address and
 without a return address under it: straight through from its first instruction to
 a single return at the end, with no call, no jump, no address of a variable or of
 another routine, and no use of the return stack.
+
+**The return stack words are the exception.** When `>r` is called, its own return
+address is on the return stack in front of the caller's items. When it is copied
+there is none. On ARM64 that makes no difference, since the address is in X30, and
+the routines are copied as they are. On x86-64 each of the six has a second form
+for a definition, written by hand and laid down behind the routine:
+
+```
+forth_to_r:                          .Lforth_to_r_form:
+    pop  %rax                            mov  (%r15), %rax
+    mov  (%r15), %rcx                    add  $CELL, %r15
+    add  $CELL, %r15                     push %rax
+    push %rcx                        .Lforth_to_r_form_end:
+    push %rax                            ret
+    ret
+```
+
+`DEFWORD` says `COPY_FORM` for these, and the header holds how far into the routine
+the form starts. A definition that uses one of them is still
+[not clean](#which-callees-are-safe): what they take may be its return address.
 
 **The mark is a length.** A primitive's `DEFWORD` ends with `COPY`, and a label
 stands in front of its `ret`:
@@ -234,15 +255,14 @@ stops it before it has written anything.
 **These stay calls:**
 
 - a primitive that is not marked, because it loops, branches, calls, traps, or
-  uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `type`, and
-  the return stack words;
+  uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `type`;
 - a reference with no header, from `compile,`;
 - a reference to LATEST;
 - the calls the compiler lays down itself, such as the `over` and `=` of `of`.
 
 **At the end of a definition** a copy is not a call, so there is nothing to turn
 into a jump. HERE has moved past `tail_end`, and the definition ends in a return.
-It leaves the definition [clean](#which-callees-are-safe), as the call would.
+It leaves the definition [clean](#which-callees-are-safe) or not, as the call would.
 
 **No record is kept** of what was copied. `dis` finds the name by comparing the
 bytes with the primitives (see [Disassembler.md](Disassembler.md)).
@@ -544,7 +564,8 @@ leaves the word that ran it, wherever in the definition that was.
 
 `F2_CALLED` (bit 5) marks the primitives that depend on having been called:
 `>r` `r>` `r@`, `2>r` `2r>` `2r@` and `lit`, which work on what is under their own return address,
-and `execute`. The runtimes of `s"` and `does>` depend on it too. They have no
+and `execute`. The first six are normally copied and not called. The flag still
+says that what they take may be the return address of the definition they are in. The runtimes of `s"` and `does>` depend on it too. They have no
 header, and the compiler calls them itself with a plain `compile_call`. A new
 primitive that pops, moves or reads past its own frame, or jumps to an xt, needs
 the flag: it goes in the `type` argument of `DEFWORD`. `tests/check_called_primitives.py`
