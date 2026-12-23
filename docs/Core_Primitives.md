@@ -141,13 +141,15 @@ them if they apply, on both architectures:
 | `F2_PURE`, with the number of inputs | it only works on the data stack and registers and cannot trap, so with known inputs the compiler runs it and keeps the answer |
 | `F2_WAITS` | an immediate word that sees to what is waiting to be compiled itself, or has no need to |
 | a `K_` code | the compiler has a form of it with the top operand built in (`known_table`), or it is a comparison, which can join the branch after it |
+| `COPY` | it is short, runs straight through to one `ret`, and means the same at any address, so a definition gets a copy of its instructions. It also needs the label `.L<label>_end:` in front of the `ret` |
 
 ```
-DEFWORD dict_add, "+", forth_add, dict_rot, 0, F2_PURE, K_ADD, 2
+DEFWORD dict_add, "+", forth_add, dict_rot, 0, F2_PURE, K_ADD, 2, COPY
 ```
 
-`tests/check_called_primitives.py` and `tests/check_known_primitives.py` compare
-the flags with the code, and run as part of the integration suite. A `K_` form
+`tests/check_called_primitives.py`, `tests/check_known_primitives.py` and
+`tests/check_copied_primitives.py` compare
+these with the code, and run as part of the integration suite. A `K_` form
 has to do exactly what the primitive does, for every input: `tests/waiting.fs`
 compares them.
 

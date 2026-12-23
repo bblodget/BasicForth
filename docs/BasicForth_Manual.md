@@ -764,8 +764,8 @@ the REPL like `abort`. `abort` and `abort"` are throws themselves (-1/-2), so
 
 `see` shows a word's source; `dis` shows the machine code it compiled to,
 decoded by the system's `objdump`. Colon words are listed from the
-dictionary with every `call` annotated with the word it targets — a readable
-view of what `:` actually built — and primitives are listed from the binary
+dictionary with every `call` annotated with the word it targets, and every short
+primitive that was copied in place with its name — a readable view of what `:` actually built — and primitives are listed from the binary
 itself:
 
 ```
@@ -774,14 +774,21 @@ itself:
 > : sq dup * ;
  ok
 > dis sq
-sq: 10 bytes at 0043AEE4 (dictionary)
-  43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
-  43aee9:  e9 df 68 fc ff    jmp    0x4017cd  \ *
+sq: 24 bytes at 0045E37C (dictionary)
+  45e37c:  49 8b 07          mov    (%r15),%rax  \ dup
+  45e37f:  49 83 ef 08       sub    $0x8,%r15
+  45e383:  49 89 07          mov    %rax,(%r15)
+  45e386:  49 8b 07          mov    (%r15),%rax  \ *
+  45e389:  49 83 c7 08       add    $0x8,%r15
+  45e38d:  49 f7 2f          imulq  (%r15)
+  45e390:  49 89 07          mov    %rax,(%r15)
+  45e393:  c3                ret
  ok
 ```
 
-The last word is jumped to and not called: `*` returns straight to whoever
-called `sq`.
+`dup` and `*` are short, so `sq` has their instructions in it. A longer word, or
+one of your own, is called. If it comes last it is jumped to, and returns
+straight to whoever called the definition.
 
 Works on both architectures (objdump does the decoding). `dis` also knows
 the compiler's inline-data idioms — the 8 bytes after a `call lit`, a

@@ -236,10 +236,16 @@ all.
 Under Subroutine Threaded Code, calling a Forth word is calling a
 subroutine. There is no inner interpreter and no dispatch loop:
 
-    bl  0x400b38  \ dup
+    bl  0x45e384  \ next-row
 
-The `\ dup` is `dis` reverse-mapping the target through the dictionary —
+The `\ next-row` is `dis` reverse-mapping the target through the dictionary —
 `objdump` supplies the address, BasicForth supplies the name.
+
+**A short primitive is not called.** Its own instructions are copied into the
+definition, and `dis` puts its name beside the first of them:
+
+    ldr x9, [x19]  \ dup
+    str x9, [x19, #-8]!
 
 **A word that holds data is not called.** Its number or address is built in
 where it is used, and `dis` names the word the address belongs to:

@@ -9,9 +9,28 @@ on-demand Linux dev module:
 > : sq dup * ;
  ok
 > dis sq
-sq: 10 bytes at 0043AEE4 (dictionary)
-  43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
-  43aee9:  e9 df 68 fc ff    jmp    0x4017cd  \ *
+sq: 24 bytes at 0045E37C (dictionary)
+  45e37c:  49 8b 07          mov    (%r15),%rax  \ dup
+  45e37f:  49 83 ef 08       sub    $0x8,%r15
+  45e383:  49 89 07          mov    %rax,(%r15)
+  45e386:  49 8b 07          mov    (%r15),%rax  \ *
+  45e389:  49 83 c7 08       add    $0x8,%r15
+  45e38d:  49 f7 2f          imulq  (%r15)
+  45e390:  49 89 07          mov    %rax,(%r15)
+  45e393:  c3                ret
+> : cube dup sq * ;
+ ok
+> dis cube
+cube: 29 bytes at 0045E3BC (dictionary)
+  45e3bc:  49 8b 07          mov    (%r15),%rax  \ dup
+  45e3bf:  49 83 ef 08       sub    $0x8,%r15
+  45e3c3:  49 89 07          mov    %rax,(%r15)
+  45e3c6:  e8 b1 ff ff ff    call   0x45e37c  \ sq
+  45e3cb:  49 8b 07          mov    (%r15),%rax  \ *
+  45e3ce:  49 83 c7 08       add    $0x8,%r15
+  45e3d2:  49 f7 2f          imulq  (%r15)
+  45e3d5:  49 89 07          mov    %rax,(%r15)
+  45e3d8:  c3                ret
 > dis dup
 dup: primitive at 004016E4 (in the binary)
 00000000004016e4 <forth_dup>:
@@ -52,16 +71,28 @@ which (the `CodeLen` field — see docs/Defining_Words.md):
 
 ## Annotation — the STC payoff
 
-Compiled code under Subroutine Threaded Code is largely `call` instructions,
+Compiled code under Subroutine Threaded Code calls one word after another,
 but a raw listing shows only target addresses. `dis` reverse-maps each
 line's target through the dictionary (walking the `LATEST` chain, matching
 the header `CodePtr` fields) and appends the word's name:
 
 ```
-  43aee4:  e8 fb 67 fc ff    call   0x4016e4  \ dup
+  45e3c6:  e8 b1 ff ff ff    call   0x45e37c  \ sq
 ```
 
 That turns the listing into a readable decompile of the definition.
+
+**A short primitive is not called but copied** (see docs/Compiler.md, "Primitives
+Copied in Place"). The first instruction of the copy has the primitive's name
+beside it, and the rest of it follows with none, as `dup` and `*` do above. The
+compiler keeps no record of a copy: `dis` compares the bytes of the listing with
+every primitive that may be copied and takes the longest that matches. Two
+things follow from that:
+
+- **Other code with the same bytes gets the name.** `1 +` compiles to the one
+  instruction that `1+` is, and is shown as `\ 1+`.
+- **The code of an `if` starts like a `drop`** on x86-64. The `test` that comes
+  after it tells them apart, so an `if` has no name.
 
 **A definition may end in a jump, with no return.** A call in the last place is
 compiled as a jump to the word (see docs/Compiler.md, "Tail Calls"), and the
@@ -105,7 +136,7 @@ happens to equal one of these addresses is named as if it were one. The body of 
 word ends where the next header starts, so an address past the last byte that was
 allotted may still be named for it, if nothing has been defined since.
 
-**A primitive may leave no call either.** With a number or an address in front of
+**A primitive may leave neither a call nor a copy.** With a number or an address in front of
 it, it is compiled as the instructions that do its work (see "Waiting Items" in
 docs/Compiler.md), and there is no name to show for it. What it works on is named:
 
@@ -128,7 +159,7 @@ t: 44 bytes at 00459C6C (dictionary)
   459c97:  c3                    ret
 ```
 
-**A comparison in front of `if`, `while` or `until` leaves no call.** The two are a
+**A comparison in front of `if`, `while` or `until` has no name either.** The two are a
 compare and a jump, and the jump is the opposite of the comparison, since it is
 taken when the answer is false:
 

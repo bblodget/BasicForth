@@ -192,6 +192,24 @@ suite runs it:
 operands on the stack, with one known and with both known, over values from the
 ends of every range, and counts how often the three disagree.
 
+## Which primitives may be copied
+
+`tests/check_copied_primitives.py` assembles both `core.s` files and reads the
+machine code of every primitive, to find the ones whose instructions work
+anywhere: no jump, no call, no address, no return stack, one return at the end.
+Those may carry `COPY` in their header (see "Primitives Copied in Place" in
+[Compiler.md](Compiler.md)). The integration suite runs it:
+
+    python3 tests/check_copied_primitives.py src/arch/x86/core.s src/arch/arm64/core.s
+
+A primitive that could have the mark and does not is an error, unless `LEFT_OUT`
+in the script gives a reason. The script needs the binutils of both architectures.
+With one of the two it checks what it can and exits with status 3, and the suite
+prints a SKIP line. A CI runner has one, so that line is in `tests/ci-skips.txt`.
+
+`tests/waiting.fs` compares each copied primitive with the primitive itself, called
+by its xt, over the same values as above.
+
 ## Standard word coverage
 
 `make coverage` asks the native build which words of the Forth 2012 standard it

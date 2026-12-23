@@ -10,18 +10,22 @@ indistinguishable from built-in primitives.
 
 BasicForth uses STC — compiled words are sequences of native CALL (x86) or
 BL (ARM64) instructions.  Each call targets the code address of the word
-being compiled, unless the word only holds data (see
-[below](#words-compiled-in-place)):
+being compiled:
 
 ```
 x86-64:                     ARM64:
-  call forth_dup              stp x29, x30, [sp, #-16]!   (prolog)
-  call forth_add              bl  forth_dup
-  <push 5>                    bl  forth_add
+  call depth                  stp x29, x30, [sp, #-16]!   (prolog)
+  call foo                    bl  depth
+  <push 5>                    bl  foo
   ret                         <push 5>
                               ldp x29, x30, [sp], #16     (epilog)
                               ret
 ```
+
+Not everything is a call. A word that only holds data is
+[compiled in place](#words-compiled-in-place), and so is a short primitive such
+as `dup` or `+`: its own instructions are
+[copied into the definition](#primitives-copied-in-place).
 
 A definition whose last word is a call ends in a jump to it instead, with no
 return of its own (see [Tail Calls](#tail-calls)).
@@ -96,9 +100,9 @@ writing out whatever that left [waiting](#waiting-items). It takes the xt and th
 code from the header's Flags2 byte (see
 [Defining_Words.md](Defining_Words.md)), and jumps through `compile_table`,
 which holds one compile routine for each of the sixteen values the code can
-have. A colon word, a primitive and an unassigned code compile as a plain call,
-which may become a jump at the end of the definition (see
-[Tail Calls](#tail-calls)).
+have. A colon word and an unassigned code compile as a plain call, which may
+become a jump at the end of the definition (see [Tail Calls](#tail-calls)). So
+does a primitive, unless one of the forms below applies to it.
 
 | Comes from | Header |
 |---|---|
@@ -165,11 +169,98 @@ A constant's number and a body's address wait like a number that was typed, so
 the shapes above are what they compile to when the next word has no use for
 them.
 
+### Primitives Copied in Place
+
+A reference to a short primitive compiles as the primitive's own instructions,
+without the return. `dup *` inside a definition is seven instructions on x86-64
+and six on ARM64, and no call:
+
+```
+x86-64                               ARM64
+  mov  (%r15),%rax                     ldr x9, [x19]          \ dup
+  sub  $8,%r15                         str x9, [x19,#-8]!
+  mov  %rax,(%r15)
+  mov  (%r15),%rax                     ldr x9, [x19], #8      \ *
+  add  $8,%r15                         ldr x10, [x19]
+  imulq (%r15)                         mul x10, x10, x9
+  mov  %rax,(%r15)                     str x10, [x19]
+```
+
+The bytes come from the primitive itself, in the running binary. There is no
+second version of it to keep in step, so a copy does what a call does, down to
+the item it reads first and the `stack underflow` that ends in.
+
+These are copied, 56 of them, the same on both architectures:
+
+| Group | Words |
+|---|---|
+| stack | `dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` `pick` |
+| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2/` `min` `max` `s>d` `um*` `m*` |
+| bits | `and` `or` `xor` `invert` `lshift` `rshift` |
+| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
+| memory | `@` `!` `+!` `2@` `2!` `c@` `c!` `w@` `w!` `l@` `l!` |
+| dictionary | `here` `>body` `defer@` |
+
+**Which primitives can be.** One whose code means the same at another address and
+without a return address under it: straight through from its first instruction to
+a single return at the end, with no call, no jump, no address of a variable or of
+another routine, and no use of the return stack.
+
+**The mark is a length.** A primitive's `DEFWORD` ends with `COPY`, and a label
+stands in front of its `ret`:
+
+```
+DEFWORD dict_dup, "dup", forth_dup, 0, 0, F2_PURE, 0, 1, COPY
+forth_dup:
+    ...
+.Lforth_dup_end:
+    ret
+```
+
+The assembler works out the distance from the first instruction to that label and
+`DEFWORD` keeps it in the header (see [Dictionary.md](Dictionary.md)). It is the
+number of bytes `copy_word` copies. In a primitive without the mark it is 0.
+
+**A copy is the last resort.** A primitive is folded if all its operands are known,
+takes its [short form](#one-known-operand) if the top one is, and a comparison
+[waits for a branch](#a-comparison-and-its-branch). Only what would then be a
+call is copied, and what waits is written out in front of it.
+
+**The limit is `COPY_MAX`,** 24 bytes: six instructions on ARM64. All the words
+above fit in it on both architectures, so the same words are copied on both. It
+is also how much room `copy_word` asks for, so running out of dictionary space
+stops it before it has written anything.
+
+**These stay calls:**
+
+- a primitive that is not marked, because it loops, branches, calls, traps, or
+  uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `type`, and
+  the return stack words;
+- a reference with no header, from `compile,`;
+- a reference to LATEST;
+- the calls the compiler lays down itself, such as the `over` and `=` of `of`.
+
+**At the end of a definition** a copy is not a call, so there is nothing to turn
+into a jump. HERE has moved past `tail_end`, and the definition ends in a return.
+It leaves the definition [clean](#which-callees-are-safe), as the call would.
+
+**No record is kept** of what was copied. `dis` finds the name by comparing the
+bytes with the primitives (see [Disassembler.md](Disassembler.md)).
+
+**A fault or a Ctrl-C** inside a copy is one inside the definition. The handlers
+recover both from wherever they happen, so nothing here is special to them.
+
+`tests/check_copied_primitives.py` reads the machine code of both `core.s` files
+and fails the integration suite if a marked primitive could not be copied, if its
+label is not at its return, if it is over the limit, or if the architectures mark
+different words. It fails as well for a primitive that could be copied and is not
+marked, unless the script's own list gives a reason.
+
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
-`(optimize)` is false, nothing waits, and every definition ends in a return. It is on by
-default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
+`(optimize)` is false. Nothing waits, no primitive is copied, and every definition
+ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
 `core.fs` loads, so the whole system is compiled that way; any other value
 leaves it on. A change while running applies to what is compiled after it.
 `make gates` runs the integration, lessons and standard suites both ways.
@@ -198,8 +289,9 @@ value and a type:
 | `WAIT_COMPARE` | a comparison or a zero test | not pushed: compiled as the flag it leaves |
 
 The type of a comparison also holds its `K_` code, whether its known operand is an
-address, and `WAIT_STACK` if it has none. The value is the operand, or with
-`WAIT_STACK` the word's xt.
+address, and `WAIT_STACK` if it has none. The value is the operand. With
+`WAIT_STACK` the value is the word's xt, and the type holds the number of bytes to
+copy, for the case that no branch takes it.
 
 The answer to a fold is an address if one of its inputs was and the answer is
 still inside the dictionary, so `buf 16 +` is an address and `end buf -` a number.
@@ -218,7 +310,7 @@ have seen without a queue.
 | the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `does>` `recurse` `[']`, strings, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
 | the outer interpreter, at the end of a line | what runs between lines |
-| `compile_ref` | calls, values, deferred words, `does>` words |
+| `compile_ref` | calls, copied primitives, values, deferred words, `does>` words |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
 Nine immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
@@ -304,8 +396,8 @@ x86-64                               ARM64
 - **It is not the last call.** `foo 4 +` ends in an add, HERE has moved past
   `tail_end`, and the definition ends in a return.
 
-A primitive's `DEFWORD` says all of this in its last three arguments: the flags,
-the `K_` code and, for a pure one, the number of inputs.
+A primitive's `DEFWORD` says all of this in three arguments: the flags, the `K_`
+code and, for a pure one, the number of inputs.
 `tests/check_known_primitives.py` reads both `core.s` files and fails the
 integration suite if a primitive with `F2_PURE` does anything but work on the data
 stack, if one that could have the flag does not, if the number of inputs is
@@ -360,9 +452,9 @@ x86-64                               ARM64
 when it joins the queue. Anything that joins after it, and any primitive, writes it
 out first (`wait_flag`). So `known_fold` and the `known_` routines never meet one.
 
-**A comparison that no branch takes is compiled as its flag:** the call to the
-primitive if its operands are on the stack, which may still become a jump at the
-end of a definition, or the short form with its operand built in. `5 < 0= if` makes
+**A comparison that no branch takes is compiled as its flag:** a copy of the
+primitive if its operands are on the stack, or the short form with its operand
+built in. `5 < 0= if` makes
 a flag of `5 <` and one compare and jump of `0= if`.
 
 These are not taken as one:
@@ -410,8 +502,8 @@ apply the same rules, so they convert the same returns.
 
 - **A call that may be a jump was the last thing compiled.** `compile_call_tail`
   notes where such a call ends (`tail_end`), and the note counts only while HERE
-  is still there. A number, a value, a primitive compiled in place or inline data
-  after the call ends it. So
+  is still there. A number, a value, a copied primitive or inline data after the
+  call ends it. So
   does the return that follows `(does>)` in a defining word, which is not
   compiled this way.
 - **No branch lands on the return** (`tail_join`). In `if foo then ;` the path
@@ -437,7 +529,7 @@ many return addresses as it likes.
 |---|---|---|
 | clean colon word | yes | yes |
 | colon word that is not clean | no | no |
-| primitive | yes | yes |
+| primitive | yes, if it is a call | yes |
 | primitive with `F2_CALLED` | no | no |
 | `does>` child of a clean defining word | yes, to the code after `does>` | yes |
 | `does>` child of another defining word | no | no |

@@ -215,10 +215,13 @@ instructions:
 
 ```
 ARM64:                    x86-64:
-  BL forth_dup              call forth_dup
-  BL forth_add              call forth_add
+  BL next_row               call next_row
+  BL next_col               call next_col
   RET                       ret
 ```
+
+The exceptions are words that only hold data and short primitives, which are
+compiled in place (see [Compiler.md](Compiler.md)).
 
 ARM64 advantage: every instruction is exactly 4 bytes (fixed-width encoding).
 x86-64: CALL is 5 bytes (1-byte opcode + 4-byte relative offset).
