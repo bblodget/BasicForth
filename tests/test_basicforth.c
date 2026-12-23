@@ -93,12 +93,12 @@ extern void test_to_r_r_from(void);
 extern void test_to_r_r_fetch_r_from(void);
 
 /* Engine init (defined in test_helper) */
-extern void init_engine(int64_t here_val, int64_t latest_val);
+extern void init_engine(int64_t latest_val);
 
 /* Data stack and dictionary (defined in core.s) */
 extern char data_stack_top;
-extern char dict_space;
-extern void strings_init(void);
+extern int64_t code_base, code_limit;
+extern void regions_init(void);
 extern char dict_include;
 /* base and sp0 live in thread-local storage (see the TLS block in core.s), so
    they must be declared __thread here or the link fails on a TLS/non-TLS
@@ -1631,10 +1631,10 @@ static void test_find(void)
     static struct { void *link; uint8_t flags_len; void *code; } noname;
     noname.link = &dict_include;
     noname.code = (void *)forth_dup;
-    init_engine((int64_t)&dict_space, (int64_t)&noname);
+    init_engine((int64_t)&noname);
     test_find_not_found("FIND: empty, past a :noname header", "");
     test_find_ok("FIND: the words behind a :noname header", "swap", forth_swap, -1);
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 }
 
 /* --- PARSE-WORD tests --- */
@@ -1780,7 +1780,7 @@ static void test_evaluate_number(void)
     int64_t *dsp_in, *dsp_out;
     const char *src = "42";
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
     /* Push c-addr and u for "42" */
     dsp_in = setup_2((int64_t)src, (int64_t)strlen(src));
@@ -1800,7 +1800,7 @@ static void test_evaluate_expression(void)
     int64_t *dsp_in, *dsp_out;
     const char *src = "3 4 +";
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
     dsp_in = setup_2((int64_t)src, (int64_t)strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
@@ -1818,7 +1818,7 @@ static void test_evaluate_preserves_source(void)
     int64_t *dsp_in, *dsp_out;
     const char *src = "99";
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
     /* Set up outer source context */
     setup_source("outer context here");
@@ -2180,7 +2180,7 @@ extern void forth_colon(void);
 extern void forth_semicolon(void);
 
 /*
- * Test forth_lit: compile a tiny code sequence in dict_space that
+ * Test forth_lit: compile a tiny code sequence in the code region that
  * calls forth_lit with inline value 42, then returns.
  * Execute it via call_primitive to verify the literal lands on stack.
  *
@@ -2200,10 +2200,10 @@ static void test_lit(void)
 {
     int64_t *dsp_in, *dsp_out;
 
-    /* Build a tiny function in dict_space that pushes literal 42 */
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    /* Build a tiny function in the code region that pushes literal 42 */
+    init_engine((int64_t)&dict_include);
 
-    uint8_t *code = (uint8_t *)&dict_space;
+    uint8_t *code = (uint8_t *)code_base;
 
 #if defined(__x86_64__)
     /* CALL forth_lit (E8 + rel32) */
@@ -2243,9 +2243,9 @@ static void test_lit_negative(void)
 {
     int64_t *dsp_in, *dsp_out;
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
-    uint8_t *code = (uint8_t *)&dict_space;
+    uint8_t *code = (uint8_t *)code_base;
 
 #if defined(__x86_64__)
     code[0] = 0xE8;
@@ -2279,7 +2279,7 @@ extern char dict_throw;         /* the newest built-in word: all of them */
 static int64_t eval_1(const char *src, int *depth)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     *depth = stack_depth(dsp_out);
@@ -2405,7 +2405,7 @@ static void test_compiler_state(void)
 static int last_way_out(const char *src)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     if (stack_depth(dsp_out) != 3) return '?';
@@ -2478,7 +2478,7 @@ static void test_tail_calls(void)
 static void shape(const char *src, char *out, size_t room)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     *out = 0;
@@ -2596,7 +2596,7 @@ static void test_waiting_forgotten(void)
     int64_t was = optimize, *dsp_in, *dsp_out;
     optimize = -1;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
-        init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+        init_engine((int64_t)&dict_throw);
         dsp_in = setup_2((int64_t)t[i].src, strlen(t[i].src));
         call_primitive(forth_evaluate, dsp_in, &dsp_out);
         if (wait_count == 0 && wait_direct == 0) pass(t[i].name);
@@ -2616,7 +2616,7 @@ static void test_waiting_room(void)
     uint8_t *end = (uint8_t *)&compiler_state_end, keep[256];
     int ok = 1;
     optimize = -1;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     memcpy(keep, end, sizeof keep);
     memset(end, 0xA5, sizeof keep);
     dsp_in = setup_2((int64_t)src, strlen(src));
@@ -2808,7 +2808,7 @@ int main(void)
     test_cstore();
 
     section("Dictionary Lookup");
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
     test_find();
 
     section("Parse Word");
@@ -2840,13 +2840,9 @@ int main(void)
     test_throw_zero();
 
     section("Compiler");
-    strings_init();
-
-    /* Make dict_space executable for compiler tests */
-    {
-        uintptr_t page = (uintptr_t)&dict_space & ~0xFFF;
-        mprotect((void *)page, 65536 + 4096, PROT_READ | PROT_WRITE | PROT_EXEC);
-    }
+    /* The code region is executable in the real program. */
+    regions_init();
+    mprotect((void *)code_base, code_limit - code_base, PROT_READ | PROT_WRITE | PROT_EXEC);
     test_lit();
     test_lit_negative();
     test_type_codes();

@@ -923,12 +923,12 @@ platform_init_guard_pages:
     test %rax, %rax
     jnz .Lguard_fail
 
-    # mprotect(dict_space, dict_space_end - dict_space, RWX)
+    # mprotect(code_base, code_limit - code_base, RWX)
     # STC compiles machine code into the dictionary; the dynamically-linked
     # binary maps .bss read-write only (unlike the old `ld -N` RWX segment).
     mov $SYS_mprotect, %rax
-    lea dict_space(%rip), %rdi
-    lea dict_space_end(%rip), %rsi
+    mov code_base(%rip), %rdi
+    mov code_limit(%rip), %rsi
     sub %rdi, %rsi
     mov $7, %rdx                # PROT_READ|PROT_WRITE|PROT_EXEC
     syscall

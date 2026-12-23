@@ -188,11 +188,18 @@
 .equ ABS_PATH_MAX,   1024           // getcwd + path build buffer size
 
 
-// CHECK_DICT n: verify HERE + n bytes fits in dict_space.
-// Always active — dictionary has no guard page.  Clobbers X9, X10.
-.macro CHECK_DICT n
-    ADRP X9, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X9, X9, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
+// CHECK_CODE n, CHECK_DATA n: verify that n more bytes fit in the region, for code
+// or for data. Neither has a guard page.  Clobber X9, X10.
+.macro CHECK_CODE n
+    ADR X9, code_limit
+    LDR X9, [X9]
+    ADD X10, X21, #\n
+    CMP X10, X9
+    B.HI dict_full
+.endm
+.macro CHECK_DATA n
+    ADR X9, data_limit
+    LDR X9, [X9]
     ADD X10, X21, #\n
     CMP X10, X9
     B.HI dict_full
@@ -2160,7 +2167,7 @@ forth_lit:
 // Clobbers X9, X10.
 .global compile_call
 compile_call:
-    CHECK_DICT 4
+    CHECK_CODE 4
     SUB X9, X0, X21                // X9 = offset in bytes
     ASR X9, X9, #2                 // X9 = offset in words (BL uses word offset)
     AND X9, X9, #0x3FFFFFF         // mask to 26 bits
@@ -2243,8 +2250,8 @@ compile_table:
 //                                                                1 instruction
 // A primitive may not need the call (known_word).
 compile_plain_ref:
-    ADRP X9, dict_space
-    ADD  X9, X9, :lo12:dict_space
+    ADR X9, code_base
+    LDR X9, [X9]
     CMP X0, X9
     B.LO known_word
     STP X29, X30, [SP, #-16]!
@@ -2294,8 +2301,8 @@ tail_judge:
     B.EQ .Ltj_done
     CMP W9, #T_DOES
     B.EQ .Ltj_does
-    ADRP X10, dict_space            // a colon word, then, that is not clean, or
-    ADD  X10, X10, :lo12:dict_space //   a primitive with no F2_CALLED
+    ADR X10, code_base              // a colon word, then, that is not clean, or
+    LDR X10, [X10]                  //   a primitive with no F2_CALLED
     CMP X0, X10
     B.HS .Ltj_unclean
     B .Ltj_may
@@ -2376,7 +2383,7 @@ compile_return:
     STR XZR, [X9]
     SUB X21, X21, #4                // take the call back
     BL compile_local_release
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X9, tail_restores
     LDR X10, [X9]
     ADD X10, X10, #1
@@ -2533,7 +2540,7 @@ compile_create_ref:
 compile_value_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
-    CHECK_DICT 24
+    CHECK_CODE 24
     LDR X0, [X0, #-CELL]            // the cell
     LDR W1, kt_fetch
     BL lay_at
@@ -2547,7 +2554,7 @@ compile_value_ref:
 compile_defer_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
-    CHECK_DICT 24
+    CHECK_CODE 24
     LDR X0, [X0, #-CELL]
     LDR W1, kt_fetch
     BL lay_at
@@ -2686,7 +2693,7 @@ compile_item:
     UBFX X2, X1, #16, #8            // bytes to copy
     TBNZ X1, #2, copy_or_call       // WAIT_STACK
     TBNZ X1, #1, lay_flag           // WAIT_COMPARE
-    CHECK_DICT 20
+    CHECK_CODE 20
     STP X29, X30, [SP, #-16]!
     MOV X2, #9
     BL lay_value
@@ -2789,7 +2796,7 @@ copy_or_call:
     CMP X9, #COPY_MAX
     B.HS compile_call_tail
 .Lcw_copy:
-    CHECK_DICT COPY_MAX
+    CHECK_CODE COPY_MAX
 1:  LDR W9, [X0], #4
     STR W9, [X21], #4
     SUBS X2, X2, #4
@@ -2904,12 +2911,12 @@ known_fold:
     B.LS 4f
     LDR X0, [X25, #-CELL]!
     MOV X1, X24
-    ADRP X9, dict_space
-    ADD  X9, X9, :lo12:dict_space
+    ADR X9, data_base
+    LDR X9, [X9]
     CMP X0, X9
     B.LO 3f
-    ADRP X9, dict_space_end
-    ADD  X9, X9, :lo12:dict_space_end
+    ADR X9, data_limit
+    LDR X9, [X9]
     CMP X0, X9
     B.LO 5f
 3:  MOV X1, #WAIT_NUMBER
@@ -3035,7 +3042,7 @@ known_take:
     BL wait_flush
     LDP X29, X30, [SP], #16
 known_room:
-    CHECK_DICT KNOWN_MAX
+    CHECK_CODE KNOWN_MAX
     RET
 known_pop:
     ADR X9, wait_count
@@ -3272,7 +3279,7 @@ known_pick:
 // Clobbers X9.
 .global compile_prolog
 compile_prolog:
-    CHECK_DICT 4
+    CHECK_CODE 4
     // STP X29, X30, [SP, #-16]! = 0xA9BF7BFD
     MOV W9, #0x7BFD
     MOVK W9, #0xA9BF, LSL #16
@@ -3286,7 +3293,7 @@ compile_prolog:
 // Clobbers X9, X16, X17.
 .global compile_ret
 compile_ret:
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X16, tail_restores
     LDR X17, [X16]
     ADD X17, X17, #1
@@ -3330,7 +3337,7 @@ compile_ret:
 // Nothing is hand-encoded.
 .global compile_literal_imm
 compile_literal_imm:
-    CHECK_DICT 20                   // worst case: 4 moves + the push
+    CHECK_CODE 20                   // worst case: 4 moves + the push
     STP X29, X30, [SP, #-16]!
     MOV X2, #9
     BL lay_number
@@ -3410,7 +3417,7 @@ lit_push_tmpl:
 // above is for values that are only pushed.
 .global compile_literal
 compile_literal:
-    CHECK_DICT 12
+    CHECK_CODE 12
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     MOV X23, X0                    // save the literal value (callee-saved)
@@ -3448,8 +3455,7 @@ compile_literal:
 // ARM64 offset encoding:
 //   B:   26-bit signed word offset in bits [25:0]
 //   CBZ, CBNZ, B.cond: 19-bit signed word offset in bits [23:5], which is 1 MB
-//        either way. The dictionary is smaller, and the assembly stops with an
-//        error if it ever is not (DICT_SPACE_SIZE).
+//        either way. No definition is longer (MAX_DEFINITION).
 
 .equ INSN_LDR_X9_X19_POST8, 0xF8408669
 .equ INSN_CBZ_X9,            0xB4000009
@@ -3458,7 +3464,7 @@ compile_literal:
 // compile_0branch — emit forward conditional branch with placeholder.
 // Returns: X0 = address of the CBZ instruction (for patching).
 compile_0branch:
-    CHECK_DICT 8
+    CHECK_CODE 8
     TAIL_FLOW
     MOV W9, #0x8669
     MOVK W9, #0xF840, LSL #16     // LDR X9, [X19], #8
@@ -3533,7 +3539,7 @@ compile_test:
 // compile_branch — emit forward unconditional branch with placeholder.
 // Returns: X0 = address of the B instruction (for patching).
 compile_branch:
-    CHECK_DICT 4
+    CHECK_CODE 4
     TAIL_FLOW
     MOV W9, #0x0000
     MOVK W9, #0x1400, LSL #16     // B +0 (placeholder)
@@ -3574,7 +3580,7 @@ patch_forward:
 // compile_branch_back — emit unconditional backward branch to known target.
 // Input: X0 = target address.
 compile_branch_back:
-    CHECK_DICT 4
+    CHECK_CODE 4
     TAIL_FLOW
     SUB X10, X0, X21               // byte offset = target - b_addr
     ASR X10, X10, #2               // word offset
@@ -4163,8 +4169,8 @@ build_header_anon:
 
 .Lbh_build:
     // Check dictionary space
-    ADRP X9, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X9, X9, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
+    ADR X9, data_limit
+    LDR X9, [X9]
     ADD X10, X21, #128
     CMP X10, X9
     B.HI .Lbh_dict_full
@@ -6318,7 +6324,7 @@ data_stub_tmpl:
 // stub. The code starts on a cell boundary, so the header's code pointer moves.
 // Clobbers X9-X11.
 data_stub_open:
-    CHECK_DICT 2*CELL+DATA_STUB
+    CHECK_CODE 2*CELL+DATA_STUB
     ADD X21, X21, #2*CELL-1
     AND X21, X21, #~(CELL-1)
     ADR X9, colon_code_len_addr
@@ -6334,7 +6340,7 @@ data_stub_open:
 // second, X2 = the type code. Leaves HERE behind the record.
 // Clobbers X0-X6, X9-X11.
 data_stub_close:
-    CHECK_DICT CELL+DATA_RECORD
+    CHECK_DATA CELL+DATA_RECORD
     ADR X9, colon_code_len_addr
     LDR X9, [X9]
     LDR X10, [X9, #-CELL]           // X10 = xt
@@ -6771,7 +6777,7 @@ forth_question_do:
 // stack, so an equal-bounds loop is skipped with a clean return stack.
 // Returns: X0 = address of B.EQ instruction (for LOOP to patch).
 compile_question_do_inline:
-    CHECK_DICT 24
+    CHECK_CODE 24
     // LDR X9, [X19]              (index = top of stack)
     MOV W9, #(INSN_LDR_X9_X19 & 0xFFFF)
     MOVK W9, #(INSN_LDR_X9_X19 >> 16), LSL #16
@@ -7706,23 +7712,23 @@ forth_here:
 forth_allot:
     LDR X9, [X19], #CELL           // pop n
     TAIL_BY_HAND
-    // Bounds check: dict_space <= HERE + n <= dict_space + SIZE
+    // Bounds check: data_base <= HERE + n <= data_limit
     ADD X10, X21, X9
-    ADRP X11, dict_space           // ADRP+ADD for the same reason as
-    ADD  X11, X11, :lo12:dict_space //   dict_space_end below
+    ADR X11, data_base
+    LDR X11, [X11]
     CMP X10, X11
-    B.LO dict_full                  // below dict_space start
-    ADRP X11, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X11, X11, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
+    B.LO dict_full
+    ADR X11, data_limit
+    LDR X11, [X11]
     CMP X10, X11
-    B.HI dict_full                  // above dict_space end
+    B.HI dict_full
     ADD X21, X21, X9                // HERE += n
     RET
 
 // , ( x -- )
 .global forth_comma
 forth_comma:
-    CHECK_DICT 8
+    CHECK_DATA 8
     TAIL_BY_HAND
     LDR X9, [X19], #CELL           // pop x
     STR X9, [X21]                   // store at HERE
@@ -7732,7 +7738,7 @@ forth_comma:
 // C, ( c -- )
 .global forth_c_comma
 forth_c_comma:
-    CHECK_DICT 1
+    CHECK_DATA 1
     TAIL_BY_HAND
     LDR X9, [X19], #CELL           // pop c
     STRB W9, [X21]                  // store byte at HERE
@@ -8001,8 +8007,8 @@ sharp_digit:
 // UNUSED ( -- u )  Return number of free bytes in dictionary space.
 .global forth_unused
 forth_unused:
-    ADRP X9, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X9, X9, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
+    ADR X9, data_limit
+    LDR X9, [X9]
     SUB X9, X9, X21                // end - HERE
     STR X9, [X19, #-CELL]!
     RET
@@ -8313,7 +8319,7 @@ locals_lookup:
 // locals SLOWER than the juggling they replace, and no correctness test would
 // notice. The template is copied whole and one imm12 field patched.
 compile_local_fetch:
-    CHECK_DICT LOCAL_FETCH_LEN
+    CHECK_CODE LOCAL_FETCH_LEN
     ADR X9, local_fetch_tmpl
     MOV X10, X21                    // HERE
     MOV X11, #LOCAL_FETCH_LEN
@@ -8335,7 +8341,7 @@ compile_local_fetch:
 // The mirror of compile_local_fetch, open-coded for the same reason: `to x`
 // inside a loop is as hot as reading x.
 compile_local_store:
-    CHECK_DICT LOCAL_STORE_LEN
+    CHECK_CODE LOCAL_STORE_LEN
     ADR X9, local_store_tmpl
     MOV X10, X21                    // HERE
     MOV X11, #LOCAL_STORE_LEN
@@ -8371,7 +8377,7 @@ forth_lframe_comma:
     // argument is two. DERIVED from the template lengths rather than written
     // out, because the hand-computed version was 8 bytes short -- TLS_ADDR is
     // three instructions, so the head is 24 bytes and not 16.
-    CHECK_DICT (LFRAME_HEAD_LEN + LOCALS_MAX * LFRAME_ARG_LEN + LFRAME_DSP_LEN)
+    CHECK_CODE (LFRAME_HEAD_LEN + LOCALS_MAX * LFRAME_ARG_LEN + LFRAME_DSP_LEN)
     // --- head: LP -= ntotal cells (SUB immediate is a BYTE count)
     ADR X9, lframe_head_tmpl
     MOV X11, #LFRAME_HEAD_LEN
@@ -8454,7 +8460,7 @@ compile_local_release:
     ADR X9, locals_count
     LDR X0, [X9]
     CBZ X0, .Lclr_none
-    CHECK_DICT LUNFRAME_LEN
+    CHECK_CODE LUNFRAME_LEN
     ADR X9, lunframe_tmpl
     MOV X10, X21
     MOV X11, #LUNFRAME_LEN
@@ -9361,21 +9367,6 @@ forth_roll:
 // space, each text followed by a zero byte, and what the code holds is numbers: for
 // S" the address and the length, for C" the address of the count.
 
-// strings_init — say where the string space is. Called once, before anything is
-// compiled. The only code that names string_space.  Clobbers X9, X10.
-.global strings_init
-strings_init:
-    ADRP X9, string_space
-    ADD X9, X9, :lo12:string_space
-    ADR X10, string_base
-    STR X9, [X10]
-    ADR X10, string_here
-    STR X9, [X10]
-    ADD X9, X9, #STRING_SPACE_SIZE
-    ADR X10, string_limit
-    STR X9, [X10]
-    RET
-
 // string_lay — copy a text to the string space: X0 = its address, X1 = its
 // length. Returns X0 = where it is now.  Clobbers X1, X9-X12.
 // The text may already lie at string_here, as (str-room) has it put together.
@@ -9534,7 +9525,7 @@ forth_code_here:
 // data.
 .global forth_code_comma
 forth_code_comma:
-    CHECK_DICT 8
+    CHECK_CODE 8
     TAIL_BY_HAND
     LDR X10, [X19], #CELL           // u
     LDR X9, [X19], #CELL            // x
@@ -9545,6 +9536,14 @@ forth_code_comma:
     SUB X10, X10, #1
     B .Lcode_comma_next
 .Lcode_comma_done:
+    RET
+
+// (regions) ( -- addr )  The region table, for tools and tests: six cells, the
+// start and the end of code, strings and data.
+.global forth_regions
+forth_regions:
+    ADR X9, code_base
+    STR X9, [X19, #-CELL]!
     RET
 
 // S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
@@ -9593,7 +9592,7 @@ forth_dot_quote:
 // compile_do_inline — emit DO's inline code (24 bytes, 6 instructions).
 // Returns: X0 = address of B.EQ instruction (for LOOP to patch).
 compile_do_inline:
-    CHECK_DICT 24
+    CHECK_CODE 24
     MOV W9, #(INSN_LDR_X9_X19 & 0xFFFF)
     MOVK W9, #(INSN_LDR_X9_X19 >> 16), LSL #16
     STR W9, [X21], #4
@@ -9623,7 +9622,7 @@ compile_do_inline:
 // LDP pops them. If loop continues, STP pushes them back.
 // When done (B.EQ taken), the LDP has already removed them.
 compile_loop_inline:
-    CHECK_DICT 24
+    CHECK_CODE 24
     STP X29, X30, [SP, #-16]!
     MOV X23, X0
     // LDP X9, X10, [SP], #16  (pop index + limit)
@@ -9662,7 +9661,7 @@ compile_loop_inline:
 .equ INSN_EOR_X16_X16_X17, 0xCA110210   // EOR X16, X16, X17
 .equ INSN_TBNZ_X16_63_3,   0xB7F80070   // TBNZ X16, #63, +3 (skip STP+B)
 compile_plus_loop_inline:
-    CHECK_DICT 36
+    CHECK_CODE 36
     STP X29, X30, [SP, #-16]!
     MOV X23, X0
     // LDP X9, X10, [SP], #16  (pop old index + limit)
@@ -9822,7 +9821,7 @@ forth_plus_loop:
 // I ( -- index )  IMMEDIATE, COMPILE_ONLY
 .global forth_i
 forth_i:
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X9, do_depth                // with no loop open it reads its frame
     LDR X9, [X9]
     ADR X10, tail_unloops
@@ -9845,7 +9844,7 @@ forth_i:
 // J ( -- index )  IMMEDIATE, COMPILE_ONLY
 .global forth_j
 forth_j:
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X9, do_depth                // likewise, unless two loops are open
     LDR X9, [X9]
     ADR X10, tail_unloops
@@ -9877,7 +9876,7 @@ forth_leave:
     CMP X10, #MAX_LEAVES
     B.HS .Lleave_full               // no room to note another
     STP X29, X30, [SP, #-16]!
-    CHECK_DICT 4                    // UNLOOP = 4 bytes (compile_branch does its own)
+    CHECK_CODE 4                    // UNLOOP = 4 bytes (compile_branch does its own)
     // Emit UNLOOP: ADD SP, SP, #16
     MOV W9, #(INSN_ADD_SP_16 & 0xFFFF)
     MOVK W9, #(INSN_ADD_SP_16 >> 16), LSL #16
@@ -9907,7 +9906,7 @@ forth_leave:
 // Just drop them with ADD SP, SP, #16.
 .global forth_unloop
 forth_unloop:
-    CHECK_DICT 4
+    CHECK_CODE 4
     ADR X9, tail_unloops            // one more than the loops open here takes
     LDR X10, [X9]                   //   return addresses off
     ADD X10, X10, #1
@@ -10180,7 +10179,8 @@ DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
 DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
 DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
 DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_code_comma
+DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_regions
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -10396,29 +10396,6 @@ locals_stack_top:
 lguard_page_underflow:
     .space 4096
 
-// ---------- Dictionary Space ----------
-// Page-aligned: made executable at startup with mprotect (STC compiles
-// machine code into it; see platform_init_guard_pages).
-.equ DICT_SPACE_SIZE, 524288    // 512KB (128 whole pages)
-.balign 4096
-.if DICT_SPACE_SIZE > 0x100000
-.error "dict_space is past the reach of ADR: see compile_create_ref"
-.endif
-.global dict_space
-dict_space:
-    .space DICT_SPACE_SIZE
-.global dict_space_end
-dict_space_end:
-
-// ---------- String Space ----------
-// The text of the strings compiled into definitions (string_lay). Data: it is
-// written while compiling and never executed. Only strings_init names it; the rest
-// goes by string_base and string_limit, so that it can be moved, and compiled code
-// holds its addresses as numbers.
-.equ STRING_SPACE_SIZE, 131072  // 128KB
-string_space:
-    .space STRING_SPACE_SIZE
-
 // ---------- Per-thread variables (TLS) ----------
 // These three must read differently in each thread, so they live in thread-local
 // storage rather than .data: the linker assigns each an offset and TLS_ADDR
@@ -10540,9 +10517,23 @@ session_mark:                       // session restore point, a dictionary recor
 .global string_here
 string_here:                        // where the next compiled string goes
     .quad 0
-string_base:                        // where the string space starts and ends. Set by
-    .quad 0                         //   strings_init, and what everything that
-string_limit:                       //   asks about the space goes by
+// The region table: where each region starts and where it ends. regions_init fills
+// it in, and what asks about a region asks here: no other file names one. They are
+// cells so that a test can set a lower limit instead of filling a region. No
+// rollback puts a limit back. (regions) says where the table is, and tests go by
+// the order.
+.global code_base, code_limit, string_base, string_limit, data_base, data_limit
+code_base:                          // machine code, and what lies between
+    .quad 0
+code_limit:
+    .quad 0
+string_base:                        // the text of strings in definitions
+    .quad 0
+string_limit:
+    .quad 0
+data_base:                          // HERE's region: headers and data
+    .quad 0
+data_limit:
     .quad 0
 .global rp0
 rp0:                                // Return stack pointer at repl_loop entry

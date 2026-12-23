@@ -168,10 +168,9 @@ _start:
     lea locals_stack_top(%rip), %rax    # LP = lp0 (no frames)
     mov %rax, %fs:lp@tpoff
     mov %rax, %fs:lp0@tpoff
-    lea dict_space(%rip), %r13      # HERE
+    call regions_init
+    mov code_base(%rip), %r13       # HERE
     lea dict_throw(%rip), %r12      # LATEST (head of the built-in dictionary chain)
-
-    call strings_init
 
     # Initialize saved state for error recovery
     call dict_anchor_save

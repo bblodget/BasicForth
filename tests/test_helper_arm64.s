@@ -39,13 +39,16 @@ call_primitive:
     LDP X29, X30, [SP], #16
     RET
 
-// init_engine(here_val, latest_val)
-//   X0 = HERE value (X21)
-//   X1 = LATEST value (X22)
+// init_engine(latest_val): every region empty, and
+//   X0 = LATEST value (X22)
 .global init_engine
 init_engine:
-    MOV X21, X0
-    MOV X22, X1
+    STP X29, X30, [SP, #-16]!
+    MOV X22, X0
+    BL regions_init
+    ADRP X21, code_base
+    LDR X21, [X21, :lo12:code_base]
+    LDP X29, X30, [SP], #16
     RET
 
 // ---------- Platform stubs ----------
@@ -322,7 +325,7 @@ platform_cursor_on:
     RET
 
 // I-cache flush for compiled code (same as platform_linux.s).
-// Needed by compiler tests that execute code written to dict_space.
+// Needed by compiler tests that execute code written to the code region.
 // Reads CTR_EL0 to determine cache line sizes (varies by CPU).
 .global platform_flush_icache
 platform_flush_icache:

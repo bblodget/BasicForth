@@ -43,13 +43,13 @@ call_primitive:
     pop %rbx
     ret
 
-# init_engine(here_val, latest_val)
-#   RDI = HERE value (R13)
-#   RSI = LATEST value (R12)
+# init_engine(latest_val): every region empty, and
+#   RDI = LATEST value (R12)
 .global init_engine
 init_engine:
-    mov %rdi, %r13
-    mov %rsi, %r12
+    mov %rdi, %r12
+    call regions_init
+    mov code_base(%rip), %r13
     ret
 
 # ---------- Platform stubs ----------
@@ -421,7 +421,7 @@ test_throw_deep:
 
 # Error handler stubs for test harness.
 # Guard pages don't exist in the test binary, so stack_underflow/overflow
-# are stubs. dict_full is still used by CHECK_DICT.
+# are stubs. dict_full is still used by CHECK_CODE and CHECK_DATA.
 .data
 .global error_flag
 error_flag:

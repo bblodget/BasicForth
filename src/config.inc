@@ -60,6 +60,15 @@
                                    handed to it by the kernel, so there is
                                    nothing here to unify it with. */
 
+/* --- regions ------------------------------------------------------------- */
+/*
+ * What a program is compiled into. regions.s reserves them, and nothing else
+ * names one: the region table in core.s says where each starts and ends.
+ */
+.equ REGION_ALIGN,      0x10000 /* 64 KB, the largest page ARM64 Linux has */
+.equ DICT_SPACE_SIZE,   0x80000 /* 512 KB: headers, code and data */
+.equ STRING_SPACE_SIZE, 0x20000 /* 128 KB: the text of strings in definitions */
+
 /* --- the compiler -------------------------------------------------------- */
 
 .equ MAX_DEFINITION,    0x100000 /* The most code one definition may have. A

@@ -133,10 +133,16 @@
 .equ ABS_PATH_MAX,   1024           # getcwd + path build buffer size
 
 
-# CHECK_DICT n: verify HERE + n bytes fits in dict_space.
-# Always active — dictionary has no guard page.
-.macro CHECK_DICT n
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rcx
+# CHECK_CODE n, CHECK_DATA n: verify that n more bytes fit in the region, for code
+# or for data. Neither has a guard page.  Clobber RCX, RDX.
+.macro CHECK_CODE n
+    mov code_limit(%rip), %rcx
+    lea \n(%r13), %rdx
+    cmp %rcx, %rdx
+    ja dict_full
+.endm
+.macro CHECK_DATA n
+    mov data_limit(%rip), %rcx
     lea \n(%r13), %rdx
     cmp %rcx, %rdx
     ja dict_full
@@ -2224,7 +2230,7 @@ forth_lit:
 # Clobbers RCX.
 .global compile_call
 compile_call:
-    CHECK_DICT 5
+    CHECK_CODE 5
     movb $0xE8, (%r13)             # E8 opcode (CALL rel32)
     lea 5(%r13), %rcx              # RCX = address after the CALL
     sub %rcx, %rax                 # RAX = relative offset
@@ -2296,8 +2302,7 @@ compile_table:
 # A call, and one that may end the definition as a jump if RSI says so.  5 bytes
 # A primitive may not need the call (known_word).
 compile_plain_ref:
-    lea dict_space(%rip), %rcx
-    cmp %rcx, %rax
+    cmp code_base(%rip), %rax
     jb known_word
     call wait_flush
 .Lcpr_call:
@@ -2341,8 +2346,8 @@ tail_judge:
     je .Ltj_done
     cmp $T_DOES, %ecx
     je .Ltj_does
-    lea dict_space(%rip), %rcx      # a colon word, then, that is not clean, or
-    cmp %rcx, %rax                  #   a primitive with no F2_CALLED
+    cmp code_base(%rip), %rax       # a colon word, then, that is not clean, or
+                                    #   a primitive with no F2_CALLED
     jae .Ltj_unclean
     jmp .Ltj_may
 .Ltj_does:                          # the code is the word's that holds its does>:
@@ -2494,7 +2499,7 @@ compile_create_ref:
 #   mov cell(%rip),%rax ; sub $8,%r15 ; mov %rax,(%r15)             14 bytes
 compile_value_ref:
     call wait_flush
-    CHECK_DICT 14
+    CHECK_CODE 14
     movb $0x48, 0(%r13)             # mov rel32(%rip), %rax
     movb $0x8B, 1(%r13)
     movb $0x05, 2(%r13)
@@ -2517,7 +2522,7 @@ compile_value_ref:
 #   call *cell(%rip)                                                 6 bytes
 compile_defer_ref:
     call wait_flush
-    CHECK_DICT 6
+    CHECK_CODE 6
     movb $0xFF, 0(%r13)
     movb $0x15, 1(%r13)
     mov -CELL(%rax), %rax
@@ -2686,7 +2691,7 @@ copy_or_call:
     cmp $COPY_MAX, %ecx
     jae compile_call_tail
 .Lcw_copy:
-    CHECK_DICT COPY_MAX
+    CHECK_CODE COPY_MAX
     push %rsi
     push %rdi
     movzbl %r10b, %ecx
@@ -2804,11 +2809,9 @@ known_fold:
     sub $CELL, %rdi
     mov (%rdi), %rax
     mov %rbp, %rcx
-    lea dict_space(%rip), %rdx
-    cmp %rdx, %rax
+    cmp data_base(%rip), %rax
     jb 3f
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rdx
-    cmp %rdx, %rax
+    cmp data_limit(%rip), %rax
     jb 5f
 3:  xor %ecx, %ecx                  # WAIT_NUMBER
 5:  call wait_append
@@ -2870,7 +2873,7 @@ known_take:
     call wait_flush
 known_room:
     push %rdx
-    CHECK_DICT KNOWN_MAX
+    CHECK_CODE KNOWN_MAX
     pop %rdx
     ret
 
@@ -3128,7 +3131,7 @@ known_pick:
 # Compile a RET instruction at HERE.  Advances HERE by 1 byte.
 .global compile_ret
 compile_ret:
-    CHECK_DICT 1
+    CHECK_CODE 1
     movb $0xC3, (%r13)             # C3 opcode (RET)
     inc %r13                       # advance HERE
     ret
@@ -3157,7 +3160,7 @@ compile_ret:
 # back space rather than spending it.
 .global compile_literal_imm
 compile_literal_imm:
-    CHECK_DICT 17
+    CHECK_CODE 17
     movslq %eax, %rcx               # sign-extend the low 32 bits
     cmp %rax, %rcx                  # unchanged? then imm32 represents it exactly
     jne .Lcli_wide
@@ -3195,7 +3198,7 @@ compile_literal_imm:
 # compile_literal_imm is faster and usually smaller.
 .global compile_literal
 compile_literal:
-    CHECK_DICT 13
+    CHECK_CODE 13
     push %rax                       # save the literal value
     lea forth_lit(%rip), %rax       # target = forth_lit
     call compile_call               # emit CALL forth_lit (5 bytes)
@@ -3233,7 +3236,7 @@ compile_literal:
 # compile_0branch — emit forward conditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_0branch:
-    CHECK_DICT 16
+    CHECK_CODE 16
     TAIL_FLOW
     movb $0x49, (%r13)             # mov (%r15), %rax
     movb $0x8B, 1(%r13)
@@ -3296,7 +3299,7 @@ compile_test:
 # compile_branch — emit forward unconditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_branch:
-    CHECK_DICT 5
+    CHECK_CODE 5
     TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     movl $0, 1(%r13)               # placeholder offset
@@ -3318,7 +3321,7 @@ patch_forward:
 # compile_branch_back — emit unconditional backward branch to known target.
 # Input: RAX = target address.
 compile_branch_back:
-    CHECK_DICT 5
+    CHECK_CODE 5
     TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     lea 5(%r13), %rcx              # RCX = address after instruction
@@ -3878,9 +3881,8 @@ build_header_anon:
 
 .Lbh_build:
     # Check dictionary space (need ~128 bytes for header)
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rax
     lea 128(%r13), %rdx
-    cmp %rax, %rdx
+    cmp data_limit(%rip), %rdx
     ja .Lbh_dict_full
 
     # Clamp name length to F_LENMASK (31) max
@@ -5738,7 +5740,7 @@ forth_source_id:
 # stub. The code starts on a cell boundary, so the header's code pointer moves.
 # Clobbers RAX, RCX, RDX.
 data_stub_open:
-    CHECK_DICT 2*CELL+DATA_STUB
+    CHECK_CODE 2*CELL+DATA_STUB
     add $2*CELL-1, %r13
     and $~(CELL-1), %r13
     mov colon_code_len_addr(%rip), %rax
@@ -5753,7 +5755,7 @@ data_stub_open:
 data_stub_close:
     push %rax
     push %rcx
-    CHECK_DICT CELL+DATA_RECORD
+    CHECK_DATA CELL+DATA_RECORD
     mov colon_code_len_addr(%rip), %rdx
     mov -CELL(%rdx), %rdi           # RDI = xt
     mov %r13, %rax
@@ -6164,7 +6166,7 @@ forth_question_do:
 # return stack, so an equal-bounds loop is skipped with a clean return stack.
 # Returns: RAX = address of JE offset field (for LOOP to patch).
 compile_question_do_inline:
-    CHECK_DICT 22
+    CHECK_CODE 22
     movb $0x49, 0(%r13)            # mov (%r15), %rax      (index)
     movb $0x8B, 1(%r13)
     movb $0x07, 2(%r13)
@@ -7087,14 +7089,12 @@ forth_allot:
     mov (%r15), %rax
     add $CELL, %r15                 # pop n
     TAIL_BY_HAND
-    # Bounds check: dict_space <= HERE + n <= dict_space + SIZE
+    # Bounds check: data_base <= HERE + n <= data_limit
     lea (%r13,%rax), %rcx           # RCX = HERE + n
-    lea dict_space(%rip), %rdx
-    cmp %rdx, %rcx
-    jb dict_full                    # below dict_space start
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rdx
-    cmp %rdx, %rcx
-    ja dict_full                    # above dict_space end
+    cmp data_base(%rip), %rcx
+    jb dict_full
+    cmp data_limit(%rip), %rcx
+    ja dict_full
     add %rax, %r13                  # HERE += n
     ret
 
@@ -7103,7 +7103,7 @@ forth_allot:
 .balign 16
 .global forth_comma
 forth_comma:
-    CHECK_DICT 8
+    CHECK_DATA 8
     TAIL_BY_HAND
     mov (%r15), %rax
     add $CELL, %r15                 # pop x
@@ -7116,7 +7116,7 @@ forth_comma:
 .balign 16
 .global forth_c_comma
 forth_c_comma:
-    CHECK_DICT 1
+    CHECK_DATA 1
     TAIL_BY_HAND
     mov (%r15), %rax
     add $CELL, %r15                 # pop c
@@ -7371,7 +7371,7 @@ sharp_digit:
 .global forth_unused
 forth_unused:
     sub $CELL, %r15
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rax
+    mov data_limit(%rip), %rax
     sub %r13, %rax                  # end - HERE
     mov %rax, (%r15)
     ret
@@ -7632,7 +7632,7 @@ locals_lookup:
 # have no relocations, so they are emitted directly, as compile_loop_inline
 # already does for DO/LOOP.
 compile_local_fetch:
-    CHECK_DICT 23
+    CHECK_CODE 23
     push %rbx
     mov %rax, %rbx                  # RBX = index (survives the copy)
     lea lp_load_tmpl(%rip), %rsi
@@ -7663,7 +7663,7 @@ compile_local_fetch:
 # reason: `to x` inside a loop is as hot as reading x. Same template trick for
 # the one instruction carrying a TLS relocation.
 compile_local_store:
-    CHECK_DICT 23
+    CHECK_CODE 23
     push %rbx
     mov %rax, %rbx                  # RBX = index (survives the copy)
     lea lp_load_tmpl(%rip), %rsi
@@ -7716,7 +7716,7 @@ compile_local_store:
 .global forth_lframe_comma
 forth_lframe_comma:
     mov (%r15), %rax                # ntotal
-    mov CELL(%r15), %rsi            # nargs -- RSI survives CHECK_DICT
+    mov CELL(%r15), %rsi            # nargs -- RSI survives CHECK_CODE
     add $2*CELL, %r15
     test %rax, %rax
     jz .Llfc_done                   # no locals: emit nothing at all
@@ -7724,7 +7724,7 @@ forth_lframe_comma:
     # val store are both 8 bytes here, so the mix does not matter -- but the
     # ARM64 mirror of this line was 8 bytes short from exactly that kind of
     # hand arithmetic, so both are now expressions.
-    CHECK_DICT (LP_LOAD_LEN + 6 + LP_STORE_LEN + LOCALS_MAX * 8 + 7)
+    CHECK_CODE (LP_LOAD_LEN + 6 + LP_STORE_LEN + LOCALS_MAX * 8 + 7)
     push %rbx
     push %rbp
     mov %rax, %rbx                  # RBX = ntotal
@@ -7808,7 +7808,7 @@ compile_local_release:
     mov locals_count(%rip), %rax
     test %rax, %rax
     jz .Lclr_none
-    CHECK_DICT 24
+    CHECK_CODE 24
     push %rbx
     mov %rax, %rbx                  # RBX = n
     lea lp_load_tmpl(%rip), %rsi
@@ -8639,17 +8639,6 @@ forth_roll:
 # space, each text followed by a zero byte, and what the code holds is numbers: for
 # S" the address and the length, for C" the address of the count.
 
-# strings_init — say where the string space is. Called once, before anything is
-# compiled. The only code that names string_space.  Clobbers RAX.
-.global strings_init
-strings_init:
-    lea string_space(%rip), %rax
-    mov %rax, string_base(%rip)
-    mov %rax, string_here(%rip)
-    add $STRING_SPACE_SIZE, %rax
-    mov %rax, string_limit(%rip)
-    ret
-
 # string_lay — copy a text to the string space: RSI = its address, RAX = its
 # length. Returns RAX = where it is now.  Clobbers RCX, RDX, RSI, RDI.
 # The text may already lie at string_here, as (str-room) has it put together.
@@ -8794,7 +8783,7 @@ forth_code_here:
 .balign 16
 .global forth_code_comma
 forth_code_comma:
-    CHECK_DICT 8
+    CHECK_CODE 8
     TAIL_BY_HAND
     mov (%r15), %rcx                # u
     mov CELL(%r15), %rax            # x
@@ -8808,6 +8797,16 @@ forth_code_comma:
     dec %rcx
     jmp .Lcode_comma_next
 .Lcode_comma_done:
+    ret
+
+# (regions) ( -- addr )  The region table, for tools and tests: six cells, the
+# start and the end of code, strings and data.
+.balign 16
+.global forth_regions
+forth_regions:
+    lea code_base(%rip), %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
     ret
 
 # S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
@@ -8836,7 +8835,7 @@ forth_dot_quote:
 # compile_do_inline — emit DO's inline code (22 bytes).
 # Returns: RAX = address of JE offset field (for LOOP to patch).
 compile_do_inline:
-    CHECK_DICT 22
+    CHECK_CODE 22
     movb $0x49, 0(%r13)            # mov (%r15), %rax
     movb $0x8B, 1(%r13)
     movb $0x07, 2(%r13)
@@ -8863,7 +8862,7 @@ compile_do_inline:
 # compile_loop_inline — emit LOOP's inline code (17 bytes).
 # Input: RAX = loop body address (backward target).
 compile_loop_inline:
-    CHECK_DICT 17
+    CHECK_CODE 17
     movb $0x58, 0(%r13)            # pop %rax (index)
     movb $0x5A, 1(%r13)            # pop %rdx (limit)
     movb $0x48, 2(%r13)            # inc %rax
@@ -8888,7 +8887,7 @@ compile_loop_inline:
 # Uses boundary-crossing detection: exit when (old-limit) XOR (new-limit)
 # has the sign bit set (index crossed the limit in either direction).
 compile_plus_loop_inline:
-    CHECK_DICT 36
+    CHECK_CODE 36
     movb $0x58, 0(%r13)            # pop %rax (old index)
     movb $0x5A, 1(%r13)            # pop %rdx (limit)
     movb $0x49, 2(%r13)            # mov (%r15), %rcx  (increment)
@@ -9053,7 +9052,7 @@ forth_plus_loop:
 .balign 16
 .global forth_i
 forth_i:
-    CHECK_DICT 11
+    CHECK_CODE 11
     mov do_depth(%rip), %rax        # with no loop open it reads the return
     sub tail_unloops(%rip), %rax    #   address
     cmp $1, %rax
@@ -9078,7 +9077,7 @@ forth_i:
 .balign 16
 .global forth_j
 forth_j:
-    CHECK_DICT 12
+    CHECK_CODE 12
     mov do_depth(%rip), %rax        # likewise, unless two loops are open
     sub tail_unloops(%rip), %rax
     cmp $2, %rax
@@ -9109,7 +9108,7 @@ forth_leave:
     je .Lcf_mismatch                # no — trigger mismatch error
     cmpq $MAX_LEAVES, leave_count(%rip)
     jae .Lleave_full                # no room to note another
-    CHECK_DICT 4                    # UNLOOP = 4 bytes (compile_branch does its own CHECK_DICT)
+    CHECK_CODE 4                    # UNLOOP = 4 bytes (compile_branch does its own CHECK_CODE)
     movb $0x48, 0(%r13)            # add $16, %rsp  (UNLOOP inline)
     movb $0x83, 1(%r13)
     movb $0xC4, 2(%r13)
@@ -9132,7 +9131,7 @@ forth_leave:
 .balign 16
 .global forth_unloop
 forth_unloop:
-    CHECK_DICT 4
+    CHECK_CODE 4
     incq tail_unloops(%rip)         # one more than the loops open here takes
     mov do_depth(%rip), %rax        #   return addresses off
     cmp %rax, tail_unloops(%rip)
@@ -9402,7 +9401,8 @@ DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
 DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
 DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
 DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_code_comma
+DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_regions
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -9616,25 +9616,6 @@ locals_stack_top:
 lguard_page_underflow:
     .space 4096
 
-# ---------- Dictionary Space ----------
-# Page-aligned: made executable at startup with mprotect (STC compiles
-# machine code into it; see platform_init_guard_pages).
-.equ DICT_SPACE_SIZE, 524288    # 512KB (128 whole pages)
-.balign 4096
-.global dict_space
-dict_space:
-    .space DICT_SPACE_SIZE
-.global dict_space_end
-dict_space_end:
-
-# ---------- String Space ----------
-# The text of the strings compiled into definitions (string_lay). Data: it is
-# written while compiling and never executed. Only strings_init names it; the rest
-# goes by string_base and string_limit, so that it can be moved.
-.equ STRING_SPACE_SIZE, 131072  # 128KB
-string_space:
-    .space STRING_SPACE_SIZE
-
 # ---------- Per-thread variables (TLS) ----------
 # These three must read differently in each thread, so they live in thread-local
 # storage rather than .data: the linker assigns each an offset and the access is
@@ -9757,9 +9738,23 @@ session_mark:                       # session restore point, a dictionary record
 .global string_here
 string_here:                        # where the next compiled string goes
     .quad 0
-string_base:                        # where the string space starts and ends. Set by
-    .quad 0                         #   strings_init, and what everything that
-string_limit:                       #   asks about the space goes by
+# The region table: where each region starts and where it ends. regions_init fills
+# it in, and what asks about a region asks here: no other file names one. They are
+# cells so that a test can set a lower limit instead of filling a region. No
+# rollback puts a limit back. (regions) says where the table is, and tests go by
+# the order.
+.global code_base, code_limit, string_base, string_limit, data_base, data_limit
+code_base:                          # machine code, and what lies between
+    .quad 0
+code_limit:
+    .quad 0
+string_base:                        # the text of strings in definitions
+    .quad 0
+string_limit:
+    .quad 0
+data_base:                          # HERE's region: headers and data
+    .quad 0
+data_limit:
     .quad 0
 .global rp0
 rp0:                                # Return stack pointer at repl_loop entry

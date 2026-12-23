@@ -1062,11 +1062,13 @@ platform_init_guard_pages:
     SVC #0
     CBNZ X0, .Lguard_fail
 
-    // mprotect(dict_space, dict_space_end - dict_space, RWX)
+    // mprotect(code_base, code_limit - code_base, RWX)
     // STC compiles machine code into the dictionary; the dynamically-linked
     // binary maps .bss read-write only (unlike the old `ld -N` RWX segment).
-    ADR X0, dict_space
-    ADR X1, dict_space_end
+    ADRP X0, code_base
+    LDR X0, [X0, :lo12:code_base]
+    ADRP X1, code_limit
+    LDR X1, [X1, :lo12:code_limit]
     SUB X1, X1, X0
     MOV X2, #7                     // PROT_READ|PROT_WRITE|PROT_EXEC
     MOV X8, #SYS_mprotect
