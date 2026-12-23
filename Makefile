@@ -29,7 +29,7 @@ sharedir = $(DESTDIR)$(PREFIX)/share/basicforth
         run-integration run-integration-x86 run-integration-arm64 \
         run-pty run-pty-x86 run-pty-arm64 \
         run-lessons run-lessons-x86 run-lessons-arm64 \
-        run-standard run-standard-x86 run-standard-arm64 \
+        run-standard run-standard-x86 run-standard-arm64 run-selftest \
         gates gates-all coverage \
         install uninstall \
         clean help
@@ -108,6 +108,13 @@ run-standard-arm64:
 run-standard:
 	$(MAKE) -C src/arch/$(NATIVE) run-standard
 
+# The test tools checked against stand-in Forths: the standard runner and the
+# benchmark script. Neither needs a build, so there is one target for both
+# architectures.
+run-selftest:
+	python3 tests/test_standard_selftest.py
+	python3 tests/bench/test_run.py
+
 # Which Forth 2012 words the native build defines. A report, not a gate, so it
 # is not part of `gates`. core.fs is read straight from src/forth.
 coverage: $(NATIVE)
@@ -139,6 +146,7 @@ gates:
 	$(GATE_ENV) $(MAKE) run-pty
 	$(GATE_ENV) $(MAKE) run-lessons
 	$(GATE_ENV) $(MAKE) run-standard
+	$(GATE_ENV) $(MAKE) run-selftest
 	$(GATE_ENV_OFF) $(MAKE) run-integration
 	$(GATE_ENV_OFF) $(MAKE) run-lessons
 	$(GATE_ENV_OFF) $(MAKE) run-standard

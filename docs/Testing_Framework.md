@@ -151,8 +151,9 @@ The environment is handed on to the Forth as it is, except for the search paths
 and session capture, which the runner sets.
 
 `python3 tests/test_standard_selftest.py` checks the runner itself, against a
-stand-in Forth that fails, stops, crashes and hangs. Run it after a change to
-the runner; it is not part of the gates.
+stand-in Forth that fails, stops, crashes and hangs. `make run-selftest` runs
+it and the benchmark script's own check, `tests/bench/test_run.py`; neither
+needs a build, and both are part of `make gates`.
 
 ## With the optimizations on and off
 
