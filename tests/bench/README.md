@@ -82,6 +82,15 @@ figures side by side.
 see its own gain, and against the v0.24.0 files to see the whole of it.
 `noframe-pi400.json` is the Pi after the ARM64 change that followed step 7
 (a word with no call saves no return address); x86-64 has no such change.
+
+`step1-`, `step2-`, `step4-` and `step5-unaligned-laptop.json` were saved on
+2026-12-23 by building those commits again (`68d4cfb`, `533765f`, `b0bb5b3`
+and `b78ac84`, the last being step 5 before the x86-64 primitives were
+aligned), so that each step has a result of its own.
+`gforth-fast-1.0.2-laptop.json` is Gforth 1.0.2, built from source under a
+home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
+them side by side.
+
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the
 machine being measured.

@@ -5,7 +5,8 @@ it needs, how to tell it worked, and what was measured to justify it. The
 optimizer path was reopened on 2026-12-21. Steps 1 to 7 are built; step 8 is
 decided and comes after the split track.
 
-The reading behind it is in `docs/Papers/`. The items themselves, with
+`docs/Optimizing_BasicForth.md` tells what each built step gained on the
+two machines, in order. The reading behind the plan is in `docs/Papers/`. The items themselves, with
 their detail, are in `docs/TODO.md` under "Performance / Optimizer"; this
 page gives their order and the reasons for it.
 
