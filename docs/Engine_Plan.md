@@ -434,7 +434,7 @@ whole plan so far against v0.24.0:
 - **`mandel` does not move on the Pi.** Its loop is stack shuffling and
   multiplies through called primitives, which this step does not touch
   and step 7 does.
-- **Start-up grew** from 14.8 ms to about 17.5 on the laptop and from 76
+- **Start-up grew** from 14.7 ms to about 18 on the laptop and from 77
   to 83 on the Pi since step 3: `postpone` is a Forth word now, and
   `core.fs` has the CORE EXT words. Not from this step, whose own build
   starts no slower.

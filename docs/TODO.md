@@ -75,12 +75,12 @@ carry no such limit and run in parallel freely.
       divides without dying when the quotient does not fit; `s"` `."`
       `abort"` and `.(` drop only the space that ends their name; ARM64
       `quit` drops an open definition; `find` does not find an empty
-      name; `help` reads its pages a line at a time (it was slow enough
-      under qemu to fail a test); the Ctrl-C test waits for what it
+      name; `help` no longer reads its pages a character at a time (20 s
+      for one page under qemu, enough to fail a test); the Ctrl-C test waits for what it
       needs; the suite runs as root.
 
-- [ ] **Start-up time.** 14.8 ms after step 3, about 17.5 ms now on the
-      laptop (76 to 83 on the Pi 400). `postpone` became a Forth word
+- [ ] **Start-up time.** 14.7 ms after step 3, about 18 ms now on the
+      laptop (77 to 83 on the Pi 400). `postpone` became a Forth word
       and `core.fs` grew by the CORE EXT words. Measure where loading
       `core.fs` spends its time before it grows further.
 

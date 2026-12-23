@@ -25,8 +25,8 @@ Pi 400:
     matrix multiply    0.88   0.88
 
 Since v0.24.0 the chess program runs in 0.21 of its time on the laptop
-and 0.50 on the Pi. Nothing changes in what a program does; `dis` shows
-the new code. `BASICFORTH_OPTIMIZE=0` turns this off with the rest.
+and 0.50 on the Pi. Nothing changes in what a program does; `dis`
+(`require disasm.fs`) shows the new code. `BASICFORTH_OPTIMIZE=0` turns this off with the rest.
 
 ### New: the rest of CORE EXT
 
@@ -58,8 +58,8 @@ An unknown escape in `s\"` is an error (`bad escape: \d`).
   word. It is an error now, and `find` does not find an empty name.
 - **ARM64: `quit` inside `[ ]` left the definition open,** and Ctrl-D
   did nothing afterwards.
-- **`help` and `apropos` are faster:** ten runs of `help [if]` took
-  0.50 s and take 0.31 s.
+- **`help` read its pages one character at a time.** Under ARM64
+  emulation `help [if]` took 20 s; it takes 1.
 
 ### New: tail calls, and tail recursion that does not use the return stack
 
