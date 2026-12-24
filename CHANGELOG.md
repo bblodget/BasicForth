@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Changed: on ARM64 the top of the data stack is in a register
+
+The top item is in the register X20, and the rest of the stack is in
+memory as before. A word that only changes the top item no longer loads
+it and stores it. x86-64 is unchanged. On the Pi 400, in ms:
+
+    fib      180 to 111      bubble   412 to 249      cd16sim   636 to 411
+    sieve    461 to 308      mandel   151 to  59      fcp      1734 to 756
+    matrix  29.9 to 18.1
+
+- **A program computes what it did,** with `BASICFORTH_OPTIMIZE=0` as
+  well: the register is how the primitives themselves work.
+- **Stack underflow is reported as before,** by the word that found too
+  few items, and before that word has changed anything.
+- **`dis` shows other instructions on ARM64.** `help ARM64` and the
+  Machine-Code tutorial describe the new ones. A load into `xzr` is a
+  check that an item is there.
+- **Two cases that have no defined result give another one.** `-1 pick`
+  returns a different value. After a `throw` that is caught, or a
+  definition that is abandoned, the depth is what it was, as before; if
+  the code had taken items that were on the stack before it started, the
+  value of the top one of those may differ from what it was in v0.26.0.
+- **Compiled code is smaller on ARM64:** `core.fs` takes 87,032 bytes of
+  code where it took 91,004. With `BASICFORTH_OPTIMIZE=0` it takes
+  72,512 where it took 69,388.
+
 ## v0.26.0 — 2026-12-23
 
 **Code, headers, data and the text of strings each have a region of

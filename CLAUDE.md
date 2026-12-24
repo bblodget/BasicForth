@@ -54,7 +54,7 @@ as the code evolves:
 
 - Planning.md — vision, phases, design decisions
 - Platform_Layer.md — platform API, termios, syscall reference, file I/O
-- Core_Primitives.md — ASM primitives, data stack, pure memory stack design
+- Core_Primitives.md — ASM primitives, data stack, where the top item lives
 - Forth_Core_Words.md — Forth 2012 standard core vocabulary
 - Conditionals.md — control flow compilation, branch encoding, error handling
 - Defining_Words.md — CREATE, CONSTANT, VARIABLE, DOES>, dictionary layout
@@ -106,8 +106,8 @@ The code pointer is where the next compiled code goes. HERE, for data, is a
 cell in memory (`data_here`), not a register.
 
 ### ARM64
-- X19=DSP, X21=code pointer, X22=LATEST, SP=return stack
-- Pure memory stack: TOS at [X19], no TOS-in-register
+- X19=DSP, X20=top of the data stack, X21=code pointer, X22=LATEST, SP=return stack
+- TOS in X20, the second item at [X19]; depth is (sp0 - X19) / 8
 
 ### x86-64
 - R15=DSP, R13=code pointer, R12=LATEST, RSP=return stack
