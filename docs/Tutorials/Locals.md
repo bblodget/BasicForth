@@ -200,7 +200,7 @@ loop — identical loops, so only the *difference* means anything:
 local is a memory load written straight into your word, never a call — four
 instructions on x86-64 and six on ARM64, where most of the extra goes on locating
 the locals pointer. The frame is built and released as well. A short stack word
-such as `over` is also written straight into your word, and is two or three
+such as `over` is also written straight into your word, and is two to four
 instructions. So the locals version does a little more work: on a laptop, about a
 nanosecond more a call. (Started with `BASICFORTH_OPTIMIZE=0`, every stack word is a
 call, and on x86-64 the locals win.)

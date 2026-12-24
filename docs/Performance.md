@@ -52,36 +52,36 @@ come straight out of the compiled code.
     : b1 1000000000 0 do loop ;
     dis b1
 
-    b1: 69 bytes at 0045D9B0 (dictionary)
-      45d9b0:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
-      45d9b4:  4d 89 37              mov    %r14,(%r15)
-      45d9b7:  41 be 00 ca 9a 3b     mov    $0x3b9aca00,%r14d
-      45d9bd:  49 83 ef 08           sub    $0x8,%r15        \ push the start
-      45d9c1:  4d 89 37              mov    %r14,(%r15)
-      45d9c4:  41 be 00 00 00 00     mov    $0x0,%r14d
-      45d9ca:  4c 89 f0              mov    %r14,%rax        \ DO: pop index
-      45d9cd:  49 8b 17              mov    (%r15),%rdx      \     and limit
-      45d9d0:  4d 8b 77 08           mov    0x8(%r15),%r14
-      45d9d4:  49 83 c7 10           add    $0x10,%r15
-      45d9d8:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
-      45d9db:  0f 84 13 00 00 00     je     0x45d9f4
-      45d9e1:  52                    push   %rdx             \ park them on the
-      45d9e2:  50                    push   %rax             \  return stack
-      45d9e3:  58                    pop    %rax             \ LOOP: take them back
-      45d9e4:  5a                    pop    %rdx
-      45d9e5:  48 ff c0              inc    %rax             \ index+1
-      45d9e8:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
-      45d9eb:  74 07                 je     0x45d9f4
-      45d9ed:  52                    push   %rdx
-      45d9ee:  50                    push   %rax
-      45d9ef:  e9 ef ff ff ff        jmp    0x45d9e3
-      45d9f4:  c3                    ret
+    b1: 69 bytes at 0045D320 (dictionary)
+      45d320:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
+      45d324:  4d 89 37              mov    %r14,(%r15)
+      45d327:  41 be 00 ca 9a 3b     mov    $0x3b9aca00,%r14d
+      45d32d:  49 83 ef 08           sub    $0x8,%r15        \ push the start
+      45d331:  4d 89 37              mov    %r14,(%r15)
+      45d334:  41 be 00 00 00 00     mov    $0x0,%r14d
+      45d33a:  4c 89 f0              mov    %r14,%rax        \ DO: pop index
+      45d33d:  49 8b 17              mov    (%r15),%rdx      \     and limit
+      45d340:  4d 8b 77 08           mov    0x8(%r15),%r14
+      45d344:  49 83 c7 10           add    $0x10,%r15
+      45d348:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
+      45d34b:  0f 84 13 00 00 00     je     0x45d364
+      45d351:  52                    push   %rdx             \ park them on the
+      45d352:  50                    push   %rax             \  return stack
+      45d353:  58                    pop    %rax             \ LOOP: take them back
+      45d354:  5a                    pop    %rdx
+      45d355:  48 ff c0              inc    %rax             \ index+1
+      45d358:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
+      45d35b:  74 07                 je     0x45d364
+      45d35d:  52                    push   %rdx
+      45d35e:  50                    push   %rax
+      45d35f:  e9 ef ff ff ff        jmp    0x45d353
+      45d364:  c3                    ret
 
 The two bounds are built straight into instructions and run once, at entry —
 no call, no inline data to fetch (before 2026-08-15 each was a `call lit`
 plus eight bytes of payload, and cost about five times a plain call because
 `lit` returns past its own operand and mispredicts). The loop itself is the
-eight instructions from `45d9e3` to `45d9ef`: index and limit live on the
+eight instructions from `45d353` to `45d35f`: index and limit live on the
 hardware return stack (`push`/`pop`, which is what makes `i` work inside
 the body), the compare and branch are inline machine instructions, and
 **nothing in the loop is a subroutine call**. That is the whole
@@ -98,13 +98,13 @@ Now put one word in the body:
     dis b2
 
       ...
-      45da3e:  52                    push   %rdx
-      45da3f:  50                    push   %rax
-      45da40:  49 8b 07              mov    (%r15),%rax  \ 1+     <-- new
-      45da43:  49 83 c6 01           add    $0x1,%r14    \        <-- new
-      45da47:  58                    pop    %rax
-      45da48:  5a                    pop    %rdx
-      45da49:  48 ff c0              inc    %rax
+      45d3ae:  52                    push   %rdx
+      45d3af:  50                    push   %rax
+      45d3b0:  49 8b 07              mov    (%r15),%rax  \ 1+     <-- new
+      45d3b3:  49 83 c6 01           add    $0x1,%r14    \        <-- new
+      45d3b7:  58                    pop    %rax
+      45d3b8:  5a                    pop    %rdx
+      45d3b9:  48 ff c0              inc    %rax
       ...
 
 Two instructions were added: the whole of `1+`. A short primitive is not called. Its
@@ -138,18 +138,18 @@ Same count, different loop structure:
     : b3 0 begin 1+ dup 1000000000 = until . ;
     dis b3
 
-      45da6d:  49 8b 07              mov    (%r15),%rax     \ 1+
-      45da70:  49 83 c6 01           add    $0x1,%r14
-      45da74:  49 8b 07              mov    (%r15),%rax     \ dup
-      45da77:  49 83 ef 08           sub    $0x8,%r15
-      45da7b:  4d 89 37              mov    %r14,(%r15)
-      45da7e:  49 81 fe 00 ca 9a 3b  cmp    $0x3b9aca00,%r14
-      45da85:  4d 8b 37              mov    (%r15),%r14
-      45da88:  4d 8d 7f 08           lea    0x8(%r15),%r15
-      45da8c:  0f 85 db ff ff ff     jne    0x45da6d
+      45d3dd:  49 8b 07              mov    (%r15),%rax     \ 1+
+      45d3e0:  49 83 c6 01           add    $0x1,%r14
+      45d3e4:  49 83 ef 08           sub    $0x8,%r15       \ dup
+      45d3e8:  4d 89 37              mov    %r14,(%r15)
+      45d3eb:  49 81 fe 00 ca 9a 3b  cmp    $0x3b9aca00,%r14
+      45d3f2:  4d 8b 37              mov    (%r15),%r14
+      45d3f5:  4d 8d 7f 08           lea    0x8(%r15),%r15
+      45d3f9:  0f 85 de ff ff ff     jne    0x45d3dd
 
 No calls here either. The limit is inside the compare, and the `=` and the `until`
-are one compare and one jump. 0.40 s against 0.39 s for `do`/`loop`, which keeps
+are one compare and one jump. The `dup` has no load of its own: the one in `1+` has seen
+to it that there is an item. 0.40 s against 0.39 s for `do`/`loop`, which keeps
 its counter off the data stack. Choose the loop that says what you mean.
 
 ## Constants, variables and values cost a push
@@ -276,8 +276,9 @@ the time.
 ## Known limits, and what is planned
 
 - **Nothing is removed between two copied primitives.** A push right after
-  `drop` stores what the `drop` has just loaded, and `1+ 1+ 1+` reads the same cell
-  three times to see that there is an item.
+  `drop` stores what the `drop` has just loaded.
+- **A branch and a call make the compiler forget what is on the stack.** After either, the
+  next word that works on the top item looks again whether it is there.
 - **A colon word is always called,** however short it is.
 - **`loop` parks index and limit on the return stack every iteration**
   solely so `i` works in the body. When the body never touches `i` or the
