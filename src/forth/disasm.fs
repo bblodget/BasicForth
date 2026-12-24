@@ -313,12 +313,24 @@ variable (d-best)
     (nt>xtf) dup 12 + w@ $FFFF = if 18 + c@ else drop 0 then ;
 : (nt>form) ( nt -- addr )                  \ where the bytes to copy start
     dup (nt>xt) swap (nt>xtf) 19 + c@ + ;
-\ On x86-64 `if` starts as `drop` does, and goes on to test %rax.
-: (d-if?) ( addr -- f )  (d-x86?) if l@ $FFFFFF and $C08548 = else drop false then ;
+\ What takes a flag or an operand off the stack does it with the instructions of
+\ `drop`. The one before them has used the top item, or moved it to another register,
+\ and on ARM64 the one after may be a conditional branch. On x86-64 the start of
+\ DO is `2drop` in the same way, and `if` is no `drop`: it has an LEA.
+: (d-pops?) ( addr -- f )
+    (d-x86?) if
+        dup l@ $FFFFFF and  dup $378B4D =  swap $778B4D =  or       \ mov ..(%r15),%r14
+        0= if drop false exit then
+        3 - l@ $FFFFFF and  dup $F1894C =  over $F2894C = or    \ mov %r14,%rcx or %rdx
+        over $F0014C = or  swap $178B49 = or exit then          \ +LOOP, DO
+    dup l@ $F8408674 <> if drop false exit then                 \ ldr x20, [x19], #8
+    dup 4 - l@ $FFFFFFE0 and $AA1403E0 =                        \ mov xN, x20
+    swap 4 + l@ $FF000010 and $54000000 = or ;                  \ b.cond
 : (d-copy?) ( addr nt -- f )                \ is this primitive laid down here?
+    over (d-pops?) if 2drop false exit then
     dup (nt>copy) ?dup 0= if 2drop false exit then
     swap (nt>form) swap >r                  ( addr form ) ( R: u )
-    over r@ + dup (d-lim) @ >  swap (d-if?) or if 2drop r> drop false exit then
+    over r@ + (d-lim) @ > if 2drop r> drop false exit then
     r@ swap r> compare 0= ;
 : (d-copy>nt) ( addr -- nt | 0 )
     0 (d-best) !  (latest@)

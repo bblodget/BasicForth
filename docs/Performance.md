@@ -17,13 +17,13 @@ startup (BasicForth's startup is below `time(1)`'s resolution, so wall
 clock is loop time), best of five runs. Compared against g++ 11.4 at
 `-O0`, gforth 0.7.3, and CPython 3.10.
 
-The BasicForth rows were measured on 2026-12-22, same machine, best of three with
+The BasicForth rows were measured on 2026-12-23, same machine, best of three with
 `time`.
 
     C++ -O0, counter only                       0.36 s
     BasicForth   do loop (empty)                0.39 s
-    BasicForth   do 1+ loop                     0.40 s
-    BasicForth   begin 1+ dup <n> = until       0.46 s
+    BasicForth   do 1+ loop                     0.39 s
+    BasicForth   begin 1+ dup <n> = until       0.40 s
     C++ -O0, accumulator (two increments)       0.47 s
     gforth-fast  do loop                        0.99 s
     gforth       do loop                        1.24 s
@@ -41,7 +41,7 @@ counter-only loop; `do 1+ loop` increments two, so it belongs next to C's
 accumulator version.
 
 Read that way: **a counted loop runs at about the speed of unoptimized C**, empty
-(0.39 vs 0.36 s) and with a short word in its body (0.40 vs 0.47 s). Both facts
+(0.39 vs 0.36 s) and with a short word in its body (0.39 vs 0.47 s). Both facts
 come straight out of the compiled code.
 
 ## Why counted loops are fast
@@ -52,33 +52,36 @@ come straight out of the compiled code.
     : b1 1000000000 0 do loop ;
     dis b1
 
-    b1: 62 bytes at 0045C0D0 (dictionary)
-      45c0d0:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
-      45c0d4:  49 c7 07 00 ca 9a 3b  movq   $0x3b9aca00,(%r15)
-      45c0db:  49 83 ef 08           sub    $0x8,%r15        \ push the start
-      45c0df:  49 c7 07 00 00 00 00  movq   $0x0,(%r15)
-      45c0e6:  49 8b 07              mov    (%r15),%rax      \ DO: pop limit
-      45c0e9:  49 8b 57 08           mov    0x8(%r15),%rdx   \     and index
-      45c0ed:  49 83 c7 10           add    $0x10,%r15
-      45c0f1:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
-      45c0f4:  0f 84 13 00 00 00     je     0x45c10d
-      45c0fa:  52                    push   %rdx             \ park them on the
-      45c0fb:  50                    push   %rax             \  return stack
-      45c0fc:  58                    pop    %rax             \ LOOP: take them back
-      45c0fd:  5a                    pop    %rdx
-      45c0fe:  48 ff c0              inc    %rax             \ index+1
-      45c101:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
-      45c104:  74 07                 je     0x45c10d
-      45c106:  52                    push   %rdx
-      45c107:  50                    push   %rax
-      45c108:  e9 ef ff ff ff        jmp    0x45c0fc
-      45c10d:  c3                    ret
+    b1: 69 bytes at 0045D9B0 (dictionary)
+      45d9b0:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
+      45d9b4:  4d 89 37              mov    %r14,(%r15)
+      45d9b7:  41 be 00 ca 9a 3b     mov    $0x3b9aca00,%r14d
+      45d9bd:  49 83 ef 08           sub    $0x8,%r15        \ push the start
+      45d9c1:  4d 89 37              mov    %r14,(%r15)
+      45d9c4:  41 be 00 00 00 00     mov    $0x0,%r14d
+      45d9ca:  4c 89 f0              mov    %r14,%rax        \ DO: pop index
+      45d9cd:  49 8b 17              mov    (%r15),%rdx      \     and limit
+      45d9d0:  4d 8b 77 08           mov    0x8(%r15),%r14
+      45d9d4:  49 83 c7 10           add    $0x10,%r15
+      45d9d8:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
+      45d9db:  0f 84 13 00 00 00     je     0x45d9f4
+      45d9e1:  52                    push   %rdx             \ park them on the
+      45d9e2:  50                    push   %rax             \  return stack
+      45d9e3:  58                    pop    %rax             \ LOOP: take them back
+      45d9e4:  5a                    pop    %rdx
+      45d9e5:  48 ff c0              inc    %rax             \ index+1
+      45d9e8:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
+      45d9eb:  74 07                 je     0x45d9f4
+      45d9ed:  52                    push   %rdx
+      45d9ee:  50                    push   %rax
+      45d9ef:  e9 ef ff ff ff        jmp    0x45d9e3
+      45d9f4:  c3                    ret
 
 The two bounds are built straight into instructions and run once, at entry —
 no call, no inline data to fetch (before 2026-08-15 each was a `call lit`
 plus eight bytes of payload, and cost about five times a plain call because
 `lit` returns past its own operand and mispredicts). The loop itself is the
-eight instructions from `44de30` to `44de3c`: index and limit live on the
+eight instructions from `45d9e3` to `45d9ef`: index and limit live on the
 hardware return stack (`push`/`pop`, which is what makes `i` work inside
 the body), the compare and branch are inline machine instructions, and
 **nothing in the loop is a subroutine call**. That is the whole
@@ -95,15 +98,16 @@ Now put one word in the body:
     dis b2
 
       ...
-      45e999:  52                    push   %rdx
-      45e99a:  50                    push   %rax
-      45e99b:  49 83 07 01           addq   $0x1,(%r15)  \ 1+     <-- new
-      45e99f:  58                    pop    %rax
-      45e9a0:  5a                    pop    %rdx
-      45e9a1:  48 ff c0              inc    %rax
+      45da3e:  52                    push   %rdx
+      45da3f:  50                    push   %rax
+      45da40:  49 8b 07              mov    (%r15),%rax  \ 1+     <-- new
+      45da43:  49 83 c6 01           add    $0x1,%r14    \        <-- new
+      45da47:  58                    pop    %rax
+      45da48:  5a                    pop    %rdx
+      45da49:  48 ff c0              inc    %rax
       ...
 
-One instruction was added: the whole of `1+`. A short primitive is not called. Its
+Two instructions were added: the whole of `1+`. A short primitive is not called. Its
 own instructions are copied into the definition (docs/Compiler.md, "Primitives
 Copied in Place"), so what a word costs in a loop is the work it does.
 
@@ -112,15 +116,14 @@ gforth-fast column is from 2026-07-24:
 
     body words     BasicForth    gforth-fast
         0            0.39 s        1.03 s
-        1            0.40 s        1.32 s
-        2            0.59 s        1.57 s
-        4            0.87 s        2.85 s
+        1            0.39 s        1.32 s
+        2            0.43 s        1.57 s
+        4            0.79 s        2.85 s
         8            1.57 s        4.49 s
 
-Per added word: **0.15 ns for us, 0.45 ns for gforth-fast.** gforth-fast keeps the
-top of the stack in a register, so `1+` is a register increment there, and pays a
-dispatch for each word. Our data stack is memory, so `1+` is a read, an add and a
-write at `(%r15)`, and pays no dispatch.
+Per added word: **0.15 ns for us, 0.45 ns for gforth-fast.** Both keep the
+top of the stack in a register, so `1+` is a register increment. gforth-fast pays a
+dispatch for each word. We pay none, and one load, which sees that there is an item.
 
 **A word that is called costs more.** Your own words are called, and so are the
 primitives that are too long to copy. With `BASICFORTH_OPTIMIZE=0` every word is.
@@ -135,16 +138,18 @@ Same count, different loop structure:
     : b3 0 begin 1+ dup 1000000000 = until . ;
     dis b3
 
-      45e9e7:  49 83 07 01           addq   $0x1,(%r15)     \ 1+
-      45e9eb:  49 8b 07              mov    (%r15),%rax     \ dup
-      45e9ee:  49 83 ef 08           sub    $0x8,%r15
-      45e9f2:  49 89 07              mov    %rax,(%r15)
-      45e9f5:  49 81 3f 00 ca 9a 3b  cmpq   $0x3b9aca00,(%r15)
-      45e9fc:  4d 8d 7f 08           lea    0x8(%r15),%r15
-      45ea00:  0f 85 e1 ff ff ff     jne    0x45e9e7
+      45da6d:  49 8b 07              mov    (%r15),%rax     \ 1+
+      45da70:  49 83 c6 01           add    $0x1,%r14
+      45da74:  49 8b 07              mov    (%r15),%rax     \ dup
+      45da77:  49 83 ef 08           sub    $0x8,%r15
+      45da7b:  4d 89 37              mov    %r14,(%r15)
+      45da7e:  49 81 fe 00 ca 9a 3b  cmp    $0x3b9aca00,%r14
+      45da85:  4d 8b 37              mov    (%r15),%r14
+      45da88:  4d 8d 7f 08           lea    0x8(%r15),%r15
+      45da8c:  0f 85 db ff ff ff     jne    0x45da6d
 
 No calls here either. The limit is inside the compare, and the `=` and the `until`
-are one compare and one jump. 0.46 s against 0.39 s for `do`/`loop`, which keeps
+are one compare and one jump. 0.40 s against 0.39 s for `do`/`loop`, which keeps
 its counter off the data stack. Choose the loop that says what you mean.
 
 ## Constants, variables and values cost a push
@@ -154,20 +159,20 @@ does not call it. The number or the address is built into the instructions, a
 value is one load, and a deferred word is a call through its cell
 (docs/Compiler.md, "Words Compiled in Place").
 
-Measured 2026-12-22, same laptop, 200×10^6 iterations, best of three. `base` is
+Measured 2026-12-23, same laptop, 200×10^6 iterations, best of three. `base` is
 the same loop with `i drop` as its body:
 
-    base              ( : emp  0 do i drop loop ; )       0.20 s   1.0 ns
-    read a value      ( : rval 0 do n drop loop ; )       0.20 s   1.0 ns
-    read a variable   ( : rvar 0 do v @ drop loop ; )     0.36 s   1.8 ns
-    write a value     ( : wval 0 do i to n loop ; )       0.28 s   1.4 ns
-    write a variable  ( : wvar 0 do i v ! loop ; )        0.24 s   1.2 ns
+    base              ( : emp  0 do i drop loop ; )       0.12 s   0.6 ns
+    read a value      ( : rval 0 do n drop loop ; )       0.12 s   0.6 ns
+    read a variable   ( : rvar 0 do v @ drop loop ; )     0.12 s   0.6 ns
+    write a value     ( : wval 0 do i to n loop ; )       0.16 s   0.8 ns
+    write a variable  ( : wvar 0 do i v ! loop ; )        0.16 s   0.8 ns
 
-A variable costs one more word to read, the `@`. The two writes compile to the
-same instructions with a different address in them:
+The two reads compile to the same instructions with a different address in them, and so
+do the two writes. With the number known as well a write is one instruction:
 
-    : wval  7 to n ;      push 7 | push <addr> | call !
-    : wvar  7 v ! ;       push 7 | push <addr> | call !
+    : wval  7 to n ;      movq $7, <addr>
+    : wvar  7 v ! ;       movq $7, <addr>
 
 So choose between them by meaning and not by speed (`help defining-words`).
 
@@ -270,8 +275,9 @@ the time.
 
 ## Known limits, and what is planned
 
-- **The top of the stack is in memory.** Every short primitive loads what the one
-  before it stored. Keeping it in a register would remove most of that.
+- **Nothing is removed between two copied primitives.** A push right after
+  `drop` stores what the `drop` has just loaded, and `1+ 1+ 1+` reads the same cell
+  three times to see that there is an item.
 - **A colon word is always called,** however short it is.
 - **`loop` parks index and limit on the return stack every iteration**
   solely so `i` works in the body. When the body never touches `i` or the
@@ -303,7 +309,7 @@ measures qemu's translation cost, not the board's.
 ## See Also
 
 - docs/Disassembler.md — how `dis` decodes and annotates machine code.
-- docs/Core_Primitives.md — the pure-memory data stack these costs come from.
+- docs/Core_Primitives.md — the data stack these costs come from.
 - docs/Conditionals.md — how `do`/`loop` and `begin`/`until` are compiled.
 - `help tools` — the reference entries for `time`, `dis`, and `see`.
 - docs/TODO.md, "Performance / Optimizer" — the open optimizer work.

@@ -109,9 +109,11 @@ process. Keep the C prototype next to the binding.
 - `platform_dlopen`/`platform_dlsym` are the only platform functions that
   call libc. They align the stack to 16 bytes around the call, as the C ABI
   requires (the Forth return stack carries no such guarantee).
-- The engine registers (DSP, the code pointer and LATEST) live in callee-saved registers
-  (R15/R13/R12 on x86-64, X19/X21/X22 on ARM64) precisely so they survive
-  any C call unscathed.
+- The engine registers (DSP, the top item, the code pointer and LATEST)
+  live in callee-saved registers (R12 to R15 on x86-64, X19 to X22 on ARM64) precisely
+  so they survive any C call unscathed.
+- `(ccall)` and `(ccallf)` read the deepest argument before they call. With too few
+  items on the stack that is a stack underflow, and nothing is called.
 - Dynamic linking cost one build change elsewhere: the old `ld -N` link put
   the whole binary in one RWX segment, which is what made compiled code
   executable. Now `.bss` is mapped read-write only, so startup makes the code

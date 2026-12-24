@@ -38,15 +38,16 @@ the correct offset immediately. No patching needed.
 
 **Conditional (0branch)** — 16 bytes of inline code:
 ```
-mov (%r15), %rax       # load flag from data stack     [49 8B 07]
-add $8, %r15           # pop                           [49 83 C7 08]
-test %rax, %rax        # set zero flag                 [48 85 C0]
+test %r14, %r14        # the flag, the top item        [4D 85 F6]
+mov (%r15), %r14       # the item under it is the top  [4D 8B 37]
+lea 8(%r15), %r15      # pop, flags unchanged          [4D 8D 7F 08]
 jz rel32               # jump if false                 [0F 84 xx xx xx xx]
 ```
 
-**With a comparison in front** — 14 to 23 bytes, and no flag. For `5 < if`:
+**With a comparison in front** — 16 to 26 bytes, and no flag. For `5 < if`:
 ```
-cmpq $5, (%r15)        # compare the item              [49 83 3F 05]
+cmp $5, %r14           # compare the item              [49 83 FE 05]
+mov (%r15), %r14       # the new top                   [4D 8B 37]
 lea 8(%r15), %r15      # pop, flags unchanged          [4D 8D 7F 08]
 jge rel32              # jump if false                 [0F 8D xx xx xx xx]
 ```
@@ -60,16 +61,17 @@ All use the same offset formula: `target - (offset_field_addr + 4)`.
 
 ### ARM64
 
-**Conditional (0branch)** — 8 bytes (2 instructions):
+**Conditional (0branch)** — 12 bytes (3 instructions):
 ```
-LDR X9, [X19], #8     # pop flag from data stack      [F8408669]
+MOV X9, X20            # the flag, the top item        [AA1403E9]
+LDR X20, [X19], #8     # the item under it is the top  [F8408674]
 CBZ X9, offset         # branch if zero                [B4000009 + offset]
 ```
 
-**With a comparison in front** — 8 to 28 bytes, and no flag. For `5 < if`:
+**With a comparison in front** — 12 to 28 bytes, and no flag. For `5 < if`:
 ```
-LDR X9, [X19], #8     # pop the item                  [F8408669]
-CMP X9, #5             #                               [F100153F]
+CMP X20, #5            #                               [F100169F]
+LDR X20, [X19], #8     # pop, flags unchanged          [F8408674]
 B.GE offset            # branch if false               [5400000A + offset]
 ```
 

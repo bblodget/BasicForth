@@ -5,9 +5,14 @@
 # Bridge between C test harness and assembly primitives.
 # Provides call_primitive(), init_engine(), and platform/error stubs.
 #
-# Pure memory stack model:
-#   R15 = DSP (points to top item, or sp0 when empty)
+# The C side has the whole data stack in memory, DSP pointing to the top item, on
+# both architectures. The engine here has:
+#   R15 = DSP (points to the second item; sp0 when empty), R14 = the top item
 #   R13 = code pointer, R12 = LATEST
+# So call_primitive moves the other items over by a cell, there and back.
+
+.equ CELL, 8
+.include "stack.inc"
 
 # call_primitive(fn, dsp_in, dsp_out_ptr)
 #   RDI = function pointer to call
@@ -27,13 +32,35 @@ call_primitive:
 
     # Set engine registers
     mov %rsi, %r15              # DSP
+    mov %fs:sp0@tpoff, %rbp     # RBP = sp0
+    xor %r14d, %r14d
+    cmp %rbp, %r15
+    jae 2f                      # empty
+    mov (%r15), %r14            # the top item
+    lea CELL(%r15), %rcx        # and the others one cell down
+1:  cmp %rbp, %rcx
+    jae 2f
+    mov (%rcx), %rax
+    mov %rax, -CELL(%rcx)
+    add $CELL, %rcx
+    jmp 1b
+2:
     # R13 (code pointer) and R12 (LATEST) preserved from init_engine
 
     # Call the primitive
     call *%rdi
 
-    # Store result
-    mov %r15, (%rbx)            # *dsp_out = DSP
+    # Store result, with everything in memory again
+    lea -CELL(%rbp), %rcx       # from the bottom, one cell up
+1:  cmp %r15, %rcx
+    jbe 2f
+    mov -CELL(%rcx), %rax
+    mov %rax, (%rcx)
+    sub $CELL, %rcx
+    jmp 1b
+2:  jne 3f                      # empty
+    mov %r14, (%r15)
+3:  mov %r15, (%rbx)            # *dsp_out = DSP
 
     pop %r15
     pop %r14
@@ -355,11 +382,10 @@ test_two_r_forms:
     call forth_two_r_fetch      # x1 x2
     call forth_r_from           # x2
     call forth_r_from           # x1
-    sub $16, %r15               # and x1 x2 again, by >R >R this time
-    mov 40(%r15), %rax
-    mov %rax, (%r15)            # ( ... x1 on top )
-    mov 32(%r15), %rax
-    mov %rax, 8(%r15)           # ( ... x2 x1 ), so >R >R puts x2 on top
+    mov 8(%r15), %rcx           # x2, from the 2R@
+    mov 16(%r15), %rax          # x1
+    DPUSH %rcx                   # and again, by >R >R this time:
+    DPUSH %rax                   # ( ... x2 x1 ), so >R >R puts x2 on top
     call forth_to_r
     call forth_to_r
     call forth_two_r_fetch      # x1 x2
@@ -374,8 +400,7 @@ test_two_r_forms:
 # test_throw7: ( -- )  throw 7
 .global test_throw7
 test_throw7:
-    sub $8, %r15
-    movq $7, (%r15)
+    DPUSH $7
     jmp forth_throw
 
 # Two words laid out as DEFER lays one out, in memory that can be written: the
@@ -386,9 +411,8 @@ test_throw7:
 .quad test_defer_word_record
 .global test_defer_word
 test_defer_word:
-    mov test_defer_word_record(%rip), %rax
-    sub $8, %r15
-    mov %rax, (%r15)
+    SAVE_TOP
+    mov test_defer_word_record(%rip), %r14
     jmp *test_defer_word_record+8(%rip)
 .balign 8
 test_defer_word_record:
@@ -397,9 +421,8 @@ test_defer_word_record:
 .quad test_not_defer_word_record
 .global test_not_defer_word
 test_not_defer_word:
-    mov test_not_defer_word_record(%rip), %rax
-    sub $8, %r15
-    mov %rax, (%r15)
+    SAVE_TOP
+    mov test_not_defer_word_record(%rip), %r14
     jmp *test_not_defer_word_record+8(%rip)
 .balign 8
 test_not_defer_word_record:
@@ -411,12 +434,9 @@ test_not_defer_word_record:
 # CATCH must restore the pre-CATCH stack depth.
 .global test_throw_deep
 test_throw_deep:
-    sub $8, %r15
-    movq $111, (%r15)
-    sub $8, %r15
-    movq $222, (%r15)
-    sub $8, %r15
-    movq $9, (%r15)
+    DPUSH $111
+    DPUSH $222
+    DPUSH $9
     jmp forth_throw
 
 # Error handler stubs for test harness.
@@ -471,10 +491,8 @@ hv_str: .ascii "BasicForth (test)\n"
 .global forth_version_str
 forth_version_str:
     lea hv_str(%rip), %rax
-    sub $8, %r15
-    mov %rax, (%r15)
-    sub $8, %r15
-    movq $hv_len, (%r15)
+    DPUSH %rax
+    DPUSH $hv_len
     ret
 
 # Data symbol owned by platform_linux.s in the real binary: the owed-newline

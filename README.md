@@ -70,41 +70,33 @@ and project phases.
 
 ## Status
 
-**v0.26.0** — **Code, headers, data and strings each have a region of
-their own.** In v0.25.0 they lay one after another in a dictionary of
-512 KB. Now:
+**v0.27.0** — **The top of the data stack is in a register,** X20 on
+ARM64 and R14 on x86-64. The rest of the stack is in memory as before. A
+word that only changes the top item no longer loads it and stores it.
 
-    room for code          64 MB
-    room for data          64 MB
-    room for headers       16 MB
-    room for string text    4 MB
+On the Pi 400, in ms:
 
-Memory is used only where it is written: BasicForth takes 1.3 MB after
-start-up, as before.
+    fib      180 to 111      bubble   412 to 249      cd16sim   636 to 411
+    sieve    461 to 308      mandel   151 to  59      fcp      1734 to 756
+    matrix  29.9 to 18.1
 
-**It starts faster.** Looking up a word walks the headers, and they no
-longer have code and data between them:
+On the laptop four of the seven are 6% to 18% faster, two are within 2%,
+and `mandel` is 6% slower.
 
-    start-up, laptop     19 ms to 10
-    start-up, Pi 400     83 ms to 48
+**What a program may notice:** it computes what it did, and stack
+underflow is reported as before. `dis` shows other instructions (`help
+ARM64`, `help x86`). Two cases that have no defined result give another
+one; [CHANGELOG.md](CHANGELOG.md) names them.
 
-**Only code can be run.** The data, the headers, the strings and the
-stacks are not executable.
-
-**Also faster:** a string in a definition compiles to two numbers and
-calls nothing, and a constant, variable, value or deferred word reached
-by `execute` takes about a third of the time.
-
-**What a program may notice:** `here`, `,`, `c,` and `allot` mean data
-inside a definition too, and defining a word moves `here` only by its
-data. A full data region reports `data space full`.
-
-Builds on v0.25.0, in which the compiler optimizes: numbers, constants,
-variables and comparisons compile into the word that uses them, short
-words are copied in place, and tail recursion does not use the return
-stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0` turns the
-optimizations off (`help optimizing`).
-233 unit tests, 2851 integration tests, 146 PTY tests, 34 lesson replays and
+Builds on v0.26.0, in which code, headers, data and strings each have a
+region of their own (64 MB for code, 64 MB for data, 16 MB for headers
+and 4 MB for string text) and only code can be run, and on v0.25.0, in
+which the compiler optimizes: numbers, constants, variables and
+comparisons compile into the word that uses them, short words are copied
+in place, and tail recursion does not use the return stack. `dis` shows
+the code, and `BASICFORTH_OPTIMIZE=0` turns the optimizations off
+(`help optimizing`).
+233 unit tests, 2920 integration tests, 147 PTY tests, 34 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -338,8 +330,8 @@ BasicForth uses a three-layer design:
 
 - **Subroutine Threaded Code (STC)**: compiled words are native CALL/RET
   (x86) or BL/RET (ARM64) sequences. No interpreter overhead.
-- **Pure memory stack**: data stack top is always in memory at `[DSP]`,
-  not cached in a register. Simpler, easier to debug.
+- **Data stack**: its top item is in a register, X20 on ARM64 and R14 on x86-64,
+  and the rest is in memory, from `[DSP]` on.
 - **64-bit cells**: native word size on both architectures.
 - **Raw syscalls**: all OS work goes through `syscall` (x86) / `SVC #0`
   (ARM64) in the platform layer — never through libc. The binary is

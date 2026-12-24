@@ -187,10 +187,8 @@ syntax is not the standard syntax, and the gap shows up first in the examples.
 - **Per-thread**, via the existing `.tdata` TLS block in `core.s` — the same
   place `sp0`, `handler` and `base` already live. Workers get their own copy
   for free from the `.tdata` image, exactly as `is_repl` does.
-- **`lp` in TLS, not in a register.** Both arches document a freed register
-  (`R14` / `X20`, formerly TOS), but both are in active scratch use — 36 and 16
-  references respectively. Reclaiming one is a separate change and not worth
-  coupling to this.
+- **`lp` in TLS, not in a register.** R14 and X20 hold the top of the data stack, and
+  the other callee-saved registers that hold no engine state are in active scratch use.
 - **Pay only if you use it.** Frame setup and teardown are emitted only in
   definitions that declare locals. A word with no locals compiles exactly as it
   does today. The single unconditional cost is one extra cell saved and
@@ -344,8 +342,8 @@ word. On x86 the same thing is *one* instruction, `mov %fs:lp@tpoff,%rax` —
 which is the whole reason x86 wins this comparison and ARM64 does not. Same
 design, four instructions against one.
 
-**The experiment (2026-08-15, branch discarded).** Cache LP in `X20` — which is
-documented as available — for the duration of a word that has locals: the frame
+**The experiment (2026-08-15, branch discarded).** Cache LP in `X20` — a
+scratch register at the time — for the duration of a word that has locals: the frame
 build saves the caller's `X20` and the release restores it, ordinary
 callee-saved discipline. References then cost **two** instructions instead of
 six. Correctness was never the problem; it was verified on Pi hardware across
@@ -374,15 +372,16 @@ smaller code — and *nothing at all* on a real workload. The `acc` loop
 loop overhead, so cheaper references dilute to zero. A microbenchmark row that
 moves while the workload it stands for does not is the signal to stop.
 
-**What was left on the table**, if this is ever revisited: reserving `X20`
+**What was left on the table**, if this is ever revisited (with another register, since
+`X20` now holds the top of the data stack): reserving one
 globally rather than per-word would also remove the TLS access from the frame
 itself (build 8 instructions → 1, release 8 → 1), predicting ~15 ns — a win
 over 19.6, but a modest one, and the same reasoning says it would show up in
 synthetics and not in the `acc` loop, since a frame is built once per call and
 `acc` calls it once per 100,000 iterations. Against that: a global reservation
-must reset `X20` in the signal handler's ucontext (the handler carries a
+must reset the register in the signal handler's ucontext (the handler carries a
 comment saying LP lives in TLS *"so no ucontext edit needed, but it must be
-remembered"*), must change two places that use `X20` as scratch, and fails by
+remembered"*), must change every place that uses it as scratch, and fails by
 leaking a frame **silently** — surfacing much later as an overflow in unrelated
 code, which is the shape of every serious bug this project has had.
 

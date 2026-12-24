@@ -104,9 +104,9 @@ record is in the 8 bytes in front of the code, at xt-8.
 **x86-64** (20 bytes):
 ```
 xt-8:      .quad record
-Offset 0:  mov  record(%rip), %rax      ; 7 bytes
-Offset 7:  sub  $8, %r15                ; 4
-Offset 11: mov  %rax, (%r15)            ; 3
+Offset 0:  sub  $8, %r15                ; 4 bytes
+Offset 4:  mov  %r14, (%r15)            ; 3, the top item goes to memory
+Offset 7:  mov  record(%rip), %r14      ; 7, the first cell is the new top
 Offset 14: jmp  *record+8(%rip)         ; 6
 ```
 
@@ -114,8 +114,8 @@ Offset 14: jmp  *record+8(%rip)         ; 6
 ```
 xt-8:      .quad record
 Offset 0:  LDR X9, xt-8                 ; the address of the record
-Offset 4:  LDP X9, X10, [X9]            ; both cells
-Offset 8:  STR X9, [X19, #-8]!
+Offset 4:  STR X20, [X19, #-8]!         ; the top item goes to memory
+Offset 8:  LDP X20, X10, [X9]           ; both cells: the first is the new top
 Offset 12: BR  X10
 ```
 
@@ -251,13 +251,13 @@ cell. `dis` shows them after the code:
 > 42 myconst answer
  ok
 > dis answer
-answer: 20 bytes at 0045C0F8 (dictionary)
-  45c0f8:  48 8b 05 79 06 3f 05     mov    0x53f0679(%rip),%rax        # 0x584c778
-  45c0ff:  49 83 ef 08              sub    $0x8,%r15
-  45c103:  49 89 07                 mov    %rax,(%r15)
-  45c106:  ff 25 74 06 3f 05        jmp    *0x53f0674(%rip)        # 0x584c780
+answer: 20 bytes at 0045D9D8 (dictionary)
+  45d9d8:  49 83 ef 08             sub    $0x8,%r15
+  45d9dc:  4d 89 37                mov    %r14,(%r15)
+  45d9df:  4c 8b 35 92 ed 3e 05    mov    0x53eed92(%rip),%r14        # 0x584c778
+  45d9e6:  ff 25 94 ed 3e 05       jmp    *0x53eed94(%rip)        # 0x584c780
   584c778:  88 c7 84 05 00 00 00 00  \ pushes: its body
-  584c780:  e0 c0 45 00 00 00 00 00  \ then: does> of myconst
+  584c780:  c0 d9 45 00 00 00 00 00  \ then: does> of myconst
 ```
 
 Without `does>` the last line is `\ then: return`.

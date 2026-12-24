@@ -31,7 +31,8 @@ assembly trampoline (~20 instructions):
 
 1. receive a context pointer (the `arg` C hands through),
 2. load the thread's pre-allocated data stack into the DSP register
-   (X19 / R15) and switch SP to its return stack,
+   (X19 / R15) and switch SP to its return stack. The register of the
+   top item (X20 / R14) gets a 0: the stack is empty,
 3. `EXECUTE` the xt from the context,
 4. on return, `pthread_exit(0)`.
 
@@ -109,8 +110,8 @@ each TLS variable an offset, and the address is thread-pointer + offset:
     x86-64      mov %fs:sp0@tpoff, %rax          # one instruction, as before
     ARM64       TLS_ADDR X9, sp0                 # macro: MRS + two ADDs
 
-Why not the alternatives: a reserved register means auditing 31 scratch uses of
-`%r14` (and the ARM64 equivalent) for no gain; `pthread_getspecific` puts a
+Why not the alternatives: a reserved register means taking one of the few
+callee-saved ones that are left, for no gain; `pthread_getspecific` puts a
 function call inside `depth`. TLS costs nothing at runtime and glibc allocates
 each thread's copy inside `pthread_create` automatically.
 
