@@ -101,7 +101,7 @@ no change then. `tos-laptop.json` is the laptop after the same step on x86-64, s
 `copy-laptop.json` is the laptop with `move`, `cmove`, `cmove>` and `fill` as primitives, saved the same day.
 `copy-pi400.json` is the Pi with those four as primitives, and `probes-pi400.json` the Pi after step 9 on ARM64 on top
 of them, both saved that day.
-`short-laptop.json` is the laptop with `cells`, `cell+`, `2*` and `u>` as primitives and with `of` compiled in place,
+`short-pi400.json` and `short-laptop.json` are the Pi and the laptop with `cells`, `cell+`, `2*` and `u>` as primitives and with `of` compiled in place,
 saved the same day.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of

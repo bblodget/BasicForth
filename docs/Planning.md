@@ -278,7 +278,7 @@ in Forth.
 Pure Forth, shared across all architectures. Built from the asm primitives.
 
 **Derived stack:**       `2DUP`, `2DROP`, `ROT`, `NIP`, `TUCK`, `?DUP`
-**Derived arithmetic:**  `1+`, `1-`, `CELL+`, `CELLS`, `ABS`, `MOD`, `*/`
+**Derived arithmetic:**  `MOD`, `*/`
 **Comparisons:**         `=`, `<>`, `<`, `>`, `MIN`, `MAX`, `WITHIN`
 **Control flow:**        `IF`, `ELSE`, `THEN`, `BEGIN`, `UNTIL`, `WHILE`, `REPEAT`, `DO`, `LOOP`
 **Formatting:**          `.`, `CR`, `SPACE`, `SPACES`, `.S`, `U.`
