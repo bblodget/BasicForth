@@ -700,6 +700,7 @@ deferred words reached through a stub.
    *Built 2026-12-23, below.*
 6. **Code read-only outside of compiling.** A merge of its own, so that a
    writer of finished code that was missed shows as a fault there.
+   *Deferred 2026-12-23 until a macOS port is planned, below.*
 
 **Its slot is after step 7** (*decided 2026-12-22*). Steps 6 and 7 add
 emitters, and the split changes the pointer every emitter writes through;
@@ -978,6 +979,38 @@ bytes: the 4 bytes that a header is rounded up by are the ones that used to brin
 next header or the record to a cell boundary. ARM64 has `core.fs` at the same bytes of headers and
 data, and 98,956 of code. Resident memory after startup is what it was, 1.3 MB, with
 16 MB more of address space.
+
+### Step 6, Deferred
+
+*Decided 2026-12-23.* Code stays readable, writable and executable on Linux
+until a macOS port is planned. What was found while planning it:
+
+- **Linux does not need it.** It allows memory that is writable and executable.
+  Read-only code there buys one thing: a store into code by a program faults
+  where today it changes the code. Since steps 4 and 5 an overrun in data runs
+  toward the end of the data region and away from the code.
+- **What the gate costs on Linux.** One open and close of the region with
+  `mprotect`, measured in a C program on a 64 MB region with 200 KB touched:
+  about 6 µs on the laptop and 10 µs on the Pi 400 for the two pages being
+  written, 8 µs and 14 µs for the whole region. Loading `core.fs` would make
+  about 1300 of them, 6 to 10 ms on the laptop where start-up takes 10, and 10
+  to 18 ms on the Pi where it takes 48. So the load of `core.fs` would keep the
+  region open, and a program's own file would pay per definition.
+- **A Mac needs the switch at another grain.** There a thread has the code
+  region either writable or executable, never both, and the switch is for the
+  one thread. BasicForth runs compiled words while a definition is open (the
+  control-flow words of `core.fs`, whatever is between `[` and `]`), so a gate
+  that stays open for a whole definition would fault. The switch has to go
+  around each write the compiler makes. It is reported to be cheap there, with
+  no `mprotect`; no figure from Apple was found.
+- **So a Linux gate built per definition would not prove the port,** and a
+  gate that misses an open ends the compiler with a fault.
+- **When it is taken up:** the writers into code are listed under "Step 4,
+  Built"; execute permission is never removed on Linux, since a worker thread
+  may be running in the region; a test mode on Linux that makes the region
+  writable or executable and never both would check the Mac's rule without a
+  Mac. Apple's manual page now recommends a call that takes a callback in
+  place of the plain switch; read it again then.
 
 ### What the code assumes today
 
