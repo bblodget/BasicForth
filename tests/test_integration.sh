@@ -12209,9 +12209,9 @@ cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create
 : sz (code-here) swap - 100 + . ;'
 cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
 case "$OPT_MODE $(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
-    "on 101"*)   cp_want="112 112 115 107 116" cp_onoff="106 112 106" ;;
+    "on 101"*)   cp_want="114 114 115 107 118" cp_onoff="106 114 106" ;;
     "on 112"*)   cp_want="120 124 124 124 124" cp_onoff="116 120 116" ;;
-    "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 112 106" ;;
+    "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 114 106" ;;
     "off 112"*)  cp_want="116 116 116 116 116" cp_onoff="116 120 116" ;;
     *)           cp_want="unknown"             cp_onoff="unknown" ;;
 esac
@@ -13269,51 +13269,51 @@ wsz() {
     wx "one operand known: $1" "$wz_pre
 : t $1 ; (code-here) ' t - empty - 100 + ."  "$((100 + want))"
 }
-wsz '4 +'               4 8
-wsz '-4 +'              4 8
-wsz '127 +'             4 8
-wsz '128 +'             7 8
-wsz '-128 +'            4 8
-wsz '4095 +'            7 8
-wsz '4096 +'            7 8
-wsz '4097 +'            7 12
-wsz '$FFF000 +'         7 8
-wsz '$1000000 +'        7 12
-wsz '5000000000 +'     13 20
-wsz '4 -'               4 8
-wsz '4096 -'            7 8
-wsz 'v +'               7 16
+wsz '4 +'               7 8
+wsz '-4 +'              7 8
+wsz '127 +'             7 8
+wsz '128 +'            10 8
+wsz '-128 +'            7 8
+wsz '4095 +'           10 8
+wsz '4096 +'           10 8
+wsz '4097 +'           10 12
+wsz '$FFF000 +'        10 8
+wsz '$1000000 +'       10 12
+wsz '5000000000 +'     16 20
+wsz '4 -'               7 8
+wsz '4096 -'           10 8
+wsz 'v +'              10 16
 wsz '3 *'               7 12
 wsz '1000 *'           10 12
 wsz '5000000000 *'     17 20
-wsz '7 and'             4 8
-wsz '-8 and'            4 8
-wsz '$FF0 and'          7 8
-wsz '10 and'            4 12
-wsz '1 or'              4 8
-wsz '$F0 xor'           7 8
-wsz '3 lshift'          4 8
-wsz '3 rshift'          4 8
-for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 15 12; done
-wsz '-4 ='             15 12
-wsz '1000 ='           18 12
-wsz '5000 ='           18 16
+wsz '7 and'             7 8
+wsz '-8 and'            7 8
+wsz '$FF0 and'         10 8
+wsz '10 and'            7 12
+wsz '1 or'              7 8
+wsz '$F0 xor'          10 8
+wsz '3 lshift'          7 8
+wsz '3 rshift'          7 8
+for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 18 12; done
+wsz '-4 ='             18 12
+wsz '1000 ='           21 12
+wsz '5000 ='           21 16
 wsz 'v @'              14 12
-wsz 'v c@'             14 12
-wsz 'v w@'             14 12
-wsz 'v l@'             13 12
-wsz 'v !'              14 16
-wsz 'v c!'             13 16
-wsz 'v w!'             14 16
-wsz 'v l!'             13 16
+wsz 'v c@'             15 12
+wsz 'v w@'             15 12
+wsz 'v l@'             14 12
+wsz 'v !'              17 16
+wsz 'v c!'             16 16
+wsz 'v w!'             17 16
+wsz 'v l!'             16 16
 wsz '5 v !'            11 12
 wsz '5 v c!'            7 12
 wsz '5 v w!'            9 12
 wsz '5 v l!'           10 12
 wsz '5000000000 v !'   17 20
 wsz 'v v !'            11 16
-wsz '2 pick'           11 12
-wsz '300 pick'         14 12
+wsz '2 pick'           15 12
+wsz '300 pick'         21 12
 wx "one operand known: to is a store"  "$wz_pre
 : t1 9 to u ; (code-here) ' t1 - : t2 9 v ! ; (code-here) ' t2 - - 100 + . : t3 to u ; (code-here) ' t3 - : t4 v ! ; (code-here) ' t4 - - 100 + ."  "100 100"
 wx "one operand known: k is as good as 7"  "$wz_pre
@@ -13477,39 +13477,39 @@ wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecim
 # for the opposite of what the word asks.
 for w in '= 85 1' '<> 84 0' '< 8d a' '> 8e d' '<= 8f c' '>= 8c b' 'u< 83 2' 'u<= 87 8' 'u>= 82 3'; do
     set -- $w
-    wcode "$1 if then"        "498b07 4983c710 493947f8 0f${2}00000000"   "aa1403ea a8c15269 eb0a013f 5400002$3"
-    wcode "5 $1 if then"      "49833f05 4d8d7f08 0f${2}00000000"          "f100169f f8408674 5400002$3"
+    wcode "$1 if then"        "4d3937 4d8b7708 4d8d7f10 0f${2}00000000"   "aa1403ea a8c15269 eb0a013f 5400002$3"
+    wcode "5 $1 if then"      "4983fe05 4d8b37 4d8d7f08 0f${2}00000000"          "f100169f f8408674 5400002$3"
 done
-wcode '0= if then'            "49833f00 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
-wcode '0<> if then'           "49833f00 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
-wcode '0< if then'            "49833f00 4d8d7f08 0f8d00000000"            "f100029f f8408674 5400002a"
-wcode '0> if then'            "49833f00 4d8d7f08 0f8e00000000"            "f100029f f8408674 5400002d"
-wcode '0 = if then'           "49833f00 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
-wcode '0 <> if then'          "49833f00 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
-wcode '0 u< if then'          "49833f00 4d8d7f08 0f8300000000"            "f100029f f8408674 54000022"
-wcode '-5 < if then'          "49833ffb 4d8d7f08 0f8d00000000"            "b100169f f8408674 5400002a"
-wcode '1000 < if then'        "49813fe8030000 4d8d7f08 0f8d00000000"      "f10fa29f f8408674 5400002a"
-wcode '5000 < if then'        "49813f88130000 4d8d7f08 0f8d00000000"      "d282710a eb0a029f f8408674 5400002a"
-wcode '$123456789 < if then'  "48b88967452301000000 493907 4d8d7f08 0f8d00000000"  "d28cf12a f2a468aa f2c0002a eb0a029f f8408674 5400002a"
-wcode 'begin < while repeat'  "498b07 4983c710 493947f8 0f8d05000000 e9eaffffff"   "aa1403ea a8c15269 eb0a013f 5400004a 17fffffc"
-wcode 'begin 5 < while repeat' "49833f05 4d8d7f08 0f8d05000000 e9edffffff"         "f100169f f8408674 5400004a 17fffffd"
-wcode 'begin 0= while repeat' "49833f00 4d8d7f08 0f8505000000 e9edffffff"          "aa1403e9 f8408674 b5000049 17fffffd"
-wcode 'begin < until'         "498b07 4983c710 493947f8 0f8defffffff"     "aa1403ea a8c15269 eb0a013f 54ffffaa"
-wcode 'begin 5 < until'       "49833f05 4d8d7f08 0f8df2ffffff"            "f100169f f8408674 54ffffca"
-wcode 'begin 0= until'        "49833f00 4d8d7f08 0f85f2ffffff"            "aa1403e9 f8408674 b5ffffc9"
-wcode '5 < ( so ) if then'    "49833f05 4d8d7f08 0f8d00000000"            "f100169f f8408674 5400002a"
+wcode '0= if then'            "4d85f6 4d8b37 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
+wcode '0<> if then'           "4d85f6 4d8b37 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
+wcode '0< if then'            "4d85f6 4d8b37 4d8d7f08 0f8d00000000"            "f100029f f8408674 5400002a"
+wcode '0> if then'            "4d85f6 4d8b37 4d8d7f08 0f8e00000000"            "f100029f f8408674 5400002d"
+wcode '0 = if then'           "4d85f6 4d8b37 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
+wcode '0 <> if then'          "4d85f6 4d8b37 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
+wcode '0 u< if then'          "4d85f6 4d8b37 4d8d7f08 0f8300000000"            "f100029f f8408674 54000022"
+wcode '-5 < if then'          "4983fefb 4d8b37 4d8d7f08 0f8d00000000"            "b100169f f8408674 5400002a"
+wcode '1000 < if then'        "4981fee8030000 4d8b37 4d8d7f08 0f8d00000000"      "f10fa29f f8408674 5400002a"
+wcode '5000 < if then'        "4981fe88130000 4d8b37 4d8d7f08 0f8d00000000"      "d282710a eb0a029f f8408674 5400002a"
+wcode '$123456789 < if then'  "48b88967452301000000 4939c6 4d8b37 4d8d7f08 0f8d00000000"  "d28cf12a f2a468aa f2c0002a eb0a029f f8408674 5400002a"
+wcode 'begin < while repeat'  "4d3937 4d8b7708 4d8d7f10 0f8d05000000 e9eaffffff"   "aa1403ea a8c15269 eb0a013f 5400004a 17fffffc"
+wcode 'begin 5 < while repeat' "4983fe05 4d8b37 4d8d7f08 0f8d05000000 e9eaffffff"         "f100169f f8408674 5400004a 17fffffd"
+wcode 'begin 0= while repeat' "4d85f6 4d8b37 4d8d7f08 0f8505000000 e9ebffffff"          "aa1403e9 f8408674 b5000049 17fffffd"
+wcode 'begin < until'         "4d3937 4d8b7708 4d8d7f10 0f8defffffff"     "aa1403ea a8c15269 eb0a013f 54ffffaa"
+wcode 'begin 5 < until'       "4983fe05 4d8b37 4d8d7f08 0f8defffffff"            "f100169f f8408674 54ffffca"
+wcode 'begin 0= until'        "4d85f6 4d8b37 4d8d7f08 0f85f0ffffff"            "aa1403e9 f8408674 b5ffffc9"
+wcode '5 < ( so ) if then'    "4983fe05 4d8b37 4d8d7f08 0f8d00000000"            "f100169f f8408674 5400002a"
 # A plain flag, and a comparison with something in between, are what they were.
-wcode 'if then'               "498b07 4983c708 4885c0 0f8400000000"       "aa1403e9 f8408674 b4000029"
-wcode '5 < [ ] if then'       "31c9 49833f05 0f9cc1 48f7d9 49890f 498b07 4983c708 4885c0 0f8400000000" \
+wcode 'if then'               "4d85f6 4d8b37 4d8d7f08 0f8400000000"       "aa1403e9 f8408674 b4000029"
+wcode '5 < [ ] if then'       "498b07 31c9 4983fe05 0f9cc1 48f7d9 4989ce 4d85f6 4d8b37 4d8d7f08 0f8400000000" \
                               "f940027f f100169f da9fa3f4 aa1403e9 f8408674 b4000029"
 # The sizes x86-64 and ARM64 come to, less those of an empty definition.
-wsz 'case 5 of endof endcase'   52 40
-wsz '5 < depth'                 19 12
+wsz 'case 5 of endof endcase'   54 40
+wsz '5 < depth'                 22 12
 # A call that a branch lands behind stays a call, and one that exit or the end
 # follows directly is a jump.
-wsz '0= if depth then'          19 16
-wsz '0= if depth exit then depth'  23 20
-wsz '5 < if depth else depth then'  29 24
+wsz '0= if depth then'          21 16
+wsz '0= if depth exit then depth'  25 20
+wsz '5 < if depth else depth then'  32 24
 
 # =========================================================================
 section "Copied Primitives: Results"
@@ -13678,13 +13678,13 @@ section "Copied Primitives: What Gets Compiled"
 # The code of a definition that holds one of them is the primitive's, byte for
 # byte, and this long: x86-64 first, then ARM64. The return stack words of x86-64
 # are the exception: the first instructions differ, for want of a return address.
-wcp=('dup 10 8' 'drop 7 4' 'swap 14 16' 'over 11 12' '+ 10 12' '- 10 12' 'negate 3 8' '@ 9 8' '! 14 12' '+! 17 20'
-     '2! 22 16' '2@ 20 12' 'c@ 9 8' 'c! 13 12' '* 13 12' '1+ 4 8' '1- 4 8' 'abs 14 12' 'min 20 16' 'max 20 16'
-     '= 21 16' '<> 21 16' '< 21 16' '> 21 16' '<= 21 16' '>= 21 16' '0= 15 12' '0<> 15 12' '0< 10 8' '0> 15 12'
-     'and 10 12' 'or 10 12' 'xor 10 12' 'invert 3 8' 'rot 22 16' 'nip 10 4' 'tuck 22 16' '2dup 18 12' '2drop 11 4'
-     'pick 11 16' 's>d 16 12' 'um* 14 20' 'm* 14 20' 'lshift 16 12' 'rshift 16 12' '2/ 3 8'
-     'u< 21 16' 'u<= 21 16' 'u>= 21 16' 'w@ 9 8' 'w! 14 12' 'l@ 8 8' 'l! 13 12'
-     '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 16' '2r> 13 16' '2r@ 20 16')
+wcp=('dup 10 8' 'drop 7 4' 'swap 13 16' 'over 15 12' '+ 10 12' '- 16 12' 'negate 6 8' '@ 6 8' '! 17 12' '+! 20 20'
+     '2! 24 16' '2@ 17 12' 'c@ 7 8' 'c! 17 12' '* 11 12' '1+ 7 8' '1- 7 8' 'abs 14 12' 'min 20 16' 'max 20 16'
+     '= 21 16' '<> 21 16' '< 21 16' '> 21 16' '<= 21 16' '>= 21 16' '0= 17 12' '0<> 17 12' '0< 7 8' '0> 17 12'
+     'and 10 12' 'or 10 12' 'xor 10 12' 'invert 6 8' 'rot 21 16' 'nip 8 4' 'tuck 18 16' '2dup 18 12' '2drop 8 4'
+     'pick 12 16' 's>d 14 12' 'um* 16 20' 'm* 16 20' 'lshift 16 12' 'rshift 16 12' '2/ 6 8'
+     'u< 21 16' 'u<= 21 16' 'u>= 21 16' 'w@ 7 8' 'w! 18 12' 'l@ 6 8' 'l! 17 12'
+     '>r 9 8' 'r> 9 8' 'r@ 11 8' '2>r 13 16' '2r> 14 16' '2r@ 20 16')
 wcp_src="$wk_pre
 true (optimize) !"
 for w in "${wcp[@]}"; do wcp_src="$wcp_src
@@ -13697,14 +13697,14 @@ for w in "${wcp[@]}"; do
     hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
 done
 # Beside other things: the sizes add up, less those of an empty definition.
-wsz 'dup *'                     23 20
-wsz 'dup * dup'                 33 28
-wsz '5 swap'                    25 24
-wsz '4 + dup'                   14 16
-wsz 'dup 4 +'                   14 16
-wsz 'dup v !'                   24 24
+wsz 'dup *'                     21 20
+wsz 'dup * dup'                 31 28
+wsz '5 swap'                    26 24
+wsz '4 + dup'                   17 16
+wsz 'dup 4 +'                   17 16
+wsz 'dup v !'                   27 24
 wsz '= drop'                    28 20
-wsz '= 0= drop'                 43 32
+wsz '= 0= drop'                 45 32
 wsz 'dup if drop then'          33 24
 wsz 'dup exit dup'              21 24
 wsz 'recurse dup'               15 12

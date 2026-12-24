@@ -61,12 +61,12 @@ def touch_x86(line, equ):
     if args.endswith(", %r15") or re.search(r"%r1[23]", args):
         return "moves a register of the engine's", 0, []
     seen = []
-    for off, base in re.findall(r"([\w+\-*]*)\(([^)]*)\)", args):
+    for off, base in re.findall(r"([\w+\-*() ]*)\((%[^)]*)\)", args):
         if op == "lea":
             continue
         if base != "%r15":
             return "uses memory off the stack", 0, []
-        seen.append(expr(off or "0", equ))
+        seen.append(expr(off.strip() or "0", equ))
     if ":" in args:
         return "uses memory off the stack", 0, []
     return None, 0, seen

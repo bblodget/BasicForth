@@ -39,7 +39,6 @@ import tempfile
 # Straight-line and short, and still called: why.
 LEFT_OUT = {
     "immediate": "run while compiling, not from compiled code",
-    "case": "an immediate word",
     "(latest@)": "for tools, where speed does not matter",
     "(acq@)": "for threads.fs, where a call is not what it costs",
     "(code-here)": "for tools and tests, where speed does not matter",
@@ -53,7 +52,7 @@ LEFT_OUT = {
 # Any instruction not on its architecture's list is not safe to copy, so a new one
 # has to be looked at before it passes.
 SAFE_X86 = re.compile(
-    r"(mov(z[bwl]+|s[bwl]+|abs|[bwlq])?|lea|add|sub|and|or|xor|not|neg|imul|mul|"
+    r"(xchg|mov(z[bwl]+|s[bwl]+|abs|[bwlq])?|lea|add|sub|and|or|xor|not|neg|imul|mul|"
     r"shl|shr|sar|cmp|test|set[a-z]+|cmov[a-z]+|cqto)[bwlq]?$")
 SAFE_ARM = re.compile(
     r"(ldr[bh]?|ldp|str[bh]?|stp|ldar|mov[znk]?|mvn|add|sub|and|orr|eor|neg|mul|"

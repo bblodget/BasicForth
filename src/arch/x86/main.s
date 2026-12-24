@@ -2,14 +2,12 @@
 # Copyright (C) 2026 Brandon Blodget
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Register convention (pure memory stack):
-#   R15 = DSP (data stack pointer, points to top item; equals sp0 when empty)
+# Register convention:
+#   R14 = the top data stack item
+#   R15 = DSP (data stack pointer, points to the second item; sp0 when empty)
 #   R13 = code pointer (where the next code goes)
 #   R12 = LATEST (most recent dictionary entry)
 #   RSP = Return stack
-#
-# R14 is not reserved — freed when TOS-in-register was dropped, and since
-# taken back into ordinary scratch use. Save it if you borrow it.
 
 .include "version.inc"
 
@@ -19,6 +17,7 @@
 # here rather than being redefined per file -- three copies of the one value
 # this file exists to keep single is exactly the drift it prevents.
 .include "../../config.inc"
+.include "stack.inc"
 .equ INPUT_BUF_SIZE, 256
 .equ STARTUP_DIR_MAX, 1024          # buffer for the absolute startup directory
 # Install-tree derivation. PREFIX_MAX is the binding one: the platform layer
@@ -163,6 +162,7 @@ _start:
 
     # Initialize engine registers
     lea data_stack_top(%rip), %r15  # DSP = sp0 (empty stack)
+    xor %r14d, %r14d                # nothing on top yet
     mov %r15, %fs:sp0@tpoff             # save initial DSP for .S / guards
     movq $1, %fs:is_repl@tpoff      # this is the REPL thread; workers get 0
     lea locals_stack_top(%rip), %rax    # LP = lp0 (no frames)
@@ -186,10 +186,8 @@ _start:
     # Try to load core.fs (silent skip if not found)
     movq $0, incl_opened(%rip)      # forth_included sets this to 1 iff it opens a file
     lea core_fs_name(%rip), %rax
-    sub $CELL, %r15
-    mov %rax, (%r15)                # push c-addr
-    sub $CELL, %r15
-    movq $core_fs_len, (%r15)       # push length
+    DPUSH %rax                      # push c-addr
+    DPUSH $core_fs_len              # push length
     movq $1, boot_load(%rip)        # core.fs redefines assembly words on purpose
     call forth_included
     movq $0, boot_load(%rip)
@@ -235,11 +233,9 @@ _start:
     jmp .Largv_len
 .Largv_len_done:
     # Push ( c-addr u ) and call INCLUDED
-    sub $CELL, %r15
-    mov %rsi, (%r15)                # push c-addr
-    sub $CELL, %r15
+    DPUSH %rsi                      # push c-addr
     movslq %ecx, %rax
-    mov %rax, (%r15)                # push length
+    DPUSH %rax                      # push length
     # Mark that we are running the user script: any error (a line error
     # returned here, or a fault/ABORT that recovers into repl_loop) must exit
     # non-zero instead of dropping into the REPL, like a failing Unix utility.
@@ -328,22 +324,18 @@ _start:
     inc %ecx
     jmp .Lsess_arglen
 .Lsess_arglen_done:
-    sub $CELL, %r15
-    mov %rsi, (%r15)                # push c-addr
-    sub $CELL, %r15
+    DPUSH %rsi                      # push c-addr
     movslq %ecx, %rax
-    mov %rax, (%r15)                # push length
+    DPUSH %rax                      # push length
     jmp .Lsess_init
 .Lsess_nofile:
-    sub $CELL, %r15
-    movq $0, (%r15)                 # push 0  (no file)
-    sub $CELL, %r15
-    movq $0, (%r15)                 # push 0
+    DPUSH $0                        # push 0  (no file)
+    DPUSH $0                        # push 0
 .Lsess_init:
     mov session_hooks+0(%rip), %rax # [0] = session-init ( c-addr u -- )
     test %rax, %rax
     jnz .Lsess_call
-    add $(2*CELL), %r15             # no hook registered → drop the 2 args
+    DROPN 2                         # no hook registered → drop the 2 args
     jmp .Lsession_decided
 .Lsess_call:
     call *%rax
@@ -395,8 +387,7 @@ repl_loop:
     mov session_hooks+16(%rip), %rax   # [2] = capture-reset
     test %rax, %rax
     jz .Lno_reset
-    sub $CELL, %r15
-    mov %r12, (%r15)                   # push LATEST ( latest -- )
+    DPUSH %r12                      # push LATEST ( latest -- )
     call *%rax
 .Lno_reset:
 
@@ -423,10 +414,8 @@ repl_loop:
     # line-editor hook (slot 3) is registered, use it; otherwise fall back to the
     # plain asm forth_accept (piped input, and the window before core.fs runs).
     lea input_buf(%rip), %rax
-    sub $CELL, %r15
-    mov %rax, (%r15)                # push c-addr
-    sub $CELL, %r15
-    movq $INPUT_BUF_SIZE, (%r15)    # push max
+    DPUSH %rax                      # push c-addr
+    DPUSH $INPUT_BUF_SIZE           # push max
     cmpq $0, input_interactive(%rip)
     je .Lrepl_accept
     mov session_hooks+24(%rip), %rax   # [3] = line-editor (edit-line)
@@ -447,14 +436,12 @@ repl_loop:
     movq $1, pending_nl(%rip)
 
     # Empty line → re-prompt (count == 0)
-    mov (%r15), %rax
-    test %rax, %rax
+    test %r14, %r14
     jz repl_empty
 
     # Set up source variables for PARSE-WORD
-    mov (%r15), %rax                # count
-    mov %rax, source_len(%rip)
-    mov %rax, cap_line_len(%rip)    # remember raw line length for session capture
+    mov %r14, source_len(%rip)      # count
+    mov %r14, cap_line_len(%rip)    # remember raw line length for session capture
     lea input_buf(%rip), %rax
     mov %rax, source_addr(%rip)
     mov %rax, cap_line_addr(%rip)
@@ -462,7 +449,7 @@ repl_loop:
     incq input_lines(%rip)
 
     # Drop count
-    add $CELL, %r15
+    DROPN 1
 
     # Interpret the line
     movq $0, at_prompt(%rip)            # a program may run: Ctrl-C stops it
@@ -478,13 +465,10 @@ repl_loop:
     test %rax, %rax
     jz .Lno_cap_line
     mov cap_line_addr(%rip), %rdx
-    sub $CELL, %r15
-    mov %rdx, (%r15)                    # push c-addr = the line, or REFILL's last
+    DPUSH %rdx                      # push c-addr = the line, or REFILL's last
     mov cap_line_len(%rip), %rdx
-    sub $CELL, %r15
-    mov %rdx, (%r15)                    # push u = line length
-    sub $CELL, %r15
-    mov %r12, (%r15)                    # push LATEST
+    DPUSH %rdx                      # push u = line length
+    DPUSH %r12                      # push LATEST
     call *%rax                          # (capture-line) ( c-addr u latest -- )
 .Lno_cap_line:
 
@@ -517,13 +501,13 @@ repl_error:
     jmp repl_loop
 
 repl_empty:
-    add $CELL, %r15                 # drop 0 count
+    DROPN 1                         # drop 0 count
     jmp repl_loop
 
 # Ctrl-C at the prompt: give up the line, and with it a definition that is
 # still open, since the line was part of it. Otherwise the stack is untouched.
 repl_broken:
-    add $CELL, %r15                 # drop the count
+    DROPN 1                         # drop the count
     movq $0, prompt_broken(%rip)
     movq $0, pending_nl(%rip)
     lea break_msg(%rip), %rsi
@@ -532,7 +516,7 @@ repl_broken:
     testb $F_HIDDEN, 8(%r12)
     jz repl_loop
     call drop_partial_header
-    mov colon_dsp(%rip), %r15       # and what it had on the stack
+    call restore_colon_stack        # and what it had on the stack
     movq $0, state(%rip)
     movq $0, locals_count(%rip)
     movq $0, do_depth(%rip)
@@ -558,9 +542,8 @@ repl_refill:
     cmp %rbx, source_addr(%rip)
     jne 1f
     add $INPUT_BUF_SIZE, %rbx
-1:  sub $2*CELL, %r15
-    mov %rbx, CELL(%r15)            # ( c-addr max )
-    movq $INPUT_BUF_SIZE, (%r15)
+1:  DPUSH %rbx                      # ( c-addr max )
+    DPUSH $INPUT_BUF_SIZE
     cmpq $0, input_interactive(%rip)
     je 2f
     mov session_hooks+32(%rip), %rax   # [4] = refill-line
@@ -569,8 +552,7 @@ repl_refill:
     push %rbx                       # Forth code may use it
     call *%rax                      # ( c-addr max -- count | -1 )
     pop %rbx
-    mov (%r15), %rax
-    add $CELL, %r15
+    DPOP %rax
     jmp 3f
 2:  call accept_line                # RAX = count, RDX = the input ended
     test %rdx, %rdx
@@ -594,10 +576,8 @@ repl_refill:
     mov cap_line_addr(%rip), %rdx
     test %rdx, %rdx                 # no line typed yet: ON-START at startup
     jz 6f
-    sub $2*CELL, %r15
-    mov %rdx, CELL(%r15)
-    mov cap_line_len(%rip), %rdx
-    mov %rdx, (%r15)
+    DPUSH %rdx
+    DPUSH cap_line_len(%rip)
     push %rbx
     call *%rax                      # ( c-addr u -- )
     pop %rbx
@@ -618,7 +598,7 @@ repl_refill:
     jmp break_entry
 
 repl_bye:
-    add $CELL, %r15                 # drop 0 count
+    DROPN 1                         # drop 0 count
     jmp forth_bye
 
 # A startup script aborted — either INCLUDED returned an error for a bad line,
@@ -800,10 +780,8 @@ cstr_eq:
 .global forth_version_str
 forth_version_str:
     lea version_str(%rip), %rax
-    sub $CELL, %r15
-    mov %rax, (%r15)                # c-addr
-    sub $CELL, %r15
-    movq $version_len, (%r15)       # u
+    DPUSH %rax                      # c-addr
+    DPUSH $version_len              # u
     ret
 
 # ---------- Error Handlers ----------
