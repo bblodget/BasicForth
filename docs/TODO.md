@@ -225,6 +225,26 @@ carry no such limit and run in parallel freely.
       the build, in `docs/Engine_Plan.md`, "Step 8 on x86-64, Built").
       The probes are also most of the 5% that `core.fs` grew by there.
       Underflow has to stay exact.
+  - **Counted on the laptop, 2026-12-24, at v0.27.0.** A scratch script
+    walked the compiled x86-64 code as a compiler would that keeps
+    count of the items a probe or a push has shown to be there, and
+    forgets the count at a call, at the start of a word and at the head
+    of a loop. `core.fs` has 1,718 probes, and 855 of them (2,705
+    bytes, 2.8% of its code) check what is already known. In the
+    programs' own code it is 6 of 22 in `mandel`, 105 of 377 in
+    `cd16sim`, 777 of 1,327 in `fcp` and 17 of 25 in `matrix`.
+  - **Timed with those probes turned into `nop`,** which leaves every
+    instruction where it was. Cycles in `main`, against the build as it
+    is, as the mean of four placements 16 bytes apart: `matrix` 0.82,
+    `mandel` 0.93, `cd16sim` 0.94, `fcp` 0.96, `siev` 0.97, `bubble`
+    0.98, `fib` 1.00. `mandel` goes from 0.88 to 1.00 with the
+    placement; the others move by 0.02 or less. With every probe of
+    compiled code turned into `nop` the figures are within 0.015 of
+    these, so the probes that would stay cost little. A build that
+    leaves the probes out moves the code as well, which this does not
+    show.
+  - **A `drop` followed by a push** is in `core.fs` 119 times and in
+    `fcp` 29 times.
 
 - [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
       are colon words. `base`, `>in` and `state` push the address of a
