@@ -37,10 +37,12 @@ For `: test s" Hello" type ;`:
 
 **x86-64:**
 ```
-sub  $8,%r15                  ; push the address, 11 bytes
-movq $address,(%r15)
-sub  $8,%r15                  ; push the length, 11 bytes
-movq $5,(%r15)
+sub  $8,%r15                  ; push the address, 13 bytes
+mov  %r14,(%r15)
+mov  $address,%r14d
+sub  $8,%r15                  ; push the length, 13 bytes
+mov  %r14,(%r15)
+mov  $5,%r14d
 jmp  forth_type               ; TYPE, the last call, is a jump
 ```
 

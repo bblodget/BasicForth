@@ -32,15 +32,16 @@ def expr(text, equ):
     return int(eval(text, {"__builtins__": {}}))
 
 
-def stack_macros(path):
-    """name -> (parameters, lines) for the macros in the stack.inc beside PATH."""
+def stack_macros(path, comment):
+    """name -> (parameters, lines) for the macros in the stack.inc beside PATH.
+    A parameter is its name and what it is when left out."""
     found, now = {}, None
     path = os.path.join(os.path.dirname(path), "stack.inc")
     for line in open(path) if os.path.exists(path) else ():
-        line = line.split("//")[0].strip()
+        line = line.split(comment)[0].strip()
         if line.startswith(".macro"):
             _, name, *params = line.replace(",", " ").split()
-            now = found[name] = (params, [])
+            now = found[name] = ([p.partition("=")[::2] for p in params], [])
         elif line.startswith(".endm"):
             now = None
         elif line and now:
@@ -54,8 +55,10 @@ def expand(line, macros, equ):
     if name not in macros:
         return [line]
     params, body = macros[name]
-    for param, arg in zip(params, args.split(",")):
-        body = [b.replace("\\" + param, arg.strip()) for b in body]
+    args = [arg.strip() for arg in args.split(",") if arg.strip()]
+    for i, (param, default) in enumerate(params):
+        arg = args[i] if i < len(args) else default
+        body = [b.replace("\\" + param, arg) for b in body]
     out, taken = [], []                 # taken: for each .if, has a part been used?
     for b in body:
         m = re.match(r"\.(if|elseif|else|endif)\b(.*)", b)
@@ -82,7 +85,7 @@ class Source:
         self.arm = "/arm64/" in path or "ADRP" in open(path).read()
         self.code, self.labels, self.words, self.equ = [], {}, [], {}
         comment = "//" if self.arm else "#"
-        macro, macros = False, stack_macros(path)
+        macro, macros = False, stack_macros(path, comment)
         config = os.path.join(os.path.dirname(path), "../../config.inc")
         for line in open(config):
             m = re.match(r"\s*\.equ\s+(\w+)\s*,\s*(\d+)\b", line)

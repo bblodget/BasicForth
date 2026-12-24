@@ -187,9 +187,8 @@ syntax is not the standard syntax, and the gap shows up first in the examples.
 - **Per-thread**, via the existing `.tdata` TLS block in `core.s` — the same
   place `sp0`, `handler` and `base` already live. Workers get their own copy
   for free from the `.tdata` image, exactly as `is_repl` does.
-- **`lp` in TLS, not in a register.** On ARM64 X20 holds the top of the data stack, and
-  the other callee-saved registers are in active scratch use, as R14 is on x86-64 (36
-  references).
+- **`lp` in TLS, not in a register.** R14 and X20 hold the top of the data stack, and
+  the other callee-saved registers that hold no engine state are in active scratch use.
 - **Pay only if you use it.** Frame setup and teardown are emitted only in
   definitions that declare locals. A word with no locals compiles exactly as it
   does today. The single unconditional cost is one extra cell saved and
