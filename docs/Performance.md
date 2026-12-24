@@ -17,13 +17,13 @@ startup (BasicForth's startup is below `time(1)`'s resolution, so wall
 clock is loop time), best of five runs. Compared against g++ 11.4 at
 `-O0`, gforth 0.7.3, and CPython 3.10.
 
-The BasicForth rows were measured on 2026-12-23, same machine, best of three with
+The BasicForth rows were measured on 2026-12-24, same machine, best of three with
 `time`.
 
     C++ -O0, counter only                       0.36 s
     BasicForth   do loop (empty)                0.39 s
-    BasicForth   do 1+ loop                     0.39 s
-    BasicForth   begin 1+ dup <n> = until       0.40 s
+    BasicForth   do 1+ loop                     0.40 s
+    BasicForth   begin 1+ dup <n> = until       0.39 s
     C++ -O0, accumulator (two increments)       0.47 s
     gforth-fast  do loop                        0.99 s
     gforth       do loop                        1.24 s
@@ -41,7 +41,7 @@ counter-only loop; `do 1+ loop` increments two, so it belongs next to C's
 accumulator version.
 
 Read that way: **a counted loop runs at about the speed of unoptimized C**, empty
-(0.39 vs 0.36 s) and with a short word in its body (0.39 vs 0.47 s). Both facts
+(0.39 vs 0.36 s) and with a short word in its body (0.40 vs 0.47 s). Both facts
 come straight out of the compiled code.
 
 ## Why counted loops are fast
@@ -116,14 +116,15 @@ gforth-fast column is from 2026-07-24:
 
     body words     BasicForth    gforth-fast
         0            0.39 s        1.03 s
-        1            0.39 s        1.32 s
-        2            0.43 s        1.57 s
+        1            0.40 s        1.32 s
+        2            0.40 s        1.57 s
         4            0.79 s        2.85 s
-        8            1.57 s        4.49 s
+        8            1.56 s        4.49 s
 
 Per added word: **0.15 ns for us, 0.45 ns for gforth-fast.** Both keep the
 top of the stack in a register, so `1+` is a register increment. gforth-fast pays a
-dispatch for each word. We pay none, and one load, which sees that there is an item.
+dispatch for each word. We pay none. The first word in the body has one load, which sees that there is an item,
+and the others have none (docs/Compiler.md, "Probes Left Out").
 
 **A word that is called costs more.** Your own words are called, and so are the
 primitives that are too long to copy. With `BASICFORTH_OPTIMIZE=0` every word is.
@@ -149,7 +150,7 @@ Same count, different loop structure:
 
 No calls here either. The limit is inside the compare, and the `=` and the `until`
 are one compare and one jump. The `dup` has no load of its own: the one in `1+` has seen
-to it that there is an item. 0.40 s against 0.39 s for `do`/`loop`, which keeps
+to it that there is an item. 0.39 s, the same as `do`/`loop`, which keeps
 its counter off the data stack. Choose the loop that says what you mean.
 
 ## Constants, variables and values cost a push
@@ -201,15 +202,15 @@ processor already had the answer: the compare sets the flags, and `> 0=`
 throws away the one it wanted, materializes a flag in memory, then loads it
 back to invert it.
 
-Measured 2026-12-22, same laptop, 200×10^6 iterations, best of three. Each body is
+Measured 2026-12-24, same laptop, 200×10^6 iterations, best of three. Each body is
 `five six <op> drop`, where `five` and `six` are values, so that the compiler
 cannot work the answer out by itself. `base` is the same loop with `2drop` in
 place of the comparison, so the last column is the comparison alone:
 
-    base    ( five six 2drop )              0.160 s      --
-    <=      ( five six <= drop )            0.203 s    0.2 ns
-    > 0=    ( five six > 0= drop )          0.242 s    0.4 ns
-    : le3 > 0= ;                            0.285 s    0.6 ns
+    base    ( five six 2drop )              0.158 s      --
+    <=      ( five six <= drop )            0.199 s    0.2 ns
+    > 0=    ( five six > 0= drop )          0.230 s    0.4 ns
+    : le3 > 0= ;                            0.259 s    0.5 ns
 
 **The primitive is about half the cost of the sequence it replaces.** All of them
 are copied in place, except that `le3` is a word of your own and is called.
