@@ -209,8 +209,26 @@ in the script gives a reason. The script needs the binutils of both architecture
 With one of the two it checks what it can and exits with status 3, and the suite
 prints a SKIP line. A CI runner has one, so that line is in `tests/ci-skips.txt`.
 
+On x86-64 the header also says how many items a primitive needs, how many more it
+leaves, and where the load is that only looks whether they are there. The script works
+all three out from the instructions and compares them.
+
 `tests/waiting.fs` compares each copied primitive with the primitive itself, called
 by its xt, over the same values as above.
+
+## Is a missing stack item noticed?
+
+`tests/probe_cases.py` writes definitions that run short of stack items, and checks what
+they print. Each holds a copied primitive, or something else the compiler lays down in
+place, behind some pushes of its own. For every number of items that is too few, and
+every way of having some from the caller and the others from the definition, the answer
+has to be `stack underflow`. With just enough there may be none, and a word after it that
+needs one more item has to underflow again. The last finds a compiler that thinks there
+are more items than there are ("Probes Left Out" in [Compiler.md](Compiler.md)). The
+integration suite runs all of its groups. To run one by hand:
+
+    tests/probe_cases.py groups
+    tests/probe_cases.py source emitters | basicforth | tests/probe_cases.py check emitters
 
 ## Standard word coverage
 
