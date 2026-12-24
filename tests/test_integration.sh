@@ -3718,6 +3718,25 @@ assert_result "-trailing none"       ': t s" hello" -trailing type ; t'        "
 assert_contains "blank"                'create b 5 allot b 5 blank b c@ . b 4 + c@ .'  "32 32"
 
 # =========================================================================
+section "Copying Bytes"
+# =========================================================================
+# With the regions close together, CMOVE and CMOVE> repeat what lies between them.
+assert_result "cmove to one byte above repeats the byte" \
+    ': t s" abcdefghijklmnopqrst" pad swap move  pad pad 1+ 19 cmove  pad 20 type ; t'  "aaaaaaaaaaaaaaaaaaaa"
+assert_result "cmove to three bytes above repeats the three" \
+    ': t s" abcdefghijklmnopqrst" pad swap move  pad pad 3 + 17 cmove  pad 20 type ; t'  "abcabcabcabcabcabcab"
+assert_result "cmove> to one byte below repeats the byte" \
+    ': t s" abcdefghijklmnopqrst" pad swap move  pad 1+ pad 19 cmove>  pad 20 type ; t'  "tttttttttttttttttttt"
+# tests/copies.fs holds the four against their meaning written in Forth, a byte to a
+# pass: every length around the multiples of 8, negative ones, and the destination up
+# to 120 bytes to either side of the source.
+cb_out=$(run_forth "include $REPO_ROOT/tests/copies.fs" | sed '/^> /d')
+for cb_case in "move: 0 wrong of 1221" "cmove: 0 wrong of 1221" "cmove>: 0 wrong of 1221" "fill: 0 wrong of 1782"; do
+    hw_check "${cb_case%%:*}: the same as a byte at a time (${cb_case##* } cases)" \
+        "$(awk -v w="${cb_case%%:*}: " 'index($0, w) == 1' <<< "$cb_out")"  "$cb_case"
+done
+
+# =========================================================================
 section "Batch 3: Facility + Double-Number Words"
 # =========================================================================
 
@@ -13026,7 +13045,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 257 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 261 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -14342,7 +14361,7 @@ us_words=("dup|1" "drop|1" "swap|1 2" "over|1 2" "rot|1 2 3" "nip|1 2" "tuck|1 2
     "and|1 2" "or|1 2" "xor|1 2" "lshift|1 2" "rshift|1 2" "popcount|1" "s>d|1" "um*|1 2" "m*|1 2" "um/mod|1 0 2" "um/mod|1 1 2"
     "um/mod|1 1 0" "sm/rem|1 0 2" "sm/rem|1 0 0" "fm/mod|1 0 2" "fm/mod|1 0 0" "=|1 2" "<>|1 2" "<|1 2" ">|1 2" "<=|1 2" ">=|1 2"
     "u<|1 2" "u<=|1 2" "u>=|1 2" "0=|1" "0<>|1" "0<|1" "0>|1" "@|b" "c@|b" "w@|b" "l@|b" "2@|b" "(acq@)|b"
-    "!|5 b" "c!|5 b" "w!|5 b" "l!|5 b" "+!|5 b" "2!|5 6 b" "fill32|5 b 2" ",|5" "c,|5" "allot|8" "(str,)|b 1" "(str-room)|1"
+    "!|5 b" "c!|5 b" "w!|5 b" "l!|5 b" "+!|5 b" "2!|5 6 b" "fill32|5 b 2" "fill|b 9 65" "move|b b 9" "cmove|b b 9" "cmove>|b b 9" ",|5" "c,|5" "allot|8" "(str,)|b 1" "(str-room)|1"
     "pick|7 8 1" "pick|7 0" "roll|7 8 9 2" "roll|7 0" "emit|65" ".|1" "type|b 1" "at-xy|0 0" "ms|0" "(attr!)|0" "#|5 0" "#s|5 0"
     ">f32|1 2" "number|b 1" "find|b 1" "(find-meta)|b 1" "parse|32" "accept|b 5" "execute|' np" "catch|' np" "throw|3" "evaluate|b 0"
     "(evaluate-lines)|b 0" "included|b 1" "compile,|' np" ">body|' b" "defer@|' d" "defer!|' np ' d" "arg|0" "bye-code|9"

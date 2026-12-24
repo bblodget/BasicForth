@@ -9122,6 +9122,93 @@ forth_unloop:
     add $4, %r13
     ret
 
+# ---------- CMOVE, CMOVE>, MOVE, FILL ----------
+
+# CMOVE ( c-addr1 c-addr2 u -- )
+# Copy u bytes, the lowest address first. The result is that of one byte at a time:
+# with c-addr2 just above c-addr1, the bytes between them repeat. `rep movsb`
+# promises that at any distance. A u of zero or less copies nothing.
+.balign 16
+.global forth_cmove
+forth_cmove:
+    mov %r14, %rcx                  # u
+    mov (%r15), %rdi                # c-addr2
+    mov CELL(%r15), %rsi            # c-addr1
+    DROPN 3
+    test %rcx, %rcx
+    jle .Lcopy_done
+.Lcopy_up:
+    cld
+    rep movsb
+.Lcopy_done:
+    ret
+
+# CMOVE> ( c-addr1 c-addr2 u -- )
+# Copy u bytes, the highest address first, with the result of one byte at a time.
+# Eight at a time give the same unless c-addr2 is 1 to 7 bytes below c-addr1: only
+# then does a store change a byte that was loaded with it. The direction flag stays
+# clear throughout, since a Ctrl-C can end this anywhere and would leave it set.
+.balign 16
+.global forth_cmove_down
+forth_cmove_down:
+    mov %r14, %rcx                  # u
+    mov (%r15), %rdi                # c-addr2
+    mov CELL(%r15), %rsi            # c-addr1
+    DROPN 3
+    test %rcx, %rcx
+    jle 4f
+    mov %rsi, %rax
+    sub %rdi, %rax
+    cmp $8, %rax                    # unsigned: c-addr2 above is far as well
+    jb 3f
+.Lcopy_down:                        # RCX = how many are left, more than none
+    sub $8, %rcx
+    jl 2f
+1:  mov (%rsi,%rcx), %rax
+    mov %rax, (%rdi,%rcx)
+    sub $8, %rcx
+    jge 1b
+2:  add $8, %rcx                    # 0 to 7 are left
+    jz 4f
+3:  movzbl -1(%rsi,%rcx), %eax
+    mov %al, -1(%rdi,%rcx)
+    dec %rcx
+    jnz 3b
+4:  ret
+
+# MOVE ( addr1 addr2 u -- )
+# Copy u bytes so that addr2 has what addr1 had, however the two overlap: from the
+# top down if addr2 is among the bytes to copy, and else from the bottom up.
+.balign 16
+.global forth_move
+forth_move:
+    mov %r14, %rcx                  # u
+    mov (%r15), %rdi                # addr2
+    mov CELL(%r15), %rsi            # addr1
+    DROPN 3
+    test %rcx, %rcx
+    jle .Lcopy_done
+    mov %rdi, %rax
+    sub %rsi, %rax
+    cmp %rcx, %rax                  # unsigned: addr2 below is far as well
+    jae .Lcopy_up
+    jmp .Lcopy_down
+
+# FILL ( c-addr u char -- )
+# Store the low byte of char in u bytes. A u of zero or less stores nothing.
+.balign 16
+.global forth_fill
+forth_fill:
+    mov %r14, %rax                  # char
+    mov (%r15), %rcx                # u
+    mov CELL(%r15), %rdi            # c-addr
+    DROPN 3
+    test %rcx, %rcx
+    jle 1f
+    cld
+    rep stosb
+1:  ret
+
 # ---------- Static Dictionary ----------
 
 DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY, 1, 1, P_FIRST
@@ -9381,6 +9468,10 @@ DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
 DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
 DEFWORD dict_header_here, "(header-here)", forth_header_here, dict_regions
 DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
+DEFWORD dict_cmove,       "cmove",        forth_cmove,       dict_throw
+DEFWORD dict_cmove_down,  "cmove>",       forth_cmove_down,  dict_cmove
+DEFWORD dict_move,        "move",         forth_move,        dict_cmove_down
+DEFWORD dict_fill,        "fill",         forth_fill,        dict_move
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -9399,7 +9490,7 @@ DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
 .global dict_otty
 .global dict_inc_opened
 .global dict_catch
-.global dict_throw
+.global dict_fill
 
 # ---------- Data Stack Memory ----------
 # Layout (grows downward):
