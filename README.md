@@ -382,6 +382,7 @@ BasicForth/
     test_helper_arm64.s     ARM64 test bridge
     test_helper_x86.s       x86-64 test bridge
   examples/
+    intro.fs                The program built in the introductory video
     snake.fs                Snake game (full version)
     snake-mini.fs           Snake game (tutorial answer key)
     cat.fs / cat-lines.fs   Unix `cat` (byte-exact / line-oriented)

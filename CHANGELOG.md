@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added: `examples/intro.fs`, the program from the introductory video
+
+The video "Introducing BasicForth" builds a program a word at a time at
+the prompt: it asks your name, draws a red border and says hello in the
+middle of the screen in changing colors until a key is pressed. This is
+that program, with the same words in the same order and a comment for
+each part. `basicforth examples/intro.fs` runs it.
+
 ## v0.28.0 — 2026-12-24
 
 Three changes to compiled code, each with its own entry below. Together,
