@@ -70,41 +70,41 @@ and project phases.
 
 ## Status
 
-**v0.25.0** — **The compiler optimizes.** A definition's numbers,
-constants, variables and comparisons compile into the word that uses them,
-short words such as `dup` and `+` are copied in place, and a call that ends
-a definition is a jump:
+**v0.26.0** — **Code, headers, data and strings each have a region of
+their own.** In v0.25.0 they lay one after another in a dictionary of
+512 KB. Now:
 
-    : sq  dup * ;         no call in it
-    5 < if                one compare and one jump
-    1 total +!            one add to memory
+    room for code          64 MB
+    room for data          64 MB
+    room for headers       16 MB
+    room for string text    4 MB
 
-Since v0.24.0 a program runs in this much of its time, on a laptop and on a
-Pi 400:
+Memory is used only where it is written: BasicForth takes 1.3 MB after
+start-up, as before.
 
-    bubble sort        0.07   0.39
-    chess (fcp)        0.11   0.46
-    matrix multiply    0.12   0.59
-    CPU simulator      0.14   0.50
-    mandelbrot         0.14   0.84
-    fib                0.21   0.61
-    sieve              0.25   0.77
+**It starts faster.** Looking up a word walks the headers, and they no
+longer have code and data between them:
 
-`dis` shows the code, and `BASICFORTH_OPTIMIZE=0` turns the optimizations
-off (`help optimizing`).
+    start-up, laptop     19 ms to 10
+    start-up, Pi 400     83 ms to 48
 
-**Tail recursion does not use the return stack.** A word that calls itself
-last, with `recurse`, loops: ten million deep, or until Ctrl-C.
+**Only code can be run.** The data, the headers, the strings and the
+stacks are not executable.
 
-**The standard's core tests pass,** 822 of 824 lines, and `make gates` runs
-them. Every word of the standard's CORE and CORE EXT sets is defined.
+**Also faster:** a string in a definition compiles to two numbers and
+calls nothing, and a constant, variable, value or deferred word reached
+by `execute` takes about a third of the time.
 
-**Also new:** `[if]` `[else]` `[then]` `[defined]` `[undefined]`, `refill`,
-`s\"`, `c"`, `buffer:`, `roll`, `2>r` `2r>` `2r@`. `*/` and `*/mod` round
-toward zero, as `/` does.
+**What a program may notice:** `here`, `,`, `c,` and `allot` mean data
+inside a definition too, and defining a word moves `here` only by its
+data. A full data region reports `data space full`.
 
-Builds on v0.24.0, in which Ctrl-C stops the program and not BasicForth.
-229 unit tests, 2605 integration tests, 139 PTY tests, 34 lesson replays and
+Builds on v0.25.0, in which the compiler optimizes: numbers, constants,
+variables and comparisons compile into the word that uses them, short
+words are copied in place, and tail recursion does not use the return
+stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0` turns the
+optimizations off (`help optimizing`).
+233 unit tests, 2851 integration tests, 146 PTY tests, 34 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
