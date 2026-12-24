@@ -210,7 +210,7 @@ _start:
     BL regions_init
     ADRP X21, code_base             // where the next code goes
     LDR X21, [X21, :lo12:code_base]
-    ADR X22, dict_throw             // LATEST (head of the built-in dictionary chain)
+    ADR X22, dict_fill              // LATEST (head of the built-in dictionary chain)
 
     // Initialize saved state for error recovery
     BL dict_anchor_save

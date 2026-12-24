@@ -78,11 +78,11 @@ Status: ( ) = not yet implemented, (x) = implemented
 | 1+     | ( n -- n+1 )                                  | asm   | (x)    |                         |
 | 1-     | ( n -- n-1 )                                  | asm   | (x)    |                         |
 | ABS    | ( n -- u )                                    | asm   | (x)    |                         |
-| 2*     | ( x -- x*2 )                                  | forth | (x)    | 1 LSHIFT (core.fs)      |
+| 2*     | ( x -- x*2 )                                  | asm   | (x)    | A left shift of 1       |
 | 2/     | ( x -- x/2 )                                  | asm   | (x)    | Arithmetic shift right   |
 | +!     | ( n a-addr -- )                               | asm   | (x)    | Add to a cell           |
-| CELL+  | ( a-addr -- a-addr+8 )                        | forth | (x)    | 8 + (in core.fs)        |
-| CELLS  | ( n -- n*8 )                                  | forth | (x)    | 8 * (in core.fs)        |
+| CELL+  | ( a-addr -- a-addr+8 )                        | asm   | (x)    |                         |
+| CELLS  | ( n -- n*8 )                                  | asm   | (x)    | A left shift of 3       |
 | CHAR+  | ( c-addr -- c-addr+1 )                        | forth | (x)    | 1+ (in core.fs)         |
 | CHARS  | ( n -- n )                                    | forth | (x)    | no-op (byte-addressed)  |
 
@@ -131,8 +131,8 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | C!      | ( char c-addr -- )                            | asm   | (x)    | Store byte              |
 | 2@      | ( a-addr -- x1 x2 )                          | asm   | (x)    | x2 at a-addr, x1 after  |
 | 2!      | ( x1 x2 a-addr -- )                          | asm   | (x)    | x2 at a-addr, x1 after  |
-| FILL    | ( c-addr u char -- )                          | forth | (x)    | core.fs                 |
-| MOVE    | ( addr1 addr2 u -- )                          | forth | (x)    | core.fs, overlap-safe   |
+| FILL    | ( c-addr u char -- )                          | asm   | (x)    | Low byte of char        |
+| MOVE    | ( addr1 addr2 u -- )                          | asm   | (x)    | Overlap-safe            |
 | ALIGN   | ( -- )                                        | forth | (x)    | core.fs                 |
 | ALIGNED | ( addr -- a-addr )                            | forth | (x)    | core.fs                 |
 | ALLOT   | ( n -- )                                      | asm   | (x)    | Bounds-checked both directions |
@@ -284,7 +284,7 @@ commonly useful ones:
 | .(         | ( "ccc)" -- )                                 | (x)    | core.fs (IMMEDIATE)     |
 | .R         | ( n1 n2 -- )                                  | (x)    | core.fs                 |
 | U.R        | ( u n -- )                                    | (x)    | core.fs                 |
-| U>         | ( u1 u2 -- flag )                              | (x)    | core.fs                 |
+| U>         | ( u1 u2 -- flag )                              | (x)    | asm                     |
 | HOLDS      | ( c-addr u -- )                               | (x)    | core.fs                 |
 | \\         | ( -- )                                        | (x)    | asm (IMMEDIATE)         |
 
@@ -311,8 +311,8 @@ commonly useful ones:
 | /STRING   | ( c-addr u n -- c-addr+n u-n ) | (x)    | core.fs                 |
 | BOUNDS    | ( addr u -- addr+u addr )     | (x)    | core.fs (common usage, not in the standard) |
 | BLANK     | ( c-addr u -- )                | (x)    | core.fs                 |
-| CMOVE     | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
-| CMOVE>    | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
+| CMOVE     | ( c-addr1 c-addr2 u -- )       | (x)    | asm                     |
+| CMOVE>    | ( c-addr1 c-addr2 u -- )       | (x)    | asm                     |
 | COMPARE   | ( c-addr1 u1 c-addr2 u2 -- n ) | (x)    | core.fs                 |
 | SEARCH    | ( c-addr1 u1 c-addr2 u2 -- )  | ( )    | future                  |
 | SLITERAL  | ( c-addr u -- )                | ( )    | asm (IMMEDIATE)         |

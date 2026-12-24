@@ -1,5 +1,86 @@
 # Changelog
 
+## v0.28.0 — 2026-12-24
+
+Three changes to compiled code, each with its own entry below. Together,
+against v0.27.0, in ms:
+
+    Pi 400     fib      111 to 103      bubble   249 to 235      cd16sim   411 to 167
+               sieve    308 to 223      mandel    59 to  55      fcp       756 to 643
+               matrix  18.1 to 14.7
+
+    laptop     fib     21.0 to 17.8     bubble  32.1 to 29.1     cd16sim  79.5 to 37.8
+               sieve   37.3 to 25.0     mandel  11.6 to 10.6     fcp       158 to 124
+               matrix   2.7 to  2.1
+
+### Changed: a definition checks for a stack item once
+
+A word that touches no memory has a load in front of it that checks its
+items are there. The compiler now leaves that load out where the code
+before it, in the same definition, has already shown that they are:
+`1+ 1+ 1+` checks once. On the Pi 400, in ms:
+
+    fib     111 to 104      bubble  252 to 237      cd16sim  204 to 200
+    sieve   228 to 221      mandel   59 to  58      fcp      759 to 746
+    matrix  18.4 to 15.9
+
+On the laptop:
+
+    fib     20.1 to 18.6     mandel   11.8 to 11.2     fcp   157 to 152
+    matrix  2.76 to 2.31     cd16sim  79.4 to 74.8
+
+The sieve and `bubble` are within 1% there.
+
+- **A program computes what it did, and stack underflow is reported as
+  before:** by the word that found too few items, before it changed
+  anything. The compiler starts counting afresh in each definition,
+  after a call and wherever a branch lands.
+- **`dis` shows fewer instructions.** `help x86-stack` and
+  `help arm64-stack` have an example.
+- **Compiled code is smaller.** That of `core.fs` is 2,405 bytes
+  smaller on x86-64 and 3,216 on ARM64.
+- **`BASICFORTH_OPTIMIZE=0` is as it was** on both.
+
+### Changed: `move`, `cmove`, `cmove>` and `fill` are primitives
+
+They were colon words that handled one byte in each pass of a loop. Now
+they are assembly, 8 bytes at a time where that gives the same result.
+For 4,096 bytes `move` takes 0.02 ns a byte on the laptop, from 2.3, and
+0.15 on the Pi 400, from 13.4. Programs that copy or fill, in ms:
+
+    Pi 400     cd16sim   410 to 204      sieve  310 to 228
+    laptop     cd16sim  74.1 to 44.8     sieve  36.5 to 26.5
+
+- **The results are the same.** `move` is right at any overlap. `cmove`
+  and `cmove>` give what one byte at a time gives, so `cmove` to one
+  byte above still repeats the first byte. A count of zero or less
+  does nothing.
+- **Too few items is reported by the word itself,** before it stores
+  anything.
+- **`see move` says it is a primitive,** as for the other three.
+- **A copy may load and store 8 bytes at any address.** For memory that
+  a device answers, mapped with `(mmap-dev)`, use the fetch and store
+  of the width the device wants.
+
+### Changed: `cells`, `cell+`, `2*` and `u>` are primitives, and `of` compiles in place
+
+The four were colon words, reached by a call. They are assembly now, and
+the compiler lays them down in place like `1+`: `cells` is one shift.
+`u>` in front of `if`, `while` or `until` is one compare and one jump.
+`of` lays down what `over = if drop` does where it laid down calls to
+`over`, `=` and `drop`, and `endcase` its `drop` in place. In ms:
+
+    Pi 400     cd16sim   200 to 167      fcp   745 to 648      mandel  58.0 to 54.6
+    laptop     cd16sim  47.2 to 40.3     fcp   156 to 130      mandel  11.7 to 11.2
+
+- **Results are the same,** and so are the errors of `case`, `of`,
+  `endof` and `endcase`.
+- **`see cells` says it is a primitive,** as for the other three.
+- **`dis` names by what the code is.** `8 +` and `cell+` are the same
+  instruction and show as `cell+`; `3 lshift` shows as `cells`.
+- **With `BASICFORTH_OPTIMIZE=0`** `of` and `endcase` lay down calls as
+  before.
+
 ## v0.27.0 — 2026-12-24
 
 ### Changed: the top of the data stack is in a register

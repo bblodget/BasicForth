@@ -26,6 +26,12 @@ and that both architectures mark the same ones. A primitive that would qualify o
 both, and is not marked, has to be in LEFT_OUT below with the reason. Prints one
 line per disagreement, and exits 1 if there are any.
 
+The header also says how many items the primitive needs, how many more it
+leaves, and where its probe is: the load whose result nothing uses, there to fault
+if there are too few. The compiler leaves a probe out where it knows that the items
+are there (docs/Compiler.md, "Probes Left Out"), and it believes the header. So all
+three are worked out here from the instructions as well.
+
 An architecture whose assembler is not installed has only its marks read. Then
 the last line but one says so, and the exit status is 3 if all else is well.
 """
@@ -73,13 +79,13 @@ def tools(arm):
 
 
 def marks(path):
-    """name -> (entry, label, mark or "", F2_CALLED?), in the order of the source."""
+    """name -> (entry, label, mark or "", F2_CALLED?, the rest), in the source's order."""
     found = {}
     for line in open(path):
         if line.startswith("DEFWORD "):
             f = re.findall(r'"(?:\\.|[^"])*"|[^,\s]+', line[8:])
             found[f[1].strip('"').replace("\\\\", "\\").replace('\\"', '"')] = \
-                (f[0], f[2], f[8] if len(f) > 8 else "", "F2_CALLED" in f)
+                (f[0], f[2], f[8] if len(f) > 8 else "", "F2_CALLED" in f, f[9:])
     return found
 
 
@@ -88,7 +94,8 @@ def limit(path):
 
 
 def routines(path, prefix, arm):
-    """(label -> [(bytes, instruction, relocated?)], entry -> (bytes to copy, from))."""
+    """(label -> [(bytes, instruction, relocated?)], entry -> (bytes to copy, from),
+    entry -> what its header says of the stack)."""
     def run(tool, *args):
         return subprocess.run([prefix + tool, *args], check=True, text=True,
                               capture_output=True, cwd=os.path.dirname(path)).stdout
@@ -112,13 +119,108 @@ def routines(path, prefix, arm):
                     now.append((size, " ".join(text.split()), False))
             elif now and re.match(r"\s+[0-9a-f]+: R_", line):
                 now[-1] = now[-1][:2] + (True,)
-        blob, sizes = open(data, "rb").read(), {}
+        blob, sizes, stacks = open(data, "rb").read(), {}, {}
         for line in run("nm", obj).splitlines():
             m = re.match(r"([0-9a-f]+) d (dict_\w+)_off$", line)
             if m:
                 at = int(m.group(1), 16)
                 sizes[m.group(2)] = blob[at + 2], blob[at + 3]
-    return code, sizes
+                stacks[m.group(2)] = blob[at - 2] | blob[at - 1] << 8
+    return code, sizes, stacks
+
+
+def uses(text, reg):
+    """Does this instruction read "ax" or "cx" first, or write it? Or None."""
+    op, _, args = text.partition(" ")
+    name = re.compile(r"%%(r%s|e%s|%s|%sl|%sh)\b" % (reg, reg, reg, reg[0], reg[0]))
+    parts = re.split(r",(?![^(]*\))", args)
+    if reg == "ax" and (op == "cqto" or re.match(r"i?mul", op) and len(parts) == 1):
+        return "read"
+    if not name.search(args):
+        return None
+    if op.startswith("xor") and parts[0] == parts[-1]:
+        return "write"
+    if op.startswith(("mov", "lea", "pop")) and re.fullmatch(r"%%[re]%s" % reg, parts[-1]) \
+            and not any(name.search(p) for p in parts[:-1]):
+        return "write"
+    return "read"
+
+
+def on_stack_arm(code):
+    """on_stack for ARM64. A probe is a load into xzr that leaves x19 where it is."""
+    moved = need = 0
+    probes = []
+    for i, (size, text, _) in enumerate(code):
+        op, _, args = text.partition(" ")
+        if "x19" not in args or re.search(r"\[x19, x\d+, lsl #3\]$", args):
+            continue                                        # not one with an index
+        m = re.fullmatch(r"(\w+(?:, \w+)?), \[x19(?:, #(-?\d+))?\](!)?(?:, #(-?\d+))?", args)
+        if not m or op not in ("ldr", "ldp", "str", "stp") or "x19" in m.group(1):
+            raise ValueError("uses x19 in `%s`" % text)
+        at = moved + int(m.group(2) or 0)
+        if m.group(3):
+            moved = at
+        moved += int(m.group(4) or 0)
+        if op.startswith("st"):
+            continue                                        # a store is no proof
+        need = max(need, (at + (8 if op == "ldp" else 0)) // 8 + 1)
+        if op == "ldr" and m.group(1) == "xzr" and not m.group(3) and not m.group(4):
+            probes.append((i, size))
+    return need, -moved // 8, probes
+
+
+def on_stack(code, arm):
+    """(items needed, net, where the probe is, its bytes), from the instructions."""
+    code = code[:next(i for i, c in enumerate(code) if c[1].startswith("ret"))]
+    need, net, probes = on_stack_arm(code) if arm else on_stack_x86(code)
+    if not probes:
+        return need, net, "0", 0
+    if len(probes) > 1:
+        raise ValueError("has %d probes" % len(probes))
+    i, size = probes[0]
+    where = "P_FIRST" if i == 0 else "P_LAST" if i == len(code) - 1 else "P_KEPT"
+    return need, net, where, size
+
+
+def on_stack_x86(code):
+    """(items needed, net, [(index of a probe, its bytes)])."""
+    moved = need = 0
+    probes = []
+    for i, (size, text, _) in enumerate(code):
+        op, _, args = text.partition(" ")
+        m = re.fullmatch(r"\$0x([0-9a-f]+),%r15", args)
+        if m:
+            moved += int(m.group(1), 16) * {"add": 1, "sub": -1}[op]
+            continue
+        if re.search(r"(^|,)%r15$", args):
+            raise ValueError("moves %%r15 with `%s`" % text)
+        m = re.search(r"(0x[0-9a-f]+)?\(%r15\)", args)     # not one with an index
+        if not m or args.endswith(")") and op.startswith("mov"):
+            continue                                        # a store is no proof
+        need = max(need, (moved + int(m.group(1) or "0", 16)) // 8 + 1)
+        m = re.fullmatch(r"(?:0x[0-9a-f]+)?\(%r15\),%r([ac]x)", args)
+        if op == "mov" and m:
+            then = [u for u in (uses(t, m.group(1)) for _, t, _ in code[i + 1:]) if u]
+            if not then or then[0] == "write":
+                probes.append((i, size))
+    return need, -moved // 8, probes
+
+
+def stack_wrong(code, fields, held, arm):
+    """What is wrong with NEED, NET and PROBE of a DEFWORD and the header, or None."""
+    try:
+        need, net, where, size = on_stack(code, arm)
+    except ValueError as e:
+        return str(e)
+    fields = list(fields) + ["0"] * (3 - len(fields))
+    if fields != [str(need), str(net), where]:
+        return "needs %d, nets %d and has its probe at %s, and its line says %s" \
+            % (need, net, where, " ".join(fields))
+    want = need | (net + 8) << 4 | (size << 8 if where == "P_FIRST" else
+                                    size << 12 if where == "P_LAST" else 0)
+    if held != want:
+        return "has 0x%04x in its header for the stack, and not 0x%04x" % (held, want)
+    return None
 
 
 def body(code, arm, rstack):
@@ -165,9 +267,9 @@ def main():
         if prefix is None:
             missing.append(arch)
             continue
-        code, sizes = routines(os.path.abspath(path), prefix, arm)
+        code, sizes, stacks = routines(os.path.abspath(path), prefix, arm)
         most, good = limit(path), set()
-        for name, (entry, label, marked, called) in what.items():
+        for name, (entry, label, marked, called, rest) in what.items():
             length, start = sizes[entry]
             form = marked == "COPY_FORM"
             held = length
@@ -184,6 +286,10 @@ def main():
                 say = "is %d bytes long, and its header says %d" % (length, held)
             elif bool(start) != form:
                 say = "starts %d bytes in, and is marked %s" % (start, marked or "nothing")
+            elif marked:
+                say = stack_wrong(skip(code[label], start), rest, stacks[entry], arm)
+            elif stacks[entry] or rest:
+                say = "says what it does to the stack, and is not marked"
             if say:
                 wrong.append("%s: %s %s" % (arch, name, say))
         fits.append(good)

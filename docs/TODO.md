@@ -225,12 +225,98 @@ carry no such limit and run in parallel freely.
       the build, in `docs/Engine_Plan.md`, "Step 8 on x86-64, Built").
       The probes are also most of the 5% that `core.fs` grew by there.
       Underflow has to stay exact.
+  - **Counted on the laptop, 2026-12-24, at v0.27.0.** A scratch script
+    walked the compiled x86-64 code as a compiler would that keeps
+    count of the items a probe or a push has shown to be there, and
+    forgets the count at a call, at the start of a word and at the head
+    of a loop. `core.fs` has 1,718 probes, and 855 of them (2,705
+    bytes, 2.8% of its code) check what is already known. In the
+    programs' own code it is 6 of 22 in `mandel`, 105 of 377 in
+    `cd16sim`, 777 of 1,327 in `fcp` and 17 of 25 in `matrix`.
+  - **Timed with those probes turned into `nop`,** which leaves every
+    instruction where it was. Cycles in `main`, against the build as it
+    is, as the mean of four placements 16 bytes apart: `matrix` 0.82,
+    `mandel` 0.93, `cd16sim` 0.94, `fcp` 0.96, `siev` 0.97, `bubble`
+    0.98, `fib` 1.00. `mandel` goes from 0.88 to 1.00 with the
+    placement; the others move by 0.02 or less. With every probe of
+    compiled code turned into `nop` the figures are within 0.015 of
+    these, so the probes that would stay cost little. A build that
+    leaves the probes out moves the code as well, which this does not
+    show.
+  - **A `drop` followed by a push** is in `core.fs` 119 times and in
+    `fcp` 29 times.
+  - **Counted on the Pi 400 the same day.** ARM64 `core.fs` has 1,693
+    probes, and 805 of them check what is already known (48%, 3,220
+    bytes); the programs' own code divides as on x86-64. The timing
+    does not carry over: on the Cortex-A72 an instruction put in a
+    probe's place costs as much as the probe. With `nop` there, time in
+    `main` against the build as it is was `matrix` 0.90, `fib` 0.95,
+    `bubble` 0.95, `siev` 0.96, `fcp` 0.98, `cd16sim` 1.09 and `mandel`
+    1.12, the same at four placements. With `mov x9, x9` there
+    `cd16sim` was 1.09 and `mandel` 1.02, and with a load from another
+    address (`ldr xzr, [sp]`) both were within 0.01 of the build. So
+    what leaving the probes out gives on the Pi is not known until it
+    is built.
+  - **Built on x86-64, 2026-12-24, as step 9 of the engine plan**
+    (`docs/Engine_Plan.md`, "Step 9 on x86-64, Built";
+    `docs/Compiler.md`, "Probes Left Out"). `core.fs` has 925 probes
+    left of 1,718 and 94,471 bytes of code where it had 96,876. The two
+    builds in turn, three times each, medians in ms: `fib` 20.1 to
+    18.6, `matrix` 2.76 to 2.31, `mandel` 11.8 to 11.2, `cd16sim` 79.4
+    to 74.8, `fcp` 157 to 152, the sieve and `bubble` within 1%.
+  - **Built on ARM64, 2026-12-24** (`docs/Engine_Plan.md`, "Step 9 on
+    ARM64, Built"). Alone it made `cd16sim` 8% slower on the Pi, 412.6
+    to 445.0 ms, with the other six 1% to 15% faster. Turning chosen
+    probes of the old build into `nop` there: three probes in the byte
+    loop of `move` gave all of it, any two of them none. `move` was a
+    colon word, and 37% of the time of `cd16sim` was in it.
+  - **So `move`, `cmove`, `cmove>` and `fill` became primitives first,**
+    the same day (`docs/Core_Primitives.md`, "Copying Bytes"), and step
+    9 on ARM64 merged on top. On the Pi, three builds in turn, three
+    times each, medians in ms, before, with the primitives, and with
+    the probes left out as well: `fib` 109.3, 111.4, 103.6; the sieve
+    309.6, 227.9, 221.3; `matrix` 18.5, 18.4, 15.9; `bubble` 248.6,
+    251.7, 236.6; `mandel` 60.0, 59.0, 58.1; `cd16sim` 409.9, 203.6,
+    200.4; `fcp` 756.6, 759.4, 746.1.
+  - **Not explained:** why those three probes helped. A loop of a
+    program's own with the shape of that one (`over i + c@ over i + c!`)
+    may be a few percent slower on the Pi without them; `move` alone
+    was 3% slower, 13.9 to 14.3 ns a byte.
+  - **Open:** keeping the count where both ways to a `then` have the
+    item (51 probes in `core.fs` on x86-64); on x86-64 the probes
+    inside `-`, `min` and `max` (57); an immediate word that calls
+    `evaluate`, around which the count starts again (218 probes in
+    `fcp`); and a `drop` followed by a push, as a phrase rule.
 
-- [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
-      are colon words. `base`, `>in` and `state` push the address of a
-      variable and could compile as one. `?dup` has a branch. The `over`
-      and `=` that `of` lays down, and what `endcase` lays down, are
-      calls the assembly compiles itself.
+- [ ] **`[ENGINE]` Still called, and short.** `base`, `>in` and `state`
+      push the address of a variable and could compile as one. `?dup`
+      has a branch. `1 of` pushes the 1 and copies `over` before it
+      compares, as `1 over = if drop` does; comparing with the known
+      number directly would be shorter. A colon word of a few
+      instructions is still called: `mandel` spends 76% of its time in
+      four such words of its own.
+  - **Done 2026-12-24:** `cells`, `cell+`, `2*` and `u>` are primitives
+    laid down in place, `u>` joins `if`, `while` and `until`, and `of`
+    and `endcase` lay down no calls. The two builds in turn, three
+    times each, medians in ms. Pi: `cd16sim` 199.7 to 166.8, `fcp`
+    744.8 to 648.4, `mandel` 58.0 to 54.6, `matrix` 15.7 to 14.8.
+    Laptop: `cd16sim` 47.2 to 40.3, `fcp` 155.7 to 130.1, `mandel` 11.7
+    to 11.2, `matrix` 2.25 to 2.13. The others are within 4% and
+    their runs overlap.
+  - **Profiled 2026-12-24** (`perf` on the laptop, samples given to
+    words by their headers, after the copying primitives). `fib`,
+    `bubble`, the sieve and `matrix` spend 93% to 99% in one loop of
+    their own. `mandel` spends 76% in four words of 34 bytes or less
+    (`descale`, `fx*`, `square`, and `2*` from `core.fs`). `cd16sim`
+    spends 13% in `=` and `over` as called primitives, which is `of`,
+    used 91 times, and 26% in words of 48 bytes or less. `fcp` spends
+    5.0% in `cells`, 1.5% in `u>` and 1.2% in `cell+`.
+  - **Timed with stand-ins in the source,** each an immediate word that
+    evaluates its text, so the count of items starts again around it
+    and the build would gain a little more. `cells` and `cell+` in
+    place: `fcp` 0.90 on the laptop, 0.99 on the Pi. `of` as `over = if
+    drop` through the compiler: `cd16sim` 0.88 and 0.89. The four short
+    words of `mandel` in place: 0.94 and 0.86.
 
 - [ ] **`[ENGINE]` Ideas from the SwiftForth ARM64 talk. Not decided.**
       From slides of a talk at SVFIG, November 2026, sent by the papers
@@ -327,10 +413,9 @@ carry no such limit and run in parallel freely.
       `fib` 0.94x; Pi 400 `bubble` 0.82x, `fib` 0.87x, `fcp` 0.96x.
 
 - [ ] **`[ENGINE]` More tests that could be one compare and jump.**
-      `u>` in front of `if` (9 places in `core.fs`; `u>` is a colon
-      word, so it becomes a primitive first), `and if` (18), and a
-      comparison in front of `0= if` (18). `fcp` is mostly `and if`,
-      which is why step 6 moved it little.
+      `and if` (18 places in `core.fs`), and a comparison in front of
+      `0= if` (18). `fcp` is mostly `and if`, which is why step 6 moved
+      it little. `u>` in front of `if` is done (2026-12-24).
 
 - [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
       DONE 2026-12-22.** A number, a constant or a variable's address

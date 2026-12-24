@@ -70,8 +70,7 @@ it. `:` cannot know that, and compiles the STP as always. `;` knows, and
   nop                                 nop
   ldr xzr, [x19]        \ dup         nop
   str x20, [x19, #-8]!                b   a1
-  ldr xzr, [x19, #8]    \ *
-  ldr x9, [x19], #8
+  ldr x9, [x19], #8     \ *
   mul x20, x9, x20
   nop
   ret
@@ -160,7 +159,7 @@ which is right for any word. It never searches the dictionary for one.
 
 These emit calls that are not references to a word, and use `compile_call` or
 `compile_call_tail` directly: literals (`forth_lit`), `does>`, the `type` of `."`, `to`,
-what an uninitialized deferred word runs, locals, the primitives `of` and `endcase` lay down, and
+what an uninitialized deferred word runs, locals, and
 `recurse`, whose target is always the open definition.
 
 ### Words Compiled in Place
@@ -220,34 +219,34 @@ them.
 ### Primitives Copied in Place
 
 A reference to a short primitive compiles as the primitive's own instructions,
-without the return. `dup *` inside a definition is six instructions on x86-64
-and five on ARM64, and no call:
+without the return. `dup *` inside a definition is five instructions on x86-64
+and four on ARM64, and no call:
 
 ```
 x86-64                               ARM64
   mov  (%r15),%rax                     ldr xzr, [x19]         \ dup
   sub  $8,%r15                         str x20, [x19,#-8]!
   mov  %r14,(%r15)
-  imul (%r15),%r14                     ldr xzr, [x19, #8]     \ *
-  add  $8,%r15                         ldr x9, [x19], #8
-  mov  (%r15),%rax                     mul x20, x9, x20
+  imul (%r15),%r14                     ldr x9, [x19], #8      \ *
+  add  $8,%r15                         mul x20, x9, x20
 ```
 
 The bytes come from the primitive itself, in the running binary. There is no
 second version of it to keep in step, so a copy does what a call does, down to
 the item it reads first and the `stack underflow` that ends in.
 
-Each copy is whole. Nothing is taken out between two of them, such as a push
-that follows a pop, or a second probe of the same cell.
+A push that follows a pop stays: nothing is taken out between two copies. A copy may be
+without its probe, where the items are known to be there
+([Probes Left Out](#probes-left-out)): the `*` above is.
 
-These are copied, 59 of them, the same on both architectures:
+These are copied, 63 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
 | stack | `dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` `pick` |
-| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2/` `min` `max` `s>d` `um*` `m*` |
+| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` |
-| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
+| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 | memory | `@` `!` `+!` `2@` `2!` `c@` `c!` `w@` `w!` `l@` `l!` |
 | return stack | `>r` `r>` `r@` `2>r` `2r>` `2r@` |
 
@@ -275,11 +274,11 @@ forth_to_r:                          .Lforth_to_r_form:
 the form starts. A definition that uses one of them is still
 [not clean](#which-callees-are-safe): what they take may be its return address.
 
-**The mark is a length.** A primitive's `DEFWORD` ends with `COPY`, and a label
+**The mark is a length.** A primitive's `DEFWORD` has `COPY` in it, and a label
 stands in front of its `ret`:
 
 ```
-DEFWORD dict_dup, "dup", forth_dup, 0, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_dup, "dup", forth_dup, 0, 0, F2_PURE, 0, 1, COPY, 1, 1, P_FIRST
 forth_dup:
     ...
 .Lforth_dup_end:
@@ -288,7 +287,9 @@ forth_dup:
 
 The assembler works out the distance from the first instruction to that label and
 `DEFWORD` keeps it in the header (see [Dictionary.md](Dictionary.md)). It is the
-number of bytes `copy_word` copies. In a primitive without the mark it is 0.
+number of bytes `copy_word` copies. In a primitive without the mark it is 0. What
+follows `COPY` is for
+[leaving out the probe](#probes-left-out).
 
 **A copy is the last resort.** A primitive is folded if all its operands are known,
 takes its [short form](#one-known-operand) if the top one is, and a comparison
@@ -306,7 +307,7 @@ stops it before it has written anything.
   uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `>body` `type`;
 - a reference with no header, from `compile,`;
 - a reference to LATEST;
-- the calls the compiler lays down itself, such as the `over` and `=` of `of`.
+- the calls the compiler lays down itself, such as the `type` of `."`.
 
 **At the end of a definition** a copy is not a call, so there is nothing to turn
 into a jump. The code pointer has moved past `tail_end`, and the definition ends in a return.
@@ -322,13 +323,88 @@ recover both from wherever they happen, so nothing here is special to them.
 and fails the integration suite if a marked primitive could not be copied, if its
 label is not at its return, if it is over the limit, or if the architectures mark
 different words. It fails as well for a primitive that could be copied and is not
-marked, unless the script's own list gives a reason.
+marked, unless the script's own list gives a reason. It also works out what
+each one needs on the stack, what it leaves and where its probe is, and compares that
+with the header.
+
+### Probes Left Out
+
+A word that touches no memory reads the deepest item it needs, to fault if that is
+missing (see [Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)).
+`1+ 1+ 1+` would do that three times, and only the first can ever fault. The compiler
+keeps a count of the items that are known to be on the stack, and leaves out a probe for
+one of them:
+
+```
+x86-64                               ARM64
+  mov  (%r15),%rax                     ldr xzr, [x19]         \ 1+ 1+ 1+
+  add  $1,%r14                         add x20, x20, #1
+  add  $1,%r14                         add x20, x20, #1
+  add  $1,%r14                         add x20, x20, #1
+```
+
+**The count** goes up and down as the code is laid down (`depth_step`). For an
+instruction sequence that needs `need` items and leaves `net` more:
+
+    known = max(known, need) + net
+
+If it ran, `need` items were there: its probe saw to that, or a load it cannot do
+without. The probe is left out if `known` was no less than `need` already.
+
+| After | Known |
+|---|---|
+| the start of a definition, a call, `exit`, `then`, `else`, `begin`, `do`, `loop` and all else a branch lands on | 0 |
+| `dup` there | 2, with a probe |
+| `5`, `v @`, a value, `i`, a local | one more |
+| `+` | at least 1 |
+| `if`, `while`, `until`, where they do not jump | one less, or two less with a comparison of two items |
+| `of`, where it does not jump | two less |
+
+A place where a branch lands is a fresh start, also when both ways there have the items.
+So in `dup 0< if negate then 1+` the `negate` has no probe and the `1+` has one.
+
+**It cannot be left standing by mistake.** The count (`depth_known`) comes with the
+place where it holds (`depth_at`), and is good only while the code pointer is there.
+Whatever lays down code and knows nothing of the count moves the code pointer, and
+that ends it. So a call and a jump need do nothing. An emitter that does know says
+what its code needs and leaves in front of it (`DEPTH`), and that it is laid down
+after it (`DEPTH_MARK`). What ends the count without laying down code says so:
+
+- `TAIL_FLOW`, at each place a branch starts or lands;
+- `TAIL_BY_HAND`, `compile_word`, and the interpreter when a word has run while a
+  definition is open. A program may take the code pointer for a place to branch to. The
+  words marked `F2_WAITS` are the compiler's own and do no such thing, and neither do
+  `i` and `j`;
+- the start of each line, unless it is the next line of a file.
+
+**These keep the count:** copied primitives, numbers and addresses, the
+[short forms](#one-known-operand), a comparison kept as its flag, `if` `while` `until` `of`,
+a value, `i`, `j`, and a local read or written.
+
+**In a copied primitive** the last three arguments of its `DEFWORD` are `need`, `net`
+and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 48 that
+have one, and the copy starts after it. The other 15 are those of the last row below, and
+`nip`, whose one instruction reads the second item and moves X19. On x86-64 the probe is
+the first instruction or the last, so the copy starts later or ends sooner, or it is
+among the others and stays:
+
+| x86-64 | Words | |
+|---|---|---|
+| `P_FIRST` | `dup` `swap` `over` `rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 29 |
+| `P_LAST` | `+` `*` `and` `or` `xor` `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` | 15 |
+| `P_KEPT` | `-` `min` `max` `lshift` `rshift`: it is among the others, and stays | 5 |
+| none | `drop` `2drop` `!` `c!` `w!` `l!` `+!` `2!` and the six on the return stack, whose own loads do it or which take nothing | 14 |
+
+**A stack underflow is reported as before:** by the word that finds too few items, before
+it has changed any. `tests/probe_cases.py` generates definitions for the integration
+suite that run each copied primitive and each emitter with every number of items that is
+too few, some from the caller and the others from the definition, and with just enough.
 
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
-`(optimize)` is false. Nothing waits, no primitive is copied, and every definition
-ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
+`(optimize)` is false. Nothing waits, no primitive is copied, no probe is left out,
+and every definition ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
 `core.fs` loads, so the whole system is compiled that way; any other value
 leaves it on. A change while running applies to what is compiled after it.
 `make gates` runs the integration, lessons and standard suites both ways.
@@ -358,8 +434,8 @@ value and a type:
 
 The type of a comparison also holds its `K_` code, whether its known operand is an
 address, and `WAIT_STACK` if it has none. The value is the operand. With
-`WAIT_STACK` the value is the word's xt, and the type holds the number of bytes to
-copy, for the case that no branch takes it.
+`WAIT_STACK` the value is the word's xt, and the type holds what the header says about
+copying it, for the case that no branch takes it.
 
 The answer to a fold is an address if one of its inputs was and the answer is
 still inside the dictionary, so `buf 16 +` is an address and `end buf -` a number.
@@ -381,11 +457,12 @@ have seen without a queue.
 | `compile_ref` | calls, copied primitives, values, deferred words, `does>` words |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
-Twelve immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
+Fourteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
-write out anything else. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `(` and `\` either add an item or
-have nothing to do with the code, so `5 ( five ) +` is still one add. While the
-interpreter runs one of them, `wait_direct` is true. When a program runs one
+write out anything else. `of` compiles `over = if drop` as if
+it were typed. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `case` `(` and `\`
+either add an item or have nothing to do with the code, so `5 ( five ) +` is still
+one add. While the interpreter runs one of them, `wait_direct` is true. When a program runs one
 instead, `: lit, postpone literal ;`, `wait_direct` is false and the word writes
 its item out before it returns (`wait_settle`), since the program's code runs next.
 
@@ -404,12 +481,12 @@ arithmetic of its own, so the answer cannot differ from what the call gives.
 | Group | Words |
 |---|---|
 | stack | `dup` `?dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` |
-| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2/` `min` `max` `s>d` `um*` `m*` |
+| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` `popcount` |
-| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
+| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 
 Division is not folded, whatever the operands. Neither is a colon word, such as
-`cells`: only primitives can carry the flag.
+`char+`: only primitives can carry the flag.
 
 ### One Known Operand
 
@@ -422,7 +499,7 @@ architectures. The value may be of either type.
 | `+` `-` `and` `or` `xor` | a probe, and one instruction on R14 | a probe, and one instruction on X20 |
 | `*` | a probe, and `imul` | a probe, `MOV` and `MUL` |
 | `lshift` `rshift` | a probe, and one shift, the count modulo 64 | a probe, and one shift |
-| `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=`, when the flag is kept | a probe, compare, `setcc`, `neg` | a probe, `CMP` and `CSETM` |
+| `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=`, when the flag is kept | a probe, compare, `setcc`, `neg` | a probe, `CMP` and `CSETM` |
 | `@` `c@` `w@` `l@` | a push, and a load | a push, address, load |
 | `!` `c!` `w!` `l!` | pop, store | pop, address, store |
 | `+!` | pop, one add to memory | pop, address, load, add, store |
@@ -431,7 +508,8 @@ architectures. The value may be of either type.
 The top item is in a register, so a word that only changes it needs no memory. The
 probe is a load of the deepest cell the word needs, its value not used, there for the
 fault it ends in when the item is missing (see
-[Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)).
+[Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)). It is
+[left out](#probes-left-out) if the item is known to be there.
 
 With the value known as well, `5 v !` pops nothing: it is one instruction on
 x86-64. `9 to b` compiles as `9 v !` does.
@@ -478,7 +556,7 @@ wrong, or if the architectures differ.
 
 ### A Comparison and Its Branch
 
-`=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` and the zero tests `0=` `0<>` `0<` `0>`
+`=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` and the zero tests `0=` `0<>` `0<` `0>`
 wait when they are met, unless every operand is known and the answer can be
 folded. If the next word is `if`, `while` or `until`, `compile_test` compiles the
 two as one: a compare, and a jump taken when the comparison is false.
@@ -533,12 +611,13 @@ primitive if its operands are on the stack, or the short form with its operand
 built in. `5 < 0= if` makes
 a flag of `5 <` and one compare and jump of `0= if`.
 
+`of` compiles its `=` and its branch as one too (see [Conditionals.md](Conditionals.md)).
+
 These are not taken as one:
 
 - a comparison and its branch on different lines, or with `[ ]` between them;
 - a branch that a macro compiles, since `postpone` leaves nothing waiting;
-- `u>` and `within`, which are colon words;
-- `of`, which compiles calls to `over` and `=` and a branch on the flag;
+- `within`, which is a colon word;
 - `?do`, which has a compare of its own.
 
 ### Adding a Type
@@ -935,7 +1014,7 @@ internally:
 | `wait_push`       | nothing       | nothing       | Add a number or an address to what waits |
 | `wait_flush`      | each item's   | each item's   | Compile everything that waits |
 | `wait_flag`       | 7-27 bytes    | 8-28 bytes    | Compile a comparison that waits as its flag |
-| `compile_test`    | 16-26 bytes   | 12-28 bytes   | The branch of `if`, `while` and `until`, with a comparison if one waits |
+| `compile_test`    | 16-26 bytes   | 12-28 bytes   | The branch of `if`, `while`, `until` and `of`, with a comparison if one waits |
 | `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operand built in |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at the code pointer |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |

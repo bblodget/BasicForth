@@ -774,14 +774,13 @@ itself:
 > : sq dup * ;
  ok
 > dis sq
-sq: 22 bytes at 0045D9B0 (dictionary)
-  45d9b0:  49 8b 07         mov    (%r15),%rax  \ dup
-  45d9b3:  49 83 ef 08      sub    $0x8,%r15
-  45d9b7:  4d 89 37         mov    %r14,(%r15)
-  45d9ba:  4d 0f af 37      imul   (%r15),%r14  \ *
-  45d9be:  49 83 c7 08      add    $0x8,%r15
-  45d9c2:  49 8b 07         mov    (%r15),%rax
-  45d9c5:  c3               ret
+sq: 19 bytes at 0045D320 (dictionary)
+  45d320:  49 8b 07          mov    (%r15),%rax  \ dup
+  45d323:  49 83 ef 08       sub    $0x8,%r15
+  45d327:  4d 89 37          mov    %r14,(%r15)
+  45d32a:  4d 0f af 37       imul   (%r15),%r14  \ *
+  45d32e:  49 83 c7 08       add    $0x8,%r15
+  45d332:  c3                ret
  ok
 ```
 
@@ -1172,7 +1171,7 @@ local, following the same resolution order as reading one.
 A reference is **open-coded** — a memory load written into your word, never a
 call — which is what makes locals worth having at all: a call there would have
 made them far slower than the juggling they replace. They do cost something: four
-instructions on x86-64 and six on ARM64, where `dup` is three and two, and the
+instructions on x86-64 and six on ARM64, where `dup` is at most three and two, and the
 frame has to be built and released. So a small word is larger with locals, and
 somewhat slower: a word of three arguments took 3.5 ns against 2.2 ns on a laptop.
 `dis` shows both, and `tests/bench-locals.fs` measures them.

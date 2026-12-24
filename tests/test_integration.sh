@@ -3718,6 +3718,25 @@ assert_result "-trailing none"       ': t s" hello" -trailing type ; t'        "
 assert_contains "blank"                'create b 5 allot b 5 blank b c@ . b 4 + c@ .'  "32 32"
 
 # =========================================================================
+section "Copying Bytes"
+# =========================================================================
+# With the regions close together, CMOVE and CMOVE> repeat what lies between them.
+assert_result "cmove to one byte above repeats the byte" \
+    ': t s" abcdefghijklmnopqrst" pad swap move  pad pad 1+ 19 cmove  pad 20 type ; t'  "aaaaaaaaaaaaaaaaaaaa"
+assert_result "cmove to three bytes above repeats the three" \
+    ': t s" abcdefghijklmnopqrst" pad swap move  pad pad 3 + 17 cmove  pad 20 type ; t'  "abcabcabcabcabcabcab"
+assert_result "cmove> to one byte below repeats the byte" \
+    ': t s" abcdefghijklmnopqrst" pad swap move  pad 1+ pad 19 cmove>  pad 20 type ; t'  "tttttttttttttttttttt"
+# tests/copies.fs holds the four against their meaning written in Forth, a byte to a
+# pass: lengths around the multiples of 8 and up to 300, negative ones, and the destination up
+# to 120 bytes to either side of the source.
+cb_out=$(run_forth "include $REPO_ROOT/tests/copies.fs" | sed '/^> /d')
+for cb_case in "move: 0 wrong of 1369" "cmove: 0 wrong of 1369" "cmove>: 0 wrong of 1369" "fill: 0 wrong of 1998"; do
+    hw_check "${cb_case%%:*}: the same as a byte at a time (${cb_case##* } cases)" \
+        "$(awk -v w="${cb_case%%:*}: " 'index($0, w) == 1' <<< "$cb_out")"  "$cb_case"
+done
+
+# =========================================================================
 section "Batch 3: Facility + Double-Number Words"
 # =========================================================================
 
@@ -8949,6 +8968,10 @@ dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
     hw_check "dis names each primitive that was copied" \
         "$(dis_names "dup swap over nip q rot 2drop @ * + 1+ = drop v")"  \
         '\ dup \ swap \ over \ nip \ q \ rot \ 2drop \ @ \ * \ + \ 1+ \ = \ drop \ v '
+    # A `dup` with no probe is one store, and that is how every push starts.
+    if [ "$OPT_MODE" != "off" ]; then hw_check "dis tells a dup with no probe from a push" \
+        "$(dis_names "1+ dup 10 and dup v + dup v ! dup 5 v ! v @ 20 v 3 + @ 5000000000")"  \
+        '\ 1+ \ dup \ dup \ v \ dup \ v \ dup \ v \ v \ v + 3 '; fi
     hw_check "dis does not take an if for a drop" \
         "$(dis_names "if drop then v")"  '\ drop \ v '
     assert_contains "dis primitive: bounded by symbol" \
@@ -12914,7 +12937,6 @@ tj "after a loop"                          '5 0 do p loop p'   1
 tj "a return that leave lands on"          '5 0 do p leave loop'  0
 tj "exit in a loop, unlooped"              '5 0 do unloop p exit loop'  1
 tj "exit in a loop, not unlooped"          '5 0 do p exit loop'  1
-tj "after endcase"                         'case 1 of p endof endcase p'  1
 tj "one word with locals"                  '{: a :} a p'       1
 tj "exit and end with locals"              '{: a :} a if p exit then p'  2
 tj "recurse at the end"                    'du if mi recurse then p'  1
@@ -12928,6 +12950,12 @@ tj "a does> child is no word to jump to by its xt" "[ ' w compile, ]"  0
 # it: the call must stay a call. What follows does> is a way out like another.
 tj "a defining word"                       'create , does> p'  1
 tj "a defining word called last"           '5 mk'              1
+
+# `of` and `endcase` compile other code with the switch on, so there it is turned at
+# the end only.
+assert_result "after endcase" "$tj_pre
+true (optimize) ! : t1 case 1 of p endof endcase p [ 0 (optimize) ! ] ; (code-here) ' t1 -
+true (optimize) ! : t2 case 1 of p endof endcase p [ ] ; (code-here) ' t2 - - unit / 100 + ."  "101"
 
 # A reference to a deferred word is not a call to it, so its size is asked another
 # way: the second of two takes as much room as the first.
@@ -13026,7 +13054,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 257 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 265 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -13062,16 +13090,16 @@ s\" $w\" $runner"; done
             "$(awk -v w="$w: " 'index($0, w) == 1' <<< "$out")"  "$w: 0 wrong of $cases"
     done
 }
-wk two 2738      + - '*'
-wk two 2738      and or xor
-wk two 2738      lshift rshift =
-wk two 2738      '<>' '<' '>'
-wk two 2738      '<=' '>=' 'u<'
-wk two 2738      'u<=' 'u>=' min
-wk two 2738      max 'um*' 'm*'
-wk two 2738      swap over nip
-wk two 2738      tuck 2dup 2drop
-wk one 37        negate 1+ 1- abs 0= '0<>' '0<' '0>' invert popcount 2/ 's>d' dup '?dup' drop
+wk two 4107      + - '*'
+wk two 4107      and or xor
+wk two 4107      lshift rshift =
+wk two 4107      '<>' '<' '>'
+wk two 4107      '<=' '>=' 'u<'
+wk two 4107      'u<=' 'u>=' 'u>' min
+wk two 4107      max 'um*' 'm*'
+wk two 4107      swap over nip
+wk two 4107      tuck 2dup 2drop
+wk one 37        negate 1+ 1- abs 0= '0<>' '0<' '0>' invert popcount 2/ '2*' cells cell+ 's>d' dup '?dup' drop
 wk fetches 24    @ c@ w@ l@
 wk stores 666    ! c! w! l! +!
 wx "the same through a variable and a value"  "$wk_pre
@@ -13105,7 +13133,7 @@ wx "division is not worked out while compiling, by zero or not" \
 # place has to touch the item it misses, as the primitive does.
 wu_words=('4 +' '0 +' '0 -' '1 *' '0 *' '0 or' '0 xor' '0 and' '4000000 +' '5000000000 +' '4 -' '5000000000 -' '3 *' '1000 *' '5000000000 *' '7 and'
     '10 and' '5000000000 and' '-1 and' '1 or' '10 or' '1 xor' '10 xor' '0 lshift' '3 lshift' '0 rshift' '3 rshift'
-    '4 =' '4 <>' '4 <' '4 >' '4 <=' '4 >=' '4 u<' '4 u<=' '4 u>=' '-4 =' '5000000000 =' '4 min' '4 max'
+    '4 =' '4 <>' '4 <' '4 >' '4 <=' '4 >=' '4 u<' '4 u<=' '4 u>=' '4 u>' '-4 =' '5000000000 =' '4 min' '4 max'
     '0 pick' '9 pick' 'v !' 'v c!' 'v w!' 'v l!' 'v +!' '$10 !' 'to u' 'v +' 'k +' 'k or')
 wu_src='variable v 5 value u 12345 constant k'
 for w in "${wu_words[@]}"; do wu_src="$wu_src
@@ -13248,7 +13276,7 @@ wfold() { wx "worked out while compiling: $1" "$wz_pre
 for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 xor:6' '1 4 lshift:16' '256 4 rshift:16' \
          '3 3 =:-1' '3 3 <>:0' '3 4 <:-1' '3 4 >:0' '3 4 <=:-1' '3 4 >=:0' '3 -4 u<:-1' '3 4 u<=:-1' '3 4 u>=:0' \
          '3 4 min:3' '3 4 max:4' '5 negate:-5' '5 1+:6' '5 1-:4' '-5 abs:5' '5 0=:0' '5 0<>:-1' '5 0<:0' '5 0>:-1' \
-         '5 invert:-6' '255 popcount:8' '-9 2/:-5' '9 4 nip:4' '0 ?dup:0' '1 2 3 * +:7' 'k 6 *:42' \
+         '5 invert:-6' '255 popcount:8' '-9 2/:-5' '-9 2*:-18' '8 cells:64' '-3 cells:-24' '3 cell+:11' '-1 4 u>:-1' '4 4 u>:0' '9 4 nip:4' '0 ?dup:0' '1 2 3 * +:7' 'k 6 *:42' \
          '[char] A 1+:66' '[ 6 ] literal k *:42' '6 ( six ) 7 *:42' '4 5 drop:4' '1 2 2drop 3:3' '10 3 swap -:-7'; do
     wfold "${w%:*}" "${w##*:}"
 done
@@ -13294,7 +13322,7 @@ wsz '1 or'              7 8
 wsz '$F0 xor'          10 8
 wsz '3 lshift'          7 8
 wsz '3 rshift'          7 8
-for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 18 12; done
+for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>=' 'u>'; do wsz "4 $w" 18 12; done
 wsz '-4 ='             18 12
 wsz '1000 ='           21 12
 wsz '5000 ='           21 16
@@ -13333,7 +13361,7 @@ wx "the switch, turned while something waits" "$wz_pre
 ck_out=$(python3 "$REPO_ROOT/tests/check_known_primitives.py" \
     "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
 hw_check "the primitives that can be worked out are marked, the same on both architectures" \
-    "$ck_status $ck_out"  "0 43 are pure, 31 have a short form, 10 see to what waits"
+    "$ck_status $ck_out"  "0 47 are pure, 32 have a short form, 12 see to what waits"
 
 # =========================================================================
 section "Compare And Branch: Results"
@@ -13348,6 +13376,16 @@ wk branches 8325       '=' '<>' '<' '>'
 wk branches 8325       '<=' '>=' 'u<' 'u>'
 wk branches 8325       'u<=' 'u>='
 wk zero-branches 222   0= '0<>' '0<' '0>'
+
+# Four that take a few words to say in Forth, against that: by their xt, copied, with
+# known operands, and `u>` in front of if, while and until.
+wx "2*, cells, cell+ and u>: the same as their definitions in Forth"  "$wk_pre
+s\" 2*\" ' ref-2* like-one s\" cells\" ' ref-cells like-one s\" cell+\" ' ref-cell+ like-one
+s\" u>\" ' ref-u> like-two" \
+    "2*: 0 wrong of 111 cells: 0 wrong of 111 cell+: 0 wrong of 111 u>: 0 wrong of 17797"
+wx "...and at the prompt" \
+    '0 cells . -3 cells . 0 cell+ . -8 cell+ . -5 2* . 1 63 lshift dup 2* . dup cells . dup 1- 2* . dup 1- 1 u> . 1 over 1- u> . -1 over u> . -1 u> . 5 5 u> . 0 0 u> .' \
+    "0 -24 8 0 -10 0 0 -2 -1 0 -1 0 0 0"
 
 # In each of these y or n is printed for one question after another.
 wb() { wx "a comparison and a branch: $1" ": y 121 emit ; : n 110 emit ; : yn if y else n then ; variable v
@@ -13419,9 +13457,36 @@ y else n then ; 4 t 5 t
 $(for i in {1..400}; do echo 'v @ drop v @ drop v @ drop v @ drop v @ drop'; done)
 dup 3 = until y then . ; 1 t2 9 t2"  "yn y3 9"
 
+# --- case ---
+wb "case with no of"             ': t case endcase ; 7 8 t . depth . : t2 case drop y 9 endcase ; 8 t2 depth .'  "7 0 y0"
+wb "case with one of"            ': t case 5 of y endof endcase ; 5 t 6 t depth . : t2 case 5 of y endof n endcase ; 5 t2 6 t2 depth .'  "y0 yn0"
+wb "case with several"           ': t case 1 of 10 endof -1 of 20 endof 5000000000 of 30 endof 0 of 40 endof dup 1+ swap endcase . ; 1 t -1 t 5000000000 t 0 t 7 t depth .'  "10 20 30 40 8 0"
+wb "case with no default, and none that matches" ': t case 1 of 10 endof 2 of 20 endof endcase ; 99 3 t . depth .'  "99 0"
+wb "the first of two that match" ': t case 1 of y endof 1 of n endof endcase ; 1 t depth .'  "y0"
+wb "case in case, in an arm"     ': t case 1 of case 1 of 11 endof 2 of 12 endof 10 swap endcase endof 2 of case 1 of 21 endof 20 swap endcase endof nip 0 swap endcase . ; 1 1 t 2 1 t 3 1 t 1 2 t 5 2 t 1 5 t depth .'  "11 12 10 21 20 0 0"
+wb "case in case, in the default" ': t case 1 of y endof dup case 2 of n endof 3 of 33 . endof endcase endcase ; 1 t 2 t 3 t 4 t depth .'  "yn33 0"
+wb "what is under the selector stays" ': t case 1 of 10 endof 2 of 20 endof 30 swap endcase ; 7 8 1 t . . . 7 8 2 t . . . 7 8 3 t . . .'  "10 8 7 20 8 7 30 8 7"
+wb "a selector and a choice made of others" ': t dup 1+ case dup 1- 5 + of y endof over 1+ of n endof endcase drop ; 3 t : t2 case u of y endof mid of n endof v @ of 3 . endof endcase ; 7 v ! 12 t2 mid t2 7 t2 1 t2 depth .'  "nyn3 0"
+wb "both known"                  ': t case 5 5 of y . endof n endcase ; 8 t : t2 case 5 6 of n endof y . endcase ; 8 9 t2 depth .'  "y8 y5 1"
+wb "a comparison for a choice, and for a selector" ': t case 5 < true of y endof n endcase ; 4 t 6 t : t2 < case true of y endof n endcase ; 1 2 t2 2 1 t2 depth .'  "ynyn0"
+wb "exit in an arm, and in a loop" ': t case 1 of y exit endof 2 of n endof endcase 9 . ; 1 t 2 t 3 t depth . : t2 5 0 do i case 1 of y endof 3 of n unloop exit endof endcase loop 9 . ; t2 depth .'  "yn9 9 0 yn0"
+wb "leave in an arm"             ': t 9 0 do i case 0 of y endof 2 of n leave endof i . endcase loop 7 . ; t depth .'  "y1 n7 0"
+wb "case in begin loops"         ': t begin dup case 3 of y endof 0 of n drop exit endof . 0 endcase 1- again ; 3 t depth . : t2 begin 1- dup case 1 of true endof false swap endcase until ; 5 t2 . depth .'  "y2 1 n0 1 0"
+wb "case with locals"            ': t {: a b :} a case b of y endof 5 of b . endof a . endcase ; 3 3 t 5 2 t 7 2 t depth .'  "y2 7 0"
+wb "case with the choice on the next line" ': t case 1
+of 10
+endof 2
+of 20 endof
+endcase . ; 1 t 2 t depth .'  "10 20 0"
+wb "case by postpone"            ': o postpone of ; immediate : e postpone endcase ; immediate : t case 1 o y endof 2 o n endof 9 . e ; 1 t 2 t 3 t depth .'  "yn9 0"
+wb "of in a word that compiles"  ': o: postpone literal postpone of ; immediate : t case [ 2 3 + ] o: y endof 1 of n endof endcase ; 5 t 1 t 2 t depth .'  "yn0"
+wb "case evaluated"              ': m s" case 5 of" evaluate ; immediate : t m y endof n endcase ; 5 t 6 t depth .'  "yn0"
+wb "case, the switch turned in it" ': t case 1 of y endof [ 0 (optimize) ! ] 2 of n endof [ -1 (optimize) ! ] 3 of y endof 9 . endcase ; 1 t 2 t 3 t 4 t depth .'  "yny9 0"
+
 # One item too few underflows here too, and leaves an empty stack.
 wbu_words=('0= if then' '0< if then' '0> if then' '0<> if then' '4 < if then' '0 = if then' '5000000000 = if then' 'v = if then'
-    '< if then' '7 swap < if then' 'begin 0= until' 'begin 4 < until' 'begin < until' 'begin 0= while repeat' 'begin 4 = while repeat' 'begin = while repeat')
+    '< if then' '7 swap < if then' 'begin 0= until' 'begin 4 < until' 'begin < until' 'begin 0= while repeat' 'begin 4 = while repeat' 'begin = while repeat'
+    'u> if then' '4 u> if then' 'begin u> until' 'case endcase' 'case 1 of 10 endof endcase' 'case 1 of 10 endof 2 of 20 endof endcase' 'case of endof endcase')
 wbu_src='variable v'
 for w in "${wbu_words[@]}"; do wbu_src="$wbu_src
 : t $w ; t 1 .\" not caught: $w \"
@@ -13430,7 +13495,7 @@ wbu_out=$(run_forth "$wbu_src" | sed '/^> /d')
 hw_check "an empty stack underflows, in ${#wbu_words[@]} forms" \
     "$(grep -c 'stack underflow' <<< "$wbu_out") $(grep -c '^0 ' <<< "$wbu_out") $(grep 'not caught' <<< "$wbu_out")" \
     "${#wbu_words[@]} ${#wbu_words[@]} "
-for w in '< if then' 'u< if then' 'begin = until' 'begin > while repeat'; do
+for w in '< if then' 'u< if then' 'u> if then' 'begin u> until' 'begin = until' 'begin > while repeat'; do
     wx "one item where two are compared underflows: $w"  ": t 65 emit $w 66 emit ; 3 t
 7 ."  "Astack underflow 7"
 done
@@ -13475,7 +13540,7 @@ wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecim
 }
 # Each comparison: the word, x86-64's jump and ARM64's condition, both of them
 # for the opposite of what the word asks.
-for w in '= 85 1' '<> 84 0' '< 8d a' '> 8e d' '<= 8f c' '>= 8c b' 'u< 83 2' 'u<= 87 8' 'u>= 82 3'; do
+for w in '= 85 1' '<> 84 0' '< 8d a' '> 8e d' '<= 8f c' '>= 8c b' 'u< 83 2' 'u<= 87 8' 'u>= 82 3' 'u> 86 9'; do
     set -- $w
     wcode "$1 if then"        "4d3937 4d8b7708 4d8d7f10 0f${2}00000000"   "aa1403ea a8c15269 eb0a013f 5400002$3"
     wcode "5 $1 if then"      "4983fe05 4d8b37 4d8d7f08 0f${2}00000000"          "f100169f f8408674 5400002$3"
@@ -13502,8 +13567,26 @@ wcode '5 < ( so ) if then'    "4983fe05 4d8b37 4d8d7f08 0f8d00000000"           
 wcode 'if then'               "4d85f6 4d8b37 4d8d7f08 0f8400000000"       "aa1403e9 f8408674 b4000029"
 wcode '5 < [ ] if then'       "498b07 31c9 4983fe05 0f9cc1 48f7d9 4989ce 4d85f6 4d8b37 4d8d7f08 0f8400000000" \
                               "f940027f f100169f da9fa3f4 aa1403e9 f8408674 b4000029"
+# `of` is `over = if drop`, with a drop and a compare and branch laid down in place.
+wcode 'case of endof endcase' \
+    "498b4708 4983ef08 4d8937 4d8b7708 4d3937 4d8b7708 4d8d7f10 0f850c000000 4d8b37 4983c708 e907000000 4d8b37 4983c708" \
+    "f940067f f81f8e74 f9400674 aa1403ea a8c15269 eb0a013f 54000061 f8408674 14000002 f8408674"
+wsame() { wx "the same code: $1"  "$wc_pre
+: t1 $1 ; (code-here) ' t1 - constant #1 : t2 $2 ; (code-here) ' t2 - constant #2 ' t1 #1 ' t2 #2 compare . #1 0<> ."  "0 -1"; }
+wsame 'case 1 of 10 endof endcase'       '1 over = if drop 10 else drop then'
+wsame 'case 1 of 10 endof 2 of 20 endof negate endcase' \
+      '1 over = if drop 10 else 2 over = if drop 20 else negate drop then then'
+wsame 'dup case 1 of 1+ endof 1+ endcase'  'dup 1 over = if drop 1+ else 1+ drop then'
+wsame '1+ 5 case of negate endof endcase' '1+ 5 over = if drop negate else drop then'
+wsame '5 case 5 of 1 endof 2 swap endcase' '5 5 over = if drop 1 else 2 swap drop then'
+# A program that runs `of` may have a branch land in front of it, so there it goes by
+# nothing that is known. A word of a program's that ends in front of it does the same.
+wx "the same code: of, run by a program"  "$wc_pre
+: m1 5 postpone literal 6 postpone literal postpone of ; immediate
+: m2 5 postpone literal 6 postpone literal ; immediate
+: t1 case m1 endof endcase ; (code-here) ' t1 - constant #1 : t2 case m2 of endof endcase ; (code-here) ' t2 - constant #2 ' t1 #1 ' t2 #2 compare . #1 0<> ."  "0 -1"
 # The sizes x86-64 and ARM64 come to, less those of an empty definition.
-wsz 'case 5 of endof endcase'   54 40
+wsz 'case 5 of endof endcase'   64 48
 wsz '5 < depth'                 22 12
 # A call that a branch lands behind stays a call, and one that exit or the end
 # follows directly is a jump.
@@ -13521,26 +13604,27 @@ section "Copied Primitives: Results"
 # when it is reached by its xt, over the ends of every range. As above, nothing
 # here says what was compiled, so all of it prints the same with the switch off.
 wk_when="copied and called"
-wk copies 5476   dup drop swap
-wk copies 5476   over + -
-wk copies 5476   '*' negate 1+
-wk copies 5476   1- abs min
-wk copies 5476   max and or
-wk copies 5476   xor invert rot
-wk copies 5476   nip tuck 2dup
-wk copies 5476   2drop = '<>'
-wk copies 5476   '<' '>' '<='
-wk copies 5476   '>=' 'u<' 'u<='
-wk copies 5476   'u>=' 0= '0<>'
-wk copies 5476   '0<' '0>' 's>d'
-wk copies 5476   'um*' 'm*' lshift
-wk copies 5476   rshift 2/
-wk fetch-copies 68     @ c@ w@ l@ 2@
-wk store-copies 2664   ! c! w!
-wk store-copies 2664   l! +! 2!
+wk copies 6845   dup drop swap
+wk copies 6845   over + -
+wk copies 6845   '*' negate 1+
+wk copies 6845   1- abs min
+wk copies 6845   max and or
+wk copies 6845   xor invert rot
+wk copies 6845   nip tuck 2dup
+wk copies 6845   2drop = '<>'
+wk copies 6845   '<' '>' '<='
+wk copies 6845   '>=' 'u<' 'u<='
+wk copies 6845   'u>=' 0= '0<>'
+wk copies 6845   '0<' '0>' 's>d'
+wk copies 6845   'um*' 'm*' lshift
+wk copies 6845   rshift 2/ '2*'
+wk copies 6845   cells cell+ 'u>'
+wk fetch-copies 85     @ c@ w@ l@ 2@
+wk store-copies 3330   ! c! w!
+wk store-copies 3330   l! +! 2!
 wk_when=
 wx "pick, copied and called"  "$wk_pre
-pick-copies"  "pick: 0 wrong of 32"
+pick-copies"  "pick: 0 wrong of 40"
 wx "here, >body and defer@, compiled and called" \
     "create cr 5 , defer d ' cr is d : t1 here ; : t2 >body ; : t3 defer@ ; t1 here = . ' cr t2 cr = . ' d t3 ' cr = . ' cr >body @ ."  "-1 -1 -1 5"
 
@@ -13630,8 +13714,8 @@ wq "not to be jumped to"         ': r1 r> drop ; : t 1 >r r> drop r1 ; : u t 5 .
 # Each word with one item too few. The fault is inside the definition and not in
 # the primitive, and has to be the same stack underflow.
 wcu_words=("dup" "drop" "1 swap" "1 over" "1 +" "1 -" "negate" "1 *" "1+" "1-" "abs" "1 min" "1 max" "1 =" "1 <>" "1 <" "1 >" "1 <=" "1 >="
-    "0=" "0<>" "0<" "0>" "1 and" "1 or" "1 xor" "invert" "1 2 rot" "1 nip" "1 tuck" "1 2dup" "1 2drop" "1 lshift" "1 rshift" "2/"
-    "1 u<" "1 u<=" "1 u>=" "s>d" "1 um*" "1 m*" "@" "c@" "w@" "l@" "2@" "v !" "v c!" "v w!" "v l!" "v +!" "1 v 2!" "pick" ">body" "defer@" ">r" "1 2>r")
+    "0=" "0<>" "0<" "0>" "1 and" "1 or" "1 xor" "invert" "1 2 rot" "1 nip" "1 tuck" "1 2dup" "1 2drop" "1 lshift" "1 rshift" "2/" "2*" "cells" "cell+"
+    "1 u<" "1 u<=" "1 u>=" "1 u>" "s>d" "1 um*" "1 m*" "@" "c@" "w@" "l@" "2@" "v !" "v c!" "v w!" "v l!" "v +!" "1 v 2!" "pick" ">body" "defer@" ">r" "1 2>r")
 wcu_src='variable v 8 allot'
 for w in "${wcu_words[@]}"; do
     # the operands go in by another word, so that nothing is known and it is a copy
@@ -13682,8 +13766,8 @@ wcp=('dup 10 8' 'drop 7 4' 'swap 13 16' 'over 15 12' '+ 10 12' '- 16 12' 'negate
      '2! 24 16' '2@ 17 12' 'c@ 7 8' 'c! 17 12' '* 11 12' '1+ 7 8' '1- 7 8' 'abs 14 12' 'min 20 16' 'max 20 16'
      '= 21 16' '<> 21 16' '< 21 16' '> 21 16' '<= 21 16' '>= 21 16' '0= 17 12' '0<> 17 12' '0< 7 8' '0> 17 12'
      'and 10 12' 'or 10 12' 'xor 10 12' 'invert 6 8' 'rot 21 16' 'nip 8 4' 'tuck 18 16' '2dup 18 12' '2drop 8 4'
-     'pick 12 16' 's>d 14 12' 'um* 16 20' 'm* 16 20' 'lshift 16 12' 'rshift 16 12' '2/ 6 8'
-     'u< 21 16' 'u<= 21 16' 'u>= 21 16' 'w@ 7 8' 'w! 18 12' 'l@ 6 8' 'l! 17 12'
+     'pick 12 16' 's>d 14 12' 'um* 16 20' 'm* 16 20' 'lshift 16 12' 'rshift 16 12' '2/ 6 8' '2* 6 8' 'cells 7 8' 'cell+ 7 8'
+     'u< 21 16' 'u<= 21 16' 'u>= 21 16' 'u> 21 16' 'w@ 7 8' 'w! 18 12' 'l@ 6 8' 'l! 17 12'
      '>r 9 8' 'r> 9 8' 'r@ 11 8' '2>r 13 16' '2r> 14 16' '2r@ 20 16')
 wcp_src="$wk_pre
 true (optimize) !"
@@ -13697,14 +13781,14 @@ for w in "${wcp[@]}"; do
     hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
 done
 # Beside other things: the sizes add up, less those of an empty definition.
-wsz 'dup *'                     21 20
-wsz 'dup * dup'                 31 28
+wsz 'dup *'                     18 16
+wsz 'dup * dup'                 25 20
 wsz '5 swap'                    26 24
-wsz '4 + dup'                   17 16
-wsz 'dup 4 +'                   17 16
+wsz '4 + dup'                   14 12
+wsz 'dup 4 +'                   14 12
 wsz 'dup v !'                   27 24
 wsz '= drop'                    28 20
-wsz '= 0= drop'                 45 32
+wsz '= 0= drop'                 42 28
 wsz 'dup if drop then'          33 24
 wsz 'dup exit dup'              21 24
 wsz 'recurse dup'               15 12
@@ -13715,7 +13799,7 @@ wsz 'depth dup'                 15 12
 wsz 'dup depth'                 14 8
 wsz 'depth dup exit'            16 20
 wx "postpone copies as well"  "$wz_pre
-: m postpone dup ; immediate : t1 m m ; (code-here) ' t1 - : t2 dup dup ; (code-here) ' t2 - - 100 + ."  "100"
+: m postpone dup ; immediate : t1 m m ; (code-here) ' t1 - : t2 dup [ ] dup ; (code-here) ' t2 - - 100 + ."  "100"
 wx "with the switch off, a call each"  "$wz_pre
 0 (optimize) ! : e ; (code-here) ' e - constant e#
 : t1 dup ; (code-here) ' t1 - e# - constant call#  : t2 dup rot + here ; (code-here) ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
@@ -13725,7 +13809,8 @@ wx "the newest word is called, whatever it is"  "$wz_pre
 
 # --- the marks ---
 # Which primitives may be copied, from their machine code, and whether both
-# architectures say the same. It needs both assemblers: with one it checks what it
+# architectures say the same. Also what each needs on the stack, what it
+# leaves, and where its probe is. It needs both assemblers: with one it checks what it
 # can, and says so.
 ck_out=$(python3 "$REPO_ROOT/tests/check_copied_primitives.py" \
     "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
@@ -13734,7 +13819,91 @@ if [ $ck_status = 3 ]; then
     ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
-    "$ck_status ${ck_out%%:*}"  "0 59 may be copied"
+    "$ck_status ${ck_out%%:*}"  "0 63 may be copied"
+
+# =========================================================================
+section "Probes: Results"
+# =========================================================================
+# A copy or a short form has no probe for an item that is known to be on the stack
+# (docs/Compiler.md, "Probes Left Out"). tests/probe_cases.py runs every
+# copied primitive and every emitter that keeps the count with each number of items
+# that is too few, and with just enough, some of them from the caller and the others
+# from the definition. All of it goes the same with the switch off.
+for w in $(python3 "$REPO_ROOT/tests/probe_cases.py" groups); do
+    wpr_src=$(python3 "$REPO_ROOT/tests/probe_cases.py" source "$w")
+    wpr_out=$(printf '%s\n' "$wpr_src" | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 |
+        python3 "$REPO_ROOT/tests/probe_cases.py" check "$w"); wpr_status=$?
+    hw_check "one item is missed, and none that is there: $w (${wpr_out##*$'\n'})" \
+        "exit $wpr_status: $wpr_out"  "exit 0: "
+done
+# What is known on one way to a place is not known on another. In each line the
+# definition has items for the last word on the way that is not taken, or did the
+# first time round, and none on the way that is.
+wun() { wx "not known to be there: $1" "$2
+depth 100 + ."  "stack underflow 100"; }
+wun "after then"                 ': t if 5 then 1+ ; 0 t'
+wun "after then, with an else"   ': t if 5 5 else then 1+ ; 0 t'
+wun "after else"                 ': t if 5 5 else 1+ then ; 0 t'
+wun "after a then that ends an else" ': t if else 5 then 1+ ; 1 t'
+wun "after a then, operands of a comparison" ': t = if 5 5 then + ; 1 2 t'
+wun "after begin, the second time"   ': t 5 begin 1+ drop 0 until ; t'
+wun "after begin, with again"        ': t 5 begin negate drop again ; t'
+wun "after repeat"               ': t begin while 5 repeat 1+ ; 0 t'
+wun "in a do loop, the second time"  ': t 5 2 0 do 1+ drop loop ; t'
+wun "in a ?do loop, the second time" ': t 5 2 0 ?do 1+ drop loop ; t'
+wun "after a loop that does not run" ': t 0 0 ?do 5 loop 1+ ; t'
+wun "after a loop"               ': t 5 1 0 do drop loop 1+ ; t'
+wun "after a +loop"              ': t 5 1 0 do drop 1 +loop 1+ ; t'
+wun "after leave"                ': t 9 0 do leave 5 loop 1+ ; t'
+wun "after endcase"              ': t case 1 of 5 5 5 endof endcase 1+ ; 2 t'
+wun "after of, which drops"      ': t case dup of 1+ endof endcase ; 1 t'
+wun "after of, by a program"     ': o postpone of ; immediate : t case 1 o endof endcase ; t'
+wun "after of that does not match" ': t case 1 of 5 5 5 endof 1+ drop 1+ endcase ; 2 t'
+wun "of after an arm"            ': t case 1 of 5 5 5 endof of endof endcase ; 2 t'
+wun "after endof"                ': t case 1 of 5 5 5 endof 1+ + endcase ; 2 t'
+wun "after a call"               ': dr drop ; : t 5 dr 1+ ; t'
+wun "after a call of a deferred word" "defer d ' drop is d : t 5 d 1+ ; t"
+wun "after a does> word"         ': mk create 5 , does> 2drop ; mk x : t 5 x 1+ ; t'
+wun "after recurse"              ': t 5 swap if drop 0 recurse 1+ then drop ; 1 t'
+wun "after exit"                 ': t if 5 exit then 1+ ; 0 t'
+wun "in the next definition"     ': t 5 5 ; : t2 1+ ; t2'
+wun "in a :noname"               ': t 5 5 ; :noname 1+ ; execute'
+wun "after does>"                ': mk create 5 5 2drop does> drop 1+ ; mk x x'
+wun "after five drops"           ': t 5 6 7 8 9 drop drop drop drop drop 1+ ; t'
+wun "after a sum"                'variable v : t v @ v @ + + ; t'
+wx "not known to be there: after a word given up"  ': bad 5 5 nosuchword
+: t 1+ ; t
+depth 100 + .'  "? nosuchword stack underflow 100"
+# A program may take the code pointer for a place to branch to, so where a word of
+# its own has run nothing is known. The sizes say so: 7 bytes for 1+ on x86-64 and 8 on
+# ARM64, or 4 on both. The first size is x86-64's, the second ARM64's.
+wkn() { local want="$3"; [ $wk_arch = arm64 ] && want="$4"
+    wx "is dup known to 1+: $1"  "$wz_pre
+: m (code-here) drop ; immediate : e s\" 1+\" evaluate ; immediate
+: p postpone dup postpone 1+ ; immediate : q postpone 1+ ; immediate : l 5 postpone literal ; immediate
+: t $2 ; (code-here) ' t - empty - 100 + ."  "$((100 + want))"; }
+wkn "side by side"                    'dup 1+'                      14 12
+wkn "a comment between"               'dup ( so ) 1+'               14 12
+wkn "a word of the program's"         'dup m 1+'                    17 16
+wkn "[ and ]"                         'dup [ ] 1+'                  17 16
+wkn "evaluated"                       'dup e'                       17 16
+wkn "postponed"                       'dup q'                       17 16
+wkn "both postponed"                  'p'                           17 16
+wkn "a number compiled by a program"  'l 1+'                        20 16
+wkn "no code by hand"                 'dup [ 0 0 (code,) ] 1+'      17 16
+wkn "the end of a typed line"         'dup
+1+'                                                                     17 16
+wkn "after if"                        'dup if 1+ then'              30 24
+wkn "after if, and then"              'dup if 1+ then 1+'           37 32
+wkn "after a comparison and if"       '2dup < if + then'            42 36
+wkn "after while"                     'begin dup while 1- repeat'   35 28
+wkn "after until"                     'begin dup until 1-'          30 24
+wkn "in a loop, with i"               '0 do i 1+ drop loop'         77 68
+wkn_dir="$(mktemp -d)"
+printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "$wkn_dir/lines.fs"
+wx "is dup known to 1+: the end of a line of a file"  "$wz_pre
+include $wkn_dir/lines.fs"  "$([ $wk_arch = arm64 ] && echo 112 || echo 114)"
+rm -rf "$wkn_dir"
 
 # =========================================================================
 section "ARM64: No Saved Return Address Without A Call"
@@ -14261,7 +14430,7 @@ us_words=("dup|1" "drop|1" "swap|1 2" "over|1 2" "rot|1 2 3" "nip|1 2" "tuck|1 2
     "and|1 2" "or|1 2" "xor|1 2" "lshift|1 2" "rshift|1 2" "popcount|1" "s>d|1" "um*|1 2" "m*|1 2" "um/mod|1 0 2" "um/mod|1 1 2"
     "um/mod|1 1 0" "sm/rem|1 0 2" "sm/rem|1 0 0" "fm/mod|1 0 2" "fm/mod|1 0 0" "=|1 2" "<>|1 2" "<|1 2" ">|1 2" "<=|1 2" ">=|1 2"
     "u<|1 2" "u<=|1 2" "u>=|1 2" "0=|1" "0<>|1" "0<|1" "0>|1" "@|b" "c@|b" "w@|b" "l@|b" "2@|b" "(acq@)|b"
-    "!|5 b" "c!|5 b" "w!|5 b" "l!|5 b" "+!|5 b" "2!|5 6 b" "fill32|5 b 2" ",|5" "c,|5" "allot|8" "(str,)|b 1" "(str-room)|1"
+    "!|5 b" "c!|5 b" "w!|5 b" "l!|5 b" "+!|5 b" "2!|5 6 b" "fill32|5 b 2" "fill|b 9 65" "move|b b 9" "cmove|b b 9" "cmove>|b b 9" ",|5" "c,|5" "allot|8" "(str,)|b 1" "(str-room)|1"
     "pick|7 8 1" "pick|7 0" "roll|7 8 9 2" "roll|7 0" "emit|65" ".|1" "type|b 1" "at-xy|0 0" "ms|0" "(attr!)|0" "#|5 0" "#s|5 0"
     ">f32|1 2" "number|b 1" "find|b 1" "(find-meta)|b 1" "parse|32" "accept|b 5" "execute|' np" "catch|' np" "throw|3" "evaluate|b 0"
     "(evaluate-lines)|b 0" "included|b 1" "compile,|' np" ">body|' b" "defer@|' d" "defer!|' np ' d" "arg|0" "bye-code|9"

@@ -724,7 +724,8 @@ Two things are left out, and this is where they would pay:
   top of a loop body that starts with `i`.
 - **Repeated probes.** `1+ 1+ 1+` reads the same cell three times, and so does any
   run of words that each need no more items than the first one had shown to be
-  there: `dup *` needs one of its two.
+  there: `dup *` needs one of its two. Step 9 leaves them out, on
+  [x86-64](#step-9-on-x86-64-built) and on [ARM64](#step-9-on-arm64-built).
 
 #### Step 8 on x86-64, Built
 
@@ -777,6 +778,100 @@ The rows for one short loop are the same within their spread, but for `pair 2@ 2
 faster. In a longer run of them `1+` took one cycle in memory and takes one in the
 register: the processor (a Ryzen 9 8945HS) hands a value just stored to the next load of
 it without a wait, so there was little to gain where the Pi gained most.
+
+#### Step 9 on x86-64, Built
+
+*2026-12-24.* The compiler leaves out a probe for an item it knows is there. It keeps a
+count as the code is laid down, `known = max(known, need) + net`, and the probe goes when
+the count covers it. A definition starts at zero, and so does what follows a call or a
+place where a branch lands. `docs/Compiler.md`, "Probes Left Out", has the rules.
+Underflow is as exact as before, and `BASICFORTH_OPTIMIZE=0` lays down what it did.
+
+- **The count is tied to the code pointer.** It holds only at the place it was made
+  for, so a part of the compiler that knows nothing of it ends it by laying down code.
+- **`need`, `net` and the place of the probe are in the header** of each of the 59 copied
+  primitives, in the two bytes that hold the length of the source of a loaded word.
+  `tests/check_copied_primitives.py` works them out from the instructions and compares.
+- **Three things came up on the way.** The count goes on from one line of a file to the
+  next, but not from one typed line to the next, or a definition would be a
+  different size for its line breaks. `i` and `j` are immediate words and keep the
+  count, which the interpreter ends after any other immediate word that is not
+  marked `F2_WAITS`. And `dis` had to learn the shorter copies, to name them.
+- **`-`, `min`, `max`, `lshift` and `rshift` keep their probe,** which is among their other
+  instructions. With a number in front they are short forms, whose probe comes first and
+  can go.
+
+| In the compiled code of `core.fs` | Before | After |
+|---|---|---|
+| Probes | 1,718 | 925 |
+| Bytes of code | 96,876 | 94,471 |
+
+Of the 925, 57 look at what is known, all of them in a `-`, `min` or `max`. Another 51
+would go if the count were kept where both ways to a `then` have the item. In the
+programs' own code: `matrix` has 7 of 25 left, `bubble` 7 of 25, `siev` 4 of 12,
+`mandel` 17 of 22, `cd16sim` 270 of 377 and `fcp` 787 of 1,327. `fcp` has 218 that
+look at what is known: its short words like `file` and `rank` are immediate and call
+`evaluate`, and the count starts again around each.
+
+On the laptop, the two builds run in turn, eight times each, medians in ms:
+
+| | Before | After | |
+|---|---|---|---|
+| fib | 20.3 | 18.5 | 0.91x |
+| siev | 36.7 | 35.3 | 0.96x |
+| matrix | 2.76 | 2.21 | 0.80x |
+| bubble | 29.9 | 29.8 | 1.00x |
+| mandel | 11.4 | 11.0 | 0.97x |
+| cd16sim | 77.8 | 73.1 | 0.94x |
+| fcp | 154.4 | 150.4 | 0.97x |
+
+Start-up is 10.8 and 11.2 ms there, within its spread; it runs 0.2% more instructions
+and takes the same number of cycles, to 0.6%. The rows for one short loop are the same
+within their spread, but for `i 1+ 1+ 1+ 1+ drop`, 0.14 ns from 0.49, and `tail3`, 0.9 from
+1.1, which moves with the place of its code. The saved baseline is
+`tests/bench/probes-laptop.json`.
+
+#### Step 9 on ARM64, Built
+
+*2026-12-24.* The rules are those of x86-64, and so are the parts of the compiler that keep
+the count: `docs/Compiler.md`, "Probes Left Out". `BASICFORTH_OPTIMIZE=0` lays down what it
+did. What is different:
+
+- **Every probe of a copied primitive can go.** It is the first instruction in all 44 that
+  have one, `-`, `min`, `max`, `lshift` and `rshift` included, and it is always 4 bytes. So
+  `P_FIRST` is the only place there is, and the bytes of a probe at the end, in the header,
+  are always 0.
+- **`nip` has no probe to leave out.** Its one instruction reads the second item and moves
+  X19. x86-64 has two instructions there.
+- **`tests/check_copied_primitives.py` reads ARM64 as well.** A probe there is a load into
+  XZR that leaves X19 where it is.
+- **`dis` has one short copy to look at twice.** `dup` without its probe is the one store
+  that every push starts with. It is named if what follows does not load X20, and the
+  instructions that make an address in X10 for such a load are passed over.
+
+| In the compiled code of `core.fs` | Before | After |
+|---|---|---|
+| Probes | 1,693 | 875 |
+| Bytes of code | 87,032 | 83,760 |
+
+The 3,272 bytes are the 818 probes. `dup *` is four instructions, from five, and
+`1+ 1+ 1+` is four, from six.
+
+**It merged after `move`, `cmove`, `cmove>` and `fill` became primitives.** Before that it
+made `cd16sim` 8% slower on the Pi, through three probes in the byte loop of `move`, then a
+colon word. On top of the primitives, the two builds in turn, three times each:
+
+| Pi 400, in ms | Before | After | |
+|---|---|---|---|
+| fib | 111.4 | 103.6 | 0.93 |
+| siev | 227.9 | 221.3 | 0.97 |
+| matrix | 18.4 | 15.9 | 0.86 |
+| bubble | 251.7 | 236.6 | 0.94 |
+| mandel | 59.0 | 58.1 | 0.99 |
+| cd16sim | 203.6 | 200.4 | 0.98 |
+| fcp | 759.4 | 746.1 | 0.98 |
+
+`docs/Optimizing_BasicForth.md`, steps 14 and 15, has how the three probes were found.
 
 ## The Split Track
 

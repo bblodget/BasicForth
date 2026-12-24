@@ -116,7 +116,7 @@ executed (see "Where Code Goes" in [Compiler.md](Compiler.md)).
 A region cannot borrow from another. A full one is an error, `code space full`,
 `string space full`, `dictionary full` for headers or `data space full`, and what was
 being defined is dropped. `unused` reports what is left for data. `core.fs` takes about
-99 KB of code, 7 KB of strings, 37 KB of headers and 45 KB of data.
+100 KB of code on x86-64 and 90 KB on ARM64, 7 KB of strings, 37 KB of headers and 45 KB of data.
 
 **A header takes `align8(10 + N) + 24` bytes** for a name of N characters: 40 for one
 of up to 6, or for a `:noname`, and 72 for the longest, 31. Headers follow each other
@@ -156,7 +156,7 @@ Static dictionary entries are created at assembly time using the `DEFWORD`
 macro:
 
 ```
-DEFWORD entry, "name", label, link, flags, type, known, inputs, copy
+DEFWORD entry, "name", label, link, flags, type, known, inputs, copy, need, net, probe
 ```
 
 | Parameter | Description                                      |
@@ -170,10 +170,16 @@ DEFWORD entry, "name", label, link, flags, type, known, inputs, copy
 | `known`   | Optional `K_` code (default 0): how the word compiles when its top operand is known |
 | `inputs`  | With `F2_PURE`, how many stack items the word takes |
 | `copy`    | Optional `COPY`: a definition gets a copy of the code and not a call to it. The label `.L<label>_end` has to stand in front of the `ret`. `COPY_FORM` on x86-64: the copy is of the code from `.L<label>_form` to `.L<label>_form_end`, after the routine |
+| `need`    | With `copy`: how many stack items there have to be |
+| `net`     | With `copy`: how many more there are after it |
+| `probe`   | With `copy`: `P_FIRST` if it has a load that is there only to fault with too few items, and that is the first instruction. On x86-64 also `P_LAST` and `P_KEPT`, for the last and for one in the middle |
 
 A primitive has no source text, so the four bytes of the header's source offset
 hold `known`, `inputs`, the number of bytes to copy (0 without `COPY`), and how far
-into the routine they start (0 without `COPY_FORM`).
+into the routine they start (0 without `COPY_FORM`). The two bytes of the
+source length hold four numbers of four bits each, the lowest first: `need`, `net` + 8, how
+many bytes of a probe are at the start of the copy, and how many at the end (0 on ARM64).
+See "Probes Left Out" in [Compiler.md](Compiler.md) for those.
 See "Primitives Copied in Place" in [Compiler.md](Compiler.md).
 
 Entries are chained newest-first. The last entry defined is the head of the

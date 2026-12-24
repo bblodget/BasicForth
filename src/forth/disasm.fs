@@ -326,18 +326,63 @@ variable (d-best)
     dup l@ $F8408674 <> if drop false exit then                 \ ldr x20, [x19], #8
     dup 4 - l@ $FFFFFFE0 and $AA1403E0 =                        \ mov xN, x20
     swap 4 + l@ $FF000010 and $54000000 = or ;                  \ b.cond
-: (d-copy?) ( addr nt -- f )                \ is this primitive laid down here?
-    over (d-pops?) if 2drop false exit then
-    dup (nt>copy) ?dup 0= if 2drop false exit then
-    swap (nt>form) swap >r                  ( addr form ) ( R: u )
-    over r@ + (d-lim) @ > if 2drop r> drop false exit then
+\ The copy has no probe where the compiler knew that the items were there. The header
+\ has how many bytes of one there are at the start, and at the end.
+: (nt>probe) ( nt -- u1 u2 )
+    (nt>xtf) 14 + w@  dup 8 rshift 15 and  swap 12 rshift ;
+\ Without its probe `dup` is what every push starts with, and on x86-64 `nip` is what
+\ every pop ends with. They are named if the next instruction does not write the top
+\ item, and if the one before does not load it. On ARM64 the address that it is loaded
+\ from may be made in x10 first. On x86-64 10 is bytes: the push of a far address.
+: (d-x10?) ( w -- f )                       \ does it only make a number in x10?
+    dup $1F and 10 <> if drop false exit then
+    dup $9F000000 and $90000000 =                               \ adrp
+    over $1F800000 and $12800000 = or                           \ movz, movn, movk
+    swap $FFC003E0 and $91000140 = or ;                         \ add x10, x10, #n
+: (d-pushes64?) ( addr -- f )               \ the same as (d-pushes?), on ARM64
+    begin dup l@ (d-x10?) while 4 + repeat  l@
+    dup $1F and 20 <> if drop false exit then
+    dup $9F000000 and $90000000 =                               \ adrp
+    over $1F800000 and $12800000 = or                           \ movz, movn
+    over $3FC00000 and $39400000 =                              \ a load, but `@` is
+    rot $3E0 and $280 <> and or ;                               \   one from [x20]
+: (d-pushes?) ( addr -- f )                 \ is what follows a push the rest of it?
+    dup w@ $B848 = if 10 + then  l@
+    dup $FFFF and  dup $BE41 =  swap $BE49 =  or                \ mov $n,%r14
+    over $FFFFFF and  dup $C6C749 =  over $358B4C = or          \ ..., cell(%rip)
+        over $B08B4C = or  over $308B4C = or                    \ local(%rax), (%rax)
+        over $778B4D = or  over $B78B4D = or                    \ n(%r15)
+        over $748B4C = or  over $348B4C = or                    \ n(%rsp)
+        over $358B44 = or  swap $308B44 = or  or                \ l@
+    over $35B60F44 = or  over $30B60F44 = or                    \ c@
+    over $35B70F44 = or  swap $30B70F44 = or ;                  \ w@
+: (d-part?) ( addr u -- f )
+    (d-x86?) 0= if                                              \ str x20, [x19, #-8]!
+        4 = if dup l@ $F81F8E74 = if 4 + (d-pushes64?) exit then then
+        drop false exit then
+    over l@  over 4 = and $08C78349 = if
+        drop 3 - l@ $FFFFFF and $378B4D = exit then
+    dup 7 = if
+        over l@ $08EF8349 = if + (d-pushes?) exit then then
+    2drop false ;
+: (d-same?) ( addr form u -- f )            \ are these bytes laid down here?
+    >r over r@ + (d-lim) @ > if 2drop r> drop false exit then
     r@ swap r> compare 0= ;
-: (d-copy>nt) ( addr -- nt | 0 )
-    0 (d-best) !  (latest@)
+: (d-copy#) ( addr nt -- u )                \ bytes of this primitive laid down here
+    over (d-pops?) if 2drop 0 exit then
+    dup (nt>copy) 0= if 2drop 0 exit then
+    2dup dup (nt>form) swap (nt>copy) (d-same?) if nip (nt>copy) exit then
+    dup (nt>probe) 2dup or 0= if 2drop 2drop 0 exit then        ( addr nt u1 u2 )
+    2 pick (nt>copy) over - 2 pick -  nip                       ( addr nt u1 u )
+    >r swap (nt>form) + r>                                      ( addr form u )
+    2 pick over (d-part?) if 2drop drop 0 exit then
+    dup >r (d-same?) r> and ;
+variable (d-best#)
+: (d-copy>nt) ( addr -- nt | 0 )            \ its length is left in (d-best#)
+    0 (d-best) !  0 (d-best#) !  (latest@)
     begin dup while
-        2dup (d-copy?) if
-            dup (nt>copy)  (d-best) @ dup if (nt>copy) then  > if dup (d-best) ! then
-        then @
+        2dup (d-copy#) dup (d-best#) @ > if
+            (d-best#) !  dup (d-best) ! else drop then @
     repeat 2drop (d-best) @ ;
 : (d-line) ( a u -- )       \ one line of a dictionary word
     2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
@@ -347,7 +392,7 @@ variable (d-best)
     dup (d-copy>nt) ?dup 0= if
         (d-built) dup (d-text?) if -rot type (d-string.) cr exit then
         drop (d-annotate) exit then
-    tuck (nt>copy) + (d-past) !                                 ( a u nt )
+    swap (d-best#) @ + (d-past) !                                 ( a u nt )
     -rot type ."   \ " (nt>name) 2dup type
     s" r@" compare 0= if ."  or i" then cr ;    \ in a loop, the index is there
 
