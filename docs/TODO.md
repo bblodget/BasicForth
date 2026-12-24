@@ -257,6 +257,18 @@ carry no such limit and run in parallel freely.
     address (`ldr xzr, [sp]`) both were within 0.01 of the build. So
     what leaving the probes out gives on the Pi is not known until it
     is built.
+  - **Built on x86-64, 2026-12-24, as step 9 of the engine plan**
+    (`docs/Engine_Plan.md`, "Step 9 on x86-64, Built";
+    `docs/Compiler.md`, "Probes Left Out"). `core.fs` has 925 probes
+    left of 1,718 and 94,471 bytes of code where it had 96,876. The two
+    builds in turn, three times each, medians in ms: `fib` 20.1 to
+    18.6, `matrix` 2.76 to 2.31, `mandel` 11.8 to 11.2, `cd16sim` 79.4
+    to 74.8, `fcp` 157 to 152, the sieve and `bubble` within 1%.
+  - **Open:** ARM64. On x86-64: keeping the count where both ways to a
+    `then` have the item (51 probes in `core.fs`); the probes inside
+    `-`, `min` and `max` (57); an immediate word that calls `evaluate`,
+    around which the count starts again (218 probes in `fcp`); and a
+    `drop` followed by a push, as a phrase rule.
 
 - [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
       are colon words. `base`, `>in` and `state` push the address of a

@@ -80,7 +80,8 @@ that commit again; the others were saved when the step merged.
 | 6. Compare and branch | 69 | 101 | 10.7 | 50 | 28 | 176 | 367 |
 | 7. Primitives copied | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
 | 13. Top of stack in a register | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
-| Of v0.24.0 | 0.20 | 0.24 | 0.10 | 0.06 | 0.14 | 0.13 | 0.09 |
+| 14. Probes left out | 18.6 | 36 | 2.3 | 29 | 10.8 | 72 | 150 |
+| Of v0.24.0 | 0.18 | 0.23 | 0.08 | 0.05 | 0.13 | 0.12 | 0.09 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs.
@@ -98,9 +99,10 @@ step 1 was not timed there on three of the programs.
 | 13. Top of stack in a register | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
 | Of v0.24.0 | 0.38 | 0.53 | 0.36 | 0.24 | 0.33 | 0.32 | 0.20 |
 
-The laptop ended at 0.06 to 0.24 of its starting times and the Pi at 0.20
+The laptop ended at 0.05 to 0.23 of its starting times and the Pi at 0.20
 to 0.53. Step 7 did most of it on the laptop and step 13 on the Pi. On
-the laptop step 13 made four programs faster and one slower.
+the laptop step 13 made four programs faster and one slower, and step 14
+took that one back to where it was. Step 14 is not built on the Pi.
 
 ## The Techniques
 
@@ -541,6 +543,67 @@ The Pi showed none of these.
   some stack underflows, and its `depth` was wrong. Step 13 keeps both
   right.
 
+### 14. Probes Left Out
+
+Step 9 of the engine plan, on x86-64. Step 13 gave every word that
+touches no memory a probe, a load that faults if its items are not
+there, and `1+ 1+ 1+` had three of them where only the first can fault.
+The compiler now keeps a count of the items that the code laid down so
+far has shown to be on the stack, and leaves out a probe that the count
+covers. The count starts at zero in each definition, after a call and
+wherever a branch lands.
+
+It was counted and timed before it was built. A script walked the
+compiled code as such a compiler would and found 855 of the 1,718 probes
+in `core.fs` checking what was already known. Then those probes were
+overwritten with `nop` in a running system, which moves no code, and the
+programs were timed, at four placements 16 bytes apart. The last column
+is what that gave. The two builds were run in turn, three times each;
+these are the medians, and the scoreboard row is the saved baseline,
+`tests/bench/probes-laptop.json`.
+
+| Laptop, in ms | Before | After | | With `nop` |
+|---|---|---|---|---|
+| fib | 20.1 | 18.6 | 0.93 | 1.00 |
+| siev | 37.2 | 36.8 | 0.99 | 0.97 |
+| matrix | 2.76 | 2.31 | 0.84 | 0.82 |
+| bubble | 30.3 | 29.9 | 0.99 | 0.98 |
+| mandel | 11.8 | 11.2 | 0.95 | 0.93 |
+| cd16sim | 79.4 | 74.8 | 0.94 | 0.94 |
+| fcp | 157.3 | 152.2 | 0.97 | 0.96 |
+
+- **The `nop` told the truth on the laptop,** within 0.02 on six of the
+  seven. `fib` gained 7% that it had not shown; `fib` moves with where
+  its code sits, and the build moved it.
+- **793 probes went.** `core.fs` has 925 left, and 94,471 bytes of code
+  where it had 96,876. With every probe turned into `nop` the programs
+  had been within 0.015 of the figures above, so the ones that stay
+  cost little.
+- **`mandel` is back where it was before step 13,** which had made it 6%
+  slower.
+- **The count cannot be left standing by mistake.** It is kept with the
+  value of the code pointer it holds at. A part of the compiler that
+  knows nothing of it lays down code, the code pointer moves, and the
+  count is void. A wrong count could only take out a probe, so the worst
+  a mistake could do is miss an underflow; no program that has its items
+  can compute anything else.
+- **Underflow is still exact.** 2,516 generated definitions run every
+  copied primitive, and everything else the compiler lays down in place,
+  with each number of items that is too few, some from the caller and
+  the others from the definition. What each primitive needs and leaves
+  is in its header, and a script works the same numbers out from its
+  instructions. A wrong number put in on purpose failed both.
+- **The same timing did not work on the Pi.** ARM64 has as many probes
+  to leave out, 805 of 1,693. But on the Cortex-A72 an instruction in a
+  probe's place costs as much as the probe: with `nop` there `cd16sim`
+  and `mandel` were 9% and 12% slower, and with a load from another
+  address they were level. What the Pi gains is not known until it is
+  built there.
+- **Left:** 57 probes inside `-`, `min` and `max`, where the probe sits
+  among the other instructions; 51 that would go if the count were kept
+  where both ways to a `then` have the item; and in `fcp` 218 around
+  immediate words that call `evaluate`.
+
 ## Still Open
 
 - **`cd16sim` is 3% slower on the Pi after step 7.** Not explained.
@@ -558,6 +621,7 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth v0.24.0 | 104 | 158 | 27.7 | 531 | 82 | 618 | 1767 |
 | BasicForth v0.25.0 | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
 | BasicForth after step 13 | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
+| BasicForth after step 14 | 18.6 | 36 | 2.3 | 29 | 10.8 | 72 | 150 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -567,6 +631,8 @@ Gforth's runs spread by 2 to 8 ms.
   other five, by 1.4 to 2.2 times.
 - After step 13 it is still ahead on those two and behind on the other
   five, by 1.1 to 1.9 times.
+- After step 14 the five are behind by 1.1 to 1.8 times; `fcp` is 6%
+  behind.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -594,19 +660,20 @@ result. Its runs spread by 9 to 34 ms.
 
 ## What Comes Next
 
-**Fewer probes, and no store that the next word loads back,** the two
-things step 13 left out. `1+ 1+ 1+` probes three times where the first
-probe has shown the item is there, and a push right after a `drop`
-stores what the `drop` just loaded. It is not decided. The laptop is
-where it would show: the build with no probes is the one that had
-`cd16sim` 5% faster than the memory stack.
+**Step 14 on ARM64.** The count of probes is the same there, and the
+timing with `nop` could not say what leaving them out gives the Pi. The
+build will.
+
+**A push right after a `drop`** stores what the `drop` just loaded. It
+is in `core.fs` 119 times and in `fcp` 29 times, and would be a rule of
+the optimizer for the phrase. It is not decided.
 
 Nine kernels were written by hand both ways before step 13 was built
 (`scratch/tos/REPORT.md` on the branch `scratch/tos-experiment`). For
 the laptop, without the probe, they gave 0.91 on `fib`, 0.86 on `bubble`
-and 0.89 on the sieve; the build, with it, came to 1.02, 0.85 and 0.94.
-For the Pi they gave 0.53 to 0.61 on the three, and the build came to
-0.60 to 0.67.
+and 0.89 on the sieve; step 13, with it, came to 1.02, 0.85 and 0.94,
+and step 14 on top of that to 0.95, 0.84 and 0.93. For the Pi they gave
+0.53 to 0.61 on the three, and step 13 came to 0.60 to 0.67.
 
 ## Doing It Again
 
