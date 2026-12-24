@@ -101,9 +101,8 @@ carry no such limit and run in parallel freely.
       `:` refused once after a stack fault on a later line of a
       definition.
       **Open, Brandon's:** the wording `string space full`; whether a
-      word should report free string space, as `unused` does for the
-      dictionary; whether strings keep a region of their own or join
-      the data region when code moves (step 4).
+      word should report free string space, as `unused` does for
+      data. (Strings keep a region of their own, 4 MB since step 4.)
       **Seen and left:** `s" abc" nip` leaves the text in the string
       space though nothing points at it. A file loaded from inside an
       open definition that leaves a definition unclosed rolls the
@@ -111,15 +110,38 @@ carry no such limit and run in parallel freely.
       HERE. `(session-restore)` does not move the fault anchor, as
       before.
 
-- [ ] **`[ENGINE]` The split track, step 4 next: code to a region of its
-      own,** with a global code pointer in the dictionary record's
-      fourth cell. Then headers, and read-only code. To settle when it
-      is briefed: the points under "Relocation and macOS" in
-      `docs/Engine_Plan.md` (regions at fixed distances, one emitter
-      for calls to primitives, one gate for writes into code, the
-      Ctrl-C test). Start-up is 1 ms slower on the laptop and 5 ms on
-      the Pi after steps 1 and 2, in `find`; the header region (step 5)
-      is expected to win it back and that is to be measured there.
+- [x] **`[ENGINE]` The split track, step 4: compiled code in a region
+      of its own. DONE 2026-12-23.** Code 64 MB, strings 4 MB and data
+      64 MB side by side, with one table that says where each is
+      (`regions_init`, `(regions)`). The register is the code pointer
+      and HERE is a cell; `here` `,` `c,` `allot` mean data inside a
+      definition too, and code by hand is `(code,)`. Only the code
+      region can be run. New errors `code space full` and
+      `definition too long`. ARM64 reaches data with `ADRP`
+      (`docs/Engine_Plan.md`, "Step 4, Built"). `make gates-all` and
+      the Pi 400 passed with the switch on and off. Start-up fell from
+      17.8 ms to 11 on the laptop and from 85 to 56 on the Pi; the
+      programs did not move.
+      **Fixed on the way:** on ARM64, code laid by hand outside a
+      definition was never flushed from the instruction cache.
+      **Open, Brandon's:** `dis` still prints `(dictionary)` beside a
+      compiled word; whether it should name the code region.
+      **Seen and left:** `fib` on the laptop reads 20.6 ms where it
+      read 19.5, and moves between 21.0 and 24.7 as its code is
+      shifted 16 bytes at a time: where the code lies, not what it is.
+      Other alignments than 16 were not measured. No rollback puts a
+      region's limit back, so a test that lowers one restores it. A
+      worker thread that runs `,` or `allot` moves the REPL's HERE
+      (the docs forbid it). The cost of `here` as a call was not
+      measured: no benchmark row uses it.
+
+- [ ] **`[ENGINE]` The split track, step 5 next: headers to a region of
+      their own** (16 MB), then read-only code (step 6).
+      `docs/Engine_Plan.md`, "Step 4, Built", lists what each has to
+      change. To settle when step 5 is briefed: the points under
+      "Relocation and macOS" (regions at fixed distances, one emitter
+      for calls to primitives); the gate for writes into code is
+      step 6.
 
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
       after the split track, on both architectures, with underflow kept

@@ -354,6 +354,43 @@ the next word: `s" abc" nip` compiles the number 3.
 - **It found a bug:** a stack fault on a later line of a definition left
   the next `:` refused once.
 
+### 11. Code in a Region of Its Own
+
+The third region, and the one the others were for. A word's machine code
+now goes to a code region of 64 MB, and its header and data to a data
+region of 64 MB, with the 4 MB of string text between them. The compiler
+kept its register as the code pointer, so no emitter changed, and HERE
+became a cell in memory. Only the code region can be run.
+
+Nothing a program runs got shorter. On x86-64 the instructions are the
+same, at another address. On ARM64 data is now too far for one
+instruction to reach, so a variable, a value or a deferred word takes
+two: `ADRP` for the page, and the load or store with the rest of the
+address in it.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| start-up, in ms | 17.8 to 11 | 85 to 56 |
+| the programs | within spread, but `fib` | within 2% |
+| `var @ drop` on ARM64, in ns | | 0.42 to 0.53 |
+
+- **Start-up is the gain,** and it was not the aim. It runs the same
+  number of instructions in 41% fewer cycles on the laptop, with 4.1
+  million misses in the first data cache where there were 10.3. Looking
+  up a word walks the headers, and they no longer have code between
+  them. Steps 7 and 9 had made start-up
+  slower; it is now below where it was in v0.24.0.
+- **`fib` on the laptop reads 20.6 ms, was 19.5.** It is where its code
+  lies: see "Where Code Sits". Every definition now starts on a multiple
+  of 16.
+- **The extra ARM64 instruction** is inside the spread of every row
+  that uses a variable.
+- **A definition is limited to 1 MB of code,** which is as far as an
+  ARM64 conditional branch reaches. With a region of 512 KB nothing had
+  to check.
+- **It found a bug:** on ARM64, code laid by hand outside a definition
+  was never flushed from the instruction cache. qemu does not show it.
+
 ## Where Code Sits
 
 Several results on the laptop turned on where code or data landed in
@@ -374,6 +411,10 @@ memory, with the instructions unchanged.
   wherever the variable sat beside its own stub. The primitive stays a
   load, an add and a store.
 
+- **A definition's start.** After the split, `fib` takes 21.0 to 24.7 ms
+  as its code is shifted 16 bytes at a time, and in the build before it
+  took 19.8 to 24.3 shifted 8 bytes at a time.
+
 The Pi showed none of these.
 
 ## Tried and Not Built
@@ -391,8 +432,6 @@ The Pi showed none of these.
 ## Still Open
 
 - **`cd16sim` is 3% slower on the Pi after step 7.** Not explained.
-- **Start-up is slower:** 19 ms on the laptop, was 16; 83 ms on the Pi,
-  was 76. `core.fs` is larger and `postpone` is a Forth word now.
 - **Still called, and short:** `cells`, `cell+` and `u>` are colon words.
   `and if` still makes a flag and tests it.
 
