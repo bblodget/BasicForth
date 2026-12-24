@@ -991,7 +991,7 @@ until a macOS port is planned. What was found while planning it:
   toward the end of the data region and away from the code.
 - **What the gate costs on Linux.** One open and close of the region with
   `mprotect`, measured in a C program on a 64 MB region with 200 KB touched:
-  about 6 µs on the laptop and 10 µs on the Pi 400 for the two pages being
+  about 5 µs on the laptop and 8 µs on the Pi 400 for the two pages being
   written, 8 µs and 14 µs for the whole region. Loading `core.fs` would make
   about 1300 of them, 6 to 10 ms on the laptop where start-up takes 10, and 10
   to 18 ms on the Pi where it takes 48. So the load of `core.fs` would keep the

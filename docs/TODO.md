@@ -179,8 +179,8 @@ carry no such limit and run in parallel freely.
       around each write and not around a definition, so a Linux
       version built now would not prove the port. Measured for when
       it is taken up: one open and close of the region with
-      `mprotect` takes about 6 µs on the laptop and 10 µs on the
-      Pi 400. `docs/Engine_Plan.md`, "Step 4, Built" and "Step 5,
+      `mprotect` takes 5 to 8 µs on the laptop and 8 to 14 µs on
+      the Pi 400. `docs/Engine_Plan.md`, "Step 4, Built" and "Step 5,
       Built", list the writers into code; headers stay writable.
 
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
