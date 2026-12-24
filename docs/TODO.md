@@ -245,6 +245,18 @@ carry no such limit and run in parallel freely.
     show.
   - **A `drop` followed by a push** is in `core.fs` 119 times and in
     `fcp` 29 times.
+  - **Counted on the Pi 400 the same day.** ARM64 `core.fs` has 1,693
+    probes, and 805 of them check what is already known (48%, 3,220
+    bytes); the programs' own code divides as on x86-64. The timing
+    does not carry over: on the Cortex-A72 an instruction put in a
+    probe's place costs as much as the probe. With `nop` there, time in
+    `main` against the build as it is was `matrix` 0.90, `fib` 0.95,
+    `bubble` 0.95, `siev` 0.96, `fcp` 0.98, `cd16sim` 1.09 and `mandel`
+    1.12, the same at four placements. With `mov x9, x9` there
+    `cd16sim` was 1.09 and `mandel` 1.02, and with a load from another
+    address (`ldr xzr, [sp]`) both were within 0.01 of the build. So
+    what leaving the probes out gives on the Pi is not known until it
+    is built.
 
 - [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
       are colon words. `base`, `>in` and `state` push the address of a
