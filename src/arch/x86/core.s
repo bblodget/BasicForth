@@ -7,8 +7,7 @@
 # Register allocation:
 #   R15 = Data stack pointer (DSP) — points to top item on stack
 #         (equals sp0 when stack is empty)
-#   (R14 was freed when TOS-in-register was dropped, but it is NOT reserved:
-#    it is in ordinary scratch use below, saved and restored like RBX/RBP.)
+#   R14 is not used here
 #   R13 = code pointer (where the next code goes; HERE, for data, is data_here)
 #   R12 = LATEST pointer (most recent dictionary entry)
 #   RSP = Return stack
@@ -1556,13 +1555,12 @@ accept_line:
     call platform_raw_mode      # lazily enter raw mode on first interactive input
     push %rbx
     push %rbp
-    push %r14
+    pushq $0                    # [RSP] = count = 0
 
     # Pop args from data stack
     mov (%r15), %rbp            # RBP = max_len (top)
     mov CELL(%r15), %rbx        # RBX = buf_addr (second)
     add $2*CELL, %r15
-    xor %r14d, %r14d            # R14 = count = 0
 
 .Laccept_loop:
     call platform_key_or_eof    # RDI = char
@@ -1590,20 +1588,21 @@ accept_line:
     ja .Laccept_loop
 
     # Buffer full?
-    cmp %rbp, %r14
+    mov (%rsp), %rax
+    cmp %rbp, %rax
     jge .Laccept_loop
 
     # Store char and echo
-    movb %dil, (%rbx,%r14)     # buf[count] = char
-    inc %r14                    # count++
+    movb %dil, (%rbx,%rax)      # buf[count] = char
+    incq (%rsp)                 # count++
     call platform_emit          # echo (RDI still has char)
     jmp .Laccept_loop
 
 .Laccept_bs:
     # Ignore backspace if buffer empty
-    test %r14, %r14
-    jz .Laccept_loop
-    dec %r14                    # count--
+    cmpq $0, (%rsp)
+    je .Laccept_loop
+    decq (%rsp)                 # count--
     # Erase on screen: \b space \b
     mov $8, %rdi
     call platform_emit
@@ -1616,7 +1615,7 @@ accept_line:
 .Laccept_break:
     cmpq $0, prompt_broken(%rip)    # a plain 3 from a pipe is only a control
     je .Laccept_loop                #   character, ignored like the others
-    xor %r14d, %r14d
+    movq $0, (%rsp)
 
 .Laccept_done:
     xor %edx, %edx
@@ -1624,8 +1623,7 @@ accept_line:
 .Laccept_eof:
     mov $1, %edx
 .Laccept_ret:
-    mov %r14, %rax
-    pop %r14
+    pop %rax                    # the count
     pop %rbp
     pop %rbx
     ret
@@ -3752,14 +3750,13 @@ build_header:
 # In: RSI = name, RCX = its length, RDX = the earlier definition's srcid
 #     (65535 = an assembly primitive, otherwise a source-table id >= 1).
 # Each distinct note prints once per session (see the key below).
-# Clobbers RAX, RCX, RDX, RSI, RDI, R8.
+# Clobbers RAX, RCX, RDX, RSI, RDI, R8, R9.
 redef_load_warn:
     push %rbx
     push %rbp
-    push %r14
     mov %rsi, %rbx                  # RBX = name
     mov %rcx, %rbp                  # RBP = name length
-    mov %rdx, %r14                  # R14 = earlier srcid
+    mov %rdx, %r9                   # R9 = earlier srcid
     # Once per session. A module reload forgets the session and replays its
     # file, so without this every `reload` -- and `edit` reloads twice --
     # repeated every note the file had ever earned. The key is what the note
@@ -3784,7 +3781,7 @@ redef_load_warn:
     dec %rcx
     jmp .Lrw_hash
 .Lrw_hashed:
-    xor %r14, %rax
+    xor %r9, %rax
     imul %r8, %rax
     xor cur_source_id(%rip), %rax
     imul %r8, %rax
@@ -3842,14 +3839,14 @@ redef_load_warn:
     mov $F_LENMASK, %rcx
 .Lrw_name:
     rep movsb
-    cmp $65535, %r14
+    cmp $65535, %r9
     je .Lrw_builtin
-    cmp src_table_count(%rip), %r14
+    cmp src_table_count(%rip), %r9
     ja .Lrw_builtin                 # not a registered id: claim no file
     lea msg_redef_wasin(%rip), %rsi
     mov $msg_redef_wasin_len, %ecx
     rep movsb
-    lea -1(%r14), %rax              # slot = id - 1
+    lea -1(%r9), %rax               # slot = id - 1
     lea src_table_lens(%rip), %rdx
     mov (%rdx,%rax,8), %rcx         # RCX = path length
     imul $SRC_PATH_MAX, %rax, %rax
@@ -3887,7 +3884,6 @@ redef_load_warn:
     sub %rsi, %rdx
     call platform_write_err
 .Lrw_out:
-    pop %r14
     pop %rbp
     pop %rbx
     ret
@@ -4265,7 +4261,7 @@ forth_tick:
 forth_interpret_line:
     push %rbx                       # preserve callee-saved registers
     push %rbp
-    push %r14
+    push %rax                       # (padding, for the alignment below)
     pushq il_rsp(%rip)              # save previous il_rsp (for nesting)
     # LP at entry, saved in place of what used to be alignment padding (still
     # 5 pushes + ret addr = 48, still 16-byte aligned).
@@ -4451,7 +4447,7 @@ forth_interpret_line:
     pop %rcx                        # LP at entry -- this is an error exit like
     mov %rcx, %fs:lp@tpoff          #   .Lcf_longjmp, and needs the same release
     popq il_rsp(%rip)               # restore previous il_rsp
-    pop %r14
+    pop %rcx                        # (padding)
     pop %rbp
     pop %rbx
     ret
@@ -4467,7 +4463,7 @@ forth_interpret_line:
     # thing the locals tests cannot catch.
     add $8, %rsp
     popq il_rsp(%rip)               # restore previous il_rsp
-    pop %r14
+    pop %rcx                        # (padding)
     pop %rbp
     pop %rbx
     ret
@@ -4745,7 +4741,7 @@ forth_restore_input:
 forth_evaluate:
     push %rbx
     push %rbp
-    push %r14
+    pushq to_in(%rip)               # where the outer source has been read to
     push %r8
 
     # Pop c-addr and u from data stack
@@ -4753,10 +4749,9 @@ forth_evaluate:
     mov CELL(%r15), %rsi            # RSI = c-addr (second)
     add $2*CELL, %r15
 
-    # Save current source context in callee-saved regs
+    # Save the rest of the current source context in registers
     mov source_addr(%rip), %rbx     # save old source_addr
     mov source_len(%rip), %rbp      # save old source_len
-    mov to_in(%rip), %r14           # save old to_in
     mov source_id(%rip), %r8        # save old source_id
     # The error wording belongs to the OUTER token being interpreted. The nested
     # interpret_line below resets it per token of its own string, so without
@@ -4811,13 +4806,12 @@ forth_evaluate:
     mov %rcx, err_pfx_addr(%rip)
     mov %rbx, source_addr(%rip)
     mov %rbp, source_len(%rip)
-    mov %r14, to_in(%rip)
     mov %r8, source_id(%rip)
 
     pop %rax                        # restore result
     add $2*CELL, %rsp               # drop the saved err_pfx pair
     pop %r8
-    pop %r14
+    popq to_in(%rip)
     pop %rbp
     pop %rbx
     test %rax, %rax
@@ -4904,7 +4898,7 @@ forth_evaluate_lines:
 forth_included:
     push %rbx
     push %rbp
-    push %r14
+    push %r8                        # (padding)
     push %r8
     pushq in_load(%rip)             # "a file is loading" -- saved/restored like
     pushq source_id(%rip)           #   the source context, so nesting works.
@@ -5031,19 +5025,19 @@ forth_included:
     jne .Lincl_walk
     cmpb $'!', 1(%rbx)
     jne .Lincl_walk
-    xor %r14d, %r14d
+    xor %ecx, %ecx
 .Lincl_sb_scan:
-    cmp %rbp, %r14
+    cmp %rbp, %rcx
     jge .Lincl_sb_skip              # no newline → whole file was shebang
-    cmpb $'\n', (%rbx,%r14)
+    cmpb $'\n', (%rbx,%rcx)
     je .Lincl_sb_eol
-    inc %r14
+    inc %rcx
     jmp .Lincl_sb_scan
 .Lincl_sb_eol:
-    inc %r14                        # step past the newline
+    inc %rcx                        # step past the newline
     movq $2, file_line_num(%rip)    # first real line is line 2
 .Lincl_sb_skip:
-    mov %r14, walk_next(%rip)
+    mov %rcx, walk_next(%rip)
 
 .Lincl_walk:
     call walk_lines
@@ -5103,7 +5097,7 @@ forth_included:
     popq source_id(%rip)            # what SOURCE-ID answered before this file
     popq in_load(%rip)
     pop %r8
-    pop %r14
+    pop %r8                         # (padding)
     pop %rbp
     pop %rbx
     ret
@@ -5240,22 +5234,23 @@ forth_included:
     # order; load the first match. CWD was already tried above. Empty segments
     # are skipped (CWD is the implicit first lookup, so we don't re-search it).
     #
-    # Loop registers (all callee-saved → survive platform_open_file):
+    # RBP and RBX are callee-saved, so they survive platform_open_file:
     #   RBP = cursor into basicforth_path (current segment start)
-    #   R14 = bytes remaining from the cursor
     #   RBX = length of the current segment
+    #   RCX = bytes remaining from the cursor, worked out again for each segment
     mov basicforth_path(%rip), %rbp
     test %rbp, %rbp
     jz .Lincl_open_skip             # not set → silent skip
-    mov basicforth_path_len(%rip), %r14
 
 .Lincl_seg_loop:
-    test %r14, %r14
+    mov basicforth_path(%rip), %rcx
+    add basicforth_path_len(%rip), %rcx
+    sub %rbp, %rcx
     jz .Lincl_open_skip             # no segments left → silent skip
     # Scan for ':' to find this segment's length
     xor %rbx, %rbx                  # seg_len = 0
 .Lincl_seg_scan:
-    cmp %r14, %rbx
+    cmp %rcx, %rbx
     jge .Lincl_seg_have            # rbx >= remaining → end of segment
     cmpb $':', (%rbp,%rbx)
     je .Lincl_seg_have
@@ -5304,11 +5299,11 @@ forth_included:
 .Lincl_seg_next:
     # Advance past this segment, then skip the ':' delimiter if present
     add %rbx, %rbp
-    sub %rbx, %r14
-    test %r14, %r14
-    jz .Lincl_open_skip            # no trailing delimiter → done
+    mov basicforth_path(%rip), %rcx
+    add basicforth_path_len(%rip), %rcx
+    cmp %rcx, %rbp
+    je .Lincl_open_skip             # no trailing delimiter → done
     inc %rbp                        # skip ':'
-    dec %r14
     jmp .Lincl_seg_loop
 
 .Lincl_open_skip:
@@ -5418,8 +5413,8 @@ cf_check_tag:
     pop %rcx                        # LP at this interpret_line's entry
     mov %rcx, %fs:lp@tpoff          #   -- release every frame opened since
     popq il_rsp(%rip)               # restore previous il_rsp (nesting)
-    pop %r14                        # restore callee-saved registers
-    pop %rbp
+    pop %rcx                        # (padding)
+    pop %rbp                        # restore callee-saved registers
     pop %rbx
     ret                             # return from interpret_line
 
@@ -6467,15 +6462,14 @@ forth_bye_code:
 forth_write_file:
     push %rbx                       # callee-saved: loop state across the syscall
     push %rbp
-    push %r14
-    mov (%r15), %r14                # fd
+    pushq (%r15)                    # [RSP] = fd
     mov CELL(%r15), %rbp            # remaining = u
     mov 2*CELL(%r15), %rbx          # ptr = c-addr
     add $2*CELL, %r15               # pop fileid + u; TOS slot ← ior
 .Lwf_loop:
     test %rbp, %rbp
     jz .Lwf_ok                      # all bytes written
-    mov %r14, %rdi                  # fd
+    mov (%rsp), %rdi                # fd
     mov %rbx, %rsi                  # ptr
     mov %rbp, %rdx                  # remaining
     call platform_write_fd          # RAX = bytes written or -errno
@@ -6495,7 +6489,7 @@ forth_write_file:
     neg %rax                        # ior = errno (positive)
     mov %rax, (%r15)
 .Lwf_ret:
-    pop %r14
+    pop %rcx                        # the fd
     pop %rbp
     pop %rbx
     ret
