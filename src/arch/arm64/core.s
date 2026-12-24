@@ -10312,7 +10312,7 @@ guard_page_underflow:
 //   an error      il_sp, the CATCH frames and err_pfx/err_token belong to the
 //                 line being interpreted. Every abort path resets this block
 //                 for one definition, the outermost.
-//   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+//   core.fs       the capture log's (pend), (cap-latest) and (cap-used) follow a
 //                 typed group of lines, however many definitions are in it.
 //   the frame     a definition's locals are released by code `;` and EXIT lay
 //                 down from locals_count; the inner one starts from 0.

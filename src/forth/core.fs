@@ -732,9 +732,12 @@ variable (ap-len)                       \ scratch: byte count for (buf-append)
 create (log)  3 cells allot             \ accumulated definitions (seed + session)
 create (pend) 3 cells allot             \ lines of the definition being entered
 variable (cap-latest)                   \ LATEST at the start of the pending group
-variable (cap-here)                     \ HERE likewise: a line that moved HERE
-                                        \ forward changed the dictionary, so it is
+variable (cap-used)                     \ (dict-used) likewise: a line that made it
+                                        \ grow changed the dictionary, so it is
                                         \ module state even if it defined no word
+\ A number that goes up by every byte laid down, whichever region it goes to. Only
+\ the difference between two of them means anything.
+: (dict-used) ( -- n )  here (code-here) + ;
 variable (skip-capture)                 \ one-shot: skip logging the next line (RELOAD)
 variable (ce-armed)  0 (ce-armed) !     \ a :e group is being typed: on completion,
 variable (ce-hook)   0 (ce-hook) !      \ run (ce-hook) — splice + reload (set near EOF)
@@ -834,15 +837,16 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
 \ log — or not — discard it.
 \
 \ Two things make a line worth keeping. LATEST moving *forward* means a word was
-\ defined, and that group is logged with SEE records. HERE moving forward means
+\ defined, and that group is logged with SEE records. (dict-used) growing means
 \ the line changed the dictionary without naming anything — rows of `,`/`c,`/`l,`
-\ filling a CREATE'd table, an ALLOT, an ALIGN — which is still module state a
-\ faithful replay needs, so it is logged too (no SEE record: it defines nothing).
+\ filling a CREATE'd table, an ALLOT, an ALIGN, the rest of a definition that an
+\ earlier line left inside `[` — which is still module state a faithful replay
+\ needs, so it is logged too (no SEE record: it defines nothing).
 \ Before that second test existed, `create tbl` logged and the rows that filled
 \ it did not, so SAVE wrote a bare CREATE and the data was silently gone.
 \
 \ Both tests are `u>`, so anything moving the pointers *backward* — a marker run,
-\ -session — is still not captured. Lines that move neither (transient actions:
+\ -session — is still not captured. Lines that move nothing (transient actions:
 \ printing, `sh`, `help`, the module verbs themselves) are still discarded, which
 \ is what keeps a saved file clean; KEEP is the deliberate override for those.
 \ RELOAD sets (skip-capture) so its own line is never logged either.
@@ -855,7 +859,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     state @ if  r> drop exit  then      \ still compiling → wait for more lines
     (skip-capture) @ if                 \ RELOAD etc.: discard, don't log
         false (skip-capture) !
-        here (cap-here) !
+        (dict-used) (cap-used) !
         (pend) (buf-reset)  r> (cap-latest) !  exit
     then
     r@ (cap-latest) @ u> if             \ LATEST moved forward → a word was defined
@@ -865,7 +869,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
                 execute
                 false (skip-capture) !   \ the hook's reload armed it for OUR line
                 (pend) (buf-reset)  r> drop
-                here (cap-here) !
+                (dict-used) (cap-used) !
                 (latest@) (cap-latest) !  exit
             then
         then
@@ -875,14 +879,14 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
         (cap-dirty)
     else
         (cap-assign) @                  \ a direct TO/IS, or KEEP, ran; or...
-        here (cap-here) @ u> or         \ ...the line filled/reserved dict space
+        (dict-used) (cap-used) @ u> or  \ ...the line laid something down
     if                                  \ (a CREATE'd table's data rows)
         (pend) (log) (buf-append-buf)    \ persist the line (no SEE record)
         (cap-dirty)
     then then                           \ otherwise discard (transient line)
     (pend) (buf-reset)                  \ clear pending
     r> drop                             \ done with the latest param
-    here (cap-here) !                   \ baselines = current HERE...
+    (dict-used) (cap-used) !            \ baselines = what is used now...
     (latest@) (cap-latest) ! ;          \ ...and LATEST
 
 \ (capture-reset): called at the top of the REPL loop with the current LATEST.
@@ -902,8 +906,8 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     state @ if  drop exit  then         \ mid-definition: keep pending AND a :e arm
     false (ce-armed) !                  \ a :e whose definition errored is disarmed
     (pend) cell+ @ if  (pend) (buf-reset)  then
-    here (cap-here) !                   \ resync both baselines (an errored line
-    (cap-latest) ! ;                    \ may have moved HERE before it failed)
+    (dict-used) (cap-used) !            \ resync both baselines (an errored line
+    (cap-latest) ! ;                    \ may have laid something down first)
 
 : (slurp-into-log) ( fileid -- )        \ append a whole file to the log
     >r

@@ -6797,6 +6797,25 @@ if [[ "$mk_marker" == "0" && "$mk_keeper" == "1" ]]; then
 else
     printf "  ${RED}FAIL${NC}  marker rollback captured\n    marker-lines: %q  keeper: %q\n" "$mk_marker" "$mk_keeper"; ((failed++))
 fi
+# What a line lays down counts whichever region it goes to. A line that ends inside
+# `[` leaves the definition open with STATE 0, so each line of it is judged alone,
+# and the later ones have no word to show: only code.
+mk_saved() {  # <lines typed> -> the file that SAVE writes, its lines joined by |
+    local d; d="$(mktemp -d)"
+    ( cd "$d" && printf '%s\nsave mod.fs\nbye\n' "$1" \
+        | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth >/dev/null 2>&1
+      tr '\n' '|' < mod.fs )
+    rm -rf "$d"
+}
+hw_check "a definition that a line leaves inside [ is saved whole" \
+    "($(mk_saved ': foo [ 1
+2 + ] literal
+5 + ;
+foo .'))"  "(: foo [ 1|2 + ] literal|5 + ;|)"
+hw_check "a line that runs a marker and lays down less than that gave back is not saved" \
+    "($(mk_saved 'marker -m
+: a 1 ;
+-m 60 allot'))"  "(marker -m|: a 1 ;|)"
 if [[ "$mk_verbs" == "0" ]]; then
     printf "  ${GREEN}PASS${NC}  the module verbs do not capture themselves\n"; ((passed++))
 else

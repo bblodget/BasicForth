@@ -911,7 +911,7 @@ The block is not everything. A nested definition also has to deal with:
   the file began. `forth_included` keeps them in its own frame.
 - **An error.** Every abort path resets the block for one definition, the
   outermost.
-- **The capture log.** `(pend)`, `(cap-latest)` and `(cap-here)` in `core.fs`
+- **The capture log.** `(pend)`, `(cap-latest)` and `(cap-used)` in `core.fs`
   follow a typed group of lines, not a definition.
 - **The locals frame.** `;` and `exit` compile the code that releases it from
   `locals_count`, so the inner definition starts from 0.
