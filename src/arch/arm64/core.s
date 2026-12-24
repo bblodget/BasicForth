@@ -8666,10 +8666,10 @@ forth_thread_tramp:
     // identical, which is harder to notice than the shared cell it replaces.
     // One getrandom next to an mmap, a pthread_create and three mprotects.
     //
-    // ctx rides in X20 across the call: it is callee-saved, this function
+    // ctx rides in X23 across the call: it is callee-saved, this function
     // already spilled it above, and platform_random touches only X0-X2/X8.
     // No scratch register would survive, and X19/X21/X22 are engine registers.
-    MOV X20, X0
+    MOV X23, X0
     BL platform_random              // X0 = value, X1 = ior (0 = ok)
     CBZ X1, 1f
     // No kernel entropy (early boot, or no getrandom). Fall back to something
@@ -8680,10 +8680,10 @@ forth_thread_tramp:
     MOVK X3, #0x7F4A, LSL #16
     MOVK X3, #0x79B9, LSL #32
     MOVK X3, #0x9E37, LSL #48
-    EOR X0, X20, X3
+    EOR X0, X23, X3
 1:  TLS_ADDR X9, seed               // any value will do: splitmix64 has no bad
     STR X0, [X9]                    //   state, 0 included
-    MOV X0, X20                     // ctx back where the rest of this expects it
+    MOV X0, X23                     // ctx back where the rest of this expects it
 
     LDR X19, [X0, #8]               // DSP = this thread's own data stack
     TLS_ADDR X9, sp0
@@ -9008,11 +9008,11 @@ throw_x9:                           // break_entry joins here, with n in X9
     BL platform_break_report        // says so; a running script ends here
     B .Lthrow_reset
 .Lthrow_report:
-    MOV X20, X9                     // n survives platform_write in X20
+    MOV X23, X9                     // n survives platform_write in X23
     ADR X0, msg_uncaught
     MOV X1, #msg_uncaught_len
     BL platform_write
-    MOV X0, X20
+    MOV X0, X23
     BL .Lprint_signed               // decimal, like error line numbers
     ADR X0, msg_uncaught_nl
     MOV X1, #1

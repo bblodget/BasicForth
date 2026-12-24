@@ -790,7 +790,7 @@ expand_prefix:
 
 derive_install_paths:
     STP X29, X30, [SP, #-16]!
-    STP X19, X20, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
     // Nothing to do when the environment supplied both.
     ADR X9, basicforth_path_len
     LDR X9, [X9]
@@ -807,16 +807,16 @@ derive_install_paths:
     MOV X9, #EXE_BUF_MAX
     CMP X0, X9
     B.HS .Ldip_ret                  // filled the buffer: possibly truncated, so
-    MOV X19, X0                     //   do not trust it
+    MOV X23, X0                     //   do not trust it
     // Strip two path components: ".../bin/basicforth" -> ".../bin" -> "..."
-    ADR X20, exe_buf
+    ADR X24, exe_buf
     MOV X10, #2                     // components to strip
 .Ldip_strip:
-    CBZ X19, .Ldip_ret
+    CBZ X23, .Ldip_ret
 .Ldip_scan:
-    SUB X19, X19, #1
-    CBZ X19, .Ldip_ret              // hit the leading '/': no prefix above it
-    LDRB W11, [X20, X19]
+    SUB X23, X23, #1
+    CBZ X23, .Ldip_ret              // hit the leading '/': no prefix above it
+    LDRB W11, [X24, X23]
     CMP W11, #'/'
     B.NE .Ldip_scan
     SUB X10, X10, #1
@@ -824,10 +824,10 @@ derive_install_paths:
     // A prefix long enough to overflow the include path's own 255-byte scratch
     // would fail later in a place that could not explain itself. Refuse here.
     MOV X9, #PREFIX_MAX
-    CMP X19, X9
+    CMP X23, X9
     B.HI .Ldip_ret
     ADR X9, install_prefix_len
-    STR X19, [X9]
+    STR X23, [X9]
 
     // Is this actually an install tree? Probe for the one file that decides it.
     // Without this check a repo build would publish two directories that do not
@@ -875,7 +875,7 @@ derive_install_paths:
     ADR X10, derived_docs
     STR X10, [X9]
 .Ldip_ret:
-    LDP X19, X20, [SP], #16
+    LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 
