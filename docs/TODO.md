@@ -141,7 +141,9 @@ carry no such limit and run in parallel freely.
       change. To settle when step 5 is briefed: the points under
       "Relocation and macOS" (regions at fixed distances, one emitter
       for calls to primitives); the gate for writes into code is
-      step 6.
+      step 6. **Go-ahead given 2026-12-23,** and the wording decided:
+      a full data region reports `data space full`, a full header
+      region `dictionary full`.
 
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
       after the split track, on both architectures, with underflow kept
