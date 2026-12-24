@@ -756,7 +756,7 @@ forth_max:
 forth_equal:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare a with b
-    sete %cl                # rcx = 1 if true, else 0
+    sete %cl                    # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # a comes off
@@ -770,7 +770,7 @@ forth_equal:
 forth_not_equal:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare a with b
-    setne %cl               # rcx = 1 if true, else 0
+    setne %cl                   # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # a comes off
@@ -784,7 +784,7 @@ forth_not_equal:
 forth_less:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare a with b
-    setl %cl                # rcx = 1 if true, else 0
+    setl %cl                    # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # a comes off
@@ -798,7 +798,7 @@ forth_less:
 forth_greater:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare a with b
-    setg %cl                # rcx = 1 if true, else 0
+    setg %cl                    # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # a comes off
@@ -814,7 +814,7 @@ forth_greater:
 forth_le:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare a with b
-    setle %cl               # rcx = 1 if true, else 0
+    setle %cl                   # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # a comes off
@@ -828,7 +828,7 @@ forth_le:
 forth_ge:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare a with b
-    setge %cl               # rcx = 1 if true, else 0
+    setge %cl                   # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # a comes off
@@ -843,7 +843,7 @@ forth_zero_equal:
     NEED 1
     xor %ecx, %ecx              # rcx = 0
     test %r14, %r14
-    sete %cl                # rcx = 1 if true, else 0
+    sete %cl                    # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
 .Lforth_zero_equal_end:
@@ -856,7 +856,7 @@ forth_zero_not_equal:
     NEED 1
     xor %ecx, %ecx              # rcx = 0
     test %r14, %r14
-    setne %cl               # rcx = 1 if true, else 0
+    setne %cl                   # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
 .Lforth_zero_not_equal_end:
@@ -878,7 +878,7 @@ forth_zero_greater:
     NEED 1
     xor %ecx, %ecx              # rcx = 0
     test %r14, %r14
-    setg %cl                # rcx = 1 if true, else 0
+    setg %cl                    # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
 .Lforth_zero_greater_end:
@@ -1000,7 +1000,7 @@ forth_two_div:
 forth_u_less:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare u1 - u2 (unsigned)
-    setb %cl                # rcx = 1 if true, else 0
+    setb %cl                    # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # u1 comes off
@@ -1015,7 +1015,7 @@ forth_u_less:
 forth_u_le:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare u1 - u2 (unsigned)
-    setbe %cl               # rcx = 1 if true, else 0
+    setbe %cl                   # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # u1 comes off
@@ -1030,7 +1030,7 @@ forth_u_le:
 forth_u_ge:
     xor %ecx, %ecx              # rcx = 0
     cmp %r14, (%r15)            # compare u1 - u2 (unsigned)
-    setae %cl               # rcx = 1 if true, else 0
+    setae %cl                   # rcx = 1 if true, else 0
     neg %rcx                    # rcx = -1 if true, else 0
     mov %rcx, %r14
     add $CELL, %r15             # u1 comes off
@@ -1258,11 +1258,11 @@ forth_ccall:
     push %rbp
     mov %rsp, %rbp
     push %rbx
-    mov %r14, %rbx                  # fnptr (top)
-    mov (%r15), %rax                # nargs
+    mov %r14, %rbx              # fnptr (top)
+    mov (%r15), %rax            # nargs
     DROPN 2                         # pop fnptr + nargs; args remain
-    SAVE_TOP                        # the last of them to memory, with the others
-    mov (%r15,%rax,8), %rcx         # are there that many?
+    SAVE_TOP                    # the last of them to memory, with the others
+    mov (%r15,%rax,8), %rcx     # are there that many?
     # arg K sits at [DSP + (nargs-K)*8]; load registers in C-parameter order
     test %rax, %rax
     jz .Lccall_go
@@ -1456,7 +1456,7 @@ forth_to_f32:
 .global forth_emit
 forth_emit:
 
-    DPOP %rdi                       # char
+    DPOP %rdi                   # char
     jmp platform_emit           # tail call
 
 # ---------- KEY (Forth-level) ----------
@@ -1504,8 +1504,8 @@ accept_line:
     pushq $0                    # [RSP] = count = 0
 
     # Pop args from data stack
-    mov %r14, %rbp                  # RBP = max_len (top)
-    mov (%r15), %rbx                # RBX = buf_addr (second)
+    mov %r14, %rbp              # RBP = max_len (top)
+    mov (%r15), %rbx            # RBX = buf_addr (second)
     DROPN 2
 
 .Laccept_loop:
@@ -1712,17 +1712,17 @@ forth_number:
 
 .Lnum_success:
     # Push n and true: ( -- n true )
-    DPUSH %rax                      # push n
-    DPUSH $-1                       # push true (-1)
+    DPUSH %rax                  # push n
+    DPUSH $-1                   # push true (-1)
     jmp .Lnum_exit
 
 .Lnum_fail2:
     pop %rdx                    # clean up negate flag from stack
 .Lnum_fail:
     # Push c-addr, u, and false: ( -- c-addr u false )
-    DPUSH %r8                       # push orig c-addr
-    DPUSH %r9                       # push orig u
-    DPUSH $0                        # push false
+    DPUSH %r8                   # push orig c-addr
+    DPUSH %r9                   # push orig u
+    DPUSH $0                    # push false
 
 .Lnum_exit:
     pop %rbp
@@ -1746,8 +1746,8 @@ forth_find:
     push %r12                   # save LATEST (read-only)
 
     # Pop args: top = u (length), second = c-addr
-    mov %r14, %rcx                  # RCX = search length
-    mov (%r15), %rsi                # RSI = search c-addr
+    mov %r14, %rcx              # RCX = search length
+    mov (%r15), %rsi            # RSI = search c-addr
     DROPN 2
 
     test %rcx, %rcx
@@ -1813,7 +1813,7 @@ forth_find:
     and $~7, %rax               # round down to 8-byte boundary
     # Push xt and flag
     mov (%rbx,%rax), %rax       # RAX = xt
-    DPUSH %rax                      # push xt
+    DPUSH %rax                  # push xt
     # Check flags: IMMEDIATE, COMPILE_ONLY, or normal
     # Flag encoding:  1 = IMMEDIATE
     #                -1 = normal
@@ -1837,7 +1837,7 @@ forth_find:
     DPUSH $-2                       # push -2 (compile-only)
     jmp .Lfind_done
 .Lfind_imm_co:
-    DPUSH $2                        # push 2 (immediate + compile-only)
+    DPUSH $2                    # push 2 (immediate + compile-only)
     jmp .Lfind_done
 
 .Lfind_next:
@@ -1846,9 +1846,9 @@ forth_find:
 
 .Lfind_not_found:
     # Return original c-addr u 0
-    DPUSH %rsi                      # push c-addr
-    DPUSH %rcx                      # push u
-    DPUSH $0                        # push 0
+    DPUSH %rsi                  # push c-addr
+    DPUSH %rcx                  # push u
+    DPUSH $0                    # push 0
     xor %edx, %edx              # no header
 
 .Lfind_done:
@@ -3198,9 +3198,9 @@ compile_literal:
 compile_0branch:
     CHECK_CODE 16
     TAIL_FLOW
-    movl $0x4DF6854D, (%r13)       # test %r14, %r14
-    movl $0x8D4D378B, 4(%r13)      # mov (%r15), %r14
-    movl $0x840F087F, 8(%r13)      # lea 8(%r15), %r15 ; jz rel32
+    movl $0x4DF6854D, (%r13)        # test %r14, %r14
+    movl $0x8D4D378B, 4(%r13)       # mov (%r15), %r14
+    movl $0x840F087F, 8(%r13)       # lea 8(%r15), %r15 ; jz rel32
     movl $0, 12(%r13)              # placeholder offset
     lea 12(%r13), %rax             # RAX = address of offset field
     add $16, %r13                  # advance the code pointer
@@ -3439,11 +3439,11 @@ forth_source_path:
     add %rdx, %rax                  # rax = path addr
     lea src_table_lens(%rip), %rdx
     mov (%rdx,%rcx,8), %rcx         # rcx = len
-    mov %rax, %r14                 # replace id with c-addr
+    mov %rax, %r14                  # replace id with c-addr
     DPUSH %rcx                      # push len
     ret
 .Lsp_none:
-    xor %r14d, %r14d              # c-addr = 0
+    xor %r14d, %r14d                # c-addr = 0
     DPUSH $0                        # u = 0
     ret
 
@@ -3934,7 +3934,7 @@ build_header_anon:
     mov %r14, err_token_len(%rip)
     mov (%r15), %rax
     mov %rax, err_token_addr(%rip)
-    DROPN 2               # discard the name
+    DROPN 2                         # discard the name
     jmp .Lbh_open_raise
 
 # :NONAME parses nothing, so err_token is still ":noname" -- exactly right.
@@ -4152,7 +4152,7 @@ forth_tick:
     mov %r14, err_token_len(%rip)   # u
     mov (%r15), %rax            # c-addr
     mov %rax, err_token_addr(%rip)
-    DROPN 2               # drop c-addr u
+    DROPN 2             # drop c-addr u
     # Abandon the definition if one is open. STATE alone cannot decide -- `[`
     # interprets INSIDE an open definition -- so also check LATEST's hidden
     # bit, the same pair the ` ok` suppression and dict_full's rollback use.
@@ -4320,7 +4320,7 @@ forth_interpret_line:
     mov %r14, err_token_len(%rip)   # u (top)
     mov (%r15), %rax            # c-addr (second)
     mov %rax, err_token_addr(%rip)
-    DROPN 2               # clean up c-addr and u
+    DROPN 2             # clean up c-addr and u
                                     # wording stays the per-token default, "? "
 
     # If a definition is open, abort it. Not STATE alone: `[` interprets inside
@@ -5961,7 +5961,7 @@ forth_defer:
 .balign 16
 .global forth_undef_defer
 forth_undef_defer:
-    DPOP %rax                       # nt
+    DPOP %rax                           # nt
     lea 10(%rax), %rsi                  # name text
     movzbl 8(%rax), %edx
     and $F_LENMASK, %edx                # name length
@@ -6069,14 +6069,14 @@ forth_question_do:
     call compile_question_do_inline # RAX = skip-patch address
     incq do_depth(%rip)
     sub $6*CELL, %r15
-    mov %r14, 5*CELL(%r15)         # what was the top
-    mov %rax, 4*CELL(%r15)         # skip-patch address
-    movq $CF_ORIG, 3*CELL(%r15)    # tag
+    mov %r14, 5*CELL(%r15)          # what was the top
+    mov %rax, 4*CELL(%r15)          # skip-patch address
+    movq $CF_ORIG, 3*CELL(%r15)     # tag
     mov leave_count(%rip), %rax
     mov %rax, 2*CELL(%r15)
-    movq $CF_LEAVE, CELL(%r15)     # tag
-    mov %r13, (%r15)               # body address = the code pointer
-    movq $CF_DEST, %r14            # tag
+    movq $CF_LEAVE, CELL(%r15)      # tag
+    mov %r13, (%r15)                # body address = the code pointer
+    movq $CF_DEST, %r14             # tag
     ret
 
 # compile_question_do_inline — emit ?DO's inline code (25 bytes).
@@ -6085,14 +6085,14 @@ forth_question_do:
 # Returns: RAX = address of JE offset field (for LOOP to patch).
 compile_question_do_inline:
     CHECK_CODE 25
-    movl $0x49F0894C, 0(%r13)      # mov %r14, %rax         (index)
-    movl $0x8B4D178B, 4(%r13)      # mov (%r15), %rdx       (limit)
-    movl $0x83490877, 8(%r13)      # mov 8(%r15), %r14      (the new top)
-    movl $0x394810C7, 12(%r13)     # add $16, %r15 ; cmp %rax, %rdx
-    movl $0x00840FC2, 16(%r13)     # je rel32               (skip if equal)
-    movl $0, 19(%r13)              # placeholder offset
-    movw $0x5052, 23(%r13)         # push %rdx (limit) ; push %rax (index)
-    lea 19(%r13), %rax             # RAX = JE offset field address
+    movl $0x49F0894C, 0(%r13)       # mov %r14, %rax         (index)
+    movl $0x8B4D178B, 4(%r13)       # mov (%r15), %rdx       (limit)
+    movl $0x83490877, 8(%r13)       # mov 8(%r15), %r14      (the new top)
+    movl $0x394810C7, 12(%r13)      # add $16, %r15 ; cmp %rax, %rdx
+    movl $0x00840FC2, 16(%r13)      # je rel32               (skip if equal)
+    movl $0, 19(%r13)               # placeholder offset
+    movw $0x5052, 23(%r13)          # push %rdx (limit) ; push %rax (index)
+    lea 19(%r13), %rax              # RAX = JE offset field address
     add $25, %r13
     ret
 
@@ -6592,7 +6592,7 @@ forth_forth_path:
 .global forth_forth_path_store
 forth_forth_path_store:
     NEED 2
-    mov %r14, basicforth_path_len(%rip)   # u
+    mov %r14, basicforth_path_len(%rip) # u
     mov (%r15), %rax                # c-addr
     mov %rax, basicforth_path(%rip)
     DROPN 2
@@ -6603,7 +6603,7 @@ forth_forth_path_store:
 .global forth_docs_path_store
 forth_docs_path_store:
     NEED 2
-    mov %r14, basicforth_docs_len(%rip)   # u
+    mov %r14, basicforth_docs_len(%rip) # u
     mov (%r15), %rax                # c-addr
     mov %rax, basicforth_docs(%rip)
     DROPN 2
@@ -6727,9 +6727,9 @@ forth_entropy:
 .global forth_system
 forth_system:
     NEED 2
-    mov %r14, %rcx                 # u
-    mov (%r15), %rsi               # c-addr (src)
-    add $CELL, %r15                # one off, and the status replaces the other
+    mov %r14, %rcx                  # u
+    mov (%r15), %rsi                # c-addr (src)
+    add $CELL, %r15                 # one off, and the status replaces the other
     cmp $SYS_CMD_MAX-1, %rcx
     jbe .Lsys_len_ok
     mov $SYS_CMD_MAX-1, %rcx
@@ -6754,10 +6754,10 @@ forth_system:
 forth_popen:
     push %rbx
     NEED 3
-    mov %r14, %rbx                 # fam
+    mov %r14, %rbx                  # fam
     mov (%r15), %rcx               # u
     mov CELL(%r15), %rsi           # c-addr (src)
-    add $2*CELL, %r15              # two off, and the result replaces the third
+    add $2*CELL, %r15               # two off, and the result replaces the third
     cmp $SYS_CMD_MAX-1, %rcx
     jbe .Lpopen_len_ok
     mov $SYS_CMD_MAX-1, %rcx
@@ -7894,6 +7894,7 @@ forth_thread_tramp:
 
     mov 8(%rdi), %r15               # DSP = this thread's own data stack
     mov %r15, %fs:sp0@tpoff         # so depth/.s measure against OUR stack
+    xor %r14d, %r14d                # nothing on top yet
     mov 16(%rdi), %rsp              # return stack = this thread's own
     mov 56(%rdi), %rax              # ctx.locals-top (the spare cell in the 64
     mov %rax, %fs:lp@tpoff          #   byte context block, see threads.fs)
@@ -8432,7 +8433,7 @@ forth_postpone:
     mov %r14, err_token_len(%rip)   # u
     mov (%r15), %rax            # c-addr
     mov %rax, err_token_addr(%rip)
-    DROPN 2               # drop c-addr and u
+    DROPN 2             # drop c-addr and u
     pop %rbx
     jmp .Lcf_abort
 
@@ -8690,14 +8691,14 @@ forth_dot_quote:
 # Returns: RAX = address of JE offset field (for LOOP to patch).
 compile_do_inline:
     CHECK_CODE 25
-    movl $0x49F0894C, 0(%r13)      # mov %r14, %rax         (index)
-    movl $0x8B4D178B, 4(%r13)      # mov (%r15), %rdx       (limit)
-    movl $0x83490877, 8(%r13)      # mov 8(%r15), %r14      (the new top)
-    movl $0x394810C7, 12(%r13)     # add $16, %r15 ; cmp %rax, %rdx
-    movl $0x00840FC2, 16(%r13)     # je rel32               (skip if equal)
-    movl $0, 19(%r13)              # placeholder offset
-    movw $0x5052, 23(%r13)         # push %rdx (limit) ; push %rax (index)
-    lea 19(%r13), %rax             # RAX = JE offset field address
+    movl $0x49F0894C, 0(%r13)       # mov %r14, %rax         (index)
+    movl $0x8B4D178B, 4(%r13)       # mov (%r15), %rdx       (limit)
+    movl $0x83490877, 8(%r13)       # mov 8(%r15), %r14      (the new top)
+    movl $0x394810C7, 12(%r13)      # add $16, %r15 ; cmp %rax, %rdx
+    movl $0x00840FC2, 16(%r13)      # je rel32               (skip if equal)
+    movl $0, 19(%r13)               # placeholder offset
+    movw $0x5052, 23(%r13)          # push %rdx (limit) ; push %rax (index)
+    lea 19(%r13), %rax              # RAX = JE offset field address
     add $25, %r13
     ret
 
@@ -8732,19 +8733,19 @@ compile_plus_loop_inline:
     CHECK_CODE 36
     movb $0x58, 0(%r13)            # pop %rax (old index)
     movb $0x5A, 1(%r13)            # pop %rdx (limit)
-    movb $0x48, 2(%r13)            # mov %rax, %rsi  (save old index)
+    movb $0x48, 2(%r13)             # mov %rax, %rsi  (save old index)
     movb $0x89, 3(%r13)
     movb $0xC6, 4(%r13)
-    movb $0x48, 5(%r13)            # sub %rdx, %rsi  (old - limit)
+    movb $0x48, 5(%r13)             # sub %rdx, %rsi  (old - limit)
     movb $0x29, 6(%r13)
     movb $0xD6, 7(%r13)
-    movb $0x4C, 8(%r13)            # add %r14, %rax  (new index)
+    movb $0x4C, 8(%r13)             # add %r14, %rax  (new index)
     movb $0x01, 9(%r13)
     movb $0xF0, 10(%r13)
-    movb $0x4D, 11(%r13)           # mov (%r15), %r14  (pop increment)
+    movb $0x4D, 11(%r13)            # mov (%r15), %r14  (pop increment)
     movb $0x8B, 12(%r13)
     movb $0x37, 13(%r13)
-    movb $0x49, 14(%r13)           # add $8, %r15
+    movb $0x49, 14(%r13)            # add $8, %r15
     movb $0x83, 15(%r13)
     movb $0xC7, 16(%r13)
     movb $0x08, 17(%r13)
@@ -8775,14 +8776,14 @@ forth_do:
     call compile_do_inline          # RAX = skip-patch address
     incq do_depth(%rip)             # track nesting for LEAVE
     sub $6*CELL, %r15
-    mov %r14, 5*CELL(%r15)         # what was the top
-    mov %rax, 4*CELL(%r15)         # skip-patch address
-    movq $CF_ORIG, 3*CELL(%r15)    # tag
+    mov %r14, 5*CELL(%r15)          # what was the top
+    mov %rax, 4*CELL(%r15)          # skip-patch address
+    movq $CF_ORIG, 3*CELL(%r15)     # tag
     mov leave_count(%rip), %rax    # save current leave count
     mov %rax, 2*CELL(%r15)
-    movq $CF_LEAVE, CELL(%r15)     # tag
-    mov %r13, (%r15)               # body address = the code pointer
-    movq $CF_DEST, %r14            # tag
+    movq $CF_LEAVE, CELL(%r15)      # tag
+    mov %r13, (%r15)                # body address = the code pointer
+    movq $CF_DEST, %r14             # tag
     ret
 
 # LOOP ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
@@ -8896,8 +8897,8 @@ forth_i:
     jge 1f
     movq $1, tail_unclean(%rip)
 1:
-    call lay_save_top              # sub $8, %r15 ; mov %r14, (%r15)
-    movb $0x4C, 0(%r13)            # mov (%rsp), %r14
+    call lay_save_top               # sub $8, %r15 ; mov %r14, (%r15)
+    movb $0x4C, 0(%r13)             # mov (%rsp), %r14
     movb $0x8B, 1(%r13)
     movb $0x34, 2(%r13)
     movb $0x24, 3(%r13)
@@ -8915,8 +8916,8 @@ forth_j:
     jge 1f
     movq $1, tail_unclean(%rip)
 1:
-    call lay_save_top              # sub $8, %r15 ; mov %r14, (%r15)
-    movb $0x4C, 0(%r13)            # mov 16(%rsp), %r14
+    call lay_save_top               # sub $8, %r15 ; mov %r14, (%r15)
+    movb $0x4C, 0(%r13)             # mov 16(%rsp), %r14
     movb $0x8B, 1(%r13)
     movb $0x74, 2(%r13)
     movb $0x24, 3(%r13)

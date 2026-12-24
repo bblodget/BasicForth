@@ -465,10 +465,10 @@ repl_loop:
     test %rax, %rax
     jz .Lno_cap_line
     mov cap_line_addr(%rip), %rdx
-    DPUSH %rdx                      # push c-addr = the line, or REFILL's last
+    DPUSH %rdx                          # push c-addr = the line, or REFILL's last
     mov cap_line_len(%rip), %rdx
-    DPUSH %rdx                      # push u = line length
-    DPUSH %r12                      # push LATEST
+    DPUSH %rdx                          # push u = line length
+    DPUSH %r12                          # push LATEST
     call *%rax                          # (capture-line) ( c-addr u latest -- )
 .Lno_cap_line:
 
