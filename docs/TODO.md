@@ -124,8 +124,8 @@ carry no such limit and run in parallel freely.
       programs did not move.
       **Fixed on the way:** on ARM64, code laid by hand outside a
       definition was never flushed from the instruction cache.
-      **Open, Brandon's:** `dis` still prints `(dictionary)` beside a
-      compiled word; whether it should name the code region.
+      **Decided 2026-12-23:** `dis` keeps `(dictionary)` beside a
+      compiled word: it says the word was compiled and not built in.
       **Seen and left:** `fib` on the laptop reads 20.6 ms where it
       read 19.5, and moves between 21.0 and 24.7 as its code is
       shifted 16 bytes at a time: where the code lies, not what it is.
