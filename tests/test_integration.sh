@@ -13579,6 +13579,12 @@ wsame 'case 1 of 10 endof 2 of 20 endof negate endcase' \
 wsame 'dup case 1 of 1+ endof 1+ endcase'  'dup 1 over = if drop 1+ else 1+ drop then'
 wsame '1+ 5 case of negate endof endcase' '1+ 5 over = if drop negate else drop then'
 wsame '5 case 5 of 1 endof 2 swap endcase' '5 5 over = if drop 1 else 2 swap drop then'
+# A program that runs `of` may have a branch land in front of it, so there it goes by
+# nothing that is known. A word of a program's that ends in front of it does the same.
+wx "the same code: of, run by a program"  "$wc_pre
+: m1 5 postpone literal 6 postpone literal postpone of ; immediate
+: m2 5 postpone literal 6 postpone literal ; immediate
+: t1 case m1 endof endcase ; (code-here) ' t1 - constant #1 : t2 case m2 of endof endcase ; (code-here) ' t2 - constant #2 ' t1 #1 ' t2 #2 compare . #1 0<> ."  "0 -1"
 # The sizes x86-64 and ARM64 come to, less those of an empty definition.
 wsz 'case 5 of endof endcase'   64 48
 wsz '5 < depth'                 22 12
