@@ -264,7 +264,22 @@ carry no such limit and run in parallel freely.
     builds in turn, three times each, medians in ms: `fib` 20.1 to
     18.6, `matrix` 2.76 to 2.31, `mandel` 11.8 to 11.2, `cd16sim` 79.4
     to 74.8, `fcp` 157 to 152, the sieve and `bubble` within 1%.
-  - **Open:** ARM64. On x86-64: keeping the count where both ways to a
+  - **ARM64 is built and not merged** (branch `engine/probes-arm64`,
+    `9fe2733`, 2026-12-24; the suites pass on the laptop, under qemu
+    and on the Pi). `core.fs` has 875 probes left of 1,693. On the Pi,
+    the two builds in turn, three times each, medians in ms: `fib` 109.6
+    to 103.6, the sieve 306.9 to 291.2, `matrix` 18.5 to 15.7, `bubble`
+    249.4 to 237.3, `mandel` 59.4 to 58.6, `fcp` 758.6 to 746.5, and
+    `cd16sim` 412.6 to 445.0, slower in every round.
+  - **The 8% is the byte loop of `move`.** Turning chosen probes of the
+    old build into `nop` on the Pi: three probes in that loop give all
+    of it, any two of them none. `move` is a colon word that copies a
+    byte per pass, and 37% of the time of `cd16sim` is in it (a profile
+    on the laptop). Alone it is 3% slower without the probes, 13.9 to
+    14.3 ns per byte, where a loop that adds bytes up is 16% faster.
+    **Decided 2026-12-24:** `move`, `cmove`, `cmove>` and `fill` become
+    primitives first, and the ARM64 branch is timed again on top.
+  - **Open:** on x86-64: keeping the count where both ways to a
     `then` have the item (51 probes in `core.fs`); the probes inside
     `-`, `min` and `max` (57); an immediate word that calls `evaluate`,
     around which the count starts again (218 probes in `fcp`); and a
