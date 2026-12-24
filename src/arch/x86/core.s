@@ -9126,8 +9126,12 @@ forth_unloop:
 
 # CMOVE ( c-addr1 c-addr2 u -- )
 # Copy u bytes, the lowest address first. The result is that of one byte at a time:
-# with c-addr2 just above c-addr1, the bytes between them repeat. `rep movsb`
-# promises that at any distance. A u of zero or less copies nothing.
+# with c-addr2 just above c-addr1, the bytes between them repeat. Eight at a time
+# give the same unless c-addr2 is 1 to 7 bytes above: only then does a store change a
+# byte that was loaded with it. `rep movsb` promises it at any distance, and is the
+# fastest for many bytes, but takes a while to start. A u of zero or less copies
+# nothing.
+.equ COPY_LONG, 256                 # from here on `rep movsb` is as fast
 .balign 16
 .global forth_cmove
 forth_cmove:
@@ -9136,11 +9140,33 @@ forth_cmove:
     mov CELL(%r15), %rsi            # c-addr1
     DROPN 3
     test %rcx, %rcx
-    jle .Lcopy_done
-.Lcopy_up:
-    cld
+    jle 4f
+    mov %rdi, %rax
+    sub %rsi, %rax
+    cmp $8, %rax                    # unsigned: c-addr2 below is far as well
+    jb 3f
+.Lcopy_up:                          # RCX = how many are left, more than none
+    cmp $COPY_LONG, %rcx
+    jae 5f
+    sub $8, %rcx
+    jl 2f
+1:  mov (%rsi), %rax
+    mov %rax, (%rdi)
+    add $8, %rsi
+    add $8, %rdi
+    sub $8, %rcx
+    jge 1b
+2:  add $8, %rcx                    # 0 to 7 are left
+    jz 4f
+3:  movzbl (%rsi), %eax
+    mov %al, (%rdi)
+    inc %rsi
+    inc %rdi
+    dec %rcx
+    jnz 3b
+4:  ret
+5:  cld
     rep movsb
-.Lcopy_done:
     ret
 
 # CMOVE> ( c-addr1 c-addr2 u -- )
@@ -9187,12 +9213,13 @@ forth_move:
     mov CELL(%r15), %rsi            # addr1
     DROPN 3
     test %rcx, %rcx
-    jle .Lcopy_done
+    jle 1f
     mov %rdi, %rax
     sub %rsi, %rax
     cmp %rcx, %rax                  # unsigned: addr2 below is far as well
     jae .Lcopy_up
     jmp .Lcopy_down
+1:  ret
 
 # FILL ( c-addr u char -- )
 # Store the low byte of char in u bytes. A u of zero or less stores nothing.

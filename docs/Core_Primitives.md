@@ -333,7 +333,7 @@ count of zero or less, as a signed number, returns there.
 
 | Word | Goes | x86-64 | ARM64 |
 |---|---|---|---|
-| `cmove` | up | `rep movsb` | 8 bytes at a time, then the 0 to 7 that are left |
+| `cmove` | up | 8 bytes at a time, then the 0 to 7 that are left; from 256 bytes on, `rep movsb` | 8 bytes at a time, then the 0 to 7 that are left |
 | `cmove>` | down | 8 bytes at a time, then the 0 to 7 that are left | the same |
 | `move` | up, or down if `addr2` is one of the `u` bytes from `addr1` on | the loops of the other two | the same |
 | `fill` | up | `rep stosb` | 8 bytes at a time, then the 0 to 7 that are left |
@@ -342,8 +342,11 @@ count of zero or less, as a signed number, returns there.
 above `c-addr1`, `cmove` fills the region with the first byte. A loop that loads eight
 bytes before it stores any gives something else when the store lands on a byte that was
 loaded with it, which is when the destination is 1 to 7 bytes above the source for
-`cmove`, or below it for `cmove>`. Then the loop goes byte by byte. `rep movsb` has that
-result at every distance.
+`cmove`, or below it for `cmove>`. Then the loop goes byte by byte.
+
+**`rep movsb` is for long copies.** On a Ryzen 9 8945HS it takes 3 to 16 ns to start,
+in which the loop copies a short string several times over, and from about 256 bytes
+on it is as fast or faster. `rep stosb` starts in under 2 ns, so `fill` has no loop.
 
 **`move` has no such case.** What it stores over has been loaded already, in the
 direction it takes.
