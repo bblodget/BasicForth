@@ -7,8 +7,8 @@
  * Links against core.o and a per-architecture test_helper.s that
  * bridges C calling conventions to the engine register (DSP).
  *
- * Pure memory data stack model: everything lives on the memory stack
- * addressed by DSP. No separate TOS register.
+ * Here the data stack is all in memory, and DSP points to the top item. On ARM64
+ * the engine has the top item in a register: call_primitive converts both ways.
  *
  * Build: gcc -o test_basicforth test_basicforth.c test_helper_<arch>.s core.o
  * Run:   ./test_basicforth
@@ -2525,42 +2525,41 @@ static void shape(const char *src, char *out, size_t room)
 static void test_waiting_shapes(void)
 {
 #define T(code) "create v 0 , v : t " code " ; ' t (code-here)"
-#define TOP  "F9400269 "            /* LDR X9, [X19] */
-#define PUT  "F9000269 "            /* STR X9, [X19] */
-#define PUSH "F81F8E69 "            /* STR X9, [X19, #-8]! */
-#define POP  "F8408669 "            /* LDR X9, [X19], #8 */
+#define NEED "F940027F "            /* LDR XZR, [X19] */
+#define SAVE "F81F8E74 "            /* STR X20, [X19, #-8]! */
+#define POP  "AA1403E9 F8408674 "   /* MOV X9, X20 ; LDR X20, [X19], #8 */
 #define OUT  "D503201F D65F03C0 "   /* NOP ; RET: none of these makes a call */
 #define PUSHX "4983EF08498907"      /* sub $8, %r15 ; mov %rax, (%r15) */
 #define DROPX "4983C708"            /* add $8, %r15 */
     static const struct { const char *name, *src, *want; } t[] = {
         { "waiting: 1024 4 * is one number", T("1024 4 *"),
-          SHAPE("4983EF0849C70700100000C3", "D2820009 " PUSH OUT) },
+          SHAPE("4983EF0849C70700100000C3", SAVE "D2820014 " OUT) },
         { "waiting: 4 + is one add", T("4 +"),
-          SHAPE("49830704C3", TOP "91001129 " PUT OUT) },
+          SHAPE("49830704C3", NEED "91001294 " OUT) },
         { "waiting: -4 + is one subtract on ARM64", T("-4 +"),
-          SHAPE("498307FCC3", TOP "D1001129 " PUT OUT) },
+          SHAPE("498307FCC3", NEED "D1001294 " OUT) },
         { "waiting: 4095 + is the last plain immediate on ARM64", T("4095 +"),
-          SHAPE("498107FF0F0000C3", TOP "913FFD29 " PUT OUT) },
+          SHAPE("498107FF0F0000C3", NEED "913FFE94 " OUT) },
         { "waiting: 4096 + is shifted on ARM64", T("4096 +"),
-          SHAPE("49810700100000C3", TOP "91400529 " PUT OUT) },
+          SHAPE("49810700100000C3", NEED "91400694 " OUT) },
         { "waiting: 4097 + needs a register on ARM64", T("4097 +"),
-          SHAPE("49810701100000C3", TOP "D282002A 8B0A0129 " PUT OUT) },
+          SHAPE("49810701100000C3", NEED "D282002A 8B0A0294 " OUT) },
         { "waiting: 127 and", T("127 and"),
-          SHAPE("4983277FC3", TOP "92401929 " PUT OUT) },
+          SHAPE("4983277FC3", NEED "92401A94 " OUT) },
         { "waiting: 4080 or, a run in the middle", T("4080 or"),
-          SHAPE("49810FF00F0000C3", TOP "B27C1D29 " PUT OUT) },
+          SHAPE("49810FF00F0000C3", NEED "B27C1E94 " OUT) },
         { "waiting: 10 xor, no run", T("10 xor"),
-          SHAPE("4983370AC3", TOP "D280014A CA0A0129 " PUT OUT) },
+          SHAPE("4983370AC3", NEED "D280014A CA0A0294 " OUT) },
         { "waiting: 3 lshift", T("3 lshift"),
-          SHAPE("49C12703C3", TOP "D37DF129 " PUT OUT) },
+          SHAPE("49C12703C3", NEED "D37DF294 " OUT) },
         { "waiting: 67 rshift counts modulo 64", T("67 rshift"),
-          SHAPE("49C12F03C3", TOP "D343FD29 " PUT OUT) },
+          SHAPE("49C12F03C3", NEED "D343FE94 " OUT) },
         { "waiting: 5 <", T("5 <"),
-          SHAPE("31C949833F050F9CC148F7D949890FC3", TOP "F100153F DA9FA3E9 " PUT OUT) },
+          SHAPE("31C949833F050F9CC148F7D949890FC3", NEED "F100169F DA9FA3F4 " OUT) },
         { "waiting: v @ is one load", T("v @"),
-          SHAPE("488B05@" PUSHX "C3", "PAGE10@ F9400149@ " PUSH OUT) },
+          SHAPE("488B05@" PUSHX "C3", SAVE "PAGE10@ F9400154@ " OUT) },
         { "waiting: v c@", T("v c@"),
-          SHAPE("0FB605@" PUSHX "C3", "PAGE10@ 39400149@ " PUSH OUT) },
+          SHAPE("0FB605@" PUSHX "C3", SAVE "PAGE10@ 39400154@ " OUT) },
         { "waiting: v ! is one store", T("v !"),
           SHAPE("498B0F48890D@" DROPX "C3", POP "PAGE10@ F9000149@ " OUT) },
         { "waiting: 5 v !", T("5 v !"),
@@ -2568,16 +2567,16 @@ static void test_waiting_shapes(void)
         { "waiting: 1 v +!", T("1 v +!"),
           SHAPE("488305@01C3", "PAGE11@ 9100016B@ F9400169 91000529 F9000169 " OUT) },
         { "waiting: v alone is its address", T("v"),
-          SHAPE(NULL, "PAGE9@ 91000129@ " PUSH OUT) },
+          SHAPE(NULL, SAVE "PAGE20@ 91000294@ " OUT) },
         { "copied: dup is its own instructions", T("dup"),
-          SHAPE("498B07" PUSHX "C3", TOP PUSH OUT) },
+          SHAPE("498B07" PUSHX "C3", NEED SAVE OUT) },
         { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
           SHAPE("4983EF0849C70705000000" "4983EF0849C707FAFFFFFF" "488B05@" PUSHX
                 "498B07498B4F0849890F49894708C3",
-                "D28000A9 " PUSH "928000A9 " PUSH "PAGE10@ F9400149@ " PUSH
-                TOP "F940066A F900026A F9000669 " OUT) },
+                SAVE "D28000B4 " SAVE "928000B4 " SAVE "PAGE10@ F9400154@ "
+                "F940067F F9400269 F9000274 AA0903F4 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
-          SHAPE("498B4710" PUSHX "C3", "F9400A69 " PUSH OUT) },
+          SHAPE("498B4710" PUSHX "C3", "F9400A7F " SAVE "F9400A74 " OUT) },
     };
     int64_t was = optimize;
     char got[256];

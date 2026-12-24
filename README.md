@@ -338,8 +338,8 @@ BasicForth uses a three-layer design:
 
 - **Subroutine Threaded Code (STC)**: compiled words are native CALL/RET
   (x86) or BL/RET (ARM64) sequences. No interpreter overhead.
-- **Pure memory stack**: data stack top is always in memory at `[DSP]`,
-  not cached in a register. Simpler, easier to debug.
+- **Data stack**: a stack in memory. On ARM64 its top item is in a register, X20;
+  on x86-64 it is in memory at `[DSP]`, like the rest.
 - **64-bit cells**: native word size on both architectures.
 - **Raw syscalls**: all OS work goes through `syscall` (x86) / `SVC #0`
   (ARM64) in the platform layer — never through libc. The binary is

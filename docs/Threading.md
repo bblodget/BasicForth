@@ -31,7 +31,8 @@ assembly trampoline (~20 instructions):
 
 1. receive a context pointer (the `arg` C hands through),
 2. load the thread's pre-allocated data stack into the DSP register
-   (X19 / R15) and switch SP to its return stack,
+   (X19 / R15) and switch SP to its return stack. On ARM64 X20, the top item, gets
+   a 0: the stack is empty,
 3. `EXECUTE` the xt from the context,
 4. on return, `pthread_exit(0)`.
 

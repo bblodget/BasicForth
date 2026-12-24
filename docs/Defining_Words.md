@@ -114,8 +114,8 @@ Offset 14: jmp  *record+8(%rip)         ; 6
 ```
 xt-8:      .quad record
 Offset 0:  LDR X9, xt-8                 ; the address of the record
-Offset 4:  LDP X9, X10, [X9]            ; both cells
-Offset 8:  STR X9, [X19, #-8]!
+Offset 4:  STR X20, [X19, #-8]!         ; the top item goes to memory
+Offset 8:  LDP X20, X10, [X9]           ; both cells: the first is the new top
 Offset 12: BR  X10
 ```
 

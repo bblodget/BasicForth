@@ -119,8 +119,8 @@ gforth-fast column is from 2026-07-24:
 
 Per added word: **0.15 ns for us, 0.45 ns for gforth-fast.** gforth-fast keeps the
 top of the stack in a register, so `1+` is a register increment there, and pays a
-dispatch for each word. Our data stack is memory, so `1+` is a read, an add and a
-write at `(%r15)`, and pays no dispatch.
+dispatch for each word. On x86-64 our data stack is all memory, so `1+` is a read, an
+add and a write at `(%r15)`, and pays no dispatch.
 
 **A word that is called costs more.** Your own words are called, and so are the
 primitives that are too long to copy. With `BASICFORTH_OPTIMIZE=0` every word is.
@@ -270,8 +270,11 @@ the time.
 
 ## Known limits, and what is planned
 
-- **The top of the stack is in memory.** Every short primitive loads what the one
-  before it stored. Keeping it in a register would remove most of that.
+- **The top of the stack is in memory on x86-64.** Every short primitive loads what the
+  one before it stored. On ARM64 it is in a register.
+- **Nothing is removed between two copied primitives.** On ARM64 a push right after
+  `drop` stores what the `drop` has just loaded, and `1+ 1+ 1+` reads the same cell
+  three times to see that there is an item.
 - **A colon word is always called,** however short it is.
 - **`loop` parks index and limit on the return stack every iteration**
   solely so `i` works in the body. When the body never touches `i` or the

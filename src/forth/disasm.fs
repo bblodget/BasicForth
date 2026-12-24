@@ -315,7 +315,16 @@ variable (d-best)
     dup (nt>xt) swap (nt>xtf) 19 + c@ + ;
 \ On x86-64 `if` starts as `drop` does, and goes on to test %rax.
 : (d-if?) ( addr -- f )  (d-x86?) if l@ $FFFFFF and $C08548 = else drop false then ;
+\ On ARM64 `drop` is one instruction, and what takes a flag or an operand off the
+\ stack ends in it. Then the one before it has moved the top item to another
+\ register, or the one after it is a conditional branch.
+: (d-pops?) ( addr -- f )
+    (d-x86?) if drop false exit then
+    dup l@ $F8408674 <> if drop false exit then                 \ ldr x20, [x19], #8
+    dup 4 - l@ $FFFFFFE0 and $AA1403E0 =                        \ mov xN, x20
+    swap 4 + l@ $FF000010 and $54000000 = or ;                  \ b.cond
 : (d-copy?) ( addr nt -- f )                \ is this primitive laid down here?
+    over (d-pops?) if 2drop false exit then
     dup (nt>copy) ?dup 0= if 2drop false exit then
     swap (nt>form) swap >r                  ( addr form ) ( R: u )
     over r@ + dup (d-lim) @ >  swap (d-if?) or if 2drop r> drop false exit then

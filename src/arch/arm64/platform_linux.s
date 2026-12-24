@@ -1814,8 +1814,8 @@ platform_seek:
 platform_system:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
-    STP X19, X20, [SP, #-16]!       // X20 holds cmd ptr across calls
-    MOV X20, X0                     // save cmd ptr
+    STP X23, X24, [SP, #-16]!       // X24 holds cmd ptr across calls
+    MOV X24, X0                     // save cmd ptr
     ADR X9, in_child                // Ctrl-C belongs to the child until it ends
     MOV X10, #1
     STR X10, [X9]
@@ -1830,7 +1830,7 @@ platform_system:
     STR X1, [X2, #0]
     ADR X1, sh_dashc
     STR X1, [X2, #8]
-    STR X20, [X2, #16]
+    STR X24, [X2, #16]
     STR XZR, [X2, #24]
     // clone(SIGCHLD, 0, 0, 0, 0)
     MOV X0, #SIGCHLD
@@ -1870,7 +1870,7 @@ platform_system:
 .Lsys_done:
     ADR X9, in_child
     STR XZR, [X9]
-    LDP X19, X20, [SP], #16
+    LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 
@@ -2003,9 +2003,9 @@ platform_popen:
     MOV X10, #1
     STR X10, [X9]
     MOV X29, SP
-    STP X20, X21, [SP, #-16]!
-    STP X22, X23, [SP, #-16]!
-    MOV X20, X0                     // cmd ptr
+    STP X21, X22, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    MOV X24, X0                     // cmd ptr
     MOV X21, X1                     // fam
     CMP X21, #1
     B.HI .Lpo_einval                // fam must be R/O (0) or W/O (1)
@@ -2039,7 +2039,7 @@ platform_popen:
     STR X1, [X2, #0]
     ADR X1, sh_dashc
     STR X1, [X2, #8]
-    STR X20, [X2, #16]
+    STR X24, [X2, #16]
     STR XZR, [X2, #24]
     // clone(SIGCHLD, 0, 0, 0, 0)
     MOV X0, #SIGCHLD
@@ -2115,8 +2115,8 @@ platform_popen:
 .Lpo_einval:
     MOV X0, #-22                    // -EINVAL: fam out of range
 .Lpo_ret:
-    LDP X22, X23, [SP], #16
-    LDP X20, X21, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X21, X22, [SP], #16
     LDP X29, X30, [SP], #16
     ADR X9, break_hold
     STR XZR, [X9]

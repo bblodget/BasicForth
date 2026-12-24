@@ -584,6 +584,19 @@ for i in range(5):
     t.keys(b"churn\r")
     churned = t.stop(after=0.05 + 0.03 * i) and t.alive() and churned
 report("ctrl-c stops a loop of copied primitives, wherever it lands", churned, t.last)
+# Caught, it gives back the stack as it was, with nothing, one item and two on it
+# before. The first loop has three of its own there, and its top is anywhere; the
+# second never touches the stack at all.
+t.run(b": held  ['] churn catch .s ;  : idle  ['] quiet catch .s ;")
+t.run(b": empty  depth 0 ?do drop loop ;")
+held = True
+for i in range(12):
+    before, want = ((b"", b"<1> -28 "), (b"7 ", b"<2> 7 -28 "),
+                    (b"7 8 ", b"<3> 7 8 -28 "))[i % 3]
+    t.keys(before + (b"held\r" if i < 9 else b"idle\r"))
+    held = t.stop(want + b" ok\r\n> ", 0.05 + 0.017 * i) and held
+    t.run(b"empty")
+report("a caught ctrl-c gives back the stack, wherever it lands", held, t.last)
 # Nearly all of the time here goes by inside FILL, in this program's own code.
 t.run(b"40000000 allocate drop constant big")
 t.run(b": filler  begin big 40000000 7 fill again ;")

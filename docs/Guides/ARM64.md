@@ -3,7 +3,7 @@
 What you are looking at when `dis` prints a listing. BasicForth compiles
 straight to machine code, so a definition is not a thread of tokens to be
 decoded — it is AArch64, and `objdump` will show you every byte of it. The
-vocabulary is small: four reserved registers, and about six instruction
+vocabulary is small: five reserved registers, and about six instruction
 shapes the compiler ever emits.
 
 This is the reading guide, not an assembler tutorial. For the instruction
@@ -12,14 +12,17 @@ set itself see `docs/ARM64_Quick_Reference.md` in the source tree, and
 
 At a glance:
 
-    X19    DSP      data stack pointer — the top item is [X19]
+    X19    DSP      data stack pointer — the second item is [X19]
+    X20    TOP      the top item of the data stack
     X21    CODE     where the next compiled code goes
     X22    LATEST   most recent dictionary entry
     SP     return stack — the hardware stack, used as Forth's
     X30    LR, the link register — written by every BL
 
-    [X19]              top of stack       [X19, #8]   second item
-    str x9,[x19,#-8]!  push               ldr x9,[x19],#8   pop
+    X20                top of stack       [X19]       second item
+    str x20,[x19,#-8]!  make room for a new top
+    ldr x20,[x19],#8    drop the top: the second item takes its place
+    ldr xzr,[x19]       fault if there is nothing on the stack
     bl <addr>  \ name  a Forth word
     stp x29,x30,[sp,#-16]!   /   ldp x29,x30,[sp],#16
                        the prologue and epilogue of a definition
@@ -31,7 +34,7 @@ both. See `help x86-order`.
 
 The sections — each of these is `help <topic>`:
 
-    arm64-reserved  the four registers holding engine state
+    arm64-reserved  the five registers holding engine state
     arm64-frame     the stp/ldp prologue, and why x86 has no equivalent
     arm64-regs      the whole register file, and what each one is for
     arm64-stack     push, pop and top-of-stack as instruction shapes
@@ -43,16 +46,17 @@ The sections — each of these is `help <topic>`:
 
 ## arm64-reserved
 
-Four registers carry engine state, and they hold it across every call:
+Five registers carry engine state, and they hold it across every call:
 
 | Register | Holds                       | Notes                              |
 |----------|-----------------------------|------------------------------------|
-| `X19`      | DSP, the data stack pointer | Points **at** the top item             |
+| `X19`      | DSP, the data stack pointer | Points **at** the second item          |
+| `X20`      | The top of the data stack   | The item itself, not its address   |
 | `X21`      | The code pointer            | Where the next compiled byte lands |
 | `X22`      | LATEST, newest dict entry   | Head of the chain `find` walks       |
 | `SP`       | The return stack            | The machine stack, used as Forth's |
 
-All four are **callee-saved** in the AAPCS64 ABI, and that is the whole
+All five are **callee-saved** in the AAPCS64 ABI, and that is the whole
 reason they were chosen. A C function reached through the FFI — an SDL
 call, `dlopen`, anything — is obliged to give them back untouched, so the
 Forth engine survives arbitrary foreign code without saving and restoring
@@ -64,13 +68,10 @@ that did it. If your word needs a register, use a scratch one, or save and
 restore the callee-saved register you borrow.
 
 **Everything else is scratch, including the registers that look spare.**
-`X9`–`X15` are caller-saved temporaries and used freely. `X20` and
+`X9`–`X15` are caller-saved temporaries and used freely.
 `X23`–`X28` are callee-saved but *not* reserved: they are in live scratch
 use throughout `core.s`, borrowed by whichever primitive needs them and
-saved on entry — `X23`/`X24` are pushed as a pair at 32 sites. X20 in
-particular is often described as free, and it is free only on paper; the
-locals pointer lives in thread-local storage rather than in X20 for exactly
-that reason.
+saved on entry — `X23`/`X24` are pushed as a pair at 32 sites.
 
 `X16` and `X17` are linker veneer scratch and `X18` is platform-reserved:
 avoid all three. `SP` must stay 16-byte aligned.
@@ -127,7 +128,7 @@ here rarely spill anything.
 | `X16` `X17`  | `W16` `W17`     | IP0/IP1, linker veneer scratch — **avoid**           |
 | `X18`      | `W18`         | Platform register — **avoid**                        |
 | `X19`      | `W19`         | **Reserved: DSP**                                    |
-| `X20`      | `W20`         | Callee-saved scratch — holds `ctx` in workers      |
+| `X20`      | `W20`         | **Reserved: the top of the data stack**              |
 | `X21`      | `W21`         | **Reserved: the code pointer**                       |
 | `X22`      | `W22`         | **Reserved: LATEST**                                 |
 | `X23`–`X28`  | `W23`–`W28`     | Callee-saved scratch — save what you borrow      |
@@ -161,11 +162,9 @@ per-byte counts into one.
 
 ## arm64-stack
 
-The data stack is a plain array of 8-byte cells that grows **downward**,
-with `X19` pointing at the top item. There is no top-of-stack register:
-every operation goes through memory. That costs a little speed and buys a
-great deal of simplicity, because no primitive has to agree with any other
-about what is cached where.
+The top of the data stack is in a register, `X20`. The rest is a plain array of 8-byte
+cells that grows **downward**, with `X19` pointing at the second item. A word that only
+changes the top works in `X20` and has nothing to store.
 
 **Square brackets mean "the memory at"**, the way parentheses do in AT&T —
 `X19` is the address, `[X19]` is what is stored there. Unlike x86 there is
@@ -173,42 +172,41 @@ no exception to learn: brackets appear only on `LDR`/`STR` and their kin,
 because arithmetic here never touches memory. To get an address without
 loading from it, use `ADR`/`ADRP` rather than a `lea`-style trick.
 
-ARM64's indexed addressing modes make push and pop single instructions —
-the pointer update rides along with the memory access:
+Three instructions make up most of a listing. ARM64's indexed addressing modes do the
+pointer update along with the memory access:
 
-    ldr x9, [x19]              // read top of stack (does not pop)
-    ldr x10, [x19, #8]         // read second item
-
-    str x9, [x19, #-8]!        // push: pre-index — decrement, then store
-    ldr x9, [x19], #8          // pop:  post-index — load, then increment
+    str x20, [x19, #-8]!       // the top goes to memory, and X20 is free for a new one
+    ldr x20, [x19], #8         // the second item becomes the top
+    ldr xzr, [x19]             // is there an item at all?
 
 The `!` is the tell. `[x19, #-8]!` writes X19 back *before* the access;
-`[x19], #8` writes it back *after*. Read those two lines as "push" and
-"pop" and most listings read themselves.
+`[x19], #8` writes it back *after*. A push is the first of these and then whatever puts
+the new value in X20. A pop is a use of X20 and then the second, so `drop` is that one
+instruction alone.
 
-**Why `drop` loads a value it never uses.** `dis drop` shows this:
+**Why there are loads into `xzr`.** `xzr` throws away what is written to it, so
+the load looks dead, and it isn't. `dis 1+` shows this:
 
-    ldr x9, [x19]
-    add x19, x19, #0x8
+    ldr xzr, [x19]
+    add x20, x20, #0x1
     ret
 
-The load looks dead, and it isn't. The stack is bracketed by two
+The stack is bracketed by two
 `PROT_NONE` guard pages, so overflow and underflow arrive as a SIGSEGV the
-handler turns into a Forth error. But *moving* a pointer never faults —
-only touching memory does. Without that read, `drop` on an empty stack
-would walk X19 quietly into the guard page and the fault would surface
-later, inside some unrelated word. Touching the cell first makes the error
-land on the word that caused it. (Note it is a plain `ldr` plus `add`, not
-the post-index pop: the point is to touch the cell, and the two-instruction
-form makes that explicit.)
+handler turns into a Forth error. But working in a register never faults —
+only touching memory does. Without that read, `1+` on an empty stack
+would add 1 to nothing in particular and go on, and the error
+would surface later, inside some unrelated word, or never. The cell at `[x19]` is
+in the guard page exactly when the stack is empty. A word that needs two
+items reads `[x19, #8]`, which is there only if two are.
 
 ## arm64-literal
 
 A number compiles to an **immediate** — the value is built into the
 instruction, with no call and no inline data:
 
-    mov x9, #0x3               // #3
-    str x9, [x19, #-8]!        // push it
+    str x20, [x19, #-8]!       // make room
+    mov x20, #0x3              // #3
 
 Two instructions, and `objdump` helpfully prints the decimal value in the
 margin. That is the common case and it needs no annotation.
@@ -224,11 +222,11 @@ Strings are not in the code. Their text is in a place of its own, and what the
 code holds is two numbers, the address and the length. `dis` follows the
 address and shows the text beside it. From `: greet  s" hi" type cr ;`:
 
-    mov x9, #0xfee5            // #65253
-    movk x9, #0x4b, lsl #16    \ s" hi"
-    str x9, [x19, #-8]!
-    mov x9, #0x2               // #2
-    str x9, [x19, #-8]!
+    str x20, [x19, #-8]!
+    mov x20, #0xfee5           // #65253
+    movk x20, #0x4b, lsl #16   \ s" hi"
+    str x20, [x19, #-8]!
+    mov x20, #0x2              // #2
     bl  0x4065f4               \ type
 
 An address needs more than the 16 bits one `mov` carries, so it takes a `mov`
@@ -247,19 +245,19 @@ The `\ next-row` is `dis` reverse-mapping the target through the dictionary —
 **A short primitive is not called.** Its own instructions are copied into the
 definition, and `dis` puts its name beside the first of them:
 
-    ldr x9, [x19]  \ dup
-    str x9, [x19, #-8]!
+    ldr xzr, [x19]  \ dup
+    str x20, [x19, #-8]!
 
 **A word that holds data is not called.** Its number or address is built in
 where it is used, and `dis` names the word the address belongs to:
 
-    adrp x9, 0x4866000            // variable, create: push the body's address
-    add  x9, x9, #0xce0   \ hits
-    str  x9, [x19, #-8]!
+    str  x20, [x19, #-8]!         // variable, create: push the body's address
+    adrp x20, 0x4866000
+    add  x20, x20, #0xce0  \ hits
 
-    adrp x10, 0x4866000           // value: load its cell
-    ldr  x9, [x10, #3408] \ lives
-    str  x9, [x19, #-8]!
+    str  x20, [x19, #-8]!         // value: load its cell
+    adrp x10, 0x4866000
+    ldr  x20, [x10, #3408] \ lives
 
     adrp x10, 0x4866000           // deferred word: call through its cell
     ldr  x9, [x10, #3464] \ brain
@@ -276,14 +274,16 @@ Control flow compiles to ordinary branches over the same stack idioms.
 `if` pops a flag and tests it, usually with `cbz`, which compares against
 zero and branches in one instruction:
 
-    ldr x9, [x19], #8          // pop the flag
+    mov x9, x20                // the flag
+    ldr x20, [x19], #8         // ...comes off the stack
     cbz x9, 0x45c858           // ...to the else branch
 
 `do`/`loop` keeps the limit and index on the return stack as a pair, which
 is why `i` reads through `SP`:
 
     stp x9, x10, [sp, #-16]!   // index and limit
-    ldr x9, [sp]               // i
+    str x20, [x19, #-8]!       // i: make room
+    ldr x20, [sp]              // ...and get it
     ...
     add x9, x9, #0x1
     cmp x9, x10
@@ -300,7 +300,7 @@ is the one place ARM64 is conspicuously wordier:
 Four instructions where x86 needs one `mov %fs:...`. A definition using
 locals repeats that sequence per access, which is why a listing with locals
 looks so much longer than the source suggests. The cost has been measured;
-it is real but small, and an attempt to cache the pointer in X20 showed no
+it is real but small, and an attempt to cache the pointer in a register showed no
 improvement on a real workload and was discarded.
 
 **A `b` where you expect a `ret`** ends a definition whose last word is a call:
@@ -310,8 +310,8 @@ it goes to that word, named beside it.
 a value, a deferred word and a `does>` word all have the same four instructions:
 
     ldr  x9, 0x46eca0          // the address of the cells, in front of the code
-    ldp  x9, x10, [x9]         // both of them
-    str  x9, [x19, #-8]!       // push the first
+    str  x20, [x19, #-8]!      // make room
+    ldp  x20, x10, [x9]        // both of them: push the first
     br   x10                   // go on to the second
     2a 00 00 00 00 00 00 00      \ pushes: 42
     b0 49 40 00 00 00 00 00      \ then: return
@@ -362,25 +362,23 @@ A whole definition, end to end:
     > : far-row 80 * + . ;
     > : t dup 3 * + far-row ;
     > dis t
-    t: 56 bytes at 0046C090 (dictionary)
-      46c090:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      46c094:  f9400269  ldr  x9, [x19]  \ dup
-      46c098:  f81f8e69  str  x9, [x19, #-8]!
-      46c09c:  f9400269  ldr  x9, [x19]
-      46c0a0:  d280006a  mov  x10, #0x3
-      46c0a4:  9b0a7d29  mul  x9, x9, x10
-      46c0a8:  f9000269  str  x9, [x19]
-      46c0ac:  f8408669  ldr  x9, [x19], #8  \ +
-      46c0b0:  f940026a  ldr  x10, [x19]
-      46c0b4:  8b09014a  add  x10, x10, x9
-      46c0b8:  f900026a  str  x10, [x19]
-      46c0bc:  97ffffe9  bl   0x46c060  \ far-row
-      46c0c0:  a8c17bfd  ldp  x29, x30, [sp], #16
-      46c0c4:  d65f03c0  ret
+    t: 48 bytes at 0046AF30 (dictionary)
+      46af30:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      46af34:  f940027f  ldr  xzr, [x19]  \ dup
+      46af38:  f81f8e74  str  x20, [x19, #-8]!
+      46af3c:  f940027f  ldr  xzr, [x19]
+      46af40:  d280006a  mov  x10, #0x3
+      46af44:  9b0a7e94  mul  x20, x20, x10
+      46af48:  f940067f  ldr  xzr, [x19, #8]  \ +
+      46af4c:  f8408669  ldr  x9, [x19], #8
+      46af50:  8b140134  add  x20, x9, x20
+      46af54:  97ffffeb  bl   0x46af00  \ far-row
+      46af58:  a8c17bfd  ldp  x29, x30, [sp], #16
+      46af5c:  d65f03c0  ret
 
 Line by line: save the link register; the two instructions of `dup`; the 3 and
-the `*` together, a multiply between a load and a store; the four instructions of
-`+`; a call to `far-row`; restore the link register; return. The source, in order,
+the `*` together, a look at whether there is an item and a multiply; the three
+instructions of `+`, which see that there are two, take the second and add it to the top; a call to `far-row`; restore the link register; return. The source, in order,
 wrapped in the frame that keeps the way home. (The call is not a jump because
 `far-row` ends in `.`, which uses the return stack.) Note every instruction is exactly four bytes — the
 addresses climb by four all the way down, which is a useful sanity check
@@ -392,14 +390,14 @@ code region. The other case is a primitive, which lives in the binary's
 `.text` and comes with a real symbol:
 
     > dis dup
-    dup: primitive at 00400DB0 (in the binary)
-    0000000000400db0 <forth_dup>:
-      400db0:  f9400269  ldr  x9, [x19]
-      400db4:  f81f8e69  str  x9, [x19, #-8]!
-      400db8:  d65f03c0  ret
+    dup: primitive at 00400E00 (in the binary)
+    0000000000400e00 <forth_dup>:
+      400e00:  f940027f  ldr  xzr, [x19]
+      400e04:  f81f8e74  str  x20, [x19, #-8]!
+      400e08:  d65f03c0  ret
 
-Read TOS, push it back. No prologue, because `dup` calls nothing. `dup` is
-three instructions.
+See that there is an item, and store it: X20 still has it, and that is the copy. No
+prologue, because `dup` calls nothing. `dup` is three instructions.
 
 ## arm64-see-also
 

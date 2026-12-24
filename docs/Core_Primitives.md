@@ -27,9 +27,11 @@ stack, or because they can't be expressed in Forth.
 
 ## Data Stack
 
-The data stack holds Forth values. All items live in a memory region in
-.bss. The data stack pointer (DSP) always points to the **top item** on
-the stack (or equals `sp0` when the stack is empty).
+The data stack holds Forth values, in a memory region in .bss. On x86-64 every item
+is there, and the data stack pointer (DSP) always points to the **top item** (or
+equals `sp0` when the stack is empty). That is the picture below. On ARM64 the top
+item is in a register, X20, and DSP points to the **second** one: see
+[The Top Item Is in a Register](#the-top-item-is-in-a-register-arm64).
 
 ```
                     Low addresses
@@ -67,6 +69,10 @@ See [Error_Handling.md](Error_Handling.md) for details.
 This provides zero-cost bounds checking — the CPU's MMU does the work as
 part of normal memory access, with no extra instructions in the normal case.
 
+On ARM64 the top item is in a register, and a word that would not read memory far
+enough down reads a cell for this alone: see
+[below](#the-top-item-is-in-a-register-arm64).
+
 ### Configuration
 
 | Parameter       | Value                   | Notes                        |
@@ -79,7 +85,8 @@ part of normal memory access, with no extra instructions in the normal case.
 
 | Register | ARM64 | x86-64 | Notes                                        |
 |----------|-------|--------|----------------------------------------------|
-| DSP      | X19   | R15    | Data stack pointer (top item)                |
+| DSP      | X19   | R15    | Data stack pointer (ARM64: the second item; x86-64: the top item) |
+| top item | X20   | —      | The top of the data stack. In memory on x86-64 |
 | code pointer | X21 | R13  | Where the next machine code goes             |
 | LATEST   | X22   | R12    | Most recent dictionary entry                 |
 | RSP      | SP    | RSP    | Return stack (hardware stack)                |
@@ -91,28 +98,75 @@ All engine registers are **callee-saved** in their respective ABIs
 - Nested calls within BasicForth preserve them automatically
 - Future C interop works without special save/restore code
 
+### The Top Item Is in a Register (ARM64)
+
+X20 holds the top item, and `[X19]` is the second one. The depth is `(sp0 - X19) / 8`
+as on x86-64: N items take N cells below `sp0`. The items under the top fill the lower
+ones, and the cell right under `sp0` is spare.
+
+| Depth | X20 | `[X19]` | `[X19, #8]` |
+|---|---|---|---|
+| 0 | anything | the underflow guard page | the guard page |
+| 1 | the item | the spare cell | the guard page |
+| 2 | the top | the second item | the spare cell |
+
+- **The first push onto an empty stack stores X20,** whatever is in it. That is what
+  is in the spare cell, and nothing uses it.
+- **N items are there if `[X19, #(N-1)*8]` can be read.** `sp0` is where the guard page
+  starts, so that load faults with fewer. Every word that takes N items makes it, or a
+  load just as deep in the course of its work, before it stores anything. (`>r` is the
+  exception: it writes below the return stack first, and a stack underflow empties
+  that stack.) A word that has no such load of its own gets one into XZR, a probe.
+- **A pop that takes the last item reads the spare cell.** The new X20 means nothing
+  then.
+
+`src/arch/arm64/stack.inc` has macros for it. None of them changes the condition
+flags:
+
+| Macro | Code | |
+|---|---|---|
+| `SAVE_TOP` | `STR X20, [X19, #-8]!` | the top item goes to memory, and X20 may be written |
+| `PUSH reg` | `SAVE_TOP`, `MOV X20, reg` | |
+| `POP reg` | `MOV reg, X20`, `LDR X20, [X19], #8` | probes for the one item |
+| `DROPN n` | one or two loads | drops n items, and probes for them |
+| `NEED n` | `LDR XZR, [X19, #(n-1)*8]` | a stack underflow with fewer than n items |
+
+**Where the stack is given up or handed on, X20 goes with X19:**
+
+- When `catch` has popped its xt, the top item is still in the cell under DSP, and
+  `throw` gets it back from there.
+- An aborted definition goes back to the depth it had at `:`. If DSP has moved, the
+  top item of that time is in the cell under it, since the first push put it there
+  (`restore_colon_stack`).
+- After a stack fault the stack is empty, and X20 means nothing.
+- A worker starts with an empty stack of its own.
+- X20 is callee-saved, so a C function gives it back.
+
 ### Push and Pop
 
 **Push a new value onto the stack:**
 1. Decrement DSP by CELL
-2. Store the value at the new DSP
+2. Store the value at the new DSP (on ARM64 the old top item, and the value goes to X20)
 
 **Pop a value off the stack:**
-1. Load the value from DSP
+1. Load the value from DSP (on ARM64 it is in X20, and the load gets the new top)
 2. Increment DSP by CELL
 
 **ARM64:**
 
 ```asm
 // Push value in X9 onto the stack
-STR X9, [X19, #-CELL]!         // pre-decrement: X19 -= 8, store X9
+STR X20, [X19, #-CELL]!        // pre-decrement: X19 -= 8, store X20
+MOV X20, X9
 
 // Pop top of stack into X9
-LDR X9, [X19], #CELL           // post-increment: load, X19 += 8
+MOV X9, X20
+LDR X20, [X19], #CELL          // post-increment: load, X19 += 8
 ```
 
 ARM64's pre-decrement and post-increment addressing modes combine the
-pointer arithmetic and memory access in a single instruction.
+pointer arithmetic and memory access in a single instruction. A word that computes
+its result in X20 has no `MOV`.
 
 **x86-64:**
 
@@ -174,12 +228,12 @@ Duplicate the top of stack.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X9, [X19]`               | `mov (%r15), %rax`             |
-| `STR X9, [X19, #-CELL]!`      | `sub $CELL, %r15`              |
+| `LDR XZR, [X19]`              | `mov (%r15), %rax`             |
+| `STR X20, [X19, #-CELL]!`     | `sub $CELL, %r15`              |
 |                                 | `mov %rax, (%r15)`             |
 
-Load the top item, then push a copy. ARM64's pre-decrement store does
-the push in one instruction.
+Load the top item, then push a copy. ARM64's store leaves X20 as it is, and that is
+the copy. The load in front is the probe: `dup` on an empty stack is an underflow.
 
 #### DROP ( a -- )
 
@@ -187,13 +241,14 @@ Discard the top of stack.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X9, [X19]`               | `mov (%r15), %rax`             |
-| `ADD X19, X19, #CELL`          | `add $CELL, %r15`              |
+| `LDR X20, [X19], #CELL`       | `mov (%r15), %rax`             |
+|                                 | `add $CELL, %r15`              |
 
-The dummy load (`LDR` / `mov`) reads from the current top before
-incrementing DSP. This is essential: without it, DROP on an empty stack
+On x86-64 the load reads the current top before incrementing DSP, and its value is
+never used. This is essential: without it, DROP on an empty stack
 would silently move DSP into the guard page without faulting. The load
-ensures the guard page triggers immediately.
+ensures the guard page triggers immediately. On ARM64 it gets the new top, and faults
+just the same.
 
 #### SWAP ( a b -- b a )
 
@@ -201,12 +256,12 @@ Exchange the top two stack items.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X9, [X19]`               | `mov (%r15), %rax`             |
-| `LDR X10, [X19, #CELL]`       | `mov CELL(%r15), %rcx`         |
-| `STR X10, [X19]`              | `mov %rcx, (%r15)`             |
-| `STR X9, [X19, #CELL]`        | `mov %rax, CELL(%r15)`         |
+| `LDR XZR, [X19, #CELL]`       | `mov (%r15), %rax`             |
+| `LDR X9, [X19]`               | `mov CELL(%r15), %rcx`         |
+| `STR X20, [X19]`              | `mov %rcx, (%r15)`             |
+| `MOV X20, X9`                 | `mov %rax, CELL(%r15)`         |
 
-Load both items into registers, write them back in swapped positions.
+Exchange the two items. On ARM64 only the second is in memory.
 DSP doesn't move.
 
 #### OVER ( a b -- a b a )
@@ -215,11 +270,11 @@ Copy the second item to the top.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X9, [X19, #CELL]`        | `mov CELL(%r15), %rax`         |
-| `STR X9, [X19, #-CELL]!`      | `sub $CELL, %r15`              |
-|                                 | `mov %rax, (%r15)`             |
+| `LDR XZR, [X19, #CELL]`       | `mov CELL(%r15), %rax`         |
+| `STR X20, [X19, #-CELL]!`     | `sub $CELL, %r15`              |
+| `LDR X20, [X19, #CELL]`       | `mov %rax, (%r15)`             |
 
-Load the second item (at DSP+CELL), push it onto the stack.
+Push, and load what was the second item.
 
 ### Arithmetic
 
@@ -229,12 +284,11 @@ Add the top two items.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X9, [X19], #CELL`        | `mov (%r15), %rax`             |
-| `LDR X10, [X19]`              | `add $CELL, %r15`              |
-| `ADD X10, X10, X9`            | `add %rax, (%r15)`             |
-| `STR X10, [X19]`              |                                 |
+| `LDR XZR, [X19, #CELL]`       | `mov (%r15), %rax`             |
+| `LDR X9, [X19], #CELL`        | `add $CELL, %r15`              |
+| `ADD X20, X9, X20`            | `add %rax, (%r15)`             |
 
-Pop b, add to a in place. x86's `add %rax, (%r15)` adds a register
+ARM64 pops a and leaves the sum in X20. x86's `add %rax, (%r15)` adds a register
 directly to memory, making this compact.
 
 #### - ( a b -- a-b )
@@ -243,12 +297,11 @@ Subtract b from a.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X9, [X19], #CELL`        | `mov (%r15), %rax`             |
-| `LDR X10, [X19]`              | `add $CELL, %r15`              |
-| `SUB X10, X10, X9`            | `sub %rax, (%r15)`             |
-| `STR X10, [X19]`              |                                 |
+| `LDR XZR, [X19, #CELL]`       | `mov (%r15), %rax`             |
+| `LDR X9, [X19], #CELL`        | `add $CELL, %r15`              |
+| `SUB X20, X9, X20`            | `sub %rax, (%r15)`             |
 
-Pop b, subtract from a in place. x86's `sub %rax, (%r15)` computes
+ARM64 pops a and leaves the difference in X20. x86's `sub %rax, (%r15)` computes
 `[r15] - rax` and stores back, which is exactly `a - b`.
 
 #### NEGATE ( a -- -a )
@@ -257,12 +310,11 @@ Negate the top of stack.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X9, [X19]`               | `negq (%r15)`                  |
-| `NEG X9, X9`                  |                                 |
-| `STR X9, [X19]`               |                                 |
+| `LDR XZR, [X19]`              | `negq (%r15)`                  |
+| `NEG X20, X20`                |                                 |
 
-ARM64 requires a load-negate-store sequence since NEG operates on
-registers. x86's `negq` operates directly on memory in one instruction.
+ARM64 works on X20, after a probe for the item. x86's `negq` operates directly on
+memory in one instruction, and faults by itself.
 
 ### I/O Wrappers
 
@@ -275,9 +327,9 @@ Pop a character from the stack and write it to stdout.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `LDR X0, [X19], #CELL`        | `mov (%r15), %rdi`             |
-| `B platform_emit`              | `add $CELL, %r15`              |
-|                                 | `jmp platform_emit`            |
+| `MOV X0, X20`                 | `mov (%r15), %rdi`             |
+| `LDR X20, [X19], #CELL`       | `add $CELL, %r15`              |
+| `B platform_emit`              | `jmp platform_emit`            |
 
 Pop the character into the platform's first argument register (X0 or
 RDI) and tail-call `platform_emit`. Since there's nothing to do after
@@ -292,8 +344,9 @@ Read one character from stdin and push it onto the stack.
 |---------------------------------|--------------------------------|
 | `STP X29, X30, [SP, #-16]!`   | `call platform_key`            |
 | `BL platform_key`              | `sub $CELL, %r15`              |
-| `STR X0, [X19, #-CELL]!`      | `mov %rdi, (%r15)`             |
-| `LDP X29, X30, [SP], #16`     | `ret`                          |
+| `STR X20, [X19, #-CELL]!`     | `mov %rdi, (%r15)`             |
+| `MOV X20, X0`                 | `ret`                          |
+| `LDP X29, X30, [SP], #16`     |                                 |
 | `RET`                           |                                 |
 
 Call `platform_key`, push the returned character. KEY cannot use a tail
@@ -329,7 +382,7 @@ initialize the DSP register:
 ADR X19, data_stack_top           lea data_stack_top(%rip), %r15
 ```
 
-On an empty stack, DSP equals `sp0` and no items exist in memory.
+On an empty stack, DSP equals `sp0` and no items exist, in memory or in X20.
 
 ## Additional Primitives (since initial documentation)
 
