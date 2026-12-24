@@ -293,6 +293,20 @@ carry no such limit and run in parallel freely.
       variable and could compile as one. `?dup` has a branch. The `over`
       and `=` that `of` lays down, and what `endcase` lays down, are
       calls the assembly compiles itself.
+  - **Profiled 2026-12-24** (`perf` on the laptop, samples given to
+    words by their headers, after the copying primitives). `fib`,
+    `bubble`, the sieve and `matrix` spend 93% to 99% in one loop of
+    their own. `mandel` spends 76% in four words of 34 bytes or less
+    (`descale`, `fx*`, `square`, and `2*` from `core.fs`). `cd16sim`
+    spends 13% in `=` and `over` as called primitives, which is `of`,
+    used 91 times, and 26% in words of 48 bytes or less. `fcp` spends
+    5.0% in `cells`, 1.5% in `u>` and 1.2% in `cell+`.
+  - **Timed with stand-ins in the source,** each an immediate word that
+    evaluates its text, so the count of items starts again around it
+    and the build would gain a little more. `cells` and `cell+` in
+    place: `fcp` 0.90 on the laptop, 0.99 on the Pi. `of` as `over = if
+    drop` through the compiler: `cd16sim` 0.88 and 0.89. The four short
+    words of `mandel` in place: 0.94 and 0.86.
 
 - [ ] **`[ENGINE]` Ideas from the SwiftForth ARM64 talk. Not decided.**
       From slides of a talk at SVFIG, November 2026, sent by the papers
