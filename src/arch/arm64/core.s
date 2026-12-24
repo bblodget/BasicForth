@@ -5,25 +5,32 @@
 // Platform-independent ARM64 assembly. Requires platform_linux.s (or equivalent).
 //
 // Register allocation:
-//   X19 = Data stack pointer (DSP) — points to top item on stack
-//         (equals sp0 when stack is empty)
-//   (X20 was freed when TOS-in-register was dropped, but it is NOT reserved:
-//    it carries ctx across the call in the worker trampoline, and X23-X28 are
-//    in heavy scratch use too. Save what you borrow.)
+//   X19 = Data stack pointer (DSP) — points to the second item on the stack
+//         (equals sp0 when the stack is empty)
+//   X20 = the top item on the data stack
 //   X21 = code pointer (where the next code goes; HERE, for data, is data_here)
 //   X22 = LATEST pointer (most recent dictionary entry)
 //   SP  = Return stack
 //
-// Pure memory stack: all data stack items live in memory.
-// DSP (X19) points to the topmost item. Push = decrement X19, store.
-// Pop = load from X19, increment X19. Depth = (sp0 - DSP) / CELL.
+// The top of the data stack is in X20 and the rest of it is in memory, the
+// second item at [X19]. The first push onto an empty stack saves whatever X20
+// held in the cell under sp0, which belongs to no item: with a stack of N items,
+// N cells are in use, and N-1 of them hold items. So the depth is
+// (sp0 - DSP) / CELL. When the stack is empty, X20 means nothing.
+//
+// The page above sp0 cannot be read, and that is how too few items is noticed.
+// Reading [X19, #(N-1)*CELL] faults if there are fewer than N. A word that takes
+// N items has to touch that cell, before it changes anything. Most do as they
+// drop them. One that leaves as many as it takes has a NEED.
 //
 // X19-X28 are callee-saved in the AAPCS64 ABI,
-// so C functions won't clobber them.
+// so C functions won't clobber them. X23-X28 are in heavy scratch use here:
+// save what you borrow.
 
 // Tunable sizes (CELL, DATA_STACK_SIZE, LOCALS_STACK_SIZE) live in one file
 // shared with the x86-64 build, so a size cannot drift between architectures.
 .include "../../config.inc"
+.include "stack.inc"
 
 // ---------- Dictionary Entry Layout ----------
 // [Link:8] [Flags+Len:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4] [SrcId:2] [Len:2] [Off:4]
@@ -145,6 +152,16 @@
     STR XZR, [X16]
     ADR X16, wait_count             // and wait_direct
     STP XZR, XZR, [X16]
+.endm
+
+// LAY tmpl: compile the instruction at tmpl. LAY2: the two there.  Clobber X9.
+.macro LAY tmpl
+    LDR W9, \tmpl
+    STR W9, [X21], #4
+.endm
+.macro LAY2 tmpl
+    LDR X9, \tmpl
+    STR X9, [X21], #8
 .endm
 
 // TAIL_FLOW: a branch is compiled here, or lands here. One that starts or ends
@@ -269,117 +286,96 @@
 // DUP ( a -- a a )
 .global forth_dup
 forth_dup:
-
-
-    LDR X9, [X19]
-    STR X9, [X19, #-CELL]!
+    NEED 1
+    SAVE_TOP
 .Lforth_dup_end:
     RET
 
 // DROP ( a -- )
 .global forth_drop
 forth_drop:
-    LDR X9, [X19]              // touch top item (triggers guard page if empty)
-    ADD X19, X19, #CELL
+    DROPN 1
 .Lforth_drop_end:
     RET
 
 // SWAP ( a b -- b a )
 .global forth_swap
 forth_swap:
-
-    LDR X9, [X19]              // b (top)
-    LDR X10, [X19, #CELL]     // a (second)
-    STR X10, [X19]             // top = a
-    STR X9, [X19, #CELL]      // second = b
+    NEED 2
+    LDR X9, [X19]              // a
+    STR X20, [X19]             // second = b
+    MOV X20, X9                // top = a
 .Lforth_swap_end:
     RET
 
 // OVER ( a b -- a b a )
 .global forth_over
 forth_over:
-
-
-    LDR X9, [X19, #CELL]      // a (second item)
-    STR X9, [X19, #-CELL]!    // push a
+    NEED 2
+    SAVE_TOP                   // b
+    LDR X20, [X19, #CELL]      // a, now the third item
 .Lforth_over_end:
     RET
 
 // ROT ( a b c -- b c a )
 .global forth_rot
 forth_rot:
-
-    LDR X9, [X19]              // X9 = c
-    LDR X10, [X19, #CELL]      // X10 = b
-    LDR X11, [X19, #2*CELL]    // X11 = a
-    STR X10, [X19, #2*CELL]    // bottom = b
-    STR X9, [X19, #CELL]       // middle = c
-    STR X11, [X19]             // top = a
+    NEED 3
+    LDP X9, X10, [X19]         // X9 = b, X10 = a
+    STP X20, X9, [X19]         // second = c, third = b
+    MOV X20, X10               // top = a
 .Lforth_rot_end:
     RET
 
 // NIP ( a b -- b )
 .global forth_nip
 forth_nip:
-
-    LDR X9, [X19], #CELL       // pop b
-    STR X9, [X19]              // top = b
+    LDR XZR, [X19, #CELL]!     // a comes off, and NEED 2 in the same instruction
 .Lforth_nip_end:
     RET
 
 // TUCK ( a b -- b a b )
 .global forth_tuck
 forth_tuck:
-
-    LDR X9, [X19]              // X9 = b
-    LDR X10, [X19, #CELL]      // X10 = a
-    STR X9, [X19, #CELL]       // second = b (will become bottom)
-    SUB X19, X19, #CELL         // make room
-    STR X9, [X19]              // top = b
-    STR X10, [X19, #CELL]      // middle = a
+    NEED 2
+    LDR X9, [X19]              // a
+    STR X9, [X19, #-CELL]!     // second = a
+    STR X20, [X19, #CELL]      // third = b
 .Lforth_tuck_end:
     RET
 
 // 2DUP ( a b -- a b a b )
 .global forth_two_dup
 forth_two_dup:
-
-    LDR X9, [X19]              // X9 = b
-    LDR X10, [X19, #CELL]      // X10 = a
-    SUB X19, X19, #2*CELL       // make room for 2
-    STR X9, [X19]              // top = b
-    STR X10, [X19, #CELL]      // second = a
+    NEED 2
+    LDR X9, [X19]              // a
+    STP X9, X20, [X19, #-2*CELL]!  // second = a, third = b, over the first a
 .Lforth_two_dup_end:
     RET
 
 // 2DROP ( a b -- )
 .global forth_two_drop
 forth_two_drop:
-
-    LDR X9, [X19]              // touch top (guard page trigger)
-    LDR X9, [X19, #CELL]       // touch second (guard page trigger)
-    ADD X19, X19, #2*CELL
+    DROPN 2
 .Lforth_two_drop_end:
     RET
 
 // DEPTH ( -- n )
 .global forth_depth
 forth_depth:
-
     TLS_ADDR X9, sp0
-    LDR X9, [X9]               // X9 = sp0
+    LDR X9, [X9]
     SUB X9, X9, X19            // X9 = sp0 - DSP (bytes)
-    ASR X9, X9, #3             // X9 = depth (cells)
-    STR X9, [X19, #-CELL]!     // push depth
+    ASR X9, X9, #3             // X9 = count (cells)
+    PUSH X9
     RET
 
 // ?DUP ( x -- x x | 0 )
 .global forth_question_dup
 forth_question_dup:
-
-    LDR X9, [X19]
-    CBZ X9, 1f
-    STR X9, [X19, #-CELL]!     // push copy if non-zero
+    NEED 1
+    CBZ X20, 1f
+    SAVE_TOP
 1:  RET
 
 // >R ( x -- ) ( R: -- x )
@@ -390,9 +386,8 @@ forth_question_dup:
 // Marked F_COMPILE_ONLY — outer interpreter rejects in interpret mode.
 .global forth_to_r
 forth_to_r:
-
-    LDR X9, [X19], #CELL       // pop x from data stack
-    STR X9, [SP, #-16]!        // push x to return stack (16-byte aligned)
+    STR X20, [SP, #-16]!       // x to the return stack (16-byte aligned)
+    DROPN 1
 .Lforth_to_r_end:
     RET
 
@@ -400,9 +395,8 @@ forth_to_r:
 // Move top of return stack to data stack.
 .global forth_r_from
 forth_r_from:
-
-    LDR X9, [SP], #16          // pop x from return stack
-    STR X9, [X19, #-CELL]!     // push x to data stack
+    SAVE_TOP
+    LDR X20, [SP], #16         // x from the return stack
 .Lforth_r_from_end:
     RET
 
@@ -410,9 +404,8 @@ forth_r_from:
 // Copy top of return stack to data stack (non-destructive).
 .global forth_r_fetch
 forth_r_fetch:
-
-    LDR X9, [SP]               // peek x from return stack
-    STR X9, [X19, #-CELL]!     // push x to data stack
+    SAVE_TOP
+    LDR X20, [SP]              // x, which stays there
 .Lforth_r_fetch_end:
     RET
 
@@ -421,10 +414,10 @@ forth_r_fetch:
 // Two 16-byte slots, one to an item, as two >R make: so R> and R@ work on them.
 .global forth_two_to_r
 forth_two_to_r:
-
-    LDP X9, X10, [X19], #2*CELL // X9 = x2 (top), X10 = x1
-    STR X10, [SP, #-16]!       // x1
-    STR X9, [SP, #-16]!        // x2, on top
+    LDP X9, X10, [X19], #2*CELL    // X9 = x1, X10 = the new top
+    STR X9, [SP, #-16]!        // x1
+    STR X20, [SP, #-16]!       // x2, on top
+    MOV X20, X10
 .Lforth_two_to_r_end:
     RET
 
@@ -432,10 +425,10 @@ forth_two_to_r:
 // Move the top pair of the return stack back: R> R> SWAP.
 .global forth_two_r_from
 forth_two_r_from:
-
     LDR X9, [SP], #16          // X9 = x2
     LDR X10, [SP], #16         // X10 = x1
-    STP X9, X10, [X19, #-2*CELL]!
+    STP X10, X20, [X19, #-2*CELL]!  // x1 on what was the top
+    MOV X20, X9                // top = x2
 .Lforth_two_r_from_end:
     RET
 
@@ -443,53 +436,45 @@ forth_two_r_from:
 // Copy the top pair of the return stack: R> R> 2DUP >R >R SWAP.
 .global forth_two_r_fetch
 forth_two_r_fetch:
-
     LDR X9, [SP]               // X9 = x2
     LDR X10, [SP, #16]         // X10 = x1, one slot down
-    STP X9, X10, [X19, #-2*CELL]!
+    STP X10, X20, [X19, #-2*CELL]!  // x1 on what was the top
+    MOV X20, X9                // top = x2
 .Lforth_two_r_fetch_end:
     RET
 
 // + ( a b -- a+b )
 .global forth_add
 forth_add:
-
-    LDR X9, [X19], #CELL      // pop b
-    LDR X10, [X19]             // a
-    ADD X10, X10, X9
-    STR X10, [X19]             // top = a+b
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    ADD X20, X9, X20
 .Lforth_add_end:
     RET
 
 // - ( a b -- a-b )
 .global forth_sub
 forth_sub:
-
-    LDR X9, [X19], #CELL      // pop b
-    LDR X10, [X19]             // a
-    SUB X10, X10, X9
-    STR X10, [X19]             // top = a-b
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    SUB X20, X9, X20
 .Lforth_sub_end:
     RET
 
 // NEGATE ( a -- -a )
 .global forth_negate
 forth_negate:
-
-    LDR X9, [X19]
-    NEG X9, X9
-    STR X9, [X19]
+    NEED 1
+    NEG X20, X20
 .Lforth_negate_end:
     RET
 
 // * ( a b -- a*b )
 .global forth_mul
 forth_mul:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    MUL X10, X10, X9
-    STR X10, [X19]              // top = a*b
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    MUL X20, X9, X20
 .Lforth_mul_end:
     RET
 
@@ -497,18 +482,17 @@ forth_mul:
 // Division by zero returns 0 0.
 .global forth_divmod
 forth_divmod:
-
-    LDR X9, [X19]              // X9 = b (divisor)
-    CBZ X9, .Ldivmod_zero
-    LDR X10, [X19, #CELL]      // X10 = a (dividend)
-    SDIV X11, X10, X9           // X11 = quot = a / b
-    MSUB X12, X11, X9, X10     // X12 = rem = a - quot*b
-    STR X12, [X19, #CELL]      // second = rem
-    STR X11, [X19]             // top = quot
+    NEED 2
+    CBZ X20, .Ldivmod_zero
+    LDR X10, [X19]             // dividend a
+    SDIV X11, X10, X20         // quotient
+    MSUB X12, X11, X20, X10    // remainder = a - quotient * b
+    STR X12, [X19]
+    MOV X20, X11
     RET
 .Ldivmod_zero:
-    STR XZR, [X19, #CELL]      // rem = 0
-    STR XZR, [X19]             // quot = 0
+    STR XZR, [X19]
+    MOV X20, XZR
     RET
 
 // ---------- Double-Cell Arithmetic ----------
@@ -517,11 +501,9 @@ forth_divmod:
 // Double-cell: high word on top, low word below.
 .global forth_s_to_d
 forth_s_to_d:
-    LDR X9, [X19]               // n
-    ASR X10, X9, #63            // high = sign extension
-    SUB X19, X19, #CELL         // make room
-    STR X9, [X19, #CELL]        // low word (second)
-    STR X10, [X19]              // high word (top)
+    NEED 1
+    SAVE_TOP                   // the low cell
+    ASR X20, X20, #63          // the high cell: the sign, all through
 .Lforth_s_to_d_end:
     RET
 
@@ -529,12 +511,11 @@ forth_s_to_d:
 // Double-cell result: high word on top, low word below.
 .global forth_um_star
 forth_um_star:
-    LDR X9, [X19]               // u2
-    LDR X10, [X19, #CELL]       // u1
-    MUL X11, X10, X9            // low 64 bits
-    UMULH X12, X10, X9          // high 64 bits (unsigned)
-    STR X11, [X19, #CELL]       // low word (second)
-    STR X12, [X19]              // high word (top)
+    NEED 2
+    LDR X9, [X19]
+    MUL X10, X9, X20           // low cell
+    UMULH X20, X9, X20         // high cell, the top
+    STR X10, [X19]
 .Lforth_um_star_end:
     RET
 
@@ -542,12 +523,11 @@ forth_um_star:
 // Double-cell result: high word on top, low word below.
 .global forth_m_star
 forth_m_star:
-    LDR X9, [X19]               // n2
-    LDR X10, [X19, #CELL]       // n1
-    MUL X11, X10, X9            // low 64 bits
-    SMULH X12, X10, X9          // high 64 bits (signed)
-    STR X11, [X19, #CELL]       // low word (second)
-    STR X12, [X19]              // high word (top)
+    NEED 2
+    LDR X9, [X19]
+    MUL X10, X9, X20           // low cell
+    SMULH X20, X9, X20         // high cell, the top
+    STR X10, [X19]
 .Lforth_m_star_end:
     RET
 
@@ -557,17 +537,18 @@ forth_m_star:
 // ARM64 has no 128/64 divide — use software binary long division.
 .global forth_um_divmod
 forth_um_divmod:
-    LDR X11, [X19]              // divisor
+    NEED 3
+    MOV X11, X20                // divisor
     CBZ X11, .Lum_divmod_zero
-    LDR X10, [X19, #CELL]       // ud-high (on top after divisor)
-    LDR X9, [X19, #2*CELL]      // ud-low (deepest)
+    LDR X10, [X19]              // ud-high (on top after divisor)
+    LDR X9, [X19, #CELL]        // ud-low (deepest)
     // Fast path: if high word is 0, use hardware UDIV
     CBNZ X10, .Lum_divmod_full
     UDIV X12, X9, X11           // quotient = low / divisor
     MSUB X13, X12, X11, X9     // remainder = low - quot*divisor
-    ADD X19, X19, #CELL         // drop one (3 in, 2 out)
-    STR X13, [X19, #CELL]       // remainder (second)
-    STR X12, [X19]              // quotient (top)
+    DROPN 1                     // drop one (3 in, 2 out)
+    STR X13, [X19]              // remainder (second)
+    MOV X20, X12                // quotient (top)
     RET
 .Lum_divmod_full:
     // Full 128/64 binary long division
@@ -619,27 +600,28 @@ forth_um_divmod:
     SUBS X14, X14, #1
     B.NE .Lum_div_lo_loop
     // X12 = quotient, X13 = remainder
-    ADD X19, X19, #CELL
-    STR X13, [X19, #CELL]       // remainder (second)
-    STR X12, [X19]              // quotient (top)
+    DROPN 1
+    STR X13, [X19]              // remainder (second)
+    MOV X20, X12                // quotient (top)
     RET
 .Lum_divmod_zero:
-    ADD X19, X19, #CELL
-    STR XZR, [X19, #CELL]
+    DROPN 1
     STR XZR, [X19]
+    MOV X20, XZR
     RET
 
 // SM/REM ( d n1 -- n2 n3 )  Symmetric (truncating) signed divide.
 // Implemented via UM/MOD with sign handling.
 .global forth_sm_rem
 forth_sm_rem:
+    NEED 3
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
-    LDR X23, [X19]              // divisor (n1)
+    MOV X23, X20                // divisor (n1)
     CBZ X23, .Lsm_rem_zero
-    LDR X24, [X19, #CELL]       // d-high
-    LDR X25, [X19, #2*CELL]     // d-low
+    LDR X24, [X19]              // d-high
+    LDR X25, [X19, #CELL]       // d-low
     // Save signs: X26 = sign of dividend (d-high), X23 sign already in X23
     MOV X26, X24                // save d-high for sign
     // Make dividend positive
@@ -658,12 +640,12 @@ forth_sm_rem:
     NEG X9, X23
 .Lsm_rem_pos_n:
     // Do unsigned divide: (X25:X24) / X9
-    STR X25, [X19, #2*CELL]     // ud-low
-    STR X24, [X19, #CELL]       // ud-high
-    STR X9, [X19]               // divisor (positive)
+    STR X25, [X19, #CELL]       // ud-low
+    STR X24, [X19]              // ud-high
+    MOV X20, X9                 // divisor (positive)
     BL forth_um_divmod           // ( rem quot )
-    LDR X9, [X19]               // quotient
-    LDR X10, [X19, #CELL]       // remainder
+    MOV X9, X20                 // quotient
+    LDR X10, [X19]              // remainder
     // Fix signs: remainder has sign of dividend, quotient negative if signs differ
     // If dividend was negative, negate remainder
     TST X26, X26
@@ -676,16 +658,16 @@ forth_sm_rem:
     B.GE .Lsm_rem_quot_ok
     NEG X9, X9
 .Lsm_rem_quot_ok:
-    STR X10, [X19, #CELL]       // remainder
-    STR X9, [X19]               // quotient
+    STR X10, [X19]              // remainder
+    MOV X20, X9                 // quotient
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 .Lsm_rem_zero:
-    ADD X19, X19, #CELL
-    STR XZR, [X19, #CELL]
+    DROPN 1
     STR XZR, [X19]
+    MOV X20, XZR
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -695,13 +677,14 @@ forth_sm_rem:
 // Like SM/REM but adjusts when remainder and divisor have different signs.
 .global forth_fm_mod
 forth_fm_mod:
+    NEED 3
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
-    LDR X23, [X19]              // divisor (n1)
+    MOV X23, X20                // divisor (n1)
     CBZ X23, .Lfm_mod_zero
-    LDR X24, [X19, #CELL]       // d-high
-    LDR X25, [X19, #2*CELL]     // d-low
+    LDR X24, [X19]              // d-high
+    LDR X25, [X19, #CELL]       // d-low
     MOV X26, X24                // save d-high for sign
     // Make dividend positive
     TST X24, X24
@@ -718,12 +701,12 @@ forth_fm_mod:
     NEG X9, X23
 .Lfm_pos_n:
     // Unsigned divide: (X25:X24) / X9
-    STR X25, [X19, #2*CELL]
-    STR X24, [X19, #CELL]
-    STR X9, [X19]
+    STR X25, [X19, #CELL]
+    STR X24, [X19]
+    MOV X20, X9
     BL forth_um_divmod
-    LDR X9, [X19]               // quotient
-    LDR X10, [X19, #CELL]       // remainder
+    MOV X9, X20                 // quotient
+    LDR X10, [X19]              // remainder
     // Fix signs (same as SM/REM first)
     TST X26, X26
     B.GE .Lfm_rem_ok
@@ -742,119 +725,101 @@ forth_fm_mod:
     ADD X10, X10, X23           // remainder += divisor
     SUB X9, X9, #1              // quotient -= 1
 .Lfm_done:
-    STR X10, [X19, #CELL]
-    STR X9, [X19]
+    STR X10, [X19]
+    MOV X20, X9
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 .Lfm_mod_zero:
-    ADD X19, X19, #CELL
-    STR XZR, [X19, #CELL]
+    DROPN 1
     STR XZR, [X19]
+    MOV X20, XZR
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 .global forth_one_plus
 forth_one_plus:
-
-    LDR X9, [X19]
-    ADD X9, X9, #1
-    STR X9, [X19]
+    NEED 1
+    ADD X20, X20, #1
 .Lforth_one_plus_end:
     RET
 
 // 1- ( a -- a-1 )
 .global forth_one_minus
 forth_one_minus:
-
-    LDR X9, [X19]
-    SUB X9, X9, #1
-    STR X9, [X19]
+    NEED 1
+    SUB X20, X20, #1
 .Lforth_one_minus_end:
     RET
 
 // ABS ( n -- |n| )
 .global forth_abs
 forth_abs:
-
-    LDR X9, [X19]
-    CMP X9, #0
-    CNEG X9, X9, LT            // negate if negative
-    STR X9, [X19]
+    NEED 1
+    CMP X20, #0
+    CNEG X20, X20, LT
 .Lforth_abs_end:
     RET
 
 // MIN ( a b -- min )
 .global forth_min
 forth_min:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSEL X10, X10, X9, LE      // X10 = (a <= b) ? a : b
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSEL X20, X9, X20, LE
 .Lforth_min_end:
     RET
 
 // MAX ( a b -- max )
 .global forth_max
 forth_max:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSEL X10, X10, X9, GE      // X10 = (a >= b) ? a : b
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSEL X20, X9, X20, GE
 .Lforth_max_end:
     RET
 
 // = ( a b -- flag )
 .global forth_equal
 forth_equal:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSETM X10, EQ              // -1 if equal, 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, EQ
 .Lforth_equal_end:
     RET
 
 // <> ( a b -- flag )
 .global forth_not_equal
 forth_not_equal:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSETM X10, NE              // -1 if not equal, 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, NE
 .Lforth_not_equal_end:
     RET
 
 // < ( a b -- flag )
 .global forth_less
 forth_less:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSETM X10, LT              // -1 if a < b, 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, LT
 .Lforth_less_end:
     RET
 
 // > ( a b -- flag )
 .global forth_greater
 forth_greater:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSETM X10, GT              // -1 if a > b, 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, GT
 .Lforth_greater_end:
     RET
 
@@ -863,110 +828,90 @@ forth_greater:
 // recompute a condition the CPU already has in its flags.
 .global forth_le
 forth_le:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSETM X10, LE              // -1 if a <= b, 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, LE
 .Lforth_le_end:
     RET
 
 // >= ( a b -- flag )
 .global forth_ge
 forth_ge:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    CMP X10, X9
-    CSETM X10, GE              // -1 if a >= b, 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, GE
 .Lforth_ge_end:
     RET
 
 // 0= ( a -- flag )
 .global forth_zero_equal
 forth_zero_equal:
-
-    LDR X9, [X19]
-    CMP X9, #0
-    CSETM X9, EQ               // -1 if zero, 0 otherwise
-    STR X9, [X19]
+    NEED 1
+    CMP X20, #0
+    CSETM X20, EQ
 .Lforth_zero_equal_end:
     RET
 
 // 0<> ( a -- flag )
 .global forth_zero_not_equal
 forth_zero_not_equal:
-
-    LDR X9, [X19]
-    CMP X9, #0
-    CSETM X9, NE               // -1 if not zero, 0 otherwise
-    STR X9, [X19]
+    NEED 1
+    CMP X20, #0
+    CSETM X20, NE
 .Lforth_zero_not_equal_end:
     RET
 
 // 0< ( a -- flag )
 .global forth_zero_less
 forth_zero_less:
-
-    LDR X9, [X19]
-    ASR X9, X9, #63            // -1 if negative, 0 if non-negative
-    STR X9, [X19]
+    NEED 1
+    ASR X20, X20, #63      // all ones or all zeros
 .Lforth_zero_less_end:
     RET
 
 // 0> ( a -- flag )
 .global forth_zero_greater
 forth_zero_greater:
-
-    LDR X9, [X19]
-    CMP X9, #0
-    CSETM X9, GT               // -1 if greater than zero, 0 otherwise
-    STR X9, [X19]
+    NEED 1
+    CMP X20, #0
+    CSETM X20, GT
 .Lforth_zero_greater_end:
     RET
 
 // AND ( a b -- a&b )
 .global forth_and
 forth_and:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    AND X10, X10, X9
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    AND X20, X9, X20
 .Lforth_and_end:
     RET
 
 // OR ( a b -- a|b )
 .global forth_or
 forth_or:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    ORR X10, X10, X9
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    ORR X20, X9, X20
 .Lforth_or_end:
     RET
 
 // XOR ( a b -- a^b )
 .global forth_xor
 forth_xor:
-
-    LDR X9, [X19], #CELL       // pop b
-    LDR X10, [X19]              // a
-    EOR X10, X10, X9
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    EOR X20, X9, X20
 .Lforth_xor_end:
     RET
 
 // INVERT ( a -- ~a )
 .global forth_invert
 forth_invert:
-
-    LDR X9, [X19]
-    MVN X9, X9
-    STR X9, [X19]
+    NEED 1
+    MVN X20, X20
 .Lforth_invert_end:
     RET
 
@@ -976,24 +921,20 @@ forth_invert:
 // mandatory Advanced SIMD in ARMv8-A.
 .global forth_popcount
 forth_popcount:
-
-    LDR X9, [X19]
-    FMOV D0, X9
-    CNT V0.8B, V0.8B
-    ADDV B0, V0.8B
-    FMOV W9, S0
-    STR X9, [X19]
+    NEED 1
+    FMOV D0, X20
+    CNT V0.8B, V0.8B           // bits per byte
+    ADDV B0, V0.8B             // sum the eight bytes
+    FMOV W20, S0
     RET
 
 // LSHIFT ( x1 u -- x2 )
 // Logical left shift
 .global forth_lshift
 forth_lshift:
-
-    LDR X9, [X19], #CELL       // pop shift count
-    LDR X10, [X19]              // x1
-    LSL X10, X10, X9
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    LSL X20, X9, X20
 .Lforth_lshift_end:
     RET
 
@@ -1001,11 +942,9 @@ forth_lshift:
 // Logical right shift
 .global forth_rshift
 forth_rshift:
-
-    LDR X9, [X19], #CELL       // pop shift count
-    LDR X10, [X19]              // x1
-    LSR X10, X10, X9
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    LSR X20, X9, X20
 .Lforth_rshift_end:
     RET
 
@@ -1013,10 +952,8 @@ forth_rshift:
 // Arithmetic right shift by 1 (floor of x/2)
 .global forth_two_div
 forth_two_div:
-
-    LDR X9, [X19]
-    ASR X9, X9, #1
-    STR X9, [X19]
+    NEED 1
+    ASR X20, X20, #1
 .Lforth_two_div_end:
     RET
 
@@ -1024,12 +961,10 @@ forth_two_div:
 // Unsigned less-than comparison
 .global forth_u_less
 forth_u_less:
-
-    LDR X9, [X19], #CELL       // pop u2
-    LDR X10, [X19]              // u1
-    CMP X10, X9
-    CSETM X10, LO              // -1 if u1 < u2 (unsigned), 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, LO
 .Lforth_u_less_end:
     RET
 
@@ -1037,12 +972,10 @@ forth_u_less:
 // Unsigned less-or-equal
 .global forth_u_le
 forth_u_le:
-
-    LDR X9, [X19], #CELL       // pop u2
-    LDR X10, [X19]              // u1
-    CMP X10, X9
-    CSETM X10, LS              // -1 if u1 <= u2 (unsigned), 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, LS
 .Lforth_u_le_end:
     RET
 
@@ -1050,12 +983,10 @@ forth_u_le:
 // Unsigned greater-or-equal
 .global forth_u_ge
 forth_u_ge:
-
-    LDR X9, [X19], #CELL       // pop u2
-    LDR X10, [X19]              // u1
-    CMP X10, X9
-    CSETM X10, HS              // -1 if u1 >= u2 (unsigned), 0 otherwise
-    STR X10, [X19]
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, HS
 .Lforth_u_ge_end:
     RET
 
@@ -1065,10 +996,8 @@ forth_u_ge:
 // Read 8-byte cell from address
 .global forth_fetch
 forth_fetch:
-
-    LDR X9, [X19]              // addr
-    LDR X9, [X9]               // [addr]
-    STR X9, [X19]              // replace top
+    NEED 1
+    LDR X20, [X20]
 .Lforth_fetch_end:
     RET
 
@@ -1076,10 +1005,9 @@ forth_fetch:
 // Write 8-byte cell to address
 .global forth_store
 forth_store:
-
-    LDR X9, [X19], #CELL      // pop addr
-    LDR X10, [X19], #CELL     // pop x
-    STR X10, [X9]              // [addr] = x
+    LDP X9, X10, [X19], #2*CELL    // X9 = x, X10 = the new top
+    STR X9, [X20]
+    MOV X20, X10
 .Lforth_store_end:
     RET
 
@@ -1087,12 +1015,11 @@ forth_store:
 // Add n to the cell at address
 .global forth_plus_store
 forth_plus_store:
-
-    LDR X9, [X19], #CELL      // pop addr
-    LDR X10, [X19], #CELL     // pop n
-    LDR X11, [X9]
-    ADD X11, X11, X10
-    STR X11, [X9]              // [addr] += n
+    LDP X9, X10, [X19], #2*CELL    // X9 = n, X10 = the new top
+    LDR X11, [X20]
+    ADD X11, X11, X9
+    STR X11, [X20]
+    MOV X20, X10
 .Lforth_plus_store_end:
     RET
 
@@ -1101,11 +1028,10 @@ forth_plus_store:
 // LDP and STP put their FIRST register at the LOWER address.
 .global forth_two_store
 forth_two_store:
-
-    LDP X9, X10, [X19]         // X9 = addr (top), X10 = x2
-    LDR X11, [X19, #2*CELL]    // X11 = x1
-    STP X10, X11, [X9]         // [addr] = x2, [addr+CELL] = x1
-    ADD X19, X19, #3*CELL      // pop all three
+    LDP X9, X10, [X19], #2*CELL    // X9 = x2, X10 = x1
+    LDR X11, [X19], #CELL          // the new top
+    STP X9, X10, [X20]
+    MOV X20, X11
 .Lforth_two_store_end:
     RET
 
@@ -1113,10 +1039,9 @@ forth_two_store:
 // Fetch x2 from address and x1 from the cell after it
 .global forth_two_fetch
 forth_two_fetch:
-
-    LDR X9, [X19]              // addr
-    LDP X10, X11, [X9]         // X10 = x2 = [addr], X11 = x1 = [addr+CELL]
-    STP X10, X11, [X19, #-CELL]!  // push: x2 on top, x1 replaces addr
+    NEED 1
+    LDP X20, X9, [X20]             // x2 is the top, X9 = x1
+    STR X9, [X19, #-CELL]!
 .Lforth_two_fetch_end:
     RET
 
@@ -1124,10 +1049,8 @@ forth_two_fetch:
 // Read 1 byte from address, zero-extended
 .global forth_cfetch
 forth_cfetch:
-
-    LDR X9, [X19]
-    LDRB W9, [X9]
-    STR X9, [X19]
+    NEED 1
+    LDRB W20, [X20]
 .Lforth_cfetch_end:
     RET
 
@@ -1135,46 +1058,43 @@ forth_cfetch:
 // Write 1 byte to address
 .global forth_cstore
 forth_cstore:
-
-    LDR X9, [X19], #CELL      // pop addr
-    LDR X10, [X19], #CELL     // pop byte
-    STRB W10, [X9]
+    LDP X9, X10, [X19], #2*CELL    // X9 = x, X10 = the new top
+    STRB W9, [X20]
+    MOV X20, X10
 .Lforth_cstore_end:
     RET
 
 // W@ (16-bit fetch, zero-extended) ( addr -- u )
 .global forth_wfetch
 forth_wfetch:
-    LDR X9, [X19]
-    LDRH W9, [X9]
-    STR X9, [X19]
+    NEED 1
+    LDRH W20, [X20]
 .Lforth_wfetch_end:
     RET
 
 // W! (16-bit store, low 16 bits) ( x addr -- )
 .global forth_wstore
 forth_wstore:
-    LDR X9, [X19], #CELL      // pop addr
-    LDR X10, [X19], #CELL     // pop x
-    STRH W10, [X9]
+    LDP X9, X10, [X19], #2*CELL    // X9 = x, X10 = the new top
+    STRH W9, [X20]
+    MOV X20, X10
 .Lforth_wstore_end:
     RET
 
 // L@ (32-bit fetch, zero-extended) ( addr -- u )
 .global forth_lfetch
 forth_lfetch:
-    LDR X9, [X19]
-    LDR W9, [X9]              // 32-bit load zero-extends into X9
-    STR X9, [X19]
+    NEED 1
+    LDR W20, [X20]
 .Lforth_lfetch_end:
     RET
 
 // L! (32-bit store, low 32 bits) ( x addr -- )
 .global forth_lstore
 forth_lstore:
-    LDR X9, [X19], #CELL      // pop addr
-    LDR X10, [X19], #CELL     // pop x
-    STR W10, [X9]
+    LDP X9, X10, [X19], #2*CELL    // X9 = x, X10 = the new top
+    STR W9, [X20]
+    MOV X20, X10
 .Lforth_lstore_end:
     RET
 
@@ -1182,28 +1102,26 @@ forth_lstore:
 // Generic ioctl from Forth. ret = kernel result (negative errno on failure).
 .global forth_ioctl
 forth_ioctl:
-    LDR X2, [X19]            // argp (top)
-    LDR X1, [X19, #CELL]     // request
-    LDR X0, [X19, #(2*CELL)] // fd
-    ADD X19, X19, #(2*CELL)  // pop argp, request; result replaces fd slot
+    NEED 3
+    MOV X2, X20                    // argp (top)
+    LDP X1, X0, [X19], #2*CELL     // request, fd
     STP X29, X30, [SP, #-16]!
     BL platform_ioctl
     LDP X29, X30, [SP], #16
-    STR X0, [X19]
+    MOV X20, X0
     RET
 
 // (mmap-dev) ( fd offset size -- addr )
 // Shared read/write mmap of a device fd at a byte offset (a device buffer).
 .global forth_mmap_dev
 forth_mmap_dev:
-    LDR X1, [X19]            // size (top)
-    LDR X2, [X19, #CELL]     // offset
-    LDR X0, [X19, #(2*CELL)] // fd
-    ADD X19, X19, #(2*CELL)
+    NEED 3
+    MOV X1, X20                    // size (top)
+    LDP X2, X0, [X19], #2*CELL     // offset, fd
     STP X29, X30, [SP, #-16]!
     BL platform_mmap_dev
     LDP X29, X30, [SP], #16
-    STR X0, [X19]
+    MOV X20, X0
     RET
 
 // FILL32 ( value addr count -- )
@@ -1211,10 +1129,10 @@ forth_mmap_dev:
 // Fast block fill for 32bpp pixel buffers (clear, fill-rect rows).
 .global forth_fill32
 forth_fill32:
-    LDR X2, [X19]            // count (top)
-    LDR X1, [X19, #CELL]     // addr
-    LDR X0, [X19, #(2*CELL)] // value (low 32 bits used)
-    ADD X19, X19, #(3*CELL)  // pop all three
+    MOV X2, X20              // count (top)
+    LDR X1, [X19]            // addr
+    LDR X0, [X19, #CELL]     // value (low 32 bits used)
+    DROPN 3                  // pop all three
 .Lfill32_loop:
     CBZ X2, .Lfill32_done
     STR W0, [X1], #4         // store value, post-increment addr by 4
@@ -1230,23 +1148,24 @@ forth_fill32:
 forth_dlopen:
     STP X29, X30, [SP, #-16]!
     BL platform_flush
-    LDR X0, [X19]
+    NEED 1
+    MOV X0, X20
     BL platform_dlopen
     LDP X29, X30, [SP], #16
-    STR X0, [X19]
+    MOV X20, X0
     B break_check
 
 // (dlsym) ( handle zaddr -- fnptr )
 // Resolve a symbol in an open library. 0 on failure.
 .global forth_dlsym
 forth_dlsym:
-    LDR X1, [X19]            // zaddr (top)
-    LDR X0, [X19, #CELL]     // handle
-    ADD X19, X19, #CELL
+    NEED 2
+    MOV X1, X20                    // zaddr (top)
+    LDR X0, [X19], #CELL           // handle
     STP X29, X30, [SP, #-16]!
     BL platform_dlsym
     LDP X29, X30, [SP], #16
-    STR X0, [X19]
+    MOV X20, X0
     B break_check
 
 // (ccall) ( arg1 .. argN nargs fnptr -- ret )
@@ -1260,37 +1179,38 @@ forth_ccall:
     STP X29, X30, [SP, #-16]!
     MOV X29, SP
     BL platform_flush        // the C function may print for itself, or wait
-    LDR X9, [X19]            // fnptr (top)
-    LDR X10, [X19, #CELL]    // nargs
-    ADD X19, X19, #(2*CELL)  // pop fnptr + nargs; args remain
+    POP X9                   // fnptr
+    POP X10                  // nargs; the args remain
+    SAVE_TOP                 // the last of them to memory, with the others
+    LDR XZR, [X19, X10, LSL #3]     // are there that many?
     // arg K sits at [DSP + (nargs-K)*8]; load registers in C-parameter order
     CBZ X10, .Lccall_go
     SUB X11, X10, #1
-    LDR X0, [X19, X11, LSL #3]    // arg1
+    LDR X0, [X19, X11, LSL #3]  // arg1
     CMP X10, #2
     B.LO .Lccall_go
     SUB X11, X10, #2
-    LDR X1, [X19, X11, LSL #3]    // arg2
+    LDR X1, [X19, X11, LSL #3]  // arg2
     CMP X10, #3
     B.LO .Lccall_go
     SUB X11, X10, #3
-    LDR X2, [X19, X11, LSL #3]    // arg3
+    LDR X2, [X19, X11, LSL #3]  // arg3
     CMP X10, #4
     B.LO .Lccall_go
     SUB X11, X10, #4
-    LDR X3, [X19, X11, LSL #3]    // arg4
+    LDR X3, [X19, X11, LSL #3]  // arg4
     CMP X10, #5
     B.LO .Lccall_go
     SUB X11, X10, #5
-    LDR X4, [X19, X11, LSL #3]    // arg5
+    LDR X4, [X19, X11, LSL #3]  // arg5
     CMP X10, #6
     B.LO .Lccall_go
     SUB X11, X10, #6
-    LDR X5, [X19, X11, LSL #3]    // arg6
+    LDR X5, [X19, X11, LSL #3]  // arg6
 .Lccall_go:
-    ADD X19, X19, X10, LSL #3     // pop all the args
+    ADD X19, X19, X10, LSL #3   // drop the args: [X19] is what was under them
     BLR X9
-    STR X0, [X19, #-CELL]!        // push the C return value
+    MOV X20, X0                 // the C return value is the top
     LDP X29, X30, [SP], #16
     // falls through: a Ctrl-C that landed inside the C function is due now
 
@@ -1357,10 +1277,12 @@ forth_ccallf_f:
     STR X23, [SP, #-16]!
     MOV X23, #1                 // float return
 .Lccallf_common:
-    LDR X9,  [X19]              // fnptr (top)
-    LDR X10, [X19, #CELL]       // nfloat
-    LDR X11, [X19, #(2*CELL)]   // nint
-    ADD X19, X19, #(3*CELL)     // pop fnptr + nfloat + nint; args remain
+    POP X9                      // fnptr
+    POP X10                     // nfloat
+    POP X11                     // nint; the args remain
+    SAVE_TOP                    // the last of them to memory, with the others
+    ADD X12, X10, X11
+    LDR XZR, [X19, X12, LSL #3] // are there that many?
     // Floats sit on top: fargJ at [DSP + (nfloat-J)*8].
     CBZ X10, .Lccallf_ints
     SUB X12, X10, #1
@@ -1436,12 +1358,12 @@ forth_ccallf_f:
     SUB X12, X11, #8
     LDR X7, [X13, X12, LSL #3]
 .Lccallf_go:
-    ADD X19, X19, X11, LSL #3   // pop the integer args
-    ADD X19, X19, X10, LSL #3   // pop the float args
+    ADD X19, X19, X11, LSL #3  // pop the integer args
+    ADD X19, X19, X10, LSL #3  // pop the float args
     BLR X9
     CBZ X23, 1f
     FMOV W0, S0                 // float return: hand back the f32 bit pattern
-1:  STR X0, [X19, #-CELL]!      // push the C return value
+1:  MOV X20, X0                 // the C return value is the top
     LDR X23, [SP], #16
     LDP X29, X30, [SP], #16
     B break_check
@@ -1453,16 +1375,15 @@ forth_ccallf_f:
 // than an infinity, so a bad ratio is silence and not a wild value.
 .global forth_to_f32
 forth_to_f32:
-    LDR X9, [X19], #CELL        // pop d
-    LDR X10, [X19]              // n
-    CBZ X9, 1f
+    NEED 2
+    LDR X10, [X19], #CELL      // the number
+    CBZ X20, 1f                // a scale of 0: the answer is 0.0
     SCVTF S0, X10
-    SCVTF S1, X9
+    SCVTF S1, X20
     FDIV S0, S0, S1
-    FMOV W11, S0                // writing W zeroes the upper half of X11
-    STR X11, [X19]
+    FMOV W20, S0
     RET
-1:  STR XZR, [X19]
+1:  MOV X20, XZR
     RET
 
 // ---------- EMIT (Forth-level) ----------
@@ -1470,7 +1391,7 @@ forth_to_f32:
 .global forth_emit
 forth_emit:
 
-    LDR X0, [X19], #CELL      // pop char
+    POP X0                    // pop char
     B platform_emit            // tail call
 
 // ---------- KEY (Forth-level) ----------
@@ -1481,7 +1402,7 @@ forth_key:
     STP X29, X30, [SP, #-16]!
     BL platform_raw_mode       // lazily enter raw mode on first interactive input
     BL platform_key            // X0 = character
-    STR X0, [X19, #-CELL]!    // push char
+    PUSH X0                   // push char
     LDP X29, X30, [SP], #16
     RET
 
@@ -1506,7 +1427,7 @@ forth_accept:
     STR X10, [X9]
 
     // Push result: count
-    STR X0, [X19, #-CELL]!
+    PUSH X0
     RET
 .Laccept_bye:
     B platform_bye
@@ -1524,8 +1445,8 @@ accept_line:
     BL platform_raw_mode        // lazily enter raw mode on first interactive input
 
     // Pop args from data stack: top = max_len, second = buf_addr
-    LDR X24, [X19], #CELL      // X24 = max_len (top)
-    LDR X23, [X19], #CELL      // X23 = buf_addr (second)
+    POP X24                    // X24 = max_len (top)
+    POP X23                    // X23 = buf_addr (second)
     MOV X25, #0                 // X25 = count
 
 .Laccept_loop:
@@ -1613,8 +1534,8 @@ forth_number:
     STP X27, X28, [SP, #-16]!
 
     // Pop args: top = len, second = addr
-    LDR X24, [X19], #CELL      // X24 = len (top)
-    LDR X23, [X19], #CELL      // X23 = addr (second)
+    POP X24                    // X24 = len (top)
+    POP X23                    // X23 = addr (second)
     // Save original addr/len for failure case
     MOV X27, X23                // X27 = orig addr
     MOV X28, X24                // X28 = orig len
@@ -1724,16 +1645,16 @@ forth_number:
 
 .Lnum_success:
     // Push n and true: ( -- n true )
-    STR X25, [X19, #-CELL]!    // push n
+    PUSH X25                   // push n
     MOV X9, #-1
-    STR X9, [X19, #-CELL]!     // push true (-1)
+    PUSH X9                    // push true (-1)
     B .Lnum_exit
 
 .Lnum_fail:
     // Push c-addr, u, and false: ( -- c-addr u false )
-    STR X27, [X19, #-CELL]!    // push c-addr
-    STR X28, [X19, #-CELL]!    // push u
-    STR XZR, [X19, #-CELL]!    // push false (0)
+    PUSH X27                   // push c-addr
+    PUSH X28                   // push u
+    PUSH XZR                   // push false (0)
 
 .Lnum_exit:
     LDP X27, X28, [SP], #16
@@ -1759,8 +1680,8 @@ forth_find:
     STP X27, X28, [SP, #-16]!
 
     // Pop args: top = u (length), second = c-addr
-    LDR X24, [X19], #CELL      // X24 = search length (top)
-    LDR X23, [X19], #CELL      // X23 = search c-addr (second)
+    POP X24                    // X24 = search length (top)
+    POP X23                    // X23 = search c-addr (second)
 
     CBZ X24, .Lfind_not_found
 
@@ -1821,7 +1742,7 @@ forth_find:
     AND X9, X9, #~7             // round down to 8-byte boundary
     // Push xt and flag
     LDR X9, [X25, X9]           // X9 = xt
-    STR X9, [X19, #-CELL]!      // push xt
+    PUSH X9                     // push xt
     // Check flags: IMMEDIATE, COMPILE_ONLY, or normal
     // Flag encoding:  1 = IMMEDIATE
     //                -1 = normal
@@ -1836,19 +1757,19 @@ forth_find:
     TST W26, #F_COMPILE_ONLY
     B.NE .Lfind_compile_only
     MOV X9, #-1
-    STR X9, [X19, #-CELL]!      // push -1 (normal)
+    PUSH X9                     // push -1 (normal)
     B .Lfind_done
 .Lfind_immediate:
     MOV X9, #1
-    STR X9, [X19, #-CELL]!      // push 1 (immediate)
+    PUSH X9                     // push 1 (immediate)
     B .Lfind_done
 .Lfind_compile_only:
     MOV X9, #-2
-    STR X9, [X19, #-CELL]!      // push -2 (compile-only)
+    PUSH X9                     // push -2 (compile-only)
     B .Lfind_done
 .Lfind_imm_co:
     MOV X9, #2
-    STR X9, [X19, #-CELL]!      // push 2 (immediate + compile-only)
+    PUSH X9                     // push 2 (immediate + compile-only)
     B .Lfind_done
 
 .Lfind_next:
@@ -1857,9 +1778,9 @@ forth_find:
 
 .Lfind_not_found:
     // Return original c-addr u 0
-    STR X23, [X19, #-CELL]!     // push c-addr
-    STR X24, [X19, #-CELL]!     // push u
-    STR XZR, [X19, #-CELL]!     // push 0
+    PUSH X23                    // push c-addr
+    PUSH X24                    // push u
+    PUSH XZR                    // push 0
     MOV X1, #0                  // no header
 
 .Lfind_done:
@@ -1900,8 +1821,8 @@ forth_parse_word:
     STR X12, [X9]
     // No word: return ( 0 0 ). u = 0 is the signal; the c-addr is a deliberate
     // NULL — callers must check u before fetching (CHAR/[CHAR] do), never deref.
-    STR XZR, [X19, #-CELL]!      // c-addr = 0
-    STR XZR, [X19, #-CELL]!      // u = 0
+    PUSH XZR                     // c-addr = 0
+    PUSH XZR                     // u = 0
     RET
 
 .Lpw_found:
@@ -1926,8 +1847,8 @@ forth_parse_word:
     STR X15, [X9]                 // for (name-end?)
     SUB X15, X15, X14             // X15 = length
     // Push c-addr and u (c-addr second, u on top)
-    STR X14, [X19, #-CELL]!       // push c-addr
-    STR X15, [X19, #-CELL]!       // push u (on top)
+    PUSH X14                      // push c-addr
+    PUSH X15                      // push u (on top)
     RET
 
 // (name-end?) ( -- flag )
@@ -1947,7 +1868,7 @@ forth_name_end_query:
     LDR X11, [X9]
     CMP X10, X11
     CSETM X9, EQ
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- EXECUTE (Forth-level) ----------
@@ -1956,7 +1877,7 @@ forth_name_end_query:
 .global forth_execute
 forth_execute:
 
-    LDR X9, [X19], #CELL         // pop xt
+    POP X9                       // pop xt
     BR X9                         // tail-call
 
 // ---------- print_signed (internal helper) ----------
@@ -2022,7 +1943,7 @@ forth_execute:
 forth_dot:
 
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19], #CELL       // pop n
+    POP X0                     // pop n
     BL .Lprint_signed
     MOV X0, #' '
     BL platform_emit
@@ -2040,7 +1961,7 @@ forth_dot_s:
     // Compute depth = (sp0 - DSP) / CELL
     TLS_ADDR X9, sp0
     LDR X23, [X9]               // X23 = sp0
-    SUB X23, X23, X19           // X23 = sp0 - DSP (byte diff)
+    SUB X23, X23, X19  // X23 = sp0 - DSP (byte diff)
     ASR X23, X23, #3            // X23 = depth
 
     // Print '<'
@@ -2061,20 +1982,25 @@ forth_dot_s:
     CMP X23, #0
     B.LE .Lds_done
 
-    // Walk from bottom (DSP + (depth-1)*CELL) to top (DSP)
-    SUB X24, X23, #1
-    LSL X24, X24, #3            // X24 = (depth-1)*CELL
-    ADD X24, X19, X24           // X24 = bottom item address
+    // Walk from the bottom (DSP + (depth-2)*CELL) to the second (DSP); then the top
+    SUB X24, X23, #2
+    ADD X24, X19, X24, LSL #3   // X24 = bottom item address
 
 .Lds_loop:
     CMP X24, X19                // X24 >= DSP?
-    B.LO .Lds_done
+    B.LO .Lds_top
     LDR X0, [X24]               // load stack item
     BL .Lprint_signed
     MOV X0, #' '
     BL platform_emit
     SUB X24, X24, #CELL
     B .Lds_loop
+
+.Lds_top:
+    MOV X0, X20
+    BL .Lprint_signed
+    MOV X0, #' '
+    BL platform_emit
 
 .Lds_done:
     LDP X23, X24, [SP], #16
@@ -2169,11 +2095,9 @@ msg_uncaught_nl: .ascii "\n"
 //
 .global forth_lit
 forth_lit:
-
-    LDR X9, [X30]                  // inline value (LR points to it)
-    STR X9, [X19, #-CELL]!        // push to stack
-    ADD X30, X30, #CELL            // skip past value
-    RET                            // continue execution (jumps to updated LR)
+    SAVE_TOP
+    LDR X20, [X30], #CELL      // the value; LR past it
+    RET
 
 // ---------- compile_call (internal) ----------
 // Compile a BL instruction at the code pointer to the address in X0.
@@ -2537,7 +2461,7 @@ tail_no_frame:
 // A constant's number and a created word's body address wait like a number that
 // was typed. Each is the first cell of the word's record, and nothing writes that
 // cell once the word is complete.  2 to 5 instructions if a number is pushed after
-// all, 3 for an address: ADRP X9, body ; ADD X9, X9, #low ; STR X9, [X19, #-8]!
+// all, 3 for an address: STR X20, [X19, #-8]! ; ADRP X20, body ; ADD X20, X20, #low
 compile_constant_ref:
     LDR X0, [X0, #-CELL]
     LDR X0, [X0]
@@ -2550,15 +2474,15 @@ compile_create_ref:
     B wait_push
 
 // Load the cell when the code runs, since `to` may write it at any time.
-//   ADRP X10, cell ; LDR X9, [X10, #low] ; STR X9, [X19, #-8]!   3 instructions
+//   STR X20, [X19, #-8]! ; ADRP X10, cell ; LDR X20, [X10, #low] 3 instructions
 compile_value_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
     CHECK_CODE 24
+    LAY kt_save
     LDR X0, [X0, #-CELL]            // the cell
     LDR W1, kt_fetch
     BL lay_at
-    BL lay_push
     LDP X29, X30, [SP], #16
     RET
 
@@ -2570,10 +2494,9 @@ compile_defer_ref:
     BL wait_flush                   // keeps X0
     CHECK_CODE 24
     LDR X0, [X0, #-CELL]
-    LDR W1, kt_fetch
+    LDR W1, kt_fetch9
     BL lay_at
-    LDR W9, ref_blr_tmpl
-    STR W9, [X21], #4
+    LAY ref_blr_tmpl
     LDP X29, X30, [SP], #16
     RET
 
@@ -2708,14 +2631,9 @@ compile_item:
     TBNZ X1, #2, copy_or_call       // WAIT_STACK
     TBNZ X1, #1, lay_flag           // WAIT_COMPARE
     CHECK_CODE 20
-    STP X29, X30, [SP, #-16]!
-    MOV X2, #9
-    BL lay_value
-    LDP X29, X30, [SP], #16
-lay_push:                           // STR X9, [X19, #-8]!
-    LDR W9, lit_push_tmpl
-    STR W9, [X21], #4
-    RET
+    LAY kt_save                     // STR X20, [X19, #-8]!
+    MOV X2, #20
+    B lay_value
 
 // An address takes two instructions. ADRP puts the address of its 4 KB page in a
 // register, anywhere within 4 GB of the code, and the next instruction adds the
@@ -2915,16 +2833,29 @@ known_fold:
     ADD X11, X11, X10, LSL #4       // the deepest of them
     MOV X24, XZR
 1:  LDP X9, X10, [X11], #16
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     ORR X24, X24, X10               // X24 = was any of them an address?
     SUB X14, X14, #1
     CBNZ X14, 1b
     BLR X0
-    MOV X25, X23                    // from the deepest result to the top
-2:  CMP X25, X19
-    B.LS 4f
+    CMP X19, X23
+    B.EQ 4f                         // no results
+    SUB X25, X23, #CELL             // what was the top item: the results are below
+2:  CMP X25, X19                    // from the deepest result to the top
+    B.LS 6f
     LDR X0, [X25, #-CELL]!
-    MOV X1, X24
+    BL 7f
+    B 2b
+6:  MOV X0, X20
+    BL 7f
+    MOV X19, X23
+    LDR X20, [X19, #-CELL]          // where the first push saved it
+4:  LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+// Result X0 waits in its turn.
+7:  MOV X1, X24
     ADR X9, data_base
     LDR X9, [X9]
     CMP X0, X9
@@ -2932,15 +2863,9 @@ known_fold:
     ADR X9, data_limit
     LDR X9, [X9]
     CMP X0, X9
-    B.LO 5f
+    B.LO wait_append
 3:  MOV X1, #WAIT_NUMBER
-5:  BL wait_append
-    B 2b
-4:  MOV X19, X23
-    LDP X25, X26, [SP], #16
-    LDP X23, X24, [SP], #16
-    LDP X29, X30, [SP], #16
-    RET
+    B wait_append
 
 // What to do for each K_ code: the routine, and what sets the word apart. They
 // compile what the primitive does with the value built in, and touch the deepest
@@ -2985,68 +2910,72 @@ known_table:
 
 // With an immediate, with the immediate negated, and with a register.
 kt_add:
+    ADD X20, X20, #0
+    SUB X20, X20, #0
+    ADD X20, X20, X10
+kt_sub:
+    SUB X20, X20, #0
+    ADD X20, X20, #0
+    SUB X20, X20, X10
+kt_cmp:
+    CMP X20, #0
+    CMN X20, #0
+    CMP X20, X10
+kt_add9:                            // for +! with its number known
     ADD X9, X9, #0
     SUB X9, X9, #0
     ADD X9, X9, X10
-kt_sub:
-    SUB X9, X9, #0
-    ADD X9, X9, #0
-    SUB X9, X9, X10
-kt_cmp:
-    CMP X9, #0
-    CMN X9, #0
-    CMP X9, X10
 // With an immediate and with a register. #1 is a run of one 1, not rotated: zero
 // in both the fields that say how long the run is and how far it is rotated.
 kt_and:
-    AND X9, X9, #1
-    AND X9, X9, X10
+    AND X20, X20, #1
+    AND X20, X20, X10
 kt_orr:
-    ORR X9, X9, #1
-    ORR X9, X9, X10
+    ORR X20, X20, #1
+    ORR X20, X20, X10
 kt_eor:
-    EOR X9, X9, #1
-    EOR X9, X9, X10
-kt_eq:  CSETM X9, EQ
-kt_ne:  CSETM X9, NE
-kt_lt:  CSETM X9, LT
-kt_gt:  CSETM X9, GT
-kt_le:  CSETM X9, LE
-kt_ge:  CSETM X9, GE
-kt_lo:  CSETM X9, LO
-kt_ls:  CSETM X9, LS
-kt_hs:  CSETM X9, HS
+    EOR X20, X20, #1
+    EOR X20, X20, X10
+kt_eq:  CSETM X20, EQ
+kt_ne:  CSETM X20, NE
+kt_lt:  CSETM X20, LT
+kt_gt:  CSETM X20, GT
+kt_le:  CSETM X20, LE
+kt_ge:  CSETM X20, GE
+kt_lo:  CSETM X20, LO
+kt_ls:  CSETM X20, LS
+kt_hs:  CSETM X20, HS
 // At the address in X10 (lay_at).
-kt_fetch:   LDR X9, [X10]
-kt_cfetch:  LDRB W9, [X10]
-kt_wfetch:  LDRH W9, [X10]
-kt_lfetch:  LDR W9, [X10]
+kt_fetch:   LDR X20, [X10]
+kt_cfetch:  LDRB W20, [X10]
+kt_wfetch:  LDRH W20, [X10]
+kt_lfetch:  LDR W20, [X10]
+kt_fetch9:  LDR X9, [X10]
 kt_store:   STR X9, [X10]
 kt_cstore:  STRB W9, [X10]
 kt_wstore:  STRH W9, [X10]
 kt_lstore:  STR W9, [X10]
-kt_pop2:    LDP X10, X9, [X19], #2*CELL     // the top one is at the lower address
+
 kt_cmpr:    CMP X9, X10
 kt_bcond:   B.EQ .                  // EQ is 0 in the condition field
 kt_cbnz:    CBNZ X9, .
 kt_cbz:     CBZ X9, .
-kt_mul:     MUL X9, X9, X10
-kt_lsl:     UBFM X9, X9, #0, #0     // LSL and LSR are both this
-kt_top:     LDR X9, [X19]
-kt_put:     STR X9, [X19]
-kt_pop:     LDR X9, [X19], #CELL
+kt_mul:     MUL X20, X20, X10
+kt_lsl:     UBFM X20, X20, #0, #0   // LSL and LSR are both this
+kt_save:    SAVE_TOP
+kt_probe:   NEED 1
+kt_nth:     LDR X20, [X19]
+kt_drop:    DROPN 1
+// Two instructions each, for LAY2.
+kt_pop:     POP X9
+kt_pop2:    MOV X10, X20
+            LDP X9, X20, [X19], #2*CELL
 kt_ldr9:    LDR X9, [X11]
 kt_ldr10:   LDR X10, [X11]
 kt_add10:   ADD X9, X9, X10
 kt_str9:    STR X9, [X11]
 
 .equ KNOWN_MAX, 48                  // more than any of them lays down
-
-// LAY tmpl: compile the instruction at tmpl.  Clobbers X9.
-.macro LAY tmpl
-    LDR W9, \tmpl
-    STR W9, [X21], #4
-.endm
 
 // known_take — X23 = the top item, X24 = its type; the others are written out,
 // and there is room.  known_pop only takes it.  Clobber X9-X11.
@@ -3068,8 +2997,8 @@ known_pop:
     LDP X23, X24, [X11]
     RET
 
-// lay_arith — an add, subtract or compare of X9 and the item in X23 and X24, with
-// the templates at X26. The immediate is 12 bits, or 12 bits times 4096, either
+// lay_arith — an add, subtract or compare of the top item, or of X9, and the item
+// in X23 and X24, with the templates at X26. The immediate is 12 bits, or 12 bits times 4096, either
 // sign. Anything else goes through X10.  Clobbers X0-X2, X9-X11.
 lay_arith:
     CBNZ X24, 3f                    // an address
@@ -3105,28 +3034,27 @@ lay_by_reg:
     STR W9, [X21], #4
     RET
 
-//   LDR X9, [X19] ; ADD X9, X9, #n ; STR X9, [X19]          3 to 7 instructions
+// The load is NEED 1.
+//   LDR XZR, [X19] ; ADD X20, X20, #n                       2 to 6 instructions
 known_arith:
     BL known_take
-    LAY kt_top
+    LAY kt_probe
     BL lay_arith
-    B .Lkn_put
+    B known_done
 
-//   LDR X9, [X19] ; MOV X10, #n ; MUL X9, X9, X10 ; STR X9, [X19]        4 to 7
+//   LDR XZR, [X19] ; MOV X10, #n ; MUL X20, X20, X10                     3 to 6
 known_mul:
     BL known_take
-    LAY kt_top
+    LAY kt_probe
     ADR X26, kt_mul
     BL lay_by_reg
-.Lkn_put:
-    LAY kt_put
     B known_done
 
 // The immediate is a run of ones, wherever it starts; other numbers go through
-// X10.  LDR X9, [X19] ; AND X9, X9, #n ; STR X9, [X19]                 3 to 7
+// X10.  LDR XZR, [X19] ; AND X20, X20, #n                              2 to 6
 known_logic:
     BL known_take
-    LAY kt_top
+    LAY kt_probe
     CBNZ X24, 1f                    // an address
     CBZ X23, 1f
     CMN X23, #1                     // neither all zeros nor all ones has a form
@@ -3146,16 +3074,16 @@ known_logic:
     ORR W10, W10, W9, LSL #16
     ORR W10, W10, W11, LSL #10
     STR W10, [X21], #4
-    B .Lkn_put
+    B known_done
 1:  ADD X26, X26, #4
     BL lay_by_reg
-    B .Lkn_put
+    B known_done
 
 // The count is taken modulo 64, as LSLV and LSRV take it.
-//   LDR X9, [X19] ; LSL X9, X9, #n ; STR X9, [X19]                          3
+//   LDR XZR, [X19] ; LSL X20, X20, #n                                       2
 known_lshift:
     BL known_take
-    LAY kt_top
+    LAY kt_probe
     AND X10, X23, #63
     NEG X9, X10
     AND X9, X9, #63                 // immr = -n mod 64
@@ -3166,10 +3094,10 @@ known_lshift:
     ORR W11, W11, W9, LSL #16
     ORR W11, W11, W10, LSL #10
     STR W11, [X21], #4
-    B .Lkn_put
+    B known_done
 known_rshift:
     BL known_take
-    LAY kt_top
+    LAY kt_probe
     AND X9, X23, #63                // immr = n
     MOV X10, #63                    // imms = 63
     B .Lkn_shift
@@ -3185,7 +3113,7 @@ compare_tmpl:
     RET
 
 // lay_flag — a comparison with the known operand X0, of type X1, as a flag.
-//   LDR X9, [X19] ; CMP X9, #n ; CSETM X9, cc ; STR X9, [X19]          4 to 8
+//   LDR XZR, [X19] ; CMP X20, #n ; CSETM X20, cc                       3 to 7
 // Clobbers X0-X2, X9-X11.
 lay_flag:
     STP X29, X30, [SP, #-16]!
@@ -3195,29 +3123,29 @@ lay_flag:
     MOV X23, X0
     AND X24, X1, #WAIT_ADDRESS
     BL known_room
-    LAY kt_top
+    LAY kt_probe
     ADR X26, kt_cmp
     BL lay_arith
     MOV X1, X25
     BL compare_tmpl
     STR W9, [X21], #4
-    LAY kt_put
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 
-//   ADRP X10, address ; LDR X9, [X10, #low] ; STR X9, [X19, #-8]!      3 to 6
+//   STR X20, [X19, #-8]! ; ADRP X10, address ; LDR X20, [X10, #low]    3 to 6
 known_fetch:
     BL known_take
+    LAY kt_save
     MOV X0, X23
     LDR W1, [X26]
     BL lay_at
-    BL lay_push
     B known_done
 
 // With the value on the stack:
-//   LDR X9, [X19], #8 ; ADRP X10, address ; STR X9, [X10, #low]         3 to 6
+//   MOV X9, X20 ; LDR X20, [X19], #8 ; ADRP X10, address
+//   STR X9, [X10, #low]                                                 4 to 7
 // With the value known too:
 //   MOV X9, #n ; ADRP X10, address ; STR X9, [X10, #low]                3 to 9
 known_store:
@@ -3227,7 +3155,7 @@ known_store:
     LDR X9, [X9]
     CBNZ X9, 1f
     BL known_room
-    LAY kt_pop
+    LAY2 kt_pop
     B 2f
 1:  BL known_take
     MOV X0, X23
@@ -3240,8 +3168,9 @@ known_store:
     B known_done
 
 // With the number on the stack:
-//   LDR X9, [X19], #8 ; ADRP X11, address ; ADD X11, X11, #low
-//   LDR X10, [X11] ; ADD X9, X9, X10 ; STR X9, [X11]                    6 to 8
+//   MOV X9, X20 ; LDR X20, [X19], #8 ; ADRP X11, address
+//   ADD X11, X11, #low ; LDR X10, [X11] ; ADD X9, X9, X10
+//   STR X9, [X11]                                                       7 to 9
 // With the number known too:
 //   ADRP X11, address ; ADD X11, X11, #low ; LDR X9, [X11]
 //   ADD X9, X9, #n ; STR X9, [X11]                                     5 to 11
@@ -3252,7 +3181,7 @@ known_plus_store:
     LDR X9, [X9]
     CBNZ X9, 1f
     BL known_room
-    LAY kt_pop
+    LAY2 kt_pop
     MOV X0, X25
     MOV X2, #11
     BL lay_address
@@ -3264,13 +3193,14 @@ known_plus_store:
     MOV X2, #11
     BL lay_address
     LAY kt_ldr9
-    ADR X26, kt_add
+    ADR X26, kt_add9
     BL lay_arith
 2:  LAY kt_str9
     B known_done
 
 // The item at that depth, if the instruction can hold how deep it is.
-//   LDR X9, [X19, #n*8] ; STR X9, [X19, #-8]!                               2
+// The first is NEED n+1. After the save the item is at that distance.
+//   LDR XZR, [X19, #n*8] ; STR X20, [X19, #-8]! ; LDR X20, [X19, #n*8]      3
 known_pick:
     ADR X9, wait_count
     LDR X9, [X9]
@@ -3280,10 +3210,13 @@ known_pick:
     CMP X10, #4095
     B.HI known_not
     BL known_take
-    LDR W9, kt_top
+    LDR W9, kt_probe
     ORR W9, W9, W23, LSL #10
     STR W9, [X21], #4
-    BL lay_push
+    LAY kt_save
+    LDR W9, kt_nth
+    ORR W9, W9, W23, LSL #10
+    STR W9, [X21], #4
     B known_done
 
 // ---------- compile_prolog (internal) ----------
@@ -3338,10 +3271,10 @@ compile_ret:
 // constant in an ordinary ?do loop cost 50%, so this is not a microbenchmark
 // effect.
 //
-//   0..0xFFFF          MOVZ X9, #v                       1 instruction
-//   ~v fits 16 bits    MOVN X9, #~v                      1  (covers -1, -7, ...)
+//   first              STR X20, [X19, #-8]!              1 instruction
+//   0..0xFFFF          MOVZ X20, #v                      1
+//   ~v fits 16 bits    MOVN X20, #~v                     1  (covers -1, -7, ...)
 //   otherwise          MOVZ + MOVK per non-zero chunk    2..4
-//   then               STR X9, [X19, #-8]!               1
 //
 // The MOVN case is here because small NEGATIVE constants are common (-1 is
 // `true`), and without it every one of them would cost the full four-chunk
@@ -3351,12 +3284,10 @@ compile_ret:
 // Nothing is hand-encoded.
 .global compile_literal_imm
 compile_literal_imm:
-    CHECK_CODE 20                   // worst case: 4 moves + the push
-    STP X29, X30, [SP, #-16]!
-    MOV X2, #9
-    BL lay_number
-    LDP X29, X30, [SP], #16
-    B lay_push
+    CHECK_CODE 20                   // worst case: the save + 4 moves
+    LAY kt_save
+    MOV X2, #20
+    B lay_number
 
 // lay_number — the moves alone, into the register numbered X2. X0 = value.
 // Clobbers X9-X11.
@@ -3419,8 +3350,7 @@ lit_movn_tmpl:
     MOVN X0, #0
 lit_movk_tmpl:
     MOVK X0, #0
-lit_push_tmpl:
-    STR X9, [X19, #-CELL]!
+
 
 // ---------- compile_literal (internal) ----------
 // Compile a BL to forth_lit followed by an 8-byte inline value.
@@ -3446,20 +3376,23 @@ compile_literal:
 // ---------- Branch Compile Helpers ----------
 // Internal routines for control flow words. Not exposed as Forth words.
 //
-// 0branch emits 8 bytes:
-//   LDR X9, [X19], #8    pop flag     (0xF8408669)
-//   CBZ X9, +0            branch if 0  (0xB4000009)
+// 0branch emits 12 bytes:
+//   MOV X9, X20           the flag
+//   LDR X20, [X19], #8    comes off
+//   CBZ X9, +0            branch if 0
 //
 // compile_test does the same for a comparison that waits, with no flag. If one
 // operand is known:
-//   LDR X9, [X19], #8
-//   CMP X9, #n            or more, as lay_arith says
+//   CMP X20, #n           or more, as lay_arith says
+//   LDR X20, [X19], #8
 //   B.cond +0             branch if false
 // If that operand is 0, `=` and `<>` leave the CMP out, and so do `0=` and `0<>`:
-//   LDR X9, [X19], #8
+//   MOV X9, X20
+//   LDR X20, [X19], #8
 //   CBNZ X9, +0           or CBZ
 // With both on the stack:
-//   LDP X10, X9, [X19], #16
+//   MOV X10, X20
+//   LDP X9, X20, [X19], #16
 //   CMP X9, X10
 //   B.cond +0
 //
@@ -3471,24 +3404,17 @@ compile_literal:
 //   CBZ, CBNZ, B.cond: 19-bit signed word offset in bits [23:5], which is 1 MB
 //        either way. No definition is longer (MAX_DEFINITION).
 
-.equ INSN_LDR_X9_X19_POST8, 0xF8408669
-.equ INSN_CBZ_X9,            0xB4000009
+
 .equ INSN_B,                 0x14000000
 
 // compile_0branch — emit forward conditional branch with placeholder.
 // Returns: X0 = address of the CBZ instruction (for patching).
 compile_0branch:
-    CHECK_CODE 8
+    CHECK_CODE 12
     TAIL_FLOW
-    MOV W9, #0x8669
-    MOVK W9, #0xF840, LSL #16     // LDR X9, [X19], #8
-    STR W9, [X21]
-    ADD X21, X21, #4
-    MOV W9, #0x0009
-    MOVK W9, #0xB400, LSL #16     // CBZ X9, +0 (placeholder)
-    MOV X0, X21                    // X0 = address of CBZ instruction
-    STR W9, [X21]
-    ADD X21, X21, #4
+    LAY2 kt_pop
+    LAY kt_cbz                     // CBZ X9, +0 (placeholder)
+    SUB X0, X21, #4                // X0 = address of CBZ instruction
     RET
 
 // compile_test — what IF, WHILE and UNTIL compile: a conditional branch with a
@@ -3519,29 +3445,31 @@ compile_test:
     CMP X9, #K_ZEQ
     B.HS 2f
     TBZ X25, #2, 3f                 // WAIT_STACK
-    LAY kt_pop2
+    LAY2 kt_pop2
     LAY kt_cmpr
     B 5f
 2:  MOV X23, XZR                    // a zero test compares with 0
-3:  LAY kt_pop
-    ORR X9, X23, X24
+3:  ORR X9, X23, X24
     CBNZ X9, 4f                     // not the number 0
     UBFX X9, X25, #8, #8
     LDR W10, kt_cbnz
     CMP X9, #K_EQ
     CCMP X9, #K_ZEQ, #4, NE
-    B.EQ 6f
+    B.EQ 7f
     LDR W10, kt_cbz
     CMP X9, #K_NE
     CCMP X9, #K_ZNE, #4, NE
-    B.EQ 6f
+    B.EQ 7f
 4:  ADR X26, kt_cmp
     BL lay_arith
+    LAY kt_drop                     // leaves the flags alone
 5:  MOV X1, X25
     BL compare_tmpl
     UBFX W9, W9, #12, #4            // CSETM holds the opposite condition, which
     LDR W10, kt_bcond               //   is the one to branch on
     ORR W10, W10, W9
+    B 6f
+7:  LAY2 kt_pop
 6:  STR W10, [X21]
     MOV X0, X21
     ADD X21, X21, #4
@@ -3770,7 +3698,8 @@ src_finalize:
 // (source-path) ( id -- c-addr u )  Resolved path for a source-id, or 0 0.
 .global forth_source_path
 forth_source_path:
-    LDR X0, [X19]                  // id
+    NEED 1
+    MOV X0, X20                    // id
     CBZ X0, .Lsp_none
     ADR X9, src_table_count
     LDR X9, [X9]
@@ -3783,12 +3712,12 @@ forth_source_path:
     ADD X9, X10, X9               // X9 = path addr
     ADR X10, src_table_lens
     LDR X10, [X10, X1, LSL #3]    // X10 = len
-    STR X9, [X19]                 // replace id with c-addr
-    STR X10, [X19, #-CELL]!       // push len
+    MOV X20, X9                   // replace id with c-addr
+    PUSH X10                      // push len
     RET
 .Lsp_none:
-    STR XZR, [X19]               // c-addr = 0
-    STR XZR, [X19, #-CELL]!      // u = 0
+    MOV X20, XZR                 // c-addr = 0
+    PUSH XZR                     // u = 0
     RET
 
 // (cur-src) ( -- id )  The source-id INCLUDED is reading right now, 0 at the
@@ -3800,7 +3729,7 @@ forth_source_path:
 forth_cur_src:
     ADR X9, cur_source_id
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (find-meta) ( c-addr u -- xt off len srcid flag )
@@ -3809,9 +3738,8 @@ forth_cur_src:
 .global forth_find_meta
 forth_find_meta:
     STP X29, X30, [SP, #-16]!      // meta_from_entry is reached via BL
-    LDR X1, [X19]                  // X1 = u (name length)
-    LDR X0, [X19, #CELL]          // X0 = c-addr
-    ADD X19, X19, #2*CELL
+    MOV X1, X20                    // X1 = u (name length)
+    LDP X0, X20, [X19], #2*CELL    // X0 = c-addr
     MOV X9, X22                    // X9 = walk pointer = LATEST
 .Lfm_loop:
     CBZ X9, .Lfm_notfound
@@ -3842,26 +3770,26 @@ forth_find_meta:
     MOV X10, X9
     BL meta_from_entry            // X10 = meta (clobbers X11)
     LDUR X9, [X10, #-12]         // xt = CodePtr value (meta - 12)
-    STR X9, [X19, #-CELL]!        // xt
+    PUSH X9                       // xt
     LDR W9, [X10, #4]           // off (u32)
-    STR X9, [X19, #-CELL]!        // off
+    PUSH X9                       // off
     LDRH W9, [X10, #2]          // len (u16)
-    STR X9, [X19, #-CELL]!        // len
+    PUSH X9                       // len
     LDRH W9, [X10]              // srcid (u16)
-    STR X9, [X19, #-CELL]!        // srcid
+    PUSH X9                       // srcid
     MOV X9, #-1
-    STR X9, [X19, #-CELL]!        // flag = found
+    PUSH X9                       // flag = found
     LDP X29, X30, [SP], #16
     RET
 .Lfm_next:
     LDR X9, [X9]                  // follow link
     B .Lfm_loop
 .Lfm_notfound:
-    STR XZR, [X19, #-CELL]!       // xt
-    STR XZR, [X19, #-CELL]!       // off
-    STR XZR, [X19, #-CELL]!       // len
-    STR XZR, [X19, #-CELL]!       // srcid
-    STR XZR, [X19, #-CELL]!       // flag = not found
+    PUSH XZR                      // xt
+    PUSH XZR                      // off
+    PUSH XZR                      // len
+    PUSH XZR                      // srcid
+    PUSH XZR                      // flag = not found
     LDP X29, X30, [SP], #16
     RET
 
@@ -3951,8 +3879,8 @@ build_header:
 
     // Parse name
     BL forth_parse_word             // ( -- c-addr u )
-    LDR X24, [X19], #CELL          // X24 = u (name length)
-    LDR X23, [X19], #CELL          // X23 = c-addr
+    POP X24                        // X24 = u (name length)
+    POP X23                        // X23 = c-addr
 
     CBZ X24, .Lbh_err
 
@@ -3983,12 +3911,12 @@ build_header:
     // it has no file at all: srcid 0 is a word typed at the prompt -- saving
     // typed work to a module and loading it back must stay silent -- or a word
     // from past the 64-file source table, which cannot be told from one.
-    STR X23, [X19, #-CELL]!         // push c-addr
-    STR X24, [X19, #-CELL]!         // push u
+    PUSH X23                        // push c-addr
+    PUSH X24                        // push u
     BL forth_find_meta              // ( xt off len srcid flag )
-    LDR X9, [X19]                   // flag
-    LDR X2, [X19, #CELL]            // srcid
-    ADD X19, X19, #5*CELL
+    MOV X9, X20                     // flag
+    LDR X2, [X19]                   // srcid
+    DROPN 5
     CBZ X9, .Lbh_checked            // a new name
     CBZ X2, .Lbh_checked            // typed, or unnameable
     ADR X9, cur_source_id
@@ -3999,12 +3927,12 @@ build_header:
     BL redef_load_warn              // X2 = where the earlier one came from
     B .Lbh_checked
 .Lbh_prompt:
-    STR X23, [X19, #-CELL]!         // push c-addr for find
-    STR X24, [X19, #-CELL]!         // push u
+    PUSH X23                        // push c-addr for find
+    PUSH X24                        // push u
     BL forth_find                   // hit: ( xt flag )  miss: ( c-addr u 0 )
-    LDR X9, [X19], #CELL            // pop flag
+    POP X9                          // pop flag
     CBZ X9, .Lbh_fresh
-    ADD X19, X19, #CELL             // drop xt
+    DROPN 1                         // drop xt
     ADR X0, msg_redefined
     MOV X1, #msg_redefined_len
     BL platform_write
@@ -4017,7 +3945,7 @@ build_header:
     BL platform_write
     B .Lbh_checked
 .Lbh_fresh:
-    ADD X19, X19, #2*CELL           // drop ( c-addr u ) — find keeps a miss
+    DROPN 2                         // drop ( c-addr u ) — find keeps a miss
 .Lbh_checked:
     LDP X23, X24, [SP], #16
     B .Lbh_build
@@ -4303,13 +4231,13 @@ build_header_anon:
 // the name does not survive into the input stream.
 .Lbh_open_named:
     BL forth_parse_word            // ( -- c-addr u )
-    LDR X9, [X19]                  // u
+    MOV X9, X20                    // u
     ADR X10, err_token_len
     STR X9, [X10]
-    LDR X9, [X19, #CELL]           // c-addr
+    LDR X9, [X19]                  // c-addr
     ADR X10, err_token_addr
     STR X9, [X10]
-    ADD X19, X19, #2*CELL          // discard the name
+    DROPN 2                        // discard the name
     B .Lbh_open_raise
 
 // :NONAME parses nothing, so err_token is still ":noname" -- exactly right.
@@ -4346,7 +4274,7 @@ forth_colon:
     TAIL_RESET
     // Save data stack depth for control-flow balance check in ;
     ADR X9, colon_dsp
-    STR X19, [X9]
+    STP X19, X20, [X9]              // and colon_top
 
     // Enter compile mode
     ADR X9, state
@@ -4542,11 +4470,11 @@ forth_tick:
     BL forth_find                   // ( c-addr u -- xt flag | c-addr u 0 )
 
     // Check if found (flag != 0)
-    LDR X9, [X19]                  // X9 = flag (top)
+    MOV X9, X20                    // X9 = flag (top)
     CBZ X9, .Ltick_not_found
 
     // Found — drop flag, leave xt on top
-    ADD X19, X19, #CELL            // drop flag, xt is now on top
+    DROPN 1                        // drop flag, xt is now on top
 
     // If compiling, compile xt as a literal
     ADR X9, state
@@ -4554,7 +4482,7 @@ forth_tick:
     CBZ X9, .Ltick_done             // interpreting -> leave on stack
 
     // Compiling — pop xt and compile as literal
-    LDR X0, [X19], #CELL
+    POP X0
     BL compile_literal
 .Ltick_done:
     LDP X29, X30, [SP], #16
@@ -4564,14 +4492,14 @@ forth_tick:
     // Not found — report "? name" and abort the line. (This used to push 0
     // silently; EXECUTE or CATCH would then jump through it: segfault.)
     // No LDP epilog: both longjmp targets abandon this frame with the rest.
-    ADD X19, X19, #CELL             // drop 0 flag
-    LDR X9, [X19]                   // u
+    DROPN 1                         // drop 0 flag
+    MOV X9, X20                     // u
     ADR X10, err_token_len
     STR X9, [X10]
-    LDR X9, [X19, #CELL]            // c-addr
+    LDR X9, [X19]                   // c-addr
     ADR X10, err_token_addr
     STR X9, [X10]
-    ADD X19, X19, #2*CELL           // drop c-addr u
+    DROPN 2                         // drop c-addr u
     // Abandon the definition if one is open. STATE alone cannot decide -- `[`
     // interprets INSIDE an open definition -- so also check LATEST's hidden
     // bit, the same pair the ` ok` suppression and dict_full's rollback use.
@@ -4620,7 +4548,7 @@ forth_interpret_line:
     BL forth_parse_word             // ( -- c-addr u )
 
     // End of line? (u == 0)
-    LDR X9, [X19]                   // u is on top
+    MOV X9, X20                     // u is on top
     CBZ X9, .Lil_done
 
     // Remember the token before FIND consumes it, so any error site below can
@@ -4628,7 +4556,7 @@ forth_interpret_line:
     // one error's wording leaking onto the next.
     ADR X10, err_token_len
     STR X9, [X10]
-    LDR X9, [X19, #CELL]            // c-addr
+    LDR X9, [X19]                   // c-addr
     ADR X10, err_token_addr
     STR X9, [X10]
     ADR X9, err_pfx_question
@@ -4651,7 +4579,7 @@ forth_interpret_line:
     BL locals_lookup                // X0 = index, or -1; args left on the stack
     CMN X0, #1
     B.EQ .Lil_not_local
-    ADD X19, X19, #2*CELL           // drop c-addr u
+    DROPN 2                         // drop c-addr u
     BL wait_flush                   // keeps X0
     BL compile_local_fetch
     B .Lil_loop
@@ -4661,7 +4589,7 @@ forth_interpret_line:
     BL forth_find
 
     // Found? (flag != 0)
-    LDR X9, [X19]                   // flag is on top
+    MOV X9, X20                     // flag is on top
     CBZ X9, .Lil_try_number
 
     // Found — top = flag, second = xt
@@ -4673,7 +4601,7 @@ forth_interpret_line:
     CBZ X10, .Lil_found_interpret   // interpreting → check compile-only
 
     // Compiling — check IMMEDIATE flag (flag==1 or flag==2)
-    LDR X9, [X19]
+    MOV X9, X20
     CMP X9, #1
     B.EQ .Lil_immediate             // IMMEDIATE → execute
     CMP X9, #2
@@ -4681,8 +4609,8 @@ forth_interpret_line:
 
     // Normal word in compile mode — compile a reference to it. X1 is still the
     // header forth_find left there.
-    ADD X19, X19, #CELL             // drop flag
-    LDR X0, [X19], #CELL            // pop xt into X0
+    DROPN 1                         // drop flag
+    POP X0                          // pop xt into X0
     BL compile_ref
     B .Lil_loop
 
@@ -4699,7 +4627,7 @@ forth_interpret_line:
 1:  ADR X9, wait_direct
     MOV X10, #1
     STR X10, [X9]
-    ADD X19, X19, #CELL             // drop flag
+    DROPN 1                         // drop flag
     BL forth_execute
     ADR X9, wait_direct
     STR XZR, [X9]
@@ -4707,7 +4635,7 @@ forth_interpret_line:
 
 .Lil_found_interpret:
     // Interpreting — reject compile-only words (flag == -2 or flag == 2)
-    LDR X9, [X19]
+    MOV X9, X20
     CMN X9, #2                      // compare with -2
     B.EQ .Lil_compile_only
     CMP X9, #2
@@ -4715,22 +4643,22 @@ forth_interpret_line:
     // Fall through to execute
 
 .Lil_found_execute:
-    ADD X19, X19, #CELL             // drop flag
+    DROPN 1                         // drop flag
     BL forth_execute                // pops xt and jumps
     B .Lil_loop
 
 .Lil_try_number:
     // Not in dictionary — drop 0 flag, try NUMBER
-    ADD X19, X19, #CELL             // drop 0 flag ( c-addr u )
+    DROPN 1                         // drop 0 flag ( c-addr u )
 
     // NUMBER ( c-addr u -- n true | c-addr u false )
     BL forth_number
 
-    LDR X9, [X19]                   // top = true/false flag
+    MOV X9, X20                     // top = true/false flag
     CBZ X9, .Lil_not_found
 
     // Parsed — drop true flag, number is on stack
-    ADD X19, X19, #CELL             // drop true flag
+    DROPN 1                         // drop true flag
 
     // If compiling, compile the number as a literal
     ADR X9, state
@@ -4738,22 +4666,22 @@ forth_interpret_line:
     CBZ X9, .Lil_loop               // interpreting → leave n on stack
 
     // Compiling — compile literal
-    LDR X0, [X19], #CELL            // pop number into X0
+    POP X0                          // pop number into X0
     BL compile_number               // push the number; nothing reads it back
     B .Lil_loop
 
 .Lil_not_found:
     // Neither word nor number — error
-    ADD X19, X19, #CELL             // drop false flag ( c-addr u )
+    DROPN 1                         // drop false flag ( c-addr u )
 
     // Save offending token info for caller to report
-    LDR X9, [X19]                   // u (top)
+    MOV X9, X20                     // u (top)
     ADR X10, err_token_len
     STR X9, [X10]
-    LDR X9, [X19, #CELL]            // c-addr (second)
+    LDR X9, [X19]                   // c-addr (second)
     ADR X10, err_token_addr
     STR X9, [X10]
-    ADD X19, X19, #2*CELL           // clean up c-addr and u
+    DROPN 2                         // clean up c-addr and u
 
     // If a definition is open, abort it. Not STATE alone: `[` interprets inside
     // an open definition, and gating on STATE left `: foo [ nosuchword` with a
@@ -4792,8 +4720,7 @@ forth_interpret_line:
     STR XZR, [X9]                   // reset to interpret mode
     ADR X9, locals_count
     STR XZR, [X9]                   // ...and the names it declared
-    ADR X9, colon_dsp
-    LDR X19, [X9]                   // restore DSP (drop compile-time stack)
+    BL restore_colon_stack          // drop the compile-time stack
     BL dict_anchor_restore          // LATEST and the regions' pointers
     BL drop_partial_header          // a definition spanning lines leaves one
     ADR X9, do_depth
@@ -4817,7 +4744,7 @@ forth_interpret_line:
 .Lil_done:
     BL wait_flush                   // what runs between lines may look at the code pointer
     // End of line — drop 0 0 from PARSE-WORD
-    ADD X19, X19, #2*CELL
+    DROPN 2
     MOV X0, XZR                     // return 0 = success
     // The saved LP is discarded WITHOUT being applied: a balanced line already
     // left LP where it found it, and restoring here would repair a leak rather
@@ -4836,7 +4763,7 @@ forth_interpret_line:
     // other error: it used to print and keep parsing, so the rest of the line ran
     // anyway. `['] dup 999 .` then executed `dup` on an empty stack, and the
     // underflow -- not the real mistake -- was what you saw.
-    ADD X19, X19, #2*CELL           // drop xt, flag
+    DROPN 2                         // drop xt, flag
     ADR X9, err_pfx_conly           // report as "compile only: <token>"
     ADR X10, err_pfx_addr
     STR X9, [X10]
@@ -5018,7 +4945,7 @@ forth_refill:
     CBNZ X9, .Lrf_done
     BL repl_refill                  // the prompt or a pipe: X0 = flag
 .Lrf_done:
-    STR X0, [X19, #-CELL]!
+    PUSH X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -5027,10 +4954,10 @@ forth_refill:
 // it is a place in.
 //
 // The cells, from the top of the stack:
-//   [  0] n              [  8] input_lines    [ 16] cur_line_off
-//   [ 24] file_line_num  [ 32] walk_next      [ 40] walk_size
-//   [ 48] walk_base      [ 56] source_id      [ 64] source_len
-//   [ 72] source_addr    [ 80] to_in          [ 88] name_end
+//   n in X20             [  0] input_lines    [  8] cur_line_off
+//   [ 16] file_line_num  [ 24] walk_next      [ 32] walk_size
+//   [ 40] walk_base      [ 48] source_id      [ 56] source_len
+//   [ 64] source_addr    [ 72] to_in          [ 80] name_end
 .equ SAVE_INPUT_CELLS, 11
 .global forth_save_input
 forth_save_input:
@@ -5038,31 +4965,31 @@ forth_save_input:
     LDR X9, [X9]
     ADR X10, name_end
     LDR X10, [X10]
-    STP X9, X10, [X19, #-16]!
-    ADR X9, source_len
-    LDR X9, [X9]
+    STP X10, X20, [X19, #-16]!      // name_end, on what was the top
     ADR X10, source_addr
     LDR X10, [X10]
-    STP X9, X10, [X19, #-16]!
-    ADR X9, walk_base
+    STP X10, X9, [X19, #-16]!
+    ADR X9, source_len
     LDR X9, [X9]
     ADR X10, source_id
     LDR X10, [X10]
-    STP X9, X10, [X19, #-16]!
-    ADR X9, walk_next
+    STP X10, X9, [X19, #-16]!
+    ADR X9, walk_base
     LDR X9, [X9]
     ADR X10, walk_size
     LDR X10, [X10]
-    STP X9, X10, [X19, #-16]!
-    ADR X9, cur_line_off
+    STP X10, X9, [X19, #-16]!
+    ADR X9, walk_next
     LDR X9, [X9]
     ADR X10, file_line_num
     LDR X10, [X10]
-    STP X9, X10, [X19, #-16]!
-    MOV X9, #SAVE_INPUT_CELLS
+    STP X10, X9, [X19, #-16]!
+    ADR X9, cur_line_off
+    LDR X9, [X9]
     ADR X10, input_lines
     LDR X10, [X10]
-    STP X9, X10, [X19, #-16]!
+    STP X10, X9, [X19, #-16]!
+    MOV X20, #SAVE_INPUT_CELLS
     RET
 
 // RESTORE-INPUT ( xn ... x1 n -- flag )  Go back to a place SAVE-INPUT described.
@@ -5073,13 +5000,15 @@ forth_save_input:
 .global forth_restore_input
 forth_restore_input:
     STP X29, X30, [SP, #-16]!
-    LDR X9, [X19]
+    NEED 1
+    MOV X9, X20
+    LDR XZR, [X19, X9, LSL #3]      // NEED n+1, before anything changes
     CMP X9, #SAVE_INPUT_CELLS
     B.NE .Lri_no
     TLS_ADDR X9, is_repl            // a worker has no input source, as in REFILL
     LDR X9, [X9]
     CBZ X9, .Lri_no
-    LDP X9, X10, [X19, #48]         // X9 = walk_base, X10 = source_id, as saved
+    LDP X9, X10, [X19, #40]        //  X9 = walk_base, X10 = source_id, as saved
     ADR X11, source_id
     LDR X11, [X11]
     CMP X10, X11
@@ -5089,7 +5018,7 @@ forth_restore_input:
     CMP X9, X11
     B.NE .Lri_no
     CBZ X9, .Lri_no_walk
-    LDR X12, [X19, #40]             // a buffer read line by line: any line of it
+    LDR X12, [X19, #4*CELL]         // a buffer read line by line: any line of it
     ADR X13, walk_size
     LDR X13, [X13]
     CMP X12, X13
@@ -5101,7 +5030,7 @@ forth_restore_input:
     BL src_finalize
     B .Lri_yes
 .Lri_no_walk:                       // a string, or a typed line: this one only
-    LDP X9, X10, [X19, #64]         // X9 = source_len, X10 = source_addr
+    LDP X9, X10, [X19, #56]        //  X9 = source_len, X10 = source_addr
     ADR X11, source_addr
     LDR X11, [X11]
     CMP X10, X11
@@ -5110,26 +5039,26 @@ forth_restore_input:
     LDR X11, [X11]
     CMP X9, X11
     B.NE .Lri_no
-    LDR X9, [X19, #8]
+    LDR X9, [X19]
     ADR X11, input_lines
     LDR X11, [X11]
     CMP X9, X11
     B.NE .Lri_no
 .Lri_yes:
-    LDP X9, X10, [X19, #80]
+    LDP X9, X10, [X19, #72]
     ADR X11, to_in
     STR X9, [X11]
     ADR X11, name_end
     STR X10, [X11]
-    LDP X9, X10, [X19, #64]
+    LDP X9, X10, [X19, #56]
     ADR X11, source_len
     STR X9, [X11]
     ADR X11, source_addr
     STR X10, [X11]
-    LDR X9, [X19, #32]
+    LDR X9, [X19, #3*CELL]
     ADR X11, walk_next
     STR X9, [X11]
-    LDP X9, X10, [X19, #16]
+    LDP X9, X10, [X19, #8]
     ADR X11, cur_line_off
     STR X9, [X11]
     ADR X11, file_line_num
@@ -5139,9 +5068,9 @@ forth_restore_input:
 .Lri_no:
     MOV X0, #-1
 .Lri_done:
-    LDR X9, [X19]                   // drop n and the n under it, push the flag
+    MOV X9, X20                     // drop n and the n under it, push the flag
     ADD X19, X19, X9, LSL #3
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -5158,9 +5087,9 @@ forth_evaluate:
     STP X27, X28, [SP, #-16]!
 
     // Pop c-addr and u from data stack
-    LDR X9, [X19]                   // X9 = u (top)
-    LDR X10, [X19, #CELL]           // X10 = c-addr (second)
-    ADD X19, X19, #2*CELL
+    MOV X9, X20                     // X9 = u (top)
+    LDR X10, [X19]                  // X10 = c-addr (second)
+    DROPN 2
 
     // Save current source context in callee-saved regs
     ADR X11, source_addr
@@ -5254,7 +5183,7 @@ forth_evaluate:
     // same OUTER token inherits this string's wording, which is the leak the
     // bracketing was added to close.
     MOV X9, #THROW_INTERP           // silent code: .Leval_no_report printed
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     B forth_throw
 
 // ---------- (EVALUATE-LINES) ----------
@@ -5293,8 +5222,8 @@ forth_evaluate_lines:
     ADR X9, walk_next
     LDR X10, [X9]
     STP X10, XZR, [SP, #-16]!       // walk_next, and a slot for the result
-    LDR X10, [X19], #CELL           // X10 = u (top)
-    LDR X11, [X19], #CELL           // X11 = c-addr
+    POP X10                         // X10 = u (top)
+    POP X11                         // X11 = c-addr
     STR XZR, [X9]                   // walk_next = 0
     ADR X9, walk_base
     STR X11, [X9]
@@ -5400,9 +5329,9 @@ forth_included:
     STR X10, [X9]
 
     // Pop c-addr and u from data stack
-    LDR X1, [X19]                   // X1 = u (filename length)
-    LDR X0, [X19, #CELL]            // X0 = c-addr (filename)
-    ADD X19, X19, #2*CELL
+    MOV X1, X20                     // X1 = u (filename length)
+    LDR X0, [X19]                   // X0 = c-addr (filename)
+    DROPN 2
 
     // Fresh open-tracking for THIS call: set again on a successful open, so
     // (inc-opened?) read right after an include tells whether the file was
@@ -5750,8 +5679,7 @@ forth_included:
     LDR X10, [X9]
     CMP X10, X22
     B.EQ .Lincl_err_tail
-    ADR X9, colon_dsp
-    LDR X19, [X9]                   // restore DSP (drop compile-time stack)
+    BL restore_colon_stack          // drop the compile-time stack
     BL dict_anchor_restore          // LATEST and the regions' pointers
     // A definition spanning lines leaves a half-built header, and the snapshot
     // points AT it, so the restore above keeps its HIDDEN bit — drop it, or
@@ -5931,6 +5859,23 @@ incl_err_open:   .ascii "Error: cannot open "
 .equ MAX_LEAVES, 32                 // most LEAVEs pending at once, in all the
                                     //   loops open (msg_leave_full says 32)
 
+// restore_colon_stack — back to the data stack as deep as it was at `:`. If the
+// definition has pushed since, what was the top then is in memory, where the
+// first push put it. If it has dropped items that were there before, the cells
+// they were in still hold them, except the top one, which was in X20.
+// Clobbers X9, X10.
+.global restore_colon_stack
+restore_colon_stack:
+    ADR X9, colon_dsp
+    LDP X9, X10, [X9]               // X10 = colon_top
+    CMP X19, X9
+    B.EQ 2f                         // X20 is the top
+    B.HI 1f
+    LDUR X10, [X9, #-CELL]
+1:  MOV X20, X10
+    MOV X19, X9
+2:  RET
+
 // cf_check_tag — verify top of stack matches expected tag.
 // Input: X0 = expected tag.  On mismatch, aborts compilation and
 // jumps directly to repl_loop (does not return to caller).
@@ -5943,8 +5888,7 @@ cf_check_tag:
     LDR X9, [X9]
     CMP X19, X9
     B.HS .Lcf_mismatch
-    LDR X9, [X19]
-    CMP X9, X0
+    CMP X20, X0
     B.NE .Lcf_mismatch
     RET
 .Lcf_mismatch:
@@ -5962,8 +5906,7 @@ cf_check_tag:
 .Lcf_abort:
     // Abort compilation — restore state and longjmp.
     // Caller must set err_token_addr/len before jumping here.
-    ADR X9, colon_dsp
-    LDR X19, [X9]                   // restore DSP
+    BL restore_colon_stack          // drop the compile-time stack
     BL dict_anchor_restore          // LATEST and the regions' pointers
     BL drop_partial_header          // a definition spanning lines leaves one
     ADR X9, state
@@ -6016,9 +5959,9 @@ cf_check_tag:
 forth_if:
     STP X29, X30, [SP, #-16]!
     BL compile_test                 // X0 = patch addr
-    STR X0, [X19, #-CELL]!         // push patch address
+    PUSH X0                        // push patch address
     MOV X9, #CF_ORIG
-    STR X9, [X19, #-CELL]!         // push tag
+    PUSH X9                        // push tag
     LDP X29, X30, [SP], #16
     RET
 
@@ -6028,8 +5971,8 @@ forth_then:
     STP X29, X30, [SP, #-16]!
     MOV X0, #CF_ORIG
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X0, [X19], #CELL           // pop patch address
+    DROPN 1                         // drop tag
+    POP X0                         // pop patch address
     BL patch_forward
     LDP X29, X30, [SP], #16
     RET
@@ -6041,12 +5984,12 @@ forth_else:
     STP X23, X24, [SP, #-16]!
     MOV X0, #CF_ORIG
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X23, [X19], #CELL          // pop if-patch
+    DROPN 1                         // drop tag
+    POP X23                        // pop if-patch
     BL compile_branch               // X0 = else-patch
-    STR X0, [X19, #-CELL]!         // push else-patch
+    PUSH X0                        // push else-patch
     MOV X9, #CF_ORIG
-    STR X9, [X19, #-CELL]!         // push tag
+    PUSH X9                        // push tag
     MOV X0, X23
     BL patch_forward                // patch IF's CBZ to the code pointer
     LDP X23, X24, [SP], #16
@@ -6061,9 +6004,9 @@ forth_begin:
     TAIL_FLOW
     ADR X9, tail_join               // the branch back lands here
     STR X21, [X9]
-    STR X21, [X19, #-CELL]!        // push the code pointer
+    PUSH X21                       // push the code pointer
     MOV X9, #CF_DEST
-    STR X9, [X19, #-CELL]!         // push tag
+    PUSH X9                        // push tag
     RET
 
 // UNTIL ( C: dest -- )  IMMEDIATE, COMPILE_ONLY
@@ -6072,8 +6015,8 @@ forth_until:
     STP X29, X30, [SP, #-16]!
     MOV X0, #CF_DEST
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X9, [X19], #CELL           // pop begin-addr
+    DROPN 1                         // drop tag
+    POP X9                         // pop begin-addr
     STR X9, [SP, #-16]!
     BL compile_test                 // X0 = the branch
     LDR X10, [SP], #16
@@ -6089,8 +6032,8 @@ forth_again:
     STP X29, X30, [SP, #-16]!
     MOV X0, #CF_DEST
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X0, [X19], #CELL           // pop begin-addr
+    DROPN 1                         // drop tag
+    POP X0                         // pop begin-addr
     BL compile_branch_back
     LDP X29, X30, [SP], #16
     RET
@@ -6109,13 +6052,13 @@ forth_while:
     MOV X0, #CF_DEST
     BL cf_check_tag
     BL compile_test                 // X0 = while-patch
-    LDR X10, [X19, #CELL]           // begin-addr
-    STR X0, [X19, #CELL]            // while-patch and its tag go below it
+    LDR X10, [X19]                  // begin-addr
+    STR X0, [X19]                   // while-patch and its tag go below it
     MOV X9, #CF_ORIG
-    STR X9, [X19]
-    STR X10, [X19, #-CELL]!        // the loop's start stays on top
+    MOV X20, X9
+    PUSH X10                       // the loop's start stays on top
     MOV X9, #CF_DEST
-    STR X9, [X19, #-CELL]!         // push tag
+    PUSH X9                        // push tag
     LDP X29, X30, [SP], #16
     RET
 
@@ -6127,12 +6070,12 @@ forth_repeat:
     STP X23, X24, [SP, #-16]!
     MOV X0, #CF_DEST                // check BEGIN's tag
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X24, [X19], #CELL          // pop begin-addr
+    DROPN 1                         // drop tag
+    POP X24                        // pop begin-addr
     MOV X0, #CF_ORIG                // check WHILE's tag
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X23, [X19], #CELL          // pop while-patch
+    DROPN 1                         // drop tag
+    POP X23                        // pop while-patch
     // An IF from before the loop has the same tag, and so has a WHILE left by an
     // earlier loop. Only a WHILE of this loop branches from after its start.
     CMP X23, X24
@@ -6164,9 +6107,9 @@ forth_recurse:
 // CASE ( -- 0 )  Push sentinel on compile-time stack.
 .global forth_case
 forth_case:
-    STR XZR, [X19, #-CELL]!         // sentinel value (unused — keeps the shape)
+    PUSH XZR                        // sentinel value (unused — keeps the shape)
     MOV X9, #CF_CASE
-    STR X9, [X19, #-CELL]!          // push tag: ENDCASE stops here
+    PUSH X9                         // push tag: ENDCASE stops here
     RET
 
 // OF ( x1 x2 -- | x1 )  Compile OVER = 0BRANCH(fwd) DROP.
@@ -6187,9 +6130,9 @@ forth_of:
     ADR X0, forth_drop
     BL compile_call_tail
     // Push patch address + tag: only ENDOF may consume this
-    STR X23, [X19, #-CELL]!        // push patch address
+    PUSH X23                       // push patch address
     MOV X9, #CF_OF
-    STR X9, [X19, #-CELL]!         // push tag: only ENDOF may consume this
+    PUSH X9                        // push tag: only ENDOF may consume this
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -6205,8 +6148,8 @@ forth_endof:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     // Pop OF's patch address (tag first)
-    ADD X19, X19, #CELL            // drop tag
-    LDR X23, [X19], #CELL
+    DROPN 1                        // drop tag
+    POP X23
     // Compile unconditional branch
     BL compile_branch              // X0 = branch patch address
     MOV X24, X0                    // save branch patch
@@ -6214,9 +6157,9 @@ forth_endof:
     MOV X0, X23
     BL patch_forward
     // Push branch's patch address + tag for ENDCASE
-    STR X24, [X19, #-CELL]!        // push branch patch address
+    PUSH X24                       // push branch patch address
     MOV X9, #CF_ENDOF
-    STR X9, [X19, #-CELL]!         // push tag: only ENDCASE may consume this
+    PUSH X9                        // push tag: only ENDCASE may consume this
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -6235,20 +6178,20 @@ forth_endcase:
     LDR X9, [X9]
     CMP X19, X9
     B.HS .Lendcase_bad             // nothing left in this definition
-    LDR X9, [X19]                  // tag
+    MOV X9, X20                    // tag
     CMP X9, #CF_CASE
     B.EQ .Lendcase_done
     CMP X9, #CF_ENDOF
     B.NE .Lendcase_bad             // IF/DO/BEGIN left this — not ours to close
-    ADD X19, X19, #CELL            // drop tag
-    LDR X0, [X19], #CELL           // arm-exit branch address
+    DROPN 1                        // drop tag
+    POP X0                         // arm-exit branch address
     BL patch_forward
     B .Lendcase_loop
 .Lendcase_bad:
     LDP X29, X30, [SP], #16        // unwind our frame before the longjmp
     B .Lcf_mismatch
 .Lendcase_done:
-    ADD X19, X19, #2*CELL          // drop tag + sentinel
+    DROPN 2                        // drop tag + sentinel
     LDP X29, X30, [SP], #16
     RET
 
@@ -6257,7 +6200,7 @@ forth_endcase:
 // Parse input delimited by char. Does NOT skip leading delimiters.
 .global forth_parse
 forth_parse:
-    LDR X0, [X19], #CELL           // pop delimiter char
+    POP X0                         // pop delimiter char
 
     // Load source context
     ADR X9, source_addr
@@ -6296,8 +6239,8 @@ forth_parse:
 .Lparse_push:
     // Length = X12 - start offset
     SUB X12, X12, X15
-    STR X14, [X19, #-CELL]!        // push c-addr
-    STR X12, [X19, #-CELL]!        // push u
+    PUSH X14                       // push c-addr
+    PUSH X12                       // push u
     RET
 
 // ---------- SOURCE-ID ----------
@@ -6306,7 +6249,7 @@ forth_parse:
 forth_source_id:
     ADR X9, source_id
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- Data words: one stub, one record ----------
@@ -6320,8 +6263,8 @@ forth_source_id:
 //
 //   xt-8:  .quad record
 //   xt:    LDR X9, xt-8
-//          LDP X9, X10, [X9]
-//          STR X9, [X19, #-8]!
+//          STR X20, [X19, #-8]!
+//          LDP X20, X10, [X9]
 //          BR  X10
 //
 // `to`, `is` and defer! write the first cell and (does>) the second, so none of
@@ -6337,8 +6280,8 @@ forth_source_id:
 .balign 8                           // so that the LDR has the offset it is copied for
 data_stub_tmpl:
     LDR X9, .-CELL
-    LDP X9, X10, [X9]
-    STR X9, [X19, #-CELL]!
+    SAVE_TOP
+    LDP X20, X10, [X9]
     BR X10
 
 // data_stub_open — after build_header: room for the record's address, and the
@@ -6403,7 +6346,7 @@ data_record:
     MOV X10, XZR
     ADR X12, data_stub_tmpl
     LDR X11, [X9]
-    LDR X12, [X12]                  // the LDR of xt-8 and the LDP
+    LDR X12, [X12]                  // the LDR of xt-8 and the STR
     CMP X11, X12
     B.NE 1f
     LDR X10, [X9, #-CELL]
@@ -6419,7 +6362,7 @@ forth_value:
     STP X25, X26, [SP, #-16]!
 
     // Pop value, save on return stack
-    LDR X9, [X19], #CELL
+    POP X9
     STP X9, XZR, [SP, #-16]!
 
     BL build_header
@@ -6438,7 +6381,7 @@ forth_value:
 
 .Lvalue_err:
     LDP X9, X10, [SP], #16
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -6481,20 +6424,20 @@ forth_to:
     ADR X9, tois_mode
     LDR X9, [X9]
     CBNZ X9, .Lto_is_local
-    ADD X19, X19, #2*CELL           // drop the name
+    DROPN 2                         // drop the name
     BL wait_flush                   // keeps X0
     BL compile_local_store
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 .Lto_is_local:
-    LDR X9, [X19]
+    MOV X9, X20
     ADR X10, err_token_len
     STR X9, [X10]
-    LDR X9, [X19, #CELL]
+    LDR X9, [X19]
     ADR X10, err_token_addr
     STR X9, [X10]
-    ADD X19, X19, #2*CELL
+    DROPN 2
     ADR X9, err_pfx_addr
     ADR X10, msg_is_local
     STR X10, [X9]
@@ -6505,18 +6448,18 @@ forth_to:
 .Lto_not_local:
 
     // Stash the name for the type-error message (find consumes it)
-    LDR X9, [X19, #CELL]
+    LDR X9, [X19]
     ADR X10, tois_name
     STR X9, [X10]
-    LDR X9, [X19]
+    MOV X9, X20
     ADR X10, tois_name_len
     STR X9, [X10]
     BL forth_find
-    LDR X23, [X19]                  // flag
+    MOV X23, X20                    // flag
     CBZ X23, .Lto_not_found
 
-    ADD X19, X19, #CELL             // drop flag
-    LDR X0, [X19], #CELL           // pop xt
+    DROPN 1                         // drop flag
+    POP X0                         // pop xt
 
     // Type check (Flags2 of the entry FIND matched). A store into an untyped
     // word would silently corrupt its compiled code.
@@ -6541,7 +6484,7 @@ forth_to:
     CBNZ X9, .Lto_compile
 
     // Interpret mode: pop x, store to value address
-    LDR X9, [X19], #CELL
+    POP X9
     STR X9, [X23]
     MOV X9, #1                      // signal a direct TO/IS so the session log can
     ADR X10, assign_flag            //   persist this line (read via (assign?))
@@ -6595,15 +6538,15 @@ forth_to:
     B forth_abort
 
 .Lto_not_found:
-    ADD X19, X19, #CELL             // drop 0 flag
-    LDR X9, [X19]
+    DROPN 1                         // drop 0 flag
+    MOV X9, X20
     CBZ X9, .Lto_type_err           // no name on the line: the message says more
     ADR X10, err_token_len
     STR X9, [X10]
-    LDR X9, [X19, #CELL]
+    LDR X9, [X19]
     ADR X10, err_token_addr
     STR X9, [X10]
-    ADD X19, X19, #(2*CELL)
+    DROPN 2
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     B .Lcf_abort
@@ -6617,7 +6560,7 @@ forth_assign_query:
     ADR X10, assign_flag
     LDR X9, [X10]
     STR XZR, [X10]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- DEFER ----------
@@ -6665,7 +6608,7 @@ forth_defer:
 // is the deferred word's own header, pushed there.
 .global forth_undef_defer
 forth_undef_defer:
-    LDR X9, [X19], #8               // pop nt
+    POP X9                          // pop nt
     ADD X0, X9, #10                 // name text
     LDRB W1, [X9, #8]
     AND X1, X1, #F_LENMASK          // name length
@@ -6681,7 +6624,9 @@ forth_undef_defer:
 // record that goes on to EXECUTE.
 .global forth_defer_store
 forth_defer_store:
-    LDP X9, X13, [X19]                  // X9 = xt1, X13 = xt2
+    NEED 2
+    MOV X9, X20
+    LDR X13, [X19]        //  X9 = xt1, X13 = xt2
     STP X29, X30, [SP, #-16]!
     BL data_record
     LDP X29, X30, [SP], #16
@@ -6691,7 +6636,7 @@ forth_defer_store:
     CMP X11, X12
     B.NE .Lds_type_err
     STR X13, [X10]
-    ADD X19, X19, #2*CELL
+    DROPN 2
     RET
 .Lds_type_err:
     ADR X0, msg_defer_store
@@ -6704,7 +6649,8 @@ forth_defer_store:
 // deferred word the same way: a record that goes on to EXECUTE.
 .global forth_defer_fetch
 forth_defer_fetch:
-    LDR X9, [X19]                       // xt1
+    NEED 1
+    MOV X9, X20                         // xt1
     STP X29, X30, [SP, #-16]!
     BL data_record
     LDP X29, X30, [SP], #16
@@ -6714,7 +6660,7 @@ forth_defer_fetch:
     CMP X11, X12
     B.NE .Ldf_type_err
     LDR X9, [X10]
-    STR X9, [X19]
+    MOV X20, X9
     RET
 .Ldf_type_err:
     ADR X0, msg_defer_fetch
@@ -6749,12 +6695,12 @@ forth_noname:
     BL compile_prolog
 
     // Push xt to data stack
-    STR X23, [X19, #-CELL]!
+    PUSH X23
 
     TAIL_RESET
     // Save DSP AFTER pushing xt (so ; sees balanced stack)
     ADR X9, colon_dsp
-    STR X19, [X9]
+    STP X19, X20, [X9]              // and colon_top
 
     // Enter compile mode
     ADR X9, state
@@ -6774,59 +6720,7 @@ forth_noname:
 // portable spelling.
 .global forth_question_do
 forth_question_do:
-    STP X29, X30, [SP, #-16]!
-    BL compile_question_do_inline   // X0 = B.EQ patch address
-    ADR X9, do_depth
-    LDR X10, [X9]
-    ADD X10, X10, #1
-    STR X10, [X9]
-    SUB X19, X19, #6*CELL
-    STR X0, [X19, #5*CELL]         // skip-patch address
-    MOV X9, #CF_ORIG
-    STR X9, [X19, #4*CELL]
-    ADR X9, leave_count
-    LDR X10, [X9]
-    STR X10, [X19, #3*CELL]
-    MOV X9, #CF_LEAVE
-    STR X9, [X19, #2*CELL]
-    STR X21, [X19, #CELL]          // body address = the code pointer
-    MOV X9, #CF_DEST
-    STR X9, [X19]
-    LDP X29, X30, [SP], #16
-    RET
-
-// compile_question_do_inline — emit ?DO's inline code (24 bytes, 6 instructions).
-// Identical to compile_do_inline: compare and branch BEFORE pushing to return
-// stack, so an equal-bounds loop is skipped with a clean return stack.
-// Returns: X0 = address of B.EQ instruction (for LOOP to patch).
-compile_question_do_inline:
-    CHECK_CODE 24
-    // LDR X9, [X19]              (index = top of stack)
-    MOV W9, #(INSN_LDR_X9_X19 & 0xFFFF)
-    MOVK W9, #(INSN_LDR_X9_X19 >> 16), LSL #16
-    STR W9, [X21], #4
-    // LDR X10, [X19, #8]         (limit = second on stack)
-    MOV W9, #(INSN_LDR_X10_X19_8 & 0xFFFF)
-    MOVK W9, #(INSN_LDR_X10_X19_8 >> 16), LSL #16
-    STR W9, [X21], #4
-    // ADD X19, X19, #16           (pop both from data stack)
-    MOV W9, #(INSN_ADD_X19_X19_16 & 0xFFFF)
-    MOVK W9, #(INSN_ADD_X19_X19_16 >> 16), LSL #16
-    STR W9, [X21], #4
-    // CMP X9, X10
-    MOV W9, #(INSN_CMP_X9_X10 & 0xFFFF)
-    MOVK W9, #(INSN_CMP_X9_X10 >> 16), LSL #16
-    STR W9, [X21], #4
-    // B.EQ placeholder (skip if equal — branch BEFORE push to return stack)
-    MOV W9, #(INSN_BEQ_0 & 0xFFFF)
-    MOVK W9, #(INSN_BEQ_0 >> 16), LSL #16
-    MOV X0, X21                     // X0 = address of B.EQ (for patching)
-    STR W9, [X21], #4
-    // STP X9, X10, [SP, #-16]!   (push to return stack only if not skipping)
-    MOV W9, #(INSN_STP_X9_X10_SP_PRE & 0xFFFF)
-    MOVK W9, #(INSN_STP_X9_X10_SP_PRE >> 16), LSL #16
-    STR W9, [X21], #4
-    RET
+    B forth_do
 
 // ---------- WORDS ----------
 // WORDS ( -- )
@@ -6878,7 +6772,7 @@ forth_key_q:
     BL platform_key_ready           // X0 = count
     CMP X0, #0
     CSETM X9, NE                    // -1 if ready, 0 if not
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     LDP X29, X30, [SP], #16
     RET
 
@@ -6887,7 +6781,7 @@ forth_key_q:
 .global forth_ms
 forth_ms:
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19], #CELL           // pop milliseconds
+    POP X0                         // pop milliseconds
     BL platform_ms
     LDP X29, X30, [SP], #16
     RET
@@ -6906,8 +6800,8 @@ forth_page:
 .global forth_at_xy
 forth_at_xy:
     STP X29, X30, [SP, #-16]!
-    LDR X1, [X19], #CELL           // u2 = row (top)
-    LDR X0, [X19], #CELL           // u1 = col (second)
+    POP X1                         // u2 = row (top)
+    POP X0                         // u1 = col (second)
     BL platform_at_xy
     LDP X29, X30, [SP], #16
     RET
@@ -6922,7 +6816,7 @@ forth_at_xy:
 .global forth_text_attr
 forth_text_attr:
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19], #CELL           // pop attribute code
+    POP X0                         // pop attribute code
     BL platform_text_attr
     LDP X29, X30, [SP], #16
     RET
@@ -6933,7 +6827,7 @@ forth_text_attr:
 forth_screen_w:
     STP X29, X30, [SP, #-16]!
     BL platform_screen_width
-    STR X0, [X19, #-CELL]!
+    PUSH X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -6943,7 +6837,7 @@ forth_screen_w:
 forth_screen_h:
     STP X29, X30, [SP, #-16]!
     BL platform_screen_height
-    STR X0, [X19, #-CELL]!
+    PUSH X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -6967,20 +6861,21 @@ forth_include:
 .global forth_argc
 forth_argc:
     ADR X9, arg_count
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ARGV ( -- a-addr ) — address of the argv-base cell (a-addr @ -> char**).
 .global forth_argv
 forth_argv:
     ADR X9, arg_base
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ARG ( u -- c-addr u ) — the uth argument as a string; ( 0 0 ) if out of range.
 .global forth_arg
 forth_arg:
-    LDR X1, [X19]                   // X1 = u (index)
+    NEED 1
+    MOV X1, X20                     // X1 = u (index)
     ADR X9, arg_count
     LDR X2, [X9]                    // X2 = count
     CMP X1, X2
@@ -6995,13 +6890,13 @@ forth_arg:
     ADD X5, X5, #1
     B .Larg_strlen
 .Larg_done:
-    STR X4, [X19]                   // replace u with c-addr
-    STR X5, [X19, #-CELL]!          // push len
+    MOV X20, X4                     // replace u with c-addr
+    PUSH X5                         // push len
     RET
 .Larg_oob:
     MOV X9, #0
-    STR X9, [X19]                   // c-addr = 0
-    STR X9, [X19, #-CELL]!          // len = 0
+    MOV X20, X9                     // c-addr = 0
+    PUSH X9                         // len = 0
     RET
 
 // SHIFT-ARGS ( -- ) — delete arg[1], shifting the rest left and decrementing
@@ -7042,23 +6937,23 @@ forth_next_arg:
     ADD X5, X5, #1
     B .Lnext_strlen
 .Lnext_got:
-    STR X4, [X19, #-CELL]!          // push c-addr
-    STR X5, [X19, #-CELL]!          // push len
+    PUSH X4                         // push c-addr
+    PUSH X5                         // push len
     STR X30, [SP, #-16]!            // save LR across the call
     BL forth_shift_args             // consume arg[1]
     LDR X30, [SP], #16
     RET
 .Lnext_empty:
     MOV X9, #0
-    STR X9, [X19, #-CELL]!          // c-addr = 0
-    STR X9, [X19, #-CELL]!          // len = 0
+    PUSH X9                         // c-addr = 0
+    PUSH X9                         // len = 0
     RET
 
 // BYE-CODE ( n -- ) — exit with status n, silent (no "Goodbye!" banner) so a
 // utility's output is not corrupted.
 .global forth_bye_code
 forth_bye_code:
-    LDR X0, [X19], #CELL            // status = TOS, pop
+    POP X0                          // status = TOS, pop
     B platform_exit
 
 // ---------- WRITE-FILE ----------
@@ -7069,13 +6964,14 @@ forth_bye_code:
 // truncate output. fileid is a raw OS fd (stdin/stdout/stderr = 0/1/2).
 .global forth_write_file
 forth_write_file:
+    NEED 3
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!      // callee-saved: loop state across the syscall
     STR X25, [SP, #-16]!
-    LDR X23, [X19]                 // fd
-    LDR X25, [X19, #CELL]          // remaining = u
-    LDR X24, [X19, #2*CELL]        // ptr = c-addr
-    ADD X19, X19, #2*CELL          // pop fileid + u; TOS slot ← ior
+    MOV X23, X20                   // fd
+    LDR X25, [X19]                 // remaining = u
+    LDR X24, [X19, #CELL]          // ptr = c-addr
+    DROPN 2                        // pop fileid + u; TOS slot ← ior
 .Lwf_loop:
     CBZ X25, .Lwf_ok               // all bytes written
     MOV X0, X23                    // fd
@@ -7089,15 +6985,15 @@ forth_write_file:
     SUB X25, X25, X0               // remaining -= n
     B .Lwf_loop
 .Lwf_ok:
-    STR XZR, [X19]                 // ior = 0 (success)
+    MOV X20, XZR                   // ior = 0 (success)
     B .Lwf_ret
 .Lwf_zero:
     MOV X0, #5                     // EIO (5): made no progress
-    STR X0, [X19]
+    MOV X20, X0
     B .Lwf_ret
 .Lwf_err:
     NEG X0, X0                     // ior = errno (positive)
-    STR X0, [X19]
+    MOV X20, X0
 .Lwf_ret:
     LDR X25, [SP], #16
     LDP X23, X24, [SP], #16
@@ -7112,72 +7008,76 @@ forth_write_file:
 // fam is the access method from R/O (0), W/O (1) or R/W (2).
 .global forth_open_file
 forth_open_file:
+    NEED 3
     STP X29, X30, [SP, #-16]!
-    LDR X2, [X19]                   // fam (abstract: R/O=0 W/O=1 R/W=2; the
+    MOV X2, X20                     // fam (abstract: R/O=0 W/O=1 R/W=2; the
                                     //   platform layer maps it to OS flags)
-    LDR X1, [X19, #CELL]            // u (path length)
-    LDR X0, [X19, #2*CELL]          // c-addr (path)
-    ADD X19, X19, #CELL             // pop fam → ( c-addr u )
+    LDR X1, [X19]                   // u (path length)
+    LDR X0, [X19, #CELL]            // c-addr (path)
+    DROPN 1                         // pop fam → ( c-addr u )
     BL platform_open_file_mode      // X0 = fd or -errno
     B .Lopen_result
 .global forth_create_file
 forth_create_file:
+    NEED 3
     STP X29, X30, [SP, #-16]!
-    LDR X2, [X19]                   // fam (platform adds O_CREAT|O_TRUNC, mode 0666)
-    LDR X1, [X19, #CELL]            // u (path length)
-    LDR X0, [X19, #2*CELL]          // c-addr (path)
-    ADD X19, X19, #CELL             // pop fam → ( c-addr u )
+    MOV X2, X20                     // fam (platform adds O_CREAT|O_TRUNC, mode 0666)
+    LDR X1, [X19]                   // u (path length)
+    LDR X0, [X19, #CELL]            // c-addr (path)
+    DROPN 1                         // pop fam → ( c-addr u )
     BL platform_create_file         // X0 = fd or -errno
 .Lopen_result:
     CMP X0, #0
     B.LT .Lopen_err
-    STR X0, [X19, #CELL]            // fileid = fd (c-addr slot)
-    STR XZR, [X19]                  // ior = 0 (u slot)
+    STR X0, [X19]                   // fileid = fd (c-addr slot)
+    MOV X20, XZR                    // ior = 0 (u slot)
     LDP X29, X30, [SP], #16
     RET
 .Lopen_err:
     NEG X0, X0                      // errno
-    STR XZR, [X19, #CELL]           // fileid = 0
-    STR X0, [X19]                   // ior = errno
+    STR XZR, [X19]                  // fileid = 0
+    MOV X20, X0                     // ior = errno
     LDP X29, X30, [SP], #16
     RET
 
 // CLOSE-FILE ( fileid -- ior )
 .global forth_close_file
 forth_close_file:
+    NEED 1
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19]                   // fileid
+    MOV X0, X20                     // fileid
     BL platform_close_file          // X0 = 0 or -errno
     CMP X0, #0
     B.LT .Lclose_err
-    STR XZR, [X19]                  // ior = 0
+    MOV X20, XZR                    // ior = 0
     LDP X29, X30, [SP], #16
     RET
 .Lclose_err:
     NEG X0, X0
-    STR X0, [X19]                   // ior = errno
+    MOV X20, X0                     // ior = errno
     LDP X29, X30, [SP], #16
     RET
 
 // READ-FILE ( c-addr u1 fileid -- u2 ior )  read up to u1 bytes; u2 = actual
 .global forth_read_file
 forth_read_file:
+    NEED 3
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19]                   // fileid
-    LDR X2, [X19, #CELL]            // u1 (count)
-    LDR X1, [X19, #2*CELL]          // c-addr (buffer)
-    ADD X19, X19, #CELL             // pop fileid → ( c-addr u1 )
+    MOV X0, X20                     // fileid
+    LDR X2, [X19]                   // u1 (count)
+    LDR X1, [X19, #CELL]            // c-addr (buffer)
+    DROPN 1                         // pop fileid → ( c-addr u1 )
     BL platform_read_file           // X0 = bytes read or -errno
     CMP X0, #0
     B.LT .Lread_err
-    STR X0, [X19, #CELL]            // u2 = bytes (c-addr slot)
-    STR XZR, [X19]                  // ior = 0
+    STR X0, [X19]                   // u2 = bytes (c-addr slot)
+    MOV X20, XZR                    // ior = 0
     LDP X29, X30, [SP], #16
     RET
 .Lread_err:
     NEG X0, X0
-    STR XZR, [X19, #CELL]           // u2 = 0
-    STR X0, [X19]                   // ior = errno
+    STR XZR, [X19]                  // u2 = 0
+    MOV X20, X0                     // ior = errno
     LDP X29, X30, [SP], #16
     RET
 
@@ -7186,13 +7086,14 @@ forth_read_file:
 // records are parsed in core.fs; this is just the raw syscall.
 .global forth_getdents
 forth_getdents:
+    NEED 3
     STP X29, X30, [SP, #-16]!
-    LDR X2, [X19]                   // count
-    LDR X1, [X19, #CELL]            // buf
-    LDR X0, [X19, #2*CELL]          // fileid (fd)
-    ADD X19, X19, #(2*CELL)         // pop count + buf; TOS slot ← n
+    MOV X2, X20                     // count
+    LDR X1, [X19]                   // buf
+    LDR X0, [X19, #CELL]            // fileid (fd)
+    DROPN 2                         // pop count + buf; TOS slot ← n
     BL platform_getdents            // X0 = bytes or -errno
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -7200,10 +7101,11 @@ forth_getdents:
 // The path is copied to a scratch buffer and NUL-terminated for the syscall.
 .global forth_chdir
 forth_chdir:
+    NEED 2
     STP X29, X30, [SP, #-16]!
-    LDR X2, [X19]                   // u (length)
-    LDR X1, [X19, #CELL]            // c-addr
-    ADD X19, X19, #CELL             // pop u; TOS slot ← ior
+    MOV X2, X20                     // u (length)
+    LDR X1, [X19]                   // c-addr
+    DROPN 1                         // pop u; TOS slot ← ior
     CMP X2, #ABS_PATH_MAX
     B.HS .Lchdir_toolong            // u >= ABS_PATH_MAX -> no room for path + NUL
     ADR X3, chdir_buf
@@ -7219,12 +7121,12 @@ forth_chdir:
     STRB WZR, [X3, X4]              // NUL-terminate
     ADR X0, chdir_buf
     BL platform_chdir               // X0 = 0 or -errno
-    STR X0, [X19]                   // ior
+    MOV X20, X0                     // ior
     LDP X29, X30, [SP], #16
     RET
 .Lchdir_toolong:
     MOV X0, #-36                    // -ENAMETOOLONG
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -7236,10 +7138,11 @@ forth_chdir:
 // runnable at a name we cannot even form.
 .global forth_exec_q
 forth_exec_q:
+    NEED 2
     STP X29, X30, [SP, #-16]!
-    LDR X2, [X19]                   // u (length)
-    LDR X1, [X19, #CELL]            // c-addr
-    ADD X19, X19, #CELL             // pop u; TOS slot ← flag
+    MOV X2, X20                     // u (length)
+    LDR X1, [X19]                   // c-addr
+    DROPN 1                         // pop u; TOS slot ← flag
     CMP X2, #ABS_PATH_MAX
     B.HS .Lexecq_no                 // u >= ABS_PATH_MAX -> no room for path + NUL
     ADR X3, access_buf
@@ -7257,11 +7160,11 @@ forth_exec_q:
     BL platform_exec_q              // X0 = 0 if executable
     CBNZ X0, .Lexecq_no
     MOV X0, #-1                     // true
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 .Lexecq_no:
-    STR XZR, [X19]                  // false
+    MOV X20, XZR                    // false
     LDP X29, X30, [SP], #16
     RET
 
@@ -7270,10 +7173,10 @@ forth_exec_q:
 .global forth_startup_dir
 forth_startup_dir:
     ADR X9, startup_dir
-    STR X9, [X19, #-CELL]!          // c-addr
+    PUSH X9                         // c-addr
     ADR X9, startup_dir_len
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!          // u
+    PUSH X9                         // u
     RET
 
 // (cwd) ( -- c-addr u )  the current working directory, freshly read via getcwd
@@ -7292,8 +7195,8 @@ forth_cwd:
     SUB X0, X0, #1                  // drop the trailing NUL
 .Lcwd_push:
     ADR X9, cwd_buf
-    STR X9, [X19, #-CELL]!          // c-addr
-    STR X0, [X19, #-CELL]!          // u
+    PUSH X9                         // c-addr
+    PUSH X0                         // u
     LDP X29, X30, [SP], #16
     RET
 
@@ -7303,10 +7206,10 @@ forth_cwd:
 forth_home_dir:
     ADR X9, home_ptr
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!          // c-addr
+    PUSH X9                         // c-addr
     ADR X9, home_len
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!          // u
+    PUSH X9                         // u
     RET
 
 // (docs-path) ( -- c-addr u )  the BASICFORTH_DOCS value and length (0 0 unset).
@@ -7314,10 +7217,10 @@ forth_home_dir:
 forth_docs_path:
     ADR X9, basicforth_docs
     LDR X0, [X9]
-    STR X0, [X19, #-CELL]!          // c-addr
+    PUSH X0                         // c-addr
     ADR X9, basicforth_docs_len
     LDR X0, [X9]
-    STR X0, [X19, #-CELL]!          // u
+    PUSH X0                         // u
     RET
 
 // (forth-path) ( -- c-addr u )  the BASICFORTH_PATH value and length (0 0 unset).
@@ -7328,10 +7231,10 @@ forth_docs_path:
 forth_forth_path:
     ADR X9, basicforth_path
     LDR X0, [X9]
-    STR X0, [X19, #-CELL]!          // c-addr
+    PUSH X0                         // c-addr
     ADR X9, basicforth_path_len
     LDR X0, [X9]
-    STR X0, [X19, #-CELL]!          // u
+    PUSH X0                         // u
     RET
 
 // (forth-path!) ( c-addr u -- )  replace the search path for the rest of the
@@ -7339,78 +7242,79 @@ forth_forth_path:
 // the session (the dictionary does; PAD does not).
 .global forth_forth_path_store
 forth_forth_path_store:
-    LDR X0, [X19]                   // u
+    POP X0
+    POP X1
     ADR X9, basicforth_path_len
     STR X0, [X9]
-    LDR X0, [X19, #CELL]            // c-addr
     ADR X9, basicforth_path
-    STR X0, [X9]
-    ADD X19, X19, #(2*CELL)
+    STR X1, [X9]
     RET
 
 // (docs-path!) ( c-addr u -- )  as above, for the help/tutorial search path.
 .global forth_docs_path_store
 forth_docs_path_store:
-    LDR X0, [X19]                   // u
+    POP X0
+    POP X1
     ADR X9, basicforth_docs_len
     STR X0, [X9]
-    LDR X0, [X19, #CELL]            // c-addr
     ADR X9, basicforth_docs
-    STR X0, [X9]
-    ADD X19, X19, #(2*CELL)
+    STR X1, [X9]
     RET
 
 // FILE-SIZE ( fileid -- ud ior )  file size as a double cell, via fstat
 .global forth_file_size
 forth_file_size:
+    NEED 1
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19]                   // fileid
+    MOV X0, X20                     // fileid
     BL platform_fstat               // X0 = size or -errno
     CMP X0, #0
     B.LT .Lfsize_err
-    STR X0, [X19]                   // ud-lo = size (overwrite fileid)
-    STR XZR, [X19, #-CELL]!         // push ud-hi = 0
-    STR XZR, [X19, #-CELL]!         // push ior = 0
+    MOV X20, X0                     // ud-lo = size (overwrite fileid)
+    PUSH XZR                        // push ud-hi = 0
+    PUSH XZR                        // push ior = 0
     LDP X29, X30, [SP], #16
     RET
 .Lfsize_err:
     NEG X0, X0                      // errno
-    STR XZR, [X19]                  // ud-lo = 0
-    STR XZR, [X19, #-CELL]!         // push ud-hi = 0
-    STR X0, [X19, #-CELL]!          // push ior = errno
+    MOV X20, XZR                    // ud-lo = 0
+    PUSH XZR                        // push ud-hi = 0
+    PUSH X0                         // push ior = errno
     LDP X29, X30, [SP], #16
     RET
 
 // RENAME-FILE ( c-addr1 u1 c-addr2 u2 -- ior )  rename file1 → file2 (atomic).
 .global forth_rename_file
 forth_rename_file:
+    NEED 4
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19, #3*CELL]          // c-addr1 (old)
-    LDR X1, [X19, #2*CELL]          // u1
-    LDR X2, [X19, #CELL]            // c-addr2 (new)
-    LDR X3, [X19]                   // u2
-    ADD X19, X19, #3*CELL           // pop 3 args; TOS slot ← ior
+    LDR X0, [X19, #2*CELL]          // c-addr1 (old)
+    LDR X1, [X19, #CELL]            // u1
+    LDR X2, [X19]                   // c-addr2 (new)
+    MOV X3, X20                     // u2
+    DROPN 3                         // pop 3 args; TOS slot ← ior
     BL platform_rename              // X0 = 0 or -errno
     CMP X0, #0
     B.LT .Lrename_err
-    STR XZR, [X19]                  // ior = 0
+    MOV X20, XZR                    // ior = 0
     LDP X29, X30, [SP], #16
     RET
 .Lrename_err:
     NEG X0, X0
-    STR X0, [X19]                   // ior = errno
+    MOV X20, X0                     // ior = errno
     LDP X29, X30, [SP], #16
     RET
 
 // DELETE-FILE ( c-addr u -- ior )  remove the named file.
 .global forth_delete_file
 forth_delete_file:
+    NEED 2
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19, #CELL]            // c-addr
-    LDR X1, [X19], #CELL            // u; pop it, TOS slot ← ior
+    LDR X0, [X19]                   // c-addr
+    POP X1                          // u; pop it, TOS slot ← ior
     BL platform_delete              // X0 = 0 or -errno
     NEG X0, X0
-    STR X0, [X19]                   // ior = 0 or errno
+    MOV X20, X0                     // ior = 0 or errno
     LDP X29, X30, [SP], #16
     RET
 
@@ -7419,26 +7323,27 @@ forth_delete_file:
 // no position: EINVAL, the answer lseek itself gives for a negative offset.
 .global forth_reposition_file
 forth_reposition_file:
+    NEED 3
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19]                   // fileid
-    LDR X9, [X19, #CELL]            // ud-hi
-    LDR X1, [X19, #2*CELL]          // ud-lo
-    ADD X19, X19, #2*CELL           // pop 2; TOS slot ← ior
+    MOV X0, X20                     // fileid
+    LDR X9, [X19]                   // ud-hi
+    LDR X1, [X19, #CELL]            // ud-lo
+    DROPN 2                         // pop 2; TOS slot ← ior
     CBNZ X9, .Lrepos_range
     BL platform_seek                // X0 = new offset or -errno
     CMP X0, #0
     B.LT .Lrepos_err
-    STR XZR, [X19]                  // ior = 0
+    MOV X20, XZR                    // ior = 0
     LDP X29, X30, [SP], #16
     RET
 .Lrepos_err:
     NEG X0, X0
-    STR X0, [X19]                   // ior = errno
+    MOV X20, X0                     // ior = errno
     LDP X29, X30, [SP], #16
     RET
 .Lrepos_range:
     MOV X0, #22                     // EINVAL
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -7450,12 +7355,13 @@ forth_reposition_file:
 // cells are simply overwritten.
 .global forth_getenv
 forth_getenv:
+    NEED 2
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19, #CELL]            // c-addr (name)
-    LDR X1, [X19]                   // u
+    LDR X0, [X19]                   // c-addr (name)
+    MOV X1, X20                     // u
     BL platform_getenv              // X0 = value, X1 = length (0 0 unset)
-    STR X0, [X19, #CELL]
-    STR X1, [X19]
+    STR X0, [X19]
+    MOV X20, X1
     LDP X29, X30, [SP], #16
     RET
 
@@ -7471,9 +7377,9 @@ forth_getenv:
 forth_entropy:
     STP X29, X30, [SP, #-16]!
     BL platform_random              // X0 = value, X1 = ior
-    SUB X19, X19, #(2*CELL)
-    STR X0, [X19, #CELL]            // x
-    STR X1, [X19]                   // ior on top
+    STP X0, X20, [X19, #-2*CELL]!  // on what was the top
+    STR X0, [X19]                   // x
+    MOV X20, X1                     // ior on top
     LDP X29, X30, [SP], #16
     RET
 
@@ -7485,10 +7391,11 @@ forth_entropy:
 .equ SYS_CMD_MAX, 4096
 .global forth_system
 forth_system:
+    NEED 2
     STR X30, [SP, #-16]!
-    LDR X1, [X19, #CELL]            // c-addr (src)
-    LDR X2, [X19]                   // u
-    ADD X19, X19, #CELL             // pop u → TOS slot now = status
+    LDR X1, [X19]                   // c-addr (src)
+    MOV X2, X20                     // u
+    DROPN 1                         // pop u → TOS slot now = status
     MOV X3, #(SYS_CMD_MAX-1)
     CMP X2, X3
     CSEL X2, X2, X3, LS             // X2 = min(u, SYS_CMD_MAX-1)
@@ -7506,7 +7413,7 @@ forth_system:
     MOV X0, X4                      // cmd ptr
     BL platform_system             // X0 = status
     LDR X30, [SP], #16
-    STR X0, [X19]
+    MOV X20, X0
     RET
 
 // (popen) ( c-addr u fam -- fd|-errno )  spawn a shell command with a pipe
@@ -7516,11 +7423,12 @@ forth_system:
 // copied to the (system) NUL buffer. Close with (pclose), never close-file.
 .global forth_popen
 forth_popen:
+    NEED 3
     STR X30, [SP, #-16]!
-    LDR X7, [X19]                   // fam
-    LDR X2, [X19, #CELL]            // u
-    LDR X1, [X19, #2*CELL]          // c-addr (src)
-    ADD X19, X19, #2*CELL           // pop 2 → TOS slot = result
+    MOV X7, X20                     // fam
+    LDR X2, [X19]                   // u
+    LDR X1, [X19, #CELL]            // c-addr (src)
+    DROPN 2                         // pop 2 → TOS slot = result
     MOV X3, #(SYS_CMD_MAX-1)
     CMP X2, X3
     CSEL X2, X2, X3, LS             // X2 = min(u, SYS_CMD_MAX-1)
@@ -7539,18 +7447,19 @@ forth_popen:
     MOV X1, X7                      // fam
     BL platform_popen              // X0 = fd or -errno
     LDR X30, [SP], #16
-    STR X0, [X19]
+    MOV X20, X0
     RET
 
 // (pclose) ( fd -- status|-errno )  close a (popen) fd and reap the child;
 // returns the child's exit status (0-255) or a negative errno.
 .global forth_pclose
 forth_pclose:
+    NEED 1
     STR X30, [SP, #-16]!
-    LDR X0, [X19]
+    MOV X0, X20
     BL platform_pclose
     LDR X30, [SP], #16
-    STR X0, [X19]
+    MOV X20, X0
     B break_check
 
 // (tty?) ( -- f )  true when stdin is a terminal. Gates the dirty-guard prompt:
@@ -7561,7 +7470,7 @@ forth_tty:
     STP X29, X30, [SP, #-16]!
     MOV X0, #0                      // fd 0 = stdin
     BL platform_isatty              // X0 = 1 tty / 0 not
-    STR X0, [X19, #-CELL]!
+    PUSH X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -7573,7 +7482,7 @@ forth_otty:
     STP X29, X30, [SP, #-16]!
     MOV X0, #1                      // fd 1 = stdout
     BL platform_isatty              // X0 = 1 tty / 0 not
-    STR X0, [X19, #-CELL]!
+    PUSH X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -7585,21 +7494,23 @@ forth_otty:
 // (mmap-anon) ( size -- addr )  addr is page-aligned, or a negative errno.
 .global forth_mmap_anon
 forth_mmap_anon:
+    NEED 1
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19]                   // size
+    MOV X0, X20                     // size
     BL platform_mmap_anon           // X0 = addr or -errno
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
 // (munmap) ( addr size -- n )  n = 0 on success, or a negative errno.
 .global forth_munmap
 forth_munmap:
+    NEED 2
     STP X29, X30, [SP, #-16]!
-    LDR X1, [X19], #CELL            // size, pop → TOS slot now = addr slot
-    LDR X0, [X19]                   // addr
+    POP X1                          // size, pop → TOS slot now = addr slot
+    MOV X0, X20                     // addr
     BL platform_munmap              // X0 = 0 or -errno
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -7610,8 +7521,8 @@ forth_munmap:
 // session_hooks[id] and calls it.
 .global forth_hook_store
 forth_hook_store:
-    LDR X1, [X19], #CELL            // id, pop
-    LDR X0, [X19], #CELL            // xt, pop
+    POP X1                          // id, pop
+    POP X0                          // xt, pop
     ADR X2, session_hooks
     STR X0, [X2, X1, LSL #3]        // session_hooks[id] = xt
     RET
@@ -7620,20 +7531,20 @@ forth_hook_store:
 // (latest@) ( -- a )  push the LATEST register (newest dictionary entry).
 .global forth_latest_at
 forth_latest_at:
-    STR X22, [X19, #-CELL]!         // push LATEST (X22)
+    PUSH X22                        // push LATEST (X22)
     RET
 
 // (dict-record) ( -- u )  the size of a dictionary record, in bytes.
 .global forth_dict_record
 forth_dict_record:
     MOV X9, #DICT_RECORD
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (dict-save) ( a -- )  note in the record at a where the dictionary is now.
 .global forth_dict_save
 forth_dict_save:
-    LDR X16, [X19], #CELL
+    POP X16
     B dict_save
 
 // (dict-restore) ( a -- )  rewind the dictionary to the record at a.
@@ -7641,7 +7552,7 @@ forth_dict_save:
 .global forth_dict_restore
 forth_dict_restore:
     STP X29, X30, [SP, #-16]!
-    LDR X16, [X19], #CELL
+    POP X16
     BL dict_restore
     LDP X29, X30, [SP], #16
     // Re-anchor fault recovery: without this, a guard fault after a forget
@@ -7672,7 +7583,7 @@ forth_session_restore:
 forth_included_ior:
     STP X29, X30, [SP, #-16]!
     BL forth_included              // consumes ( c-addr u ); X0 = 0 or 1
-    STR X0, [X19, #-CELL]!         // push ior
+    PUSH X0                        // push ior
     LDP X29, X30, [SP], #16
     RET
 
@@ -7687,7 +7598,7 @@ forth_inc_opened:
     LDR X9, [X9]
     CMP X9, #0
     CSETM X0, NE                   // 0 / -1 Forth flag
-    STR X0, [X19, #-CELL]!         // push flag
+    PUSH X0                        // push flag
     RET
 
 // ---------- MS@ ----------
@@ -7697,7 +7608,7 @@ forth_inc_opened:
 forth_ms_get:
     STP X29, X30, [SP, #-16]!
     BL platform_ms_get              // X0 = milliseconds
-    STR X0, [X19, #-CELL]!
+    PUSH X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -7730,13 +7641,13 @@ forth_cursor_on:
 forth_here:
     ADR X9, data_here
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ALLOT ( n -- )
 .global forth_allot
 forth_allot:
-    LDR X9, [X19], #CELL           // pop n
+    POP X9                         // pop n
     // Bounds check: data_base <= HERE + n <= data_limit
     ADR X12, data_here
     LDR X10, [X12]
@@ -7756,7 +7667,7 @@ forth_allot:
 .global forth_comma
 forth_comma:
     CHECK_DATA 8
-    LDR X9, [X19], #CELL           // pop x
+    POP X9                         // pop x
     STR X9, [X10, #-CELL]           // X10 = HERE + 8, from the check
     ADR X9, data_here
     STR X10, [X9]
@@ -7766,7 +7677,7 @@ forth_comma:
 .global forth_c_comma
 forth_c_comma:
     CHECK_DATA 1
-    LDR X9, [X19], #CELL           // pop c
+    POP X9                         // pop c
     STRB W9, [X10, #-1]             // X10 = HERE + 1, from the check
     ADR X9, data_here
     STR X10, [X9]
@@ -7808,7 +7719,7 @@ forth_constant:
     STP X25, X26, [SP, #-16]!
 
     // Pop value from data stack, save on return stack (build_header clobbers X23-X26)
-    LDR X9, [X19], #CELL
+    POP X9
     STP X9, XZR, [SP, #-16]!       // save value (+ padding for alignment)
 
     BL build_header
@@ -7827,7 +7738,7 @@ forth_constant:
 
 .Lconst_err:
     LDP X9, X10, [SP], #16         // restore saved value
-    STR X9, [X19, #-CELL]!         // push it back onto data stack
+    PUSH X9                        // push it back onto data stack
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -7915,7 +7826,7 @@ forth_does:
 .global forth_base
 forth_base:
     TLS_ADDR X9, base
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // SEED ( -- a-addr )  Push the address of THIS thread's RNG state.
@@ -7924,21 +7835,21 @@ forth_base:
 .global forth_seed
 forth_seed:
     TLS_ADDR X9, seed
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // PAD ( -- c-addr )  Push address of PAD scratch buffer.
 .global forth_pad
 forth_pad:
     ADR X9, pad
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // HLD ( -- a-addr )  Push address of HLD variable (for pictured output).
 .global forth_hld
 forth_hld:
     ADR X9, hld
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // # ( ud1 -- ud2 )  Divide the double ud1 by BASE and HOLD the remainder as a
@@ -7959,10 +7870,13 @@ forth_sharp:
     LDR X11, [X9]                   // X11 = BASE
     ADR X0, hld
     LDR X1, [X0]                    // X1 = HLD
-    LDP X10, X9, [X19]              // X10 = high cell, X9 = low cell
+    NEED 2
+    MOV X10, X20                    // X10 = high cell
+    LDR X9, [X19]                   // X9 = low cell
     ADR X15, 1f
     B sharp_digit
-1:  STP X10, X9, [X19]
+1:  STR X9, [X19]
+    MOV X20, X10
     STR X1, [X0]
     RET
 
@@ -7972,12 +7886,15 @@ forth_sharp_s:
     LDR X11, [X9]
     ADR X0, hld
     LDR X1, [X0]
-    LDP X10, X9, [X19]
+    NEED 2
+    MOV X10, X20
+    LDR X9, [X19]
     ADR X15, 1f
 0:  B sharp_digit
 1:  ORR X12, X10, X9
     CBNZ X12, 0b
-    STP X10, X9, [X19]              // both zero
+    STR X9, [X19]                   //
+    MOV X20, X10                    //  both zero
     STR X1, [X0]
     RET
 
@@ -8039,7 +7956,7 @@ forth_unused:
     ADR X10, data_here
     LDR X10, [X10]
     SUB X9, X9, X10                // end - HERE
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- System Words ----------
@@ -8050,21 +7967,22 @@ forth_unused:
 // record, and gives eight bytes of its code.
 .global forth_to_body
 forth_to_body:
-    LDR X9, [X19]                  // xt
+    NEED 1
+    MOV X9, X20                    // xt
     STP X29, X30, [SP, #-16]!
     BL data_record
     LDP X29, X30, [SP], #16
     CBNZ X10, 1f
     ADD X10, X9, #8
 1:  LDR X9, [X10]
-    STR X9, [X19]
+    MOV X20, X9
     RET
 
 // >IN ( -- a-addr )  Push address of >IN variable.
 .global forth_to_in
 forth_to_in:
     ADR X9, to_in
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // SOURCE ( -- c-addr u )  Push current input source address and length.
@@ -8072,10 +7990,10 @@ forth_to_in:
 forth_source:
     ADR X9, source_addr
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     ADR X9, source_len
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- Exception wordset: CATCH / THROW / ABORT / QUIT ----------
@@ -8109,31 +8027,31 @@ forth_source:
 // assembler and linker resolve the TLS relocations. Six instructions:
 //   0..2  TLS_ADDR X9, lp      -- address of this thread's LP
 //   3     LDR X9, [X9]         -- LP itself
-//   4     LDR X9, [X9]         -- the local; imm12 PATCHED with the index
-//   5     STR X9, [X19, #-8]!  -- push
-// Only word 4 is patched, and only its imm12 field, so nothing here is
+//   4     STR X20, [X19, #-8]! -- the top item to memory
+//   5     LDR X20, [X9]        -- the local; imm12 PATCHED with the index
+// Only word 5 is patched, and only its imm12 field, so nothing here is
 // hand-encoded -- the whole point of copying a template rather than emitting
 // bytes on an architecture where every instruction is a bitfield.
 local_fetch_tmpl:
     TLS_ADDR X9, lp
     LDR X9, [X9]
-    LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    SAVE_TOP
+    LDR X20, [X9]
 .equ LOCAL_FETCH_LEN, . - local_fetch_tmpl
-.equ LOCAL_FETCH_PATCH, 4           // index of the word whose imm12 we set
+.equ LOCAL_FETCH_PATCH, 5           // index of the word whose imm12 we set
 
-// The write side, same shape: word 5's imm12 carries the index.
+// The write side, same shape: word 6's imm12 carries the index.
 //   0..2  TLS_ADDR X9, lp
 //   3     LDR X9, [X9]         -- LP
-//   4     LDR X10, [X19], #8   -- pop the value
-//   5     STR X10, [X9]        -- imm12 PATCHED with the index
+//   4..5  MOV X10, X20 ; LDR X20, [X19], #8  -- pop the value
+//   6     STR X10, [X9]        -- imm12 PATCHED with the index
 local_store_tmpl:
     TLS_ADDR X9, lp
     LDR X9, [X9]
-    LDR X10, [X19], #CELL
+    POP X10
     STR X10, [X9]
 .equ LOCAL_STORE_LEN, . - local_store_tmpl
-.equ LOCAL_STORE_PATCH, 5
+.equ LOCAL_STORE_PATCH, 6
 
 // ---------- frame build/release templates ----------
 // The frame used to be `n (lframe)` -- a LITERAL and a call, twice per
@@ -8149,8 +8067,8 @@ local_store_tmpl:
 // hand-encoded, on an architecture where every instruction is a bitfield.
 //
 // X10 holds the new LP across the whole sequence; X11 carries each argument.
-// Both are scratch in compiled code -- X19 (DSP), X21 (the code pointer) and X22 (LATEST)
-// are the ones a compiled word must leave alone.
+// Both are scratch in compiled code -- X19 (DSP), X20 (the top item), X21 (the code
+// pointer) and X22 (LATEST) are the ones a compiled word must leave alone.
 
 // LP -= ntotal cells. The SUB is word 4 (TLS_ADDR is three instructions), and
 // its immediate is UNSCALED -- a byte count -- so the emitter shifts the cell
@@ -8166,7 +8084,10 @@ lframe_head_tmpl:
 .equ LFRAME_HEAD_PATCH, 4           // the SUB
 
 // One argument: read it from the data stack, write it to its slot. Both imm12s
-// are scaled indices, so both take a slot/stack number directly.
+// are scaled indices, so both take a slot/stack number directly. The last one is
+// the top of the stack, and in X20.
+lframe_top_tmpl:
+    STR X20, [X10, #0]
 lframe_arg_tmpl:
     LDR X11, [X19, #0]
     STR X11, [X10, #0]
@@ -8178,8 +8099,10 @@ lframe_val_tmpl:
     STR XZR, [X10, #0]
 .equ LFRAME_VAL_LEN, . - lframe_val_tmpl
 
-// Drop the arguments. Unscaled immediate, like the SUB above.
+// Drop the arguments: the new top is under the last of them, a scaled index. The
+// ADD's immediate is unscaled, like the SUB above.
 lframe_dsp_tmpl:
+    LDR X20, [X19, #0]
     ADD X19, X19, #0
 .equ LFRAME_DSP_LEN, . - lframe_dsp_tmpl
 
@@ -8207,8 +8130,10 @@ lunframe_tmpl:
 // (lframe) ( x1 .. xn n -- )  Push a frame of n cells; x1 becomes local 0.
 .global forth_lframe
 forth_lframe:
-    LDR X9, [X19], #CELL            // X9 = n
+    POP X9                          // X9 = n
     CBZ X9, .Llframe_done           // a zero-cell frame is a no-op, not a fault
+    SAVE_TOP                        // xn to memory, with the others
+    LDR XZR, [X19, X9, LSL #3]      // are there n of them?
     TLS_ADDR X12, lp
     LDR X10, [X12]                  // X10 = LP
     SUB X10, X10, X9, LSL #3        // LP -= n cells
@@ -8226,13 +8151,14 @@ forth_lframe:
     CMP X11, X9
     B.LO .Llframe_copy
     ADD X19, X19, X9, LSL #3        // drop x1..xn
+    LDR X20, [X19], #CELL
 .Llframe_done:
     RET
 
 // (lunframe) ( n -- )  Pop a frame of n cells.
 .global forth_lunframe
 forth_lunframe:
-    LDR X9, [X19], #CELL
+    POP X9
     TLS_ADDR X12, lp
     LDR X10, [X12]
     ADD X10, X10, X9, LSL #3
@@ -8242,19 +8168,18 @@ forth_lunframe:
 // (local@) ( i -- x )  Fetch local i of the current frame.
 .global forth_local_fetch
 forth_local_fetch:
-    LDR X9, [X19]
+    NEED 1
     TLS_ADDR X12, lp
-    LDR X10, [X12]
-    LDR X11, [X10, X9, LSL #3]
-    STR X11, [X19]
+    LDR X10, [X12]                  // X10 = LP
+    LDR X20, [X10, X20, LSL #3]
     RET
 
 // (local!) ( x i -- )  Store to local i. Locals are assignable; this is what
 // `to <local>` will compile to.
 .global forth_local_store
 forth_local_store:
-    LDR X9, [X19], #CELL            // i
-    LDR X11, [X19], #CELL           // x
+    POP X9                          // i
+    POP X11                         // x
     TLS_ADDR X12, lp
     LDR X10, [X12]
     STR X11, [X10, X9, LSL #3]
@@ -8265,7 +8190,7 @@ forth_local_store:
 forth_lp_fetch:
     TLS_ADDR X9, lp
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (lp0@) ( -- a )  This thread's empty mark. `(lp@) (lp0@) =` is the assertion
@@ -8274,7 +8199,7 @@ forth_lp_fetch:
 forth_lp0_fetch:
     TLS_ADDR X9, lp0
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (lstack-size) ( -- n )  Bytes per locals stack. threads.fs reads this rather
@@ -8282,7 +8207,7 @@ forth_lp0_fetch:
 .global forth_lstack_size
 forth_lstack_size:
     MOV X9, #LOCALS_STACK_SIZE
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- Locals: compile-time name list ----------
@@ -8296,10 +8221,10 @@ forth_lstack_size:
 // Input:  ( c-addr u ) on the data stack, NOT consumed.
 // Output: X0 = index, or -1 if no match. Clobbers X9-X14.
 locals_lookup:
-    LDR X10, [X19]                  // u
+    MOV X10, X20                    // u
     CMP X10, #LOCAL_NAME_MAX
     B.HI .Lll_miss                  // too long to be one of ours
-    LDR X11, [X19, #CELL]           // c-addr
+    LDR X11, [X19]                  // c-addr
     ADR X12, locals_count
     LDR X12, [X12]
     MOV X13, XZR                    // index
@@ -8399,8 +8324,8 @@ forth_lframe_comma:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
-    LDR X23, [X19], #CELL           // ntotal
-    LDR X24, [X19], #CELL           // nargs
+    POP X23                         // ntotal
+    POP X24                         // nargs
     CBZ X23, .Llfc_done             // no locals: emit nothing at all
     // Worst case is every local an ARGUMENT: a val is one instruction where an
     // argument is two. DERIVED from the template lengths rather than written
@@ -8426,7 +8351,8 @@ forth_lframe_comma:
     MOV X11, #LFRAME_ARG_LEN
     BL .Llfc_copy
     SUB X26, X24, X25
-    SUB X26, X26, #1                // nargs-1-j, a SCALED index
+    SUBS X26, X26, #2               // nargs-2-j, a SCALED index: [X19] is 1 deep
+    B.LO .Llfc_top
     LDR W12, [X21]                  // the LDR from the data stack
     ORR W12, W12, W26, LSL #10
     STR W12, [X21]
@@ -8436,6 +8362,10 @@ forth_lframe_comma:
     ADD X21, X21, #LFRAME_ARG_LEN
     ADD X25, X25, #1
     B .Llfc_args
+.Llfc_top:                          // the last argument: X20
+    LDR W12, lframe_top_tmpl
+    ORR W12, W12, W25, LSL #10
+    STR W12, [X21], #4
     // --- one store per uninitialized local
 .Llfc_vals:
     MOV X25, X24                    // k = nargs
@@ -8457,10 +8387,14 @@ forth_lframe_comma:
     ADR X9, lframe_dsp_tmpl
     MOV X11, #LFRAME_DSP_LEN
     BL .Llfc_copy
+    SUB X26, X24, #1                // nargs-1, a scaled index
     LDR W12, [X21]
-    LSL X26, X24, #3                // nargs * CELL, unscaled immediate
     ORR W12, W12, W26, LSL #10
     STR W12, [X21]
+    LSL X26, X24, #3                // nargs * CELL, unscaled immediate
+    LDR W12, [X21, #4]
+    ORR W12, W12, W26, LSL #10
+    STR W12, [X21, #4]
     ADD X21, X21, #LFRAME_DSP_LEN
 .Llfc_done:
     LDP X25, X26, [SP], #16
@@ -8516,19 +8450,19 @@ forth_cf_open:
     MOV X10, XZR                    // assume nothing open
     ADR X9, colon_dsp
     LDR X9, [X9]
-    CMP X19, X9                     // compare BEFORE pushing
+    CMP X19, X9  // compare BEFORE pushing
     B.HS .Lcfo_done
     MOV X10, #-1
 .Lcfo_done:
-    STR X10, [X19, #-CELL]!
+    PUSH X10
     RET
 
 // (loc-add) ( c-addr u -- flag )  Record a local name. False if the table is
 // full or the name too long; `{:` reports, so no message here.
 .global forth_loc_add
 forth_loc_add:
-    LDR X10, [X19], #CELL           // u
-    LDR X11, [X19], #CELL           // c-addr
+    POP X10                         // u
+    POP X11                         // c-addr
     CBZ X10, .Lla_no
     CMP X10, #LOCAL_NAME_MAX
     B.HI .Lla_no
@@ -8552,10 +8486,10 @@ forth_loc_add:
     ADD X13, X13, #1
     STR X13, [X12]
     MOV X9, #-1
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 .Lla_no:
-    STR XZR, [X19, #-CELL]!
+    PUSH XZR
     RET
 
 // (loading?) ( -- flag )  Is a file being loaded right now?
@@ -8573,7 +8507,7 @@ forth_loading:
     LDR X9, [X9]
     CMP X9, XZR
     CSETM X9, NE                    // -1 when loading, 0 otherwise
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (loc-count) ( -- n )  How many locals the current definition declared.
@@ -8581,7 +8515,7 @@ forth_loading:
 forth_loc_count:
     ADR X9, locals_count
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (loc-clear) ( -- )  Forget them.
@@ -8595,7 +8529,7 @@ forth_loc_clear:
 .global forth_loc_max
 forth_loc_max:
     MOV X9, #LOCALS_MAX
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (dstack-size) ( -- n )  Bytes of data stack, per thread. threads.fs sizes a
@@ -8603,7 +8537,7 @@ forth_loc_max:
 .global forth_dstack_size
 forth_dstack_size:
     MOV X9, #DATA_STACK_SIZE
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (thread-rsize) ( -- n )  Bytes of return stack per worker. Both exist so
@@ -8612,7 +8546,7 @@ forth_dstack_size:
 .global forth_thread_rsize
 forth_thread_rsize:
     MOV X9, #THREAD_RSTACK_SIZE
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- Thread trampoline ----------
@@ -8685,9 +8619,10 @@ forth_thread_tramp:
     STR X0, [X9]                    //   state, 0 included
     MOV X0, X23                     // ctx back where the rest of this expects it
 
-    LDR X19, [X0, #8]               // DSP = this thread's own data stack
+    LDR X19, [X0, #8]              //  DSP = this thread's own data stack
+    MOV X20, XZR                    //   and it is empty
     TLS_ADDR X9, sp0
-    STR X19, [X9]                   // so depth/.s measure against OUR stack
+    STR X19, [X9]                  //   so depth/.s measure against OUR stack
     LDR X10, [X0, #16]
     MOV SP, X10                     // return stack = this thread's own
     LDR X10, [X0, #56]              // ctx.locals-top (the spare cell in the 64
@@ -8702,9 +8637,9 @@ forth_thread_tramp:
     // REPL thread. Wrapped, a worker that blows up ends only itself and its
     // code comes back as join's ior.
     LDR X9, [X0]                    // xt
-    STR X9, [X19, #-CELL]!          // push it for CATCH
+    PUSH X9                         // push it for CATCH
     BL forth_catch                  // ( xt -- 0 | n )
-    LDR X9, [X19], #CELL            // the ior
+    POP X9                          // the ior
 
     TLS_ADDR X10, thread_csp
     LDR X11, [X10]
@@ -8736,22 +8671,22 @@ forth_thread_tramp:
 // hoist the following load and report a stale value.
 .global forth_acq_fetch
 forth_acq_fetch:
-    LDR X9, [X19]
-    LDAR X10, [X9]
-    STR X10, [X19]
+    NEED 1
+    LDAR X20, [X20]
     RET
 
 // (prot-none) ( addr u -- ior )  Fence off a page-aligned range: any access
 // faults. 0 on success, a positive errno on failure.
 .global forth_prot_none
 forth_prot_none:
+    NEED 2
     STP X29, X30, [SP, #-16]!
-    LDR X1, [X19]                   // u
-    LDR X0, [X19, #CELL]            // addr
-    ADD X19, X19, #CELL
+    MOV X1, X20                     // u
+    LDR X0, [X19]                   // addr
+    DROPN 1
     BL platform_prot_none
     NEG X0, X0                      // -errno -> positive ior; 0 stays 0
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -8760,7 +8695,7 @@ forth_prot_none:
 forth_thread_tramp_addr:
     ADRP X9, forth_thread_tramp
     ADD X9, X9, :lo12:forth_thread_tramp
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // The interpreter's part of the frame: the pairs between the chain link's and
@@ -8770,7 +8705,10 @@ forth_thread_tramp_addr:
 // CATCH ( xt -- 0 | n )  Run xt; 0 on normal completion, n if it THROWs.
 .global forth_catch
 forth_catch:
-    LDR X9, [X19], #CELL            // pop xt (saved DSP excludes it)
+    POP X9                          // pop xt (saved DSP excludes it)
+    // The top item goes in the cell xt had, where THROW finds it by the saved
+    // DSP. It is where the first push in xt puts it too.
+    STUR X20, [X19, #-CELL]
     STP X29, X30, [SP, #-16]!       // save frame pointer + return address
     // Frame: locals pointer. The one place a saved LP is unavoidable -- every
     // other release is a compile-time add of a known frame size, but THROW
@@ -8794,7 +8732,7 @@ forth_catch:
     CBZ X14, .Lcatch_no_source
     ADR X10, source_addr
     LDR X10, [X10]
-    STP X10, X19, [SP, #-16]!       // frame: source_addr, data-stack pointer
+    STP X10, X19, [SP, #-16]!  // frame: source_addr, data-stack pointer
     ADR X10, to_in
     LDR X10, [X10]
     ADR X11, source_len
@@ -8836,7 +8774,7 @@ forth_catch:
     LDR X11, [X11]
     B .Lcatch_link
 .Lcatch_no_source:
-    STP XZR, X19, [SP, #-16]!       // no source to save, but DSP still must be
+    STP XZR, X19, [SP, #-16]!  // no source to save, but DSP still must be
     SUB SP, SP, #CATCH_SOURCE       //   reserved, never read (THROW discards)
     MOV X11, XZR
 .Lcatch_link:
@@ -8852,7 +8790,7 @@ forth_catch:
     ADD SP, SP, #CATCH_SOURCE+48    //   discard the snapshot (globals are live)
                                     //   with the saved-LP/LATEST pair above it
     LDP X29, X30, [SP], #16
-    STR XZR, [X19, #-CELL]!         // report success
+    PUSH XZR                        // report success
     RET
 
 // print_line_error ( -- )  Print a pending line error: the wording chosen by the
@@ -8886,7 +8824,7 @@ print_line_error:
 // THROW_INTERP (an interpreter error, likewise already printed).
 .global forth_throw
 forth_throw:
-    LDR X9, [X19], #CELL            // n
+    POP X9                          // n
     CBZ X9, .Lthrow_noop
 throw_x9:                           // break_entry joins here, with n in X9
     TLS_ADDR X10, handler
@@ -8993,7 +8931,8 @@ throw_x9:                           // break_entry joins here, with n in X9
     STR XZR, [X10]
 .Lthrow_pushn:
     LDP X29, X30, [SP], #16         // CATCH's frame record
-    STR X9, [X19, #-CELL]!          // push n
+    LDUR X20, [X19, #-CELL]         // the top item, where CATCH put it
+    PUSH X9                         // push n
 .Lthrow_noop:
     RET                             // returns from CATCH to its caller
 .Lthrow_uncaught:
@@ -9019,7 +8958,7 @@ throw_x9:                           // break_entry joins here, with n in X9
     BL platform_write
 .Lthrow_reset:
     TLS_ADDR X9, sp0
-    LDR X19, [X9]                   // reset data stack
+    LDR X19, [X9]  // reset data stack
     ADR X9, rp0
     LDR X9, [X9]
     MOV SP, X9                      // reset return stack
@@ -9081,7 +9020,7 @@ forth_interrupted:
 .global forth_abort
 forth_abort:
     MOV X9, #-1
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     B forth_throw
 
 // ---------- drop_partial_header ----------
@@ -9136,7 +9075,7 @@ forth_quit:
 .global forth_state
 forth_state:
     ADR X9, state
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (redef-quiet) ( -- a-addr )
@@ -9145,7 +9084,7 @@ forth_state:
 .global forth_redef_quiet
 forth_redef_quiet:
     ADR X9, redef_quiet
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (optimize) ( -- a-addr )
@@ -9154,7 +9093,7 @@ forth_redef_quiet:
 .global forth_optimize
 forth_optimize:
     ADR X9, optimize
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // ---------- compiler_state_save / compiler_state_restore (internal) ----------
@@ -9213,7 +9152,7 @@ forth_right_bracket:
 .global forth_literal
 forth_literal:
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19], #CELL           // pop value
+    POP X0                         // pop value
     BL compile_number
     LDP X29, X30, [SP], #16
     B wait_settle
@@ -9224,16 +9163,16 @@ forth_bracket_tick:
     STP X29, X30, [SP, #-16]!
     BL forth_parse_word             // ( -- c-addr u )
     BL forth_find                   // ( c-addr u -- xt flag | c-addr u 0 )
-    LDR X9, [X19]                   // flag
+    MOV X9, X20                     // flag
     CBZ X9, .Lbt_not_found
-    ADD X19, X19, #CELL             // drop flag
-    LDR X0, [X19], #CELL           // pop xt
+    DROPN 1                         // drop flag
+    POP X0                         // pop xt
     BL compile_literal
     LDP X29, X30, [SP], #16
     RET
 .Lbt_not_found:
-    ADD X19, X19, #(3*CELL)         // drop flag, u, c-addr
-    STR XZR, [X19, #-CELL]!        // push 0 (invalid xt)
+    DROPN 3                         // drop flag, u, c-addr
+    PUSH XZR                       // push 0 (invalid xt)
     LDP X29, X30, [SP], #16
     RET
 
@@ -9242,9 +9181,9 @@ forth_bracket_tick:
 forth_bracket_char:
     STP X29, X30, [SP, #-16]!
     BL forth_parse_word             // ( -- c-addr u )
-    LDR X10, [X19]                  // u (top)
-    LDR X9, [X19, #CELL]           // c-addr (second item)
-    ADD X19, X19, #(2*CELL)         // drop c-addr and u
+    MOV X10, X20                    // u (top)
+    LDR X9, [X19]                  // c-addr (second item)
+    DROPN 2                         // drop c-addr and u
     MOV W0, #0                      // default char = 0 (no word)
     CBZ X10, .Lbc_compile           // u == 0 → compile 0, do NOT deref c-addr
     LDRB W0, [X9]                   // first character
@@ -9276,7 +9215,7 @@ forth_exit:
 .global forth_compile_comma
 forth_compile_comma:
     STP X29, X30, [SP, #-16]!
-    LDR X0, [X19], #CELL           // pop xt
+    POP X0                         // pop xt
     MOV X1, #0                     // an xt alone: no header, so a plain call
     BL compile_word
     LDP X29, X30, [SP], #16
@@ -9287,7 +9226,7 @@ forth_compile_comma:
 .global forth_compile_name
 forth_compile_name:
     STP X29, X30, [SP, #-16]!
-    LDR X1, [X19], #CELL           // pop the header
+    POP X1                         // pop the header
     MOV X10, X1
     BL meta_from_entry             // X10 = its metadata block; clobbers X11
     LDUR X0, [X10, #-12]           // CodePtr = xt
@@ -9302,11 +9241,11 @@ forth_postpone:
     STP X23, X24, [SP, #-16]!
     BL forth_parse_word             // ( -- c-addr u )
     BL forth_find                   // ( c-addr u -- xt flag | c-addr u 0 )
-    LDR X23, [X19]                  // flag
+    MOV X23, X20                    // flag
     CBZ X23, .Lpostpone_not_found
 
-    ADD X19, X19, #CELL             // drop flag
-    LDR X0, [X19], #CELL           // pop xt
+    DROPN 1                         // drop flag
+    POP X0                         // pop xt
 
     // Is it IMMEDIATE? (flag == 1 or flag == 2)
     CMP X23, #1
@@ -9334,14 +9273,14 @@ forth_postpone:
 
 .Lpostpone_not_found:
     // Word not found — set error and abort
-    ADD X19, X19, #CELL             // drop 0 flag
-    LDR X9, [X19]                   // u
+    DROPN 1                         // drop 0 flag
+    MOV X9, X20                     // u
     ADR X10, err_token_len
     STR X9, [X10]
-    LDR X9, [X19, #CELL]           // c-addr
+    LDR X9, [X19]                  // c-addr
     ADR X10, err_token_addr
     STR X9, [X10]
-    ADD X19, X19, #(2*CELL)         // drop c-addr and u
+    DROPN 2                         // drop c-addr and u
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     B .Lcf_abort
@@ -9352,9 +9291,8 @@ forth_postpone:
 .global forth_type
 forth_type:
     STP X29, X30, [SP, #-16]!
-    LDR X1, [X19]               // u (length)
-    LDR X0, [X19, #CELL]        // c-addr
-    ADD X19, X19, #2*CELL       // pop both
+    MOV X1, X20                     // len
+    LDP X0, X20, [X19], #2*CELL     // addr
     BL platform_write
     LDP X29, X30, [SP], #16
     RET
@@ -9365,30 +9303,32 @@ forth_type:
 // Copy the u-th item (0-indexed: 0 pick = dup).
 .global forth_pick
 forth_pick:
-    LDR X9, [X19]               // u
-    ADD X9, X9, #1              // u+1
-    LDR X9, [X19, X9, LSL #3]  // DSP[(u+1)*CELL]
-    STR X9, [X19]               // overwrite u with result
+    NEED 1
+    ADD X9, X20, #1
+    LDR XZR, [X19, X9, LSL #3]     // NEED u+2
+    LDR X20, [X19, X20, LSL #3]    // xu
 .Lforth_pick_end:
     RET
 
 // ROLL ( xu xu-1 ... x0 u -- xu-1 ... x0 xu )
 // Move the u-th item to the top (0-indexed: 1 roll = swap, 2 roll = rot).
-// The items above it move down by one, from the top: each cell is read before it
-// is written, so a u that is deeper than the stack runs into the guard page
-// without having written outside the stack.
+// The items above it move down by one, from the top. A u that is deeper than the
+// stack is found out before any of them does.
 .global forth_roll
 forth_roll:
-    LDR X9, [X19], #CELL        // u
-    LDR X10, [X19, X9, LSL #3]  // xu, the item in hand
-    MOV X11, #0                 // k = 0, the top
-1:  LDR X12, [X19, X11, LSL #3] // put down the item in hand, take up xk
+    POP X9                         // X9 = u
+    LDR XZR, [X19, X9, LSL #3]     // NEED u+1, before anything moves
+    CBZ X9, 2f
+    MOV X10, X20                   // x0, the item in hand
+    MOV X11, #0
+1:  LDR X12, [X19, X11, LSL #3]    // put down the item in hand, take up the next
     STR X10, [X19, X11, LSL #3]
     MOV X10, X12
     ADD X11, X11, #1
     CMP X11, X9
-    B.LS 1b                     // up to and including where xu was
-    RET
+    B.LO 1b
+    MOV X20, X10                   // xu
+2:  RET
 
 // ---------- S" and ." ----------
 
@@ -9496,7 +9436,8 @@ compile_string:
 .global forth_string_comma
 forth_string_comma:
     STP X29, X30, [SP, #-16]!
-    LDP X1, X0, [X19], #2*CELL      // X1 = u, X0 = c-addr
+    MOV X1, X20                     // X1 = u
+    LDP X0, X20, [X19], #2*CELL     // X0 = c-addr
     BL compile_string
     LDP X29, X30, [SP], #16
     B wait_settle
@@ -9505,10 +9446,12 @@ forth_string_comma:
 // it is. For C" in core.fs.
 .global forth_str_comma
 forth_str_comma:
+    NEED 2
     STP X29, X30, [SP, #-16]!
-    LDP X1, X0, [X19], #CELL        // X1 = u, X0 = c-addr; u's cell goes
+    MOV X1, X20                     // X1 = u
+    LDR X0, [X19], #CELL            // X0 = c-addr
     BL string_lay
-    STR X0, [X19]
+    MOV X20, X0
     LDP X29, X30, [SP], #16
     RET
 
@@ -9517,15 +9460,16 @@ forth_str_comma:
 // it is the error that laying it down would be.
 .global forth_str_room
 forth_str_room:
+    NEED 1
     ADR X9, string_here
     LDR X9, [X9]
     ADR X10, string_limit
     LDR X10, [X10]
     SUB X10, X10, X9
-    LDR X11, [X19]
+    MOV X11, X20
     CMP X11, X10
     B.HS string_full
-    STR X9, [X19]
+    MOV X20, X9
     RET
 
 // (strings) ( -- c-addr u )  The part of the string space that is in use. For DIS
@@ -9537,7 +9481,8 @@ forth_strings:
     ADR X10, string_here
     LDR X10, [X10]
     SUB X10, X10, X9
-    STP X10, X9, [X19, #-2*CELL]!   // u on top, c-addr under it
+    STP X9, X20, [X19, #-2*CELL]!   // c-addr, on what was the top
+    MOV X20, X10                    // u
     RET
 
 // ---------- Code laid by hand ----------
@@ -9545,7 +9490,7 @@ forth_strings:
 // (code-here) ( -- addr )  Where the next instruction goes.
 .global forth_code_here
 forth_code_here:
-    STR X21, [X19, #-CELL]!
+    PUSH X21
     RET
 
 // (code,) ( x u -- )  Lay the low u bytes of x, the lowest first, as code. u is 0
@@ -9555,9 +9500,9 @@ forth_code_here:
 .global forth_code_comma
 forth_code_comma:
     CHECK_CODE 8
+    POP X10                         // u
+    POP X9                          // x
     TAIL_BY_HAND
-    LDR X10, [X19], #CELL           // u
-    LDR X9, [X19], #CELL            // x
     MOV X0, X21
 .Lcode_comma_next:
     CBZ X10, .Lcode_comma_done
@@ -9575,7 +9520,7 @@ forth_code_comma:
 .global forth_regions
 forth_regions:
     ADR X9, code_base
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // (header-here) ( -- addr )  Where the next header goes, for tools and tests.
@@ -9583,7 +9528,7 @@ forth_regions:
 forth_header_here:
     ADR X9, header_here
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     RET
 
 // S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
@@ -9612,49 +9557,41 @@ forth_dot_quote:
 // Return stack layout during loop: [SP]=index, [SP+8]=limit (STP pair)
 
 // Instruction constants for DO/LOOP inline code
-.equ INSN_LDR_X9_X19,         0xF9400269   // LDR X9, [X19]
-.equ INSN_LDR_X10_X19_8,      0xF940066A   // LDR X10, [X19, #8]
-.equ INSN_ADD_X19_X19_16,     0x91004273   // ADD X19, X19, #16
+
 .equ INSN_CMP_X9_X10,         0xEB0A013F   // CMP X9, X10
 .equ INSN_BEQ_0,              0x54000000   // B.EQ +0 (placeholder)
 .equ INSN_STP_X9_X10_SP_PRE,  0xA9BF2BE9   // STP X9, X10, [SP, #-16]!
 .equ INSN_LDP_X9_X10_SP_POST, 0xA8C12BE9   // LDP X9, X10, [SP], #16
 .equ INSN_ADD_X9_1,           0x91000529   // ADD X9, X9, #1
 .equ INSN_ADD_X9_X11,         0x8B0B0129   // ADD X9, X9, X11
-.equ INSN_LDR_X11_X19_POST8,  0xF840866B   // LDR X11, [X19], #8
+
 // Loop params are on top of SP (DO pushes above prolog frame).
 // I reads [SP] for index. J reads [SP+16] to skip inner pair.
-.equ INSN_LDR_X9_SP,          0xF94003E9   // LDR X9, [SP]
-.equ INSN_LDR_X9_SP_16,       0xF9400BE9   // LDR X9, [SP, #16]
-.equ INSN_STR_X9_X19_PRE,     0xF81F8E69   // STR X9, [X19, #-8]!
+
 .equ INSN_ADD_SP_16,           0x910043FF   // ADD SP, SP, #16
 
-// compile_do_inline — emit DO's inline code (24 bytes, 6 instructions).
+// compile_do_inline — emit DO's inline code (20 bytes, 5 instructions). It
+// compares and branches BEFORE pushing to the return stack, so a loop with equal
+// bounds is skipped with a clean return stack.
 // Returns: X0 = address of B.EQ instruction (for LOOP to patch).
 compile_do_inline:
-    CHECK_CODE 24
-    MOV W9, #(INSN_LDR_X9_X19 & 0xFFFF)
-    MOVK W9, #(INSN_LDR_X9_X19 >> 16), LSL #16
-    STR W9, [X21], #4
-    MOV W9, #(INSN_LDR_X10_X19_8 & 0xFFFF)
-    MOVK W9, #(INSN_LDR_X10_X19_8 >> 16), LSL #16
-    STR W9, [X21], #4
-    MOV W9, #(INSN_ADD_X19_X19_16 & 0xFFFF)
-    MOVK W9, #(INSN_ADD_X19_X19_16 >> 16), LSL #16
-    STR W9, [X21], #4
-    MOV W9, #(INSN_CMP_X9_X10 & 0xFFFF)
-    MOVK W9, #(INSN_CMP_X9_X10 >> 16), LSL #16
-    STR W9, [X21], #4
-    // B.EQ placeholder
+    CHECK_CODE 20
+    LAY2 do_take_tmpl
+    LAY do_cmp_tmpl
+    // B.EQ placeholder (skip if equal — branch BEFORE push to return stack)
     MOV W9, #(INSN_BEQ_0 & 0xFFFF)
     MOVK W9, #(INSN_BEQ_0 >> 16), LSL #16
     MOV X0, X21                     // X0 = address of B.EQ (for patching)
     STR W9, [X21], #4
-    // STP X9, X10, [SP, #-16]!
-    MOV W9, #(INSN_STP_X9_X10_SP_PRE & 0xFFFF)
-    MOVK W9, #(INSN_STP_X9_X10_SP_PRE >> 16), LSL #16
-    STR W9, [X21], #4
+    LAY do_push_tmpl
     RET
+do_take_tmpl:
+    MOV X9, X20                     // index
+    LDP X10, X20, [X19], #2*CELL    // limit, and the new top
+do_cmp_tmpl:
+    CMP X9, X10
+do_push_tmpl:
+    STP X9, X10, [SP, #-16]!
 
 // compile_loop_inline — emit LOOP's inline code (24 bytes, 6 instructions).
 // Input: X0 = loop body address (backward target).
@@ -9691,7 +9628,7 @@ compile_loop_inline:
     LDP X29, X30, [SP], #16
     RET
 
-// compile_plus_loop_inline — emit +LOOP's inline code (36 bytes, 9 instructions).
+// compile_plus_loop_inline — emit +LOOP's inline code (40 bytes, 10 instructions).
 // Input: X0 = loop body address (backward target).
 // Uses boundary-crossing detection: exit when (old-limit) XOR (new-limit)
 // has the sign bit set (index crossed the limit in either direction).
@@ -9701,17 +9638,15 @@ compile_loop_inline:
 .equ INSN_EOR_X16_X16_X17, 0xCA110210   // EOR X16, X16, X17
 .equ INSN_TBNZ_X16_63_3,   0xB7F80070   // TBNZ X16, #63, +3 (skip STP+B)
 compile_plus_loop_inline:
-    CHECK_CODE 36
+    CHECK_CODE 40
     STP X29, X30, [SP, #-16]!
     MOV X23, X0
     // LDP X9, X10, [SP], #16  (pop old index + limit)
     MOV W9, #(INSN_LDP_X9_X10_SP_POST & 0xFFFF)
     MOVK W9, #(INSN_LDP_X9_X10_SP_POST >> 16), LSL #16
     STR W9, [X21], #4
-    // LDR X11, [X19], #8  (pop increment from data stack)
-    MOV W9, #(INSN_LDR_X11_X19_POST8 & 0xFFFF)
-    MOVK W9, #(INSN_LDR_X11_X19_POST8 >> 16), LSL #16
-    STR W9, [X21], #4
+    // MOV X11, X20 ; LDR X20, [X19], #8  (pop increment from data stack)
+    LAY2 plus_loop_pop_tmpl
     // SUB X16, X9, X10  (old - limit, before adding increment)
     MOV W9, #(INSN_SUB_X16_X9_X10 & 0xFFFF)
     MOVK W9, #(INSN_SUB_X16_X9_X10 >> 16), LSL #16
@@ -9742,6 +9677,9 @@ compile_plus_loop_inline:
     LDP X29, X30, [SP], #16
     RET
 
+plus_loop_pop_tmpl:
+    POP X11
+
 // DO ( limit index -- ) (R: -- limit index)  IMMEDIATE, COMPILE_ONLY
 .global forth_do
 forth_do:
@@ -9754,17 +9692,17 @@ forth_do:
     STR X10, [X9]
     // Push (skip-patch CF_ORIG) (saved-leave CF_LEAVE) (body-addr CF_DEST)
     SUB X19, X19, #6*CELL
-    STR X0, [X19, #5*CELL]         // skip-patch address
+    STR X20, [X19, #5*CELL]        // what was the top
+    STR X0, [X19, #4*CELL]         // skip-patch address
     MOV X9, #CF_ORIG
-    STR X9, [X19, #4*CELL]         // tag
+    STR X9, [X19, #3*CELL]         // tag
     ADR X9, leave_count
     LDR X10, [X9]                   // save current leave count
-    STR X10, [X19, #3*CELL]
+    STR X10, [X19, #2*CELL]
     MOV X9, #CF_LEAVE
-    STR X9, [X19, #2*CELL]         // tag
-    STR X21, [X19, #CELL]          // body address = the code pointer
-    MOV X9, #CF_DEST
-    STR X9, [X19]                   // tag
+    STR X9, [X19, #CELL]           // tag
+    STR X21, [X19]                 // body address = the code pointer
+    MOV X20, #CF_DEST              // tag
     LDP X29, X30, [SP], #16
     RET
 
@@ -9776,16 +9714,16 @@ forth_loop:
     STP X25, X26, [SP, #-16]!
     MOV X0, #CF_DEST
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X23, [X19], #CELL          // body address
+    DROPN 1                         // drop tag
+    POP X23                        // body address
     MOV X0, #CF_LEAVE
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X25, [X19], #CELL          // saved leave count
+    DROPN 1                         // drop tag
+    POP X25                        // saved leave count
     MOV X0, #CF_ORIG
     BL cf_check_tag
-    ADD X19, X19, #CELL             // drop tag
-    LDR X24, [X19], #CELL          // skip-patch address
+    DROPN 1                         // drop tag
+    POP X24                        // skip-patch address
     MOV X0, X23                     // body address
     BL compile_loop_inline
     MOV X0, X24                     // skip-patch address
@@ -9821,16 +9759,16 @@ forth_plus_loop:
     STP X25, X26, [SP, #-16]!
     MOV X0, #CF_DEST
     BL cf_check_tag
-    ADD X19, X19, #CELL
-    LDR X23, [X19], #CELL          // body address
+    DROPN 1
+    POP X23                        // body address
     MOV X0, #CF_LEAVE
     BL cf_check_tag
-    ADD X19, X19, #CELL
-    LDR X25, [X19], #CELL          // saved leave count
+    DROPN 1
+    POP X25                        // saved leave count
     MOV X0, #CF_ORIG
     BL cf_check_tag
-    ADD X19, X19, #CELL
-    LDR X24, [X19], #CELL          // skip-patch address
+    DROPN 1
+    POP X24                        // skip-patch address
     MOV X0, X23
     BL compile_plus_loop_inline
     MOV X0, X24
@@ -9873,13 +9811,11 @@ forth_i:
     MOV X10, #1
     STR X10, [X9]
 1:
-    MOV W9, #(INSN_LDR_X9_SP & 0xFFFF)
-    MOVK W9, #(INSN_LDR_X9_SP >> 16), LSL #16
-    STR W9, [X21], #4
-    MOV W9, #(INSN_STR_X9_X19_PRE & 0xFFFF)
-    MOVK W9, #(INSN_STR_X9_X19_PRE >> 16), LSL #16
-    STR W9, [X21], #4
+    LAY2 i_tmpl
     RET
+i_tmpl:
+    SAVE_TOP
+    LDR X20, [SP]
 
 // J ( -- index )  IMMEDIATE, COMPILE_ONLY
 .global forth_j
@@ -9896,13 +9832,11 @@ forth_j:
     MOV X10, #1
     STR X10, [X9]
 1:
-    MOV W9, #(INSN_LDR_X9_SP_16 & 0xFFFF)
-    MOVK W9, #(INSN_LDR_X9_SP_16 >> 16), LSL #16
-    STR W9, [X21], #4
-    MOV W9, #(INSN_STR_X9_X19_PRE & 0xFFFF)
-    MOVK W9, #(INSN_STR_X9_X19_PRE >> 16), LSL #16
-    STR W9, [X21], #4
+    LAY2 j_tmpl
     RET
+j_tmpl:
+    SAVE_TOP
+    LDR X20, [SP, #16]
 
 // LEAVE ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
 // Emit UNLOOP + forward B. Store patch address in leave_stack.
@@ -10354,6 +10288,9 @@ colon_code_len_addr:                // the newest header's CodeLen field: `;` fi
 .global colon_dsp
 colon_dsp:                          // DSP at `:`, for the control-flow balance check
     .space 8
+.global colon_top
+colon_top:                          // and the item on top of the stack then: right
+    .space 8                        //   behind it (restore_colon_stack)
 .global dict_anchor
 dict_anchor:                        // the fault anchor: where to go back to when a
     .space DICT_RECORD              //   definition is abandoned (dict_save)

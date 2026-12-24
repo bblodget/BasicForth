@@ -32,12 +32,57 @@ def expr(text, equ):
     return int(eval(text, {"__builtins__": {}}))
 
 
+def stack_macros(path):
+    """name -> (parameters, lines) for the macros in the stack.inc beside PATH."""
+    found, now = {}, None
+    path = os.path.join(os.path.dirname(path), "stack.inc")
+    for line in open(path) if os.path.exists(path) else ():
+        line = line.split("//")[0].strip()
+        if line.startswith(".macro"):
+            _, name, *params = line.replace(",", " ").split()
+            now = found[name] = (params, [])
+        elif line.startswith(".endm"):
+            now = None
+        elif line and now:
+            now[1].append(line)
+    return found
+
+
+def expand(line, macros, equ):
+    """What LINE assembles to: the lines of the macro it names, or itself."""
+    name, _, args = line.partition(" ")
+    if name not in macros:
+        return [line]
+    params, body = macros[name]
+    for param, arg in zip(params, args.split(",")):
+        body = [b.replace("\\" + param, arg.strip()) for b in body]
+    out, taken = [], []                 # taken: for each .if, has a part been used?
+    for b in body:
+        m = re.match(r"\.(if|elseif|else|endif)\b(.*)", b)
+        if not m:
+            if all(use for use, _ in taken):
+                out += expand(b, macros, equ)
+            continue
+        if m.group(1) != "if":
+            _, had = taken.pop()
+        if m.group(1) == "endif":
+            continue
+        use = True
+        if m.group(1) != "else":
+            a, b = m.group(2).split("==")
+            use = expr(a, equ) == expr(b, equ)
+        if m.group(1) == "if":
+            had = False
+        taken.append((use and not had, use or had))
+    return out
+
+
 class Source:
     def __init__(self, path):
         self.arm = "/arm64/" in path or "ADRP" in open(path).read()
         self.code, self.labels, self.words, self.equ = [], {}, [], {}
         comment = "//" if self.arm else "#"
-        macro = False
+        macro, macros = False, stack_macros(path)
         config = os.path.join(os.path.dirname(path), "../../config.inc")
         for line in open(config):
             m = re.match(r"\s*\.equ\s+(\w+)\s*,\s*(\d+)\b", line)
@@ -71,7 +116,7 @@ class Source:
                 self.labels.setdefault(m.group(1), []).append(len(self.code))
                 line = m.group(2)
             if line and not line.startswith("."):
-                self.code.append(line)
+                self.code += expand(line, macros, self.equ)
 
     def find(self, name, at):
         """The index a label stands for, or None if it is in another file."""

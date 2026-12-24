@@ -2,16 +2,15 @@
 // Copyright (C) 2026 Brandon Blodget
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Register convention (pure memory stack):
-//   X19 = DSP (data stack pointer, points to top item; equals sp0 when empty)
+// Register convention:
+//   X19 = DSP (data stack pointer, points to second item; equals sp0 when empty)
+//   X20 = the top item on the data stack
 //   X21 = code pointer (where the next code goes)
 //   X22 = LATEST (most recent dictionary entry)
 //   SP  = Return stack
-//
-// X20 is not reserved — freed when TOS-in-register was dropped, and since
-// taken back into ordinary scratch use. Save it if you borrow it.
 
 .include "version.inc"
+.include "stack.inc"
 
 // Address of a thread-local variable (local-exec model): the thread pointer
 // TPIDR_EL0 plus the offset the linker assigns. See the TLS block in core.s
@@ -196,9 +195,10 @@ _start:
 .Lno_startup_dir:
 
     // Initialize engine registers
-    ADR X19, data_stack_top         // DSP = sp0 (empty stack)
+    ADR X19, data_stack_top  // DSP = sp0 (empty stack)
     TLS_ADDR X9, sp0
-    STR X19, [X9]                   // save initial DSP for .S / guards
+    STR X19, [X9]  // save initial DSP for .S / guards
+    MOV X20, XZR                    // no top item: any value will do
     TLS_ADDR X9, is_repl
     MOV X10, #1
     STR X10, [X9]                   // this is the REPL thread; workers get 0
@@ -230,9 +230,9 @@ _start:
     ADR X10, incl_opened
     STR X9, [X10]
     ADR X9, core_fs_name
-    STR X9, [X19, #-CELL]!         // push c-addr
+    PUSH X9                        // push c-addr
     MOV X9, #core_fs_len
-    STR X9, [X19, #-CELL]!         // push length
+    PUSH X9                        // push length
     MOV X9, #1                     // core.fs redefines assembly words on purpose
     ADR X10, boot_load
     STR X9, [X10]
@@ -283,8 +283,8 @@ _start:
     B .Largv_len
 .Largv_len_done:
     // Push ( c-addr u ) and call INCLUDED
-    STR X0, [X19, #-CELL]!         // push c-addr
-    STR X1, [X19, #-CELL]!         // push length
+    PUSH X0                        // push c-addr
+    PUSH X1                        // push length
     // Mark that we are running the user script: any error (a line error
     // returned here, or a fault/ABORT that recovers into repl_loop) must exit
     // non-zero instead of dropping into the REPL, like a failing Unix utility.
@@ -387,17 +387,17 @@ _start:
     ADD X2, X2, #1
     B .Lsess_arglen
 .Lsess_arglen_done:
-    STR X1, [X19, #-CELL]!          // push c-addr
-    STR X2, [X19, #-CELL]!          // push length
+    PUSH X1                         // push c-addr
+    PUSH X2                         // push length
     B .Lsess_init
 .Lsess_nofile:
-    STR XZR, [X19, #-CELL]!         // push 0  (no file)
-    STR XZR, [X19, #-CELL]!         // push 0
+    PUSH XZR                        // push 0  (no file)
+    PUSH XZR                        // push 0
 .Lsess_init:
     ADR X9, session_hooks
     LDR X10, [X9]                   // [0] = session-init ( c-addr u -- )
     CBNZ X10, .Lsess_call
-    ADD X19, X19, #(2*CELL)         // no hook registered → drop the 2 args
+    DROPN 2                         // no hook registered → drop the 2 args
     B .Lsession_decided
 .Lsess_call:
     BLR X10
@@ -460,7 +460,7 @@ repl_loop:
     ADR X9, session_hooks
     LDR X10, [X9, #16]             // [2] = capture-reset
     CBZ X10, .Lno_reset
-    STR X22, [X19, #-CELL]!        // push LATEST ( latest -- )
+    PUSH X22                       // push LATEST ( latest -- )
     BLR X10
 .Lno_reset:
 
@@ -492,9 +492,9 @@ repl_loop:
     // line-editor hook (slot 3) is registered, use it; otherwise fall back to the
     // plain asm forth_accept (piped input, and the window before core.fs runs).
     ADR X9, input_buf
-    STR X9, [X19, #-CELL]!         // push c-addr
+    PUSH X9                        // push c-addr
     MOV X9, #INPUT_BUF_SIZE
-    STR X9, [X19, #-CELL]!         // push max
+    PUSH X9                        // push max
     ADR X9, input_interactive
     LDR X9, [X9]
     CBZ X9, .Lrepl_accept
@@ -519,11 +519,10 @@ repl_loop:
     STR X10, [X9]
 
     // Empty line → re-prompt (count == 0)
-    LDR X9, [X19]
-    CBZ X9, repl_empty
+    CBZ X20, repl_empty
 
     // Set up source variables for PARSE-WORD
-    LDR X9, [X19]                   // count
+    MOV X9, X20                     // count
     ADR X10, source_len
     STR X9, [X10]
     ADR X10, cap_line_len           // remember raw line length for session capture
@@ -541,7 +540,7 @@ repl_loop:
     STR X10, [X9]
 
     // Drop count
-    ADD X19, X19, #CELL
+    DROPN 1
 
     // Interpret the line
     ADR X9, at_prompt
@@ -561,11 +560,11 @@ repl_loop:
     CBZ X10, .Lno_cap_line
     ADR X9, cap_line_addr
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!         // push c-addr = the line, or REFILL's last
+    PUSH X9                        // push c-addr = the line, or REFILL's last
     ADR X9, cap_line_len
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!         // push u = line length
-    STR X22, [X19, #-CELL]!        // push LATEST
+    PUSH X9                        // push u = line length
+    PUSH X22                       // push LATEST
     BLR X10                        // (capture-line) ( c-addr u latest -- )
 .Lno_cap_line:
 
@@ -601,14 +600,14 @@ repl_error:
     B repl_loop
 
 repl_empty:
-    ADD X19, X19, #CELL             // drop 0 count
+    DROPN 1                         // drop 0 count
     B repl_loop
 
 // Ctrl-C at the prompt: give up the line, and with it a definition that is
 // still open, since the line was part of it. Otherwise the stack is untouched.
 repl_broken:
     STR XZR, [X9]                   // prompt_broken = 0
-    ADD X19, X19, #CELL             // drop the count
+    DROPN 1                         // drop the count
     ADR X9, pending_nl
     STR XZR, [X9]
     ADR X0, break_msg
@@ -618,8 +617,7 @@ repl_broken:
     TST W9, #F_HIDDEN
     B.EQ repl_loop
     BL drop_partial_header          // with DO nesting and the leave chain
-    ADR X9, colon_dsp
-    LDR X19, [X9]                   // and what it had on the stack
+    BL restore_colon_stack          // and what it had on the stack
     ADR X9, state
     STR XZR, [X9]
     ADR X9, locals_count
@@ -651,9 +649,9 @@ repl_refill:
     B.NE 1f
     ADD X11, X11, #INPUT_BUF_SIZE
 1:  STP X11, XZR, [SP, #-16]!       // [SP] = buffer, [SP+8] = its line's length
-    STR X11, [X19, #-CELL]!         // ( c-addr max )
+    PUSH X11                        // ( c-addr max )
     MOV X9, #INPUT_BUF_SIZE
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     ADR X9, input_interactive
     LDR X9, [X9]
     CBZ X9, 2f
@@ -661,7 +659,7 @@ repl_refill:
     LDR X10, [X9, #32]              // [4] = refill-line
     CBZ X10, 2f
     BLR X10                         // ( c-addr max -- count | -1 )
-    LDR X0, [X19], #CELL
+    POP X0
     B 3f
 2:  BL accept_line                  // X0 = count, X1 = the input ended
     CBZ X1, 3f
@@ -686,10 +684,10 @@ repl_refill:
     ADR X9, cap_line_addr
     LDR X9, [X9]
     CBZ X9, 6f                      // no line typed yet: ON-START at startup
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     ADR X9, cap_line_len
     LDR X9, [X9]
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     BLR X10                         // ( c-addr u -- )
 6:  LDP X11, X0, [SP], #16
     ADR X9, source_addr
@@ -717,7 +715,7 @@ repl_refill:
     B break_entry
 
 repl_bye:
-    ADD X19, X19, #CELL             // drop 0 count
+    DROPN 1                         // drop 0 count
     B forth_bye
 
 // A startup script aborted — either INCLUDED returned an error for a bad line,
@@ -897,9 +895,9 @@ cstr_eq:
 .global forth_version_str
 forth_version_str:
     ADR X9, version_str
-    STR X9, [X19, #-CELL]!          // push c-addr
+    PUSH X9                         // push c-addr
     MOV X9, #version_len
-    STR X9, [X19, #-CELL]!          // push u
+    PUSH X9                         // push u
     RET
 
 // ---------- Error Handlers ----------

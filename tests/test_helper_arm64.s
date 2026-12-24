@@ -5,9 +5,14 @@
 // Bridge between C test harness and assembly primitives.
 // Provides call_primitive(), init_engine(), and platform/error stubs.
 //
-// Pure memory stack model:
-//   X19 = DSP (points to top item, or sp0 when empty)
+// The C side has the whole data stack in memory, DSP pointing to the top item, on
+// both architectures. The engine here has:
+//   X19 = DSP (points to the second item; sp0 when empty), X20 = the top item
 //   X21 = code pointer, X22 = LATEST
+// So call_primitive moves the other items over by a cell, there and back.
+
+.equ CELL, 8
+.include "stack.inc"
 
 // call_primitive(fn, dsp_in, dsp_out_ptr)
 //   X0 = function pointer to call
@@ -25,13 +30,37 @@ call_primitive:
 
     // Set engine registers
     MOV X19, X1                 // DSP
+    MRS X9, TPIDR_EL0
+    ADD X9, X9, #:tprel_hi12:sp0, LSL #12
+    ADD X9, X9, #:tprel_lo12_nc:sp0
+    LDR X24, [X9]               // X24 = sp0
+    MOV X20, XZR
+    CMP X19, X24
+    B.HS 2f                     // empty
+    LDR X20, [X19]              // the top item
+    ADD X10, X19, #CELL         // and the others one cell down
+1:  CMP X10, X24
+    B.HS 2f
+    LDR X9, [X10]
+    STUR X9, [X10, #-CELL]
+    ADD X10, X10, #CELL
+    B 1b
+2:
     // X21 (code pointer) and X22 (LATEST) preserved from init_engine
 
     // Call the primitive
     BLR X0
 
-    // Store result
-    STR X19, [X23]              // *dsp_out = DSP
+    // Store result, with everything in memory again
+    SUB X10, X24, #CELL         // from the bottom, one cell up
+1:  CMP X10, X19
+    B.LS 2f
+    LDUR X9, [X10, #-CELL]
+    STR X9, [X10], #-CELL
+    B 1b
+2:  B.NE 3f                     // empty
+    STR X20, [X19]
+3:  STR X19, [X23]              // *dsp_out = DSP
 
     LDP X23, X24, [SP], #16
     LDP X21, X22, [SP], #16
@@ -387,16 +416,15 @@ test_two_r_forms:
     BL forth_two_r_fetch        // x1 x2
     BL forth_r_from             // x2
     BL forth_r_from             // x1
-    LDP X9, X10, [X19, #16]     // X9 = x2, X10 = x1, from the 2R@
-    STP X10, X9, [X19, #-16]!   // ( ... x2 x1 ), so >R >R puts x2 on top
+    LDP X9, X10, [X19, #8]      // X9 = x2, X10 = x1, from the 2R@
+    PUSH X9
+    PUSH X10                    // ( ... x2 x1 ), so >R >R puts x2 on top
     BL forth_to_r
     BL forth_to_r
     BL forth_two_r_fetch        // x1 x2
     BL forth_two_r_from         // x1 x2
     LDP X29, X30, [SP], #16
     RET
-
-.equ CELL, 8
 
 // --- CATCH/THROW test xts ---
 // Only caught throws are unit-testable: an uncaught throw jumps to the
@@ -407,7 +435,7 @@ test_two_r_forms:
 .global test_throw7
 test_throw7:
     MOV X9, #7
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     B forth_throw
 
 // Two words laid out as DEFER lays one out, in memory that can be written: the
@@ -419,8 +447,8 @@ test_throw7:
 .global test_defer_word
 test_defer_word:
     LDR X9, test_defer_word-8
-    LDP X9, X10, [X9]
-    STR X9, [X19, #-CELL]!
+    SAVE_TOP
+    LDP X20, X10, [X9]
     BR X10
 test_defer_word_record:
     .quad 11
@@ -429,8 +457,8 @@ test_defer_word_record:
 .global test_not_defer_word
 test_not_defer_word:
     LDR X9, test_not_defer_word-8
-    LDP X9, X10, [X9]
-    STR X9, [X19, #-CELL]!
+    SAVE_TOP
+    LDP X20, X10, [X9]
     BR X10
 test_not_defer_word_record:
     .quad 11
@@ -442,11 +470,11 @@ test_not_defer_word_record:
 .global test_throw_deep
 test_throw_deep:
     MOV X9, #111
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     MOV X9, #222
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     MOV X9, #9
-    STR X9, [X19, #-CELL]!
+    PUSH X9
     B forth_throw
 
 // Error handler stubs — set a flag so C tests can detect guard triggers.
@@ -511,9 +539,9 @@ hv_str: .ascii "BasicForth (test)\n"
 .global forth_version_str
 forth_version_str:
     ADR X9, hv_str
-    STR X9, [X19, #-8]!
+    PUSH X9
     MOV X9, #hv_len
-    STR X9, [X19, #-8]!
+    PUSH X9
     RET
 
 // Data symbol owned by platform_linux.s in the real binary: the owed-newline

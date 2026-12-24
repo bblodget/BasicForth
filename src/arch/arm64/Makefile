@@ -51,11 +51,11 @@ build: $(BIN) core-copy
 $(BIN): $(OBJS)
 	$(CC) -nostartfiles -no-pie -o $@ $(OBJS) -ldl
 
-main.o: main.s version.inc ../../config.inc
+main.o: main.s version.inc stack.inc ../../config.inc
 
 # Shared tunables: a size change must force a rebuild, or the guard pages and
 # the stack they fence would be assembled from different numbers.
-core.o: core.s ../../config.inc
+core.o: core.s stack.inc ../../config.inc
 regions.o: regions.s ../../config.inc
 
 %.o: %.s
@@ -72,7 +72,7 @@ all: $(BIN) $(TEST_BIN)
 
 test: $(TEST_BIN)
 
-$(TEST_BIN): core.o regions.o $(TEST_DIR)/test_basicforth.c $(TEST_DIR)/test_helper_arm64.s
+$(TEST_BIN): core.o regions.o $(TEST_DIR)/test_basicforth.c $(TEST_DIR)/test_helper_arm64.s stack.inc
 	$(CC) -o $(TEST_BIN) $(TEST_DIR)/test_basicforth.c \
 		$(TEST_DIR)/test_helper_arm64.s core.o regions.o -static
 
