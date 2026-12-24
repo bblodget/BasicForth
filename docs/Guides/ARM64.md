@@ -200,6 +200,20 @@ would surface later, inside some unrelated word, or never. The cell at `[x19]` i
 in the guard page exactly when the stack is empty. A word that needs two
 items reads `[x19, #8]`, which is there only if two are.
 
+Once is enough. In a definition the compiler leaves such a load out if the items are
+known to be there, because an instruction before it has read them or put them there. From
+`: up3  1+ 1+ 1+ ;`:
+
+    nop
+    ldr xzr, [x19]  \ 1+
+    add x20, x20, #0x1
+    add x20, x20, #0x1  \ 1+
+    add x20, x20, #0x1  \ 1+
+    nop
+    ret
+
+It starts afresh after a call, and wherever a branch can land.
+
 ## arm64-literal
 
 A number compiles to an **immediate** — the value is built into the
@@ -362,23 +376,23 @@ A whole definition, end to end:
     > : far-row 80 * + . ;
     > : t dup 3 * + far-row ;
     > dis t
-    t: 48 bytes at 0046AF30 (dictionary)
-      46af30:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      46af34:  f940027f  ldr  xzr, [x19]  \ dup
-      46af38:  f81f8e74  str  x20, [x19, #-8]!
-      46af3c:  f940027f  ldr  xzr, [x19]
-      46af40:  d280006a  mov  x10, #0x3
-      46af44:  9b0a7e94  mul  x20, x20, x10
-      46af48:  f940067f  ldr  xzr, [x19, #8]  \ +
-      46af4c:  f8408669  ldr  x9, [x19], #8
-      46af50:  8b140134  add  x20, x9, x20
-      46af54:  97ffffeb  bl   0x46af00  \ far-row
-      46af58:  a8c17bfd  ldp  x29, x30, [sp], #16
-      46af5c:  d65f03c0  ret
+    t: 40 bytes at 0046A670 (dictionary)
+      46a670:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      46a674:  f940027f  ldr  xzr, [x19]  \ dup
+      46a678:  f81f8e74  str  x20, [x19, #-8]!
+      46a67c:  d280006a  mov  x10, #0x3
+      46a680:  9b0a7e94  mul  x20, x20, x10
+      46a684:  f8408669  ldr  x9, [x19], #8  \ +
+      46a688:  8b140134  add  x20, x9, x20
+      46a68c:  97ffffed  bl   0x46a640  \ far-row
+      46a690:  a8c17bfd  ldp  x29, x30, [sp], #16
+      46a694:  d65f03c0  ret
 
 Line by line: save the link register; the two instructions of `dup`; the 3 and
-the `*` together, a look at whether there is an item and a multiply; the three
-instructions of `+`, which see that there are two, take the second and add it to the top; a call to `far-row`; restore the link register; return. The source, in order,
+the `*` together, which are one move and one multiply; the two instructions of `+`,
+which take the second item and add it to the top; a call to `far-row`; restore the link
+register; return. Only `dup` looks whether there is an item. After it there are two, which
+is all that the `*` and the `+` need. The source, in order,
 wrapped in the frame that keeps the way home. (The call is not a jump because
 `far-row` ends in `.`, which uses the return stack.) Note every instruction is exactly four bytes — the
 addresses climb by four all the way down, which is a useful sanity check

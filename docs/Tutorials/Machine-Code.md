@@ -36,7 +36,7 @@ Define a word, then ask to see its machine code:
 The banner tells you where the code lives (an address in the
 *dictionary*) and how big it is — a few dozen bytes at most. Then the
 listing, one machine instruction to a line. Normally it is five instructions
-that do the work and a `ret` (on ARM64 it is five, with a `nop` before and after them:
+that do the work and a `ret` (on ARM64 it is four, with a `nop` before and after them:
 in a longer word an `stp` and an `ldp` there save the return address and restore it). `\ dup` stands beside the first
 instruction of the `dup`, and `\ *` beside the first of the `*`. That's the whole
 word. `next`.

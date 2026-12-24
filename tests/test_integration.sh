@@ -8968,6 +8968,10 @@ dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
     hw_check "dis names each primitive that was copied" \
         "$(dis_names "dup swap over nip q rot 2drop @ * + 1+ = drop v")"  \
         '\ dup \ swap \ over \ nip \ q \ rot \ 2drop \ @ \ * \ + \ 1+ \ = \ drop \ v '
+    # A `dup` with no probe is one store, and that is how every push starts.
+    if [ "$OPT_MODE" != "off" ]; then hw_check "dis tells a dup with no probe from a push" \
+        "$(dis_names "1+ dup 10 and dup v + dup v ! dup 5 v ! v @ 20 v 3 + @ 5000000000")"  \
+        '\ 1+ \ dup \ dup \ v \ dup \ v \ dup \ v \ v \ v + 3 '; fi
     hw_check "dis does not take an if for a drop" \
         "$(dis_names "if drop then v")"  '\ drop \ v '
     assert_contains "dis primitive: bounded by symbol" \
@@ -13716,14 +13720,14 @@ for w in "${wcp[@]}"; do
     hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
 done
 # Beside other things: the sizes add up, less those of an empty definition.
-wsz 'dup *'                     18 20
-wsz 'dup * dup'                 25 28
+wsz 'dup *'                     18 16
+wsz 'dup * dup'                 25 20
 wsz '5 swap'                    26 24
-wsz '4 + dup'                   14 16
-wsz 'dup 4 +'                   14 16
+wsz '4 + dup'                   14 12
+wsz 'dup 4 +'                   14 12
 wsz 'dup v !'                   27 24
 wsz '= drop'                    28 20
-wsz '= 0= drop'                 42 32
+wsz '= 0= drop'                 42 28
 wsz 'dup if drop then'          33 24
 wsz 'dup exit dup'              21 24
 wsz 'recurse dup'               15 12
@@ -13744,7 +13748,7 @@ wx "the newest word is called, whatever it is"  "$wz_pre
 
 # --- the marks ---
 # Which primitives may be copied, from their machine code, and whether both
-# architectures say the same. For x86-64 also what each needs on the stack, what it
+# architectures say the same. Also what each needs on the stack, what it
 # leaves, and where its probe is. It needs both assemblers: with one it checks what it
 # can, and says so.
 ck_out=$(python3 "$REPO_ROOT/tests/check_copied_primitives.py" \
@@ -13759,11 +13763,11 @@ hw_check "the primitives that can be copied are marked, the same on both archite
 # =========================================================================
 section "Probes: Results"
 # =========================================================================
-# On x86-64 a copy or a short form has no probe for an item that is known to be on
-# the stack (docs/Compiler.md, "Probes Left Out"). tests/probe_cases.py runs every
+# A copy or a short form has no probe for an item that is known to be on the stack
+# (docs/Compiler.md, "Probes Left Out"). tests/probe_cases.py runs every
 # copied primitive and every emitter that keeps the count with each number of items
 # that is too few, and with just enough, some of them from the caller and the others
-# from the definition. All of it goes the same with the switch off, and on ARM64.
+# from the definition. All of it goes the same with the switch off.
 for w in $(python3 "$REPO_ROOT/tests/probe_cases.py" groups); do
     wpr_src=$(python3 "$REPO_ROOT/tests/probe_cases.py" source "$w")
     wpr_out=$(printf '%s\n' "$wpr_src" | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 |
@@ -13806,35 +13810,35 @@ wx "not known to be there: after a word given up"  ': bad 5 5 nosuchword
 : t 1+ ; t
 depth 100 + .'  "? nosuchword stack underflow 100"
 # A program may take the code pointer for a place to branch to, so where a word of
-# its own has run nothing is known. The sizes say so: 7 bytes for 1+, or 4.
-if [ $wk_arch = x86 ]; then
-    wkn() { wx "is dup known to 1+: $1"  "$wz_pre
+# its own has run nothing is known. The sizes say so: 7 bytes for 1+ on x86-64 and 8 on
+# ARM64, or 4 on both. The first size is x86-64's, the second ARM64's.
+wkn() { local want="$3"; [ $wk_arch = arm64 ] && want="$4"
+    wx "is dup known to 1+: $1"  "$wz_pre
 : m (code-here) drop ; immediate : e s\" 1+\" evaluate ; immediate
 : p postpone dup postpone 1+ ; immediate : q postpone 1+ ; immediate : l 5 postpone literal ; immediate
-: t $2 ; (code-here) ' t - empty - 100 + ."  "$((100 + $3))"; }
-    wkn "side by side"                    'dup 1+'                      14
-    wkn "a comment between"               'dup ( so ) 1+'               14
-    wkn "a word of the program's"         'dup m 1+'                    17
-    wkn "[ and ]"                         'dup [ ] 1+'                  17
-    wkn "evaluated"                       'dup e'                       17
-    wkn "postponed"                       'dup q'                       17
-    wkn "both postponed"                  'p'                           17
-    wkn "a number compiled by a program"  'l 1+'                        20
-    wkn "no code by hand"                 'dup [ 0 0 (code,) ] 1+'      17
-    wkn "the end of a typed line"         'dup
-1+'                                                                     17
-    wkn "after if"                        'dup if 1+ then'              30
-    wkn "after if, and then"              'dup if 1+ then 1+'           37
-    wkn "after a comparison and if"       '2dup < if + then'            42
-    wkn "after while"                     'begin dup while 1- repeat'   35
-    wkn "after until"                     'begin dup until 1-'          30
-    wkn "in a loop, with i"               '0 do i 1+ drop loop'         77
-    wkn_dir="$(mktemp -d)"
-    printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "$wkn_dir/lines.fs"
-    wx "is dup known to 1+: the end of a line of a file"  "$wz_pre
-include $wkn_dir/lines.fs"  "114"
-    rm -rf "$wkn_dir"
-fi
+: t $2 ; (code-here) ' t - empty - 100 + ."  "$((100 + want))"; }
+wkn "side by side"                    'dup 1+'                      14 12
+wkn "a comment between"               'dup ( so ) 1+'               14 12
+wkn "a word of the program's"         'dup m 1+'                    17 16
+wkn "[ and ]"                         'dup [ ] 1+'                  17 16
+wkn "evaluated"                       'dup e'                       17 16
+wkn "postponed"                       'dup q'                       17 16
+wkn "both postponed"                  'p'                           17 16
+wkn "a number compiled by a program"  'l 1+'                        20 16
+wkn "no code by hand"                 'dup [ 0 0 (code,) ] 1+'      17 16
+wkn "the end of a typed line"         'dup
+1+'                                                                     17 16
+wkn "after if"                        'dup if 1+ then'              30 24
+wkn "after if, and then"              'dup if 1+ then 1+'           37 32
+wkn "after a comparison and if"       '2dup < if + then'            42 36
+wkn "after while"                     'begin dup while 1- repeat'   35 28
+wkn "after until"                     'begin dup until 1-'          30 24
+wkn "in a loop, with i"               '0 do i 1+ drop loop'         77 68
+wkn_dir="$(mktemp -d)"
+printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "$wkn_dir/lines.fs"
+wx "is dup known to 1+: the end of a line of a file"  "$wz_pre
+include $wkn_dir/lines.fs"  "$([ $wk_arch = arm64 ] && echo 112 || echo 114)"
+rm -rf "$wkn_dir"
 
 # =========================================================================
 section "ARM64: No Saved Return Address Without A Call"

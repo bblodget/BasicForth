@@ -2662,7 +2662,7 @@ static void test_waiting_shapes(void)
           SHAPE(SAVEX "41BE05000000" SAVEX "49C7C6FAFFFFFF" SAVEX "4C8B35@"
                 "498B074D89374989C6C3",
                 SAVE "D28000B4 " SAVE "928000B4 " SAVE "PAGE10@ F9400154@ "
-                "F940067F F9400269 F9000274 AA0903F4 " OUT) },
+                "F9400269 F9000274 AA0903F4 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
           SHAPE("498B4710" SAVEX "4D8B7710C3", "F9400A7F " SAVE "F9400A74 " OUT) },
     };

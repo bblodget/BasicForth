@@ -724,7 +724,8 @@ Two things are left out, and this is where they would pay:
   top of a loop body that starts with `i`.
 - **Repeated probes.** `1+ 1+ 1+` reads the same cell three times, and so does any
   run of words that each need no more items than the first one had shown to be
-  there: `dup *` needs one of its two. Step 9 has done this on x86-64.
+  there: `dup *` needs one of its two. Step 9 leaves them out, on
+  [x86-64](#step-9-on-x86-64-built) and on [ARM64](#step-9-on-arm64-built).
 
 #### Step 8 on x86-64, Built
 
@@ -829,6 +830,32 @@ and takes the same number of cycles, to 0.6%. The rows for one short loop are th
 within their spread, but for `i 1+ 1+ 1+ 1+ drop`, 0.14 ns from 0.49, and `tail3`, 0.9 from
 1.1, which moves with the place of its code. The saved baseline is
 `tests/bench/probes-laptop.json`.
+
+#### Step 9 on ARM64, Built
+
+*2026-12-24.* The rules are those of x86-64, and so are the parts of the compiler that keep
+the count: `docs/Compiler.md`, "Probes Left Out". `BASICFORTH_OPTIMIZE=0` lays down what it
+did. What is different:
+
+- **Every probe of a copied primitive can go.** It is the first instruction in all 44 that
+  have one, `-`, `min`, `max`, `lshift` and `rshift` included, and it is always 4 bytes. So
+  `P_FIRST` is the only place there is, and the bytes of a probe at the end, in the header,
+  are always 0.
+- **`nip` has no probe to leave out.** Its one instruction reads the second item and moves
+  X19. x86-64 has two instructions there.
+- **`tests/check_copied_primitives.py` reads ARM64 as well.** A probe there is a load into
+  XZR that leaves X19 where it is.
+- **`dis` has one short copy to look at twice.** `dup` without its probe is the one store
+  that every push starts with. It is named if what follows does not load X20, and the
+  instructions that make an address in X10 for such a load are passed over.
+
+| In the compiled code of `core.fs` | Before | After |
+|---|---|---|
+| Probes | 1,693 | 875 |
+| Bytes of code | 87,032 | 83,760 |
+
+The 3,272 bytes are the 818 probes. `dup *` is four instructions, from five, and
+`1+ 1+ 1+` is four, from six.
 
 ## The Split Track
 

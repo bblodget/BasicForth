@@ -117,7 +117,7 @@ X20 and R14.
   exception: it writes below the return stack first, and a stack underflow empties
   that stack.) A word that has no such load of its own gets one whose value is not
   used, a probe. It goes into XZR on ARM64, and on x86-64 into RAX, or another register
-  that is free. On x86-64 a definition's copy of a word has no probe if the items are known
+  that is free. A definition's copy of a word has no probe if the items are known
   to be there (see "Probes Left Out" in [Compiler.md](Compiler.md)).
 - **A pop that takes the last item reads the spare cell.** The new top means nothing
   then.
@@ -206,7 +206,7 @@ them if they apply, on both architectures:
 | a `K_` code | the compiler has a form of it with the top operand built in (`known_table`), or it is a comparison, which can join the branch after it |
 | `COPY` | it is short, runs straight through to one `ret`, and means the same at any address, so a definition gets a copy of its instructions. It also needs the label `.L<label>_end:` in front of the `ret` |
 | `COPY_FORM` | x86-64, a word on the return stack: what is copied is a form of it that expects no return address there |
-| after either, on x86-64: two numbers and a `P_` | how many items it needs, how many more it leaves, and where its probe is: `P_FIRST`, `P_LAST`, `P_KEPT` for one in the middle, or nothing if it has none |
+| after either: two numbers and a `P_` | how many items it needs, how many more it leaves, and where its probe is: `P_FIRST`, or nothing if it has none. On x86-64 also `P_LAST`, and `P_KEPT` for one in the middle |
 
 ```
 DEFWORD dict_add, "+", forth_add, dict_over, 0, F2_PURE, K_ADD, 2, COPY, 2, -1, P_LAST
