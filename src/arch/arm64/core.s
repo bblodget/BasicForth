@@ -94,20 +94,21 @@
 .equ K_ULT, 15
 .equ K_ULE, 16
 .equ K_UGE, 17
-.equ K_ZEQ, 18                      // the zero tests. K_EQ to here, the
-.equ K_ZNE, 19                      //   comparisons, are one range, and these
-.equ K_ZLT, 20                      //   the end of it (known_word)
-.equ K_ZGT, 21
-.equ K_FETCH, 22
-.equ K_CFETCH, 23
-.equ K_WFETCH, 24
-.equ K_LFETCH, 25
-.equ K_STORE, 26
-.equ K_CSTORE, 27
-.equ K_WSTORE, 28
-.equ K_LSTORE, 29
-.equ K_PLUS_STORE, 30
-.equ K_PICK, 31
+.equ K_UGT, 18
+.equ K_ZEQ, 19                      // the zero tests. K_EQ to here, the
+.equ K_ZNE, 20                      //   comparisons, are one range, and these
+.equ K_ZLT, 21                      //   the end of it (known_word)
+.equ K_ZGT, 22
+.equ K_FETCH, 23
+.equ K_CFETCH, 24
+.equ K_WFETCH, 25
+.equ K_LFETCH, 26
+.equ K_STORE, 27
+.equ K_CSTORE, 28
+.equ K_WSTORE, 29
+.equ K_LSTORE, 30
+.equ K_PLUS_STORE, 31
+.equ K_PICK, 32
 // The last argument of DEFWORD: the primitive is straight-line code that means the
 // same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 // longer than COPY_MAX bytes is called all the same.
@@ -792,6 +793,22 @@ forth_one_minus:
 .Lforth_one_minus_end:
     RET
 
+// CELL+ ( a-addr -- a-addr+8 )
+.global forth_cell_plus
+forth_cell_plus:
+    NEED 1
+    ADD X20, X20, #CELL
+.Lforth_cell_plus_end:
+    RET
+
+// CELLS ( n -- n*8 )
+.global forth_cells
+forth_cells:
+    NEED 1
+    LSL X20, X20, #3
+.Lforth_cells_end:
+    RET
+
 // ABS ( n -- |n| )
 .global forth_abs
 forth_abs:
@@ -995,6 +1012,14 @@ forth_two_div:
 .Lforth_two_div_end:
     RET
 
+// 2* ( x -- x*2 )
+.global forth_two_star
+forth_two_star:
+    NEED 1
+    LSL X20, X20, #1
+.Lforth_two_star_end:
+    RET
+
 // U< ( u1 u2 -- flag )
 // Unsigned less-than comparison
 .global forth_u_less
@@ -1026,6 +1051,17 @@ forth_u_ge:
     CMP X9, X20
     CSETM X20, HS
 .Lforth_u_ge_end:
+    RET
+
+// U> ( u1 u2 -- flag )
+// Unsigned greater-than
+.global forth_u_greater
+forth_u_greater:
+    NEED 2
+    LDR X9, [X19], #CELL       // a, which comes off
+    CMP X9, X20
+    CSETM X20, HI
+.Lforth_u_greater_end:
     RET
 
 // ---------- Memory ----------
@@ -2161,7 +2197,7 @@ compile_call:
 // may look at the code pointer.
 //
 // The calls the compiler makes to its own helpers (forth_lit, the runtime behind
-// does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
+// does>, s" and `to`) are not word
 // references and use compile_call directly.
 //
 // In: X0 = xt, X1 = the word's header, or 0 when the caller has only an xt.
@@ -2988,6 +3024,7 @@ known_table:
     .quad 0, kt_lo                  // K_ULT
     .quad 0, kt_ls                  // K_ULE
     .quad 0, kt_hs                  // K_UGE
+    .quad 0, kt_hi                  // K_UGT
     .quad 0, kt_eq                  // K_ZEQ
     .quad 0, kt_ne                  // K_ZNE
     .quad 0, kt_lt                  // K_ZLT
@@ -3041,6 +3078,7 @@ kt_ge:  CSETM X20, GE
 kt_lo:  CSETM X20, LO
 kt_ls:  CSETM X20, LS
 kt_hs:  CSETM X20, HS
+kt_hi:  CSETM X20, HI
 // At the address in X10 (lay_at).
 kt_fetch:   LDR X20, [X10]
 kt_cfetch:  LDRB W20, [X10]
@@ -6257,28 +6295,33 @@ forth_case:
     PUSH X9                         // push tag: ENDCASE stops here
     RET
 
-// OF ( x1 x2 -- | x1 )  Compile OVER = 0BRANCH(fwd) DROP.
+// OF ( x1 x2 -- | x1 )  Compile what OVER = IF DROP does: the comparison and its
+// branch are one (compile_test), and OVER and DROP are copies.
 .global forth_of
 forth_of:
     STP X29, X30, [SP, #-16]!
-    STP X23, X24, [SP, #-16]!
-    // Compile OVER
-    ADR X0, forth_over
-    BL compile_call
-    // Compile =
+    ADR X9, wait_direct
+    LDR X9, [X9]
+    CBNZ X9, 1f
+    ADR X9, depth_at                // a program ran it, and may have a branch land here
+    STR XZR, [X9]
+1:  ADR X0, forth_over
+    ADRP X1, dict_over
+    ADD X1, X1, :lo12:dict_over
+    BL compile_ref
     ADR X0, forth_equal
-    BL compile_call
-    // Compile 0branch
-    BL compile_0branch             // X0 = patch address
-    MOV X23, X0                    // save
-    // Compile DROP
-    ADR X0, forth_drop
-    BL compile_call_tail
-    // Push patch address + tag: only ENDOF may consume this
-    PUSH X23                       // push patch address
+    ADRP X1, dict_equal
+    ADD X1, X1, :lo12:dict_equal
+    BL compile_ref
+    BL compile_test                // X0 = patch address
+    PUSH X0                        // for ENDOF
     MOV X9, #CF_OF
     PUSH X9                        // push tag: only ENDOF may consume this
-    LDP X23, X24, [SP], #16
+    // Compile DROP
+    ADR X0, forth_drop
+    ADRP X1, dict_drop
+    ADD X1, X1, :lo12:dict_drop
+    BL compile_ref                 // nothing waits, so nothing is left waiting
     LDP X29, X30, [SP], #16
     RET
 
@@ -6315,7 +6358,9 @@ forth_endcase:
     STP X29, X30, [SP, #-16]!
     // Compile DROP
     ADR X0, forth_drop
-    BL compile_call_tail
+    ADRP X1, dict_drop
+    ADD X1, X1, :lo12:dict_drop
+    BL compile_word
 .Lendcase_loop:
     // Bound the scan by the definition's control-flow base: with no CASE to
     // close, walk off the compile-time stack and we'd patch whatever follows.
@@ -10188,7 +10233,9 @@ DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_
 DEFWORD dict_divmod,     "/mod",       forth_divmod,      dict_mul
 DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_cell_plus,  "cell+",      forth_cell_plus,   dict_one_minus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_cells,      "cells",      forth_cells,       dict_cell_plus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_abs,        "abs",        forth_abs,         dict_cells, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2, COPY, 2, -1, P_FIRST
@@ -10270,10 +10317,12 @@ DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
 DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_two_star,   "2*",         forth_two_star,    dict_two_div, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_star, 0, F2_PURE, K_ULT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2, COPY, 2, -1, P_FIRST
-DEFWORD dict_state,      "state",      forth_state,       dict_u_ge
+DEFWORD dict_u_greater,  "u>",         forth_u_greater,   dict_u_ge, 0, F2_PURE, K_UGT, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_state,      "state",      forth_state,       dict_u_greater
 DEFWORD dict_redef_quiet, "(redef-quiet)", forth_redef_quiet, dict_state
 DEFWORD dict_lbracket,   "[",          forth_left_bracket, dict_redef_quiet, F_IMMEDIATE
 DEFWORD dict_rbracket,   "]",          forth_right_bracket, dict_lbracket
@@ -10293,8 +10342,8 @@ DEFWORD dict_name_end_q, "(name-end?)", forth_name_end_query, dict_restore_input
 DEFWORD dict_abort,      "abort",      forth_abort,       dict_name_end_q
 DEFWORD dict_quit,       "quit",       forth_quit,        dict_abort
 DEFWORD dict_unused,     "unused",     forth_unused,      dict_quit
-DEFWORD dict_case,       "case",       forth_case,        dict_unused,    F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_of,         "of",         forth_of,          dict_case,      F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_case,       "case",       forth_case,        dict_unused,    F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
+DEFWORD dict_of,         "of",         forth_of,          dict_case,      F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_endof,      "endof",      forth_endof,       dict_of,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_endcase,    "endcase",    forth_endcase,     dict_endof,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_parse,      "parse",      forth_parse,       dict_endcase

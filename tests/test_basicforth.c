@@ -70,6 +70,10 @@ extern void forth_ge(void);
 extern void forth_u_less(void);
 extern void forth_u_le(void);
 extern void forth_u_ge(void);
+extern void forth_u_greater(void);
+extern void forth_two_star(void);
+extern void forth_cells(void);
+extern void forth_cell_plus(void);
 extern void forth_zero_equal(void);
 extern void forth_zero_not_equal(void);
 extern void forth_zero_less(void);
@@ -582,6 +586,31 @@ static void test_one_plus(void)
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
 }
 
+/* The ones that scale, against C, from both ends of the range. */
+static void test_scaling(void)
+{
+    static const int64_t v[] = { INT64_MIN, INT64_MIN + 1, -9, -1, 0, 1, 7,
+                                 INT64_MAX / 8 + 1, INT64_MAX };
+    static const struct { const char *name; void (*fn)(void); int mul, add; } ops[] = {
+        { "2* over the range", forth_two_star, 2, 0 },
+        { "CELLS over the range", forth_cells, 8, 0 },
+        { "CELL+ over the range", forth_cell_plus, 1, 8 },
+    };
+
+    for (unsigned op = 0; op < sizeof ops / sizeof ops[0]; op++) {
+        int bad = 0;
+        for (unsigned i = 0; i < sizeof v / sizeof v[0]; i++) {
+            int64_t want = (int64_t)((uint64_t)v[i] * ops[op].mul + ops[op].add);
+            int64_t *dsp_in = setup_2(77, v[i]), *dsp_out;
+            call_primitive(ops[op].fn, dsp_in, &dsp_out);
+            if (stack_depth(dsp_out) != 2 || dsp_out[1] != 77 || dsp_out[0] != want)
+                bad++;
+        }
+        if (bad == 0) pass(ops[op].name);
+        else fail(ops[op].name, "%d wrong", bad);
+    }
+}
+
 static void test_one_minus(void)
 {
     int64_t *dsp_in, *dsp_out;
@@ -844,7 +873,7 @@ static void test_comparison_table(void)
         { "=", forth_equal }, { "<", forth_less }, { ">", forth_greater },
         { "<=", forth_le }, { ">=", forth_ge },
         { "U<", forth_u_less }, { "U<=", forth_u_le }, { "U>=", forth_u_ge },
-        { "<>", forth_not_equal },
+        { "<>", forth_not_equal }, { "U>", forth_u_greater },
     };
     const int n = sizeof v / sizeof v[0];
 
@@ -869,6 +898,7 @@ static void test_comparison_table(void)
             case 6: truth = ua <= ub; break;
             case 7: truth = ua >= ub; break;
             case 8: truth = a != b; break;
+            case 9: truth = ua > ub; break;
             }
             dsp_in = setup_3(77, a, b);
             call_primitive(ops[op].fn, dsp_in, &dsp_out);
@@ -2835,6 +2865,7 @@ int main(void)
     test_double_divide_edges();
     test_one_plus();
     test_one_minus();
+    test_scaling();
     test_abs();
     test_abs_positive();
     test_min();

@@ -370,23 +370,48 @@ forward branch addresses, with a 0 sentinel:
 
 ```
 CASE      pushes 0 (sentinel marker)
-OF        pushes 0branch-patch-address
+OF        pushes the patch address of its branch
 ENDOF     pops OF's patch, pushes branch-patch-address
 ENDCASE   pops and patches all addresses until 0 sentinel
 ```
 
 ### Compiled Code
 
-OF compiles four calls:
-1. `CALL forth_over` — duplicate the selector value
-2. `CALL forth_equal` — compare with the test value
-3. `0branch(forward)` — skip to after ENDOF if no match
-4. `CALL forth_drop` — on match, remove the selector
+OF compiles what `over = if drop` does:
+1. a copy of `over` — duplicate the selector value
+2. a compare and a branch forward, as one — skip to after ENDOF if there is no match
+3. a copy of `drop` — on match, remove the selector
+
+There is no call and no flag. `case 5 of endof endcase` in full:
+
+```
+x86-64                               ARM64
+  sub  $8,%r15                         str  x20, [x19,#-8]!     \ 5
+  mov  %r14,(%r15)                     mov  x20, #5
+  mov  $5,%r14d
+  mov  8(%r15),%rax                    ldr  xzr, [x19,#8]       \ of: over
+  sub  $8,%r15                         str  x20, [x19,#-8]!
+  mov  %r14,(%r15)                     ldr  x20, [x19,#8]
+  mov  8(%r15),%r14
+  cmp  %r14,(%r15)                     mov  x10, x20            \     = if
+  mov  8(%r15),%r14                    ldp  x9, x20, [x19], #16
+  lea  16(%r15),%r15                   cmp  x9, x10
+  jne  1f                              b.ne 1f
+  mov  (%r15),%r14                     ldr  x20, [x19], #8      \     drop
+  add  $8,%r15
+  jmp  2f                              b    2f                  \ endof
+1:mov  (%r15),%r14                   1:ldr  x20, [x19], #8      \ endcase: drop
+  add  $8,%r15
+2:                                   2:
+```
+
+With the optimizations off (`BASICFORTH_OPTIMIZE=0`) `over`, `=` and `drop` are calls,
+and the branch is one on a flag. See [Compiler.md](Compiler.md).
 
 ENDOF compiles a `branch(forward)` to skip past remaining cases, then
-patches the OF's 0branch to land here (after the branch).
+patches the OF's branch to land here (after the branch).
 
-ENDCASE compiles `CALL forth_drop` (discard selector on the default
+ENDCASE compiles a `drop` in place (discard selector on the default
 path), then loops through the compile-time stack patching all ENDOF
 forward branches to jump to HERE.
 
@@ -397,10 +422,10 @@ For `: test case 1 of 10 endof 2 of 20 endof 0 swap endcase ;`:
 ```
 2 test
   Stack: ( 2 )
-  OF 1:  OVER → ( 2 2 ), push 1 → ( 2 2 1 ), = → ( 2 0 )
-         0branch → taken (skip to after ENDOF 1)
-  OF 2:  OVER → ( 2 2 ), push 2 → ( 2 2 2 ), = → ( 2 -1 )
-         0branch → not taken, DROP → ( ), push 20 → ( 20 )
+  1 OF:  push 1 → ( 2 1 ), OVER → ( 2 1 2 ), compare 1 and 2 → ( 2 )
+         not equal → branch taken (skip to after ENDOF 1)
+  2 OF:  push 2 → ( 2 2 ), OVER → ( 2 2 2 ), compare 2 and 2 → ( 2 )
+         equal → branch not taken, DROP → ( ), push 20 → ( 20 )
          ENDOF branch → jump to after ENDCASE
   ENDCASE: (arrived via ENDOF branch, skip DROP)
   Result: 20

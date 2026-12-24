@@ -226,6 +226,37 @@ variable putter
         /spots 0 do  11 22 33 44 55 66 77 88 a @ spots i + @ execute got grab ok?  8 +loop
     loop  mark-1 rewind  report ;
 
+\ --- primitives that are short in Forth ---
+\ Each has to do what its Forth definition does: reached by its xt, copied, with its
+\ operands known, and U> in front of a branch as well.
+: ref-cells 8 * ;   : ref-cell+ 8 + ;   : ref-2* 1 lshift ;   : ref-u> swap u< ;
+variable ref
+: begin-like ( c-addr u xt -- )
+    ref !  begin-op  prim!  mark-1 mark  word{ }word known !  depth base-depth ! ;
+: like-one ( c-addr u xt -- )
+    begin-like  #vals 0 do  i val a !
+        11 a @ ref @ execute want grab
+        11 a @ plain @ execute got grab ok?
+        11 a @ known @ execute got grab ok?
+        mark-2 mark  word{ a @ n+ }word  11 swap execute got grab ok?  mark-2 rewind
+    loop  mark-1 rewind  report ;
+: like-two ( c-addr u xt -- )
+    begin-like  ['] none is operands on-stack 3ways
+    #vals 0 do  i val b !
+        mark-2 mark  word{ b @ n+ }word unprobed !
+        ['] b-known is operands one-known 3ways
+        #vals 0 do  i val a !
+            11 ab ref @ execute want grab
+            11 ab plain @ execute got grab ok?
+            11 ab known @ execute got grab ok?
+            11 a @ unprobed @ execute got grab ok?
+            word{ a @ n+ b @ n+ }word  11 swap execute got grab ok?
+            ab ref @ execute want grab
+            ['] ab on-stack ask  ['] a-only one-known ask
+            ['] ab-known is operands all-known 3ways  ['] none all-known ask
+        loop  mark-2 rewind
+    loop  mark-1 rewind  report ;
+
 \ --- and what was compiled ---
 \ Is the code of `: t dup ;` the primitive's own? HEAD is the size of what comes
 \ before it, the prolog on ARM64, and TAIL of what comes after, the return.

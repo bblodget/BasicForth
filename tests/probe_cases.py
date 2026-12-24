@@ -38,6 +38,7 @@ dup 1 1; drop 1 -1; swap 2 0; over 2 1; + 2 -1; - 2 -1; negate 1 0; @ 1 0; ! 2 -
 = 2 -1; <> 2 -1; < 2 -1; > 2 -1; <= 2 -1; >= 2 -1; 0= 1 0; 0<> 1 0; 0< 1 0; 0> 1 0;
 and 2 -1; or 2 -1; xor 2 -1; invert 1 0; rot 3 0; nip 2 -1; tuck 2 1; 2dup 2 2; 2drop 2 -2;
 s>d 1 1; um* 2 0; m* 2 0; lshift 2 -1; rshift 2 -1; 2/ 1 0; u< 2 -1; u<= 2 -1; u>= 2 -1;
+u> 2 -1; 2* 1 0; cells 1 0; cell+ 1 0;
 w@ 1 0; w! 2 -2; l@ 1 0; l! 2 -2
 """
 # phrase | what ends it, behind the word that follows | needs | net
@@ -95,6 +96,7 @@ v +! | | 1 | -1
 20 pick 20 0 do nip loop | | 21 | -19
 5 = | | 1 | 0
 5 u< | | 1 | 0
+5 u> | | 1 | 0
 5000 > | | 1 | 0
 5000000000 <= | | 1 | 0
 4 + 3 * | | 1 | 0
@@ -109,6 +111,9 @@ if | then | 1 | -1
 5000000000 <> if | then | 1 | -1
 = if | then | 2 | -2
 u<= if | then | 2 | -2
+1- u> if | then | 2 | -2
+5 u> if | else 1 then | 1 | -1
+begin 5 u> while | 5 repeat | 1 | -1
 if | else 1 then | 1 | -1
 begin while | 0 repeat | 1 | -1
 begin 5 <> while | 5 repeat | 1 | -1
@@ -117,6 +122,16 @@ begin until | | 1 | -1
 begin 0<> until | | 1 | -1
 begin 5 <> until | | 1 | -1
 begin = until | | 2 | -2
+begin 1- u> while | 1 2 repeat | 2 | -2
+begin 1- u> until | | 2 | -2
+case of | endof endcase | 2 | -2
+case dup of | endof endcase | 1 | -1
+dup case of | endof endcase | 1 | -1
+case 5 of endof | endcase | 1 | 0
+case 5 of 1 endof 6 of 1 endof | endcase | 1 | 0
+case 5 of 1 endof endcase | | 1 | -1
+case dup of 1 endof endcase | | 1 | 0
+case endcase | | 1 | -1
 1 0 do | loop | 0 | 0
 1 0 do i | loop | 0 | 1
 1 0 do 1 0 do j | loop loop | 0 | 1

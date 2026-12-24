@@ -214,7 +214,8 @@ leaves, and where the load is that only looks whether they are there. The script
 all three out from the instructions and compares them.
 
 `tests/waiting.fs` compares each copied primitive with the primitive itself, called
-by its xt, over the same values as above.
+by its xt, over the same values as above. `2*`, `cells`, `cell+` and `u>` are also
+compared with what they mean, written in Forth.
 
 ## Is a missing stack item noticed?
 
