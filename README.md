@@ -70,33 +70,38 @@ and project phases.
 
 ## Status
 
-**v0.27.0** — **The top of the data stack is in a register,** X20 on
-ARM64 and R14 on x86-64. The rest of the stack is in memory as before. A
-word that only changes the top item no longer loads it and stores it.
+**v0.28.0** — **Compiled code is faster again,** by three changes.
+A definition checks that a stack item is there once, where it checked at
+every word. `move`, `cmove`, `cmove>` and `fill` are assembly that
+handles 8 bytes at a time. `cells`, `cell+`, `2*` and `u>` are laid down
+in place, and `of` compiles to a compare and a jump.
 
-On the Pi 400, in ms:
+Against v0.27.0, in ms:
 
-    fib      180 to 111      bubble   412 to 249      cd16sim   636 to 411
-    sieve    461 to 308      mandel   151 to  59      fcp      1734 to 756
-    matrix  29.9 to 18.1
+    Pi 400     fib      111 to 103      bubble   249 to 235      cd16sim   411 to 167
+               sieve    308 to 223      mandel    59 to  55      fcp       756 to 643
+               matrix  18.1 to 14.7
 
-On the laptop four of the seven are 6% to 18% faster, two are within 2%,
-and `mandel` is 6% slower.
+    laptop     fib     21.0 to 17.8     bubble  32.1 to 29.1     cd16sim  79.5 to 37.8
+               sieve   37.3 to 25.0     mandel  11.6 to 10.6     fcp       158 to 124
+               matrix   2.7 to  2.1
 
 **What a program may notice:** it computes what it did, and stack
-underflow is reported as before. `dis` shows other instructions (`help
-ARM64`, `help x86`). Two cases that have no defined result give another
-one; [CHANGELOG.md](CHANGELOG.md) names them.
+underflow is reported as before. `dis` shows fewer instructions, and
+`see` says the eight words are primitives. A copy may load and store 8
+bytes at any address; [CHANGELOG.md](CHANGELOG.md) says what that means
+for memory a device answers.
 
-Builds on v0.26.0, in which code, headers, data and strings each have a
-region of their own (64 MB for code, 64 MB for data, 16 MB for headers
-and 4 MB for string text) and only code can be run, and on v0.25.0, in
-which the compiler optimizes: numbers, constants, variables and
-comparisons compile into the word that uses them, short words are copied
-in place, and tail recursion does not use the return stack. `dis` shows
-the code, and `BASICFORTH_OPTIMIZE=0` turns the optimizations off
-(`help optimizing`).
-233 unit tests, 2920 integration tests, 147 PTY tests, 34 lesson replays and
+Builds on v0.27.0, in which the top of the data stack is in a register
+(X20 on ARM64, R14 on x86-64), on v0.26.0, in which code, headers, data
+and strings each have a region of their own (64 MB for code, 64 MB for
+data, 16 MB for headers and 4 MB for string text) and only code can be
+run, and on v0.25.0, in which the compiler optimizes: numbers,
+constants, variables and comparisons compile into the word that uses
+them, short words are copied in place, and tail recursion does not use
+the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
+turns the optimizations off (`help optimizing`).
+241 unit tests, 3033 integration tests, 147 PTY tests, 34 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
