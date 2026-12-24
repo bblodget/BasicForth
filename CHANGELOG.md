@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.28.0 — 2026-12-24
+
+Three changes to compiled code, each with its own entry below. Together,
+against v0.27.0, in ms:
+
+    Pi 400     fib      111 to 103      bubble   249 to 235      cd16sim   411 to 167
+               sieve    308 to 223      mandel    59 to  55      fcp       756 to 643
+               matrix  18.1 to 14.7
+
+    laptop     fib     21.0 to 17.8     bubble  32.1 to 29.1     cd16sim  79.5 to 37.8
+               sieve   37.3 to 25.0     mandel  11.6 to 10.6     fcp       158 to 124
+               matrix   2.7 to  2.1
 
 ### Changed: a definition checks for a stack item once
 
