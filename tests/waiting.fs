@@ -10,6 +10,7 @@
 \
 \   op        the word alone: both operands come from the stack
 \   b op      one operand is known: the word becomes instructions that hold it
+\             (and again where the compiler knows that the other is there)
 \   a b op    both are known: a pure word is worked out while compiling
 \
 \ and all three have to leave the same stack, or the same bytes in memory. The
@@ -56,7 +57,7 @@ here vals - 8 / constant #vals
 : report ( -- ) op$ op# @ type ." : " wrong @ . ." wrong of " tried @ . cr ;
 : begin-op ( c-addr u -- ) op!  0 wrong !  0 tried ! ;
 
-variable plain   variable known
+variable plain   variable known   variable unprobed
 : word{ ( -- )  t0 s" :noname " t+ ;
 : }word ( -- xt )  op+ s"  ;" t+ xt ;
 : ab ( -- a b )  a @ b @ ;
@@ -64,9 +65,11 @@ variable plain   variable known
     begin-op  mark-1 mark  word{ }word plain !   depth base-depth !
     #vals 0 do  i val b !
         mark-2 mark  word{ b @ n+ }word known !
+        word{ s" dup drop " t+ b @ n+ }word unprobed !
         #vals 0 do  i val a !
             ab plain @ execute want grab
             a @ known @ execute got grab  ok?
+            a @ unprobed @ execute got grab  ok?
             word{ a @ n+ b @ n+ }word execute got grab  ok?
         loop  mark-2 rewind
     loop  mark-1 rewind  report ;
@@ -182,18 +185,20 @@ variable putter
 \ A reference to a short primitive compiles as the primitive's own instructions
 \ (docs/Compiler.md, "Primitives Copied in Place"). Each is compiled here alone, first, last
 \ and between two calls, and every one has to leave what the primitive itself
-\ leaves when it is reached by its xt. That goes for the items further down too:
+\ leaves when it is reached by its xt. So does one behind words that show the compiler
+\ that the items are there, where the copy has no probe on x86-64 ("Probes Left Out"). That goes for the items further down too:
 \ there are always four, so ROT and 2! have enough.
-4 cells constant /spots   create spots /spots allot   : call-me ;
+5 cells constant /spots   create spots /spots allot   : call-me ;
 : spot  ( i -- )  >r xt r> cells spots + ! ;
-: 4spots ( -- )
+: 5spots ( -- )
     word{ }word spots !
     word{ s" call-me " t+ op+ s"  ; " t+ 1 spot
     word{ op+ s"  call-me ; " t+ 2 spot
-    word{ s" call-me " t+ op+ s"  call-me ; " t+ 3 spot ;
+    word{ s" call-me " t+ op+ s"  call-me ; " t+ 3 spot
+    word{ s" rot rot rot " t+ op+ s"  ; " t+ 4 spot ;
 : prim! ( -- )  op$ op# @ find drop plain ! ;
 : begin-copies ( c-addr u -- )
-    begin-op  prim!  mark-1 mark  4spots  depth base-depth ! ;
+    begin-op  prim!  mark-1 mark  5spots  depth base-depth ! ;
 : copies ( c-addr u -- )   \ a word that only works on the stack
     begin-copies
     #vals 0 do  i val b !  #vals 0 do  i val a !

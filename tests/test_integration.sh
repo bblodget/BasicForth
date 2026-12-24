@@ -13062,15 +13062,15 @@ s\" $w\" $runner"; done
             "$(awk -v w="$w: " 'index($0, w) == 1' <<< "$out")"  "$w: 0 wrong of $cases"
     done
 }
-wk two 2738      + - '*'
-wk two 2738      and or xor
-wk two 2738      lshift rshift =
-wk two 2738      '<>' '<' '>'
-wk two 2738      '<=' '>=' 'u<'
-wk two 2738      'u<=' 'u>=' min
-wk two 2738      max 'um*' 'm*'
-wk two 2738      swap over nip
-wk two 2738      tuck 2dup 2drop
+wk two 4107      + - '*'
+wk two 4107      and or xor
+wk two 4107      lshift rshift =
+wk two 4107      '<>' '<' '>'
+wk two 4107      '<=' '>=' 'u<'
+wk two 4107      'u<=' 'u>=' min
+wk two 4107      max 'um*' 'm*'
+wk two 4107      swap over nip
+wk two 4107      tuck 2dup 2drop
 wk one 37        negate 1+ 1- abs 0= '0<>' '0<' '0>' invert popcount 2/ 's>d' dup '?dup' drop
 wk fetches 24    @ c@ w@ l@
 wk stores 666    ! c! w! l! +!
@@ -13521,26 +13521,26 @@ section "Copied Primitives: Results"
 # when it is reached by its xt, over the ends of every range. As above, nothing
 # here says what was compiled, so all of it prints the same with the switch off.
 wk_when="copied and called"
-wk copies 5476   dup drop swap
-wk copies 5476   over + -
-wk copies 5476   '*' negate 1+
-wk copies 5476   1- abs min
-wk copies 5476   max and or
-wk copies 5476   xor invert rot
-wk copies 5476   nip tuck 2dup
-wk copies 5476   2drop = '<>'
-wk copies 5476   '<' '>' '<='
-wk copies 5476   '>=' 'u<' 'u<='
-wk copies 5476   'u>=' 0= '0<>'
-wk copies 5476   '0<' '0>' 's>d'
-wk copies 5476   'um*' 'm*' lshift
-wk copies 5476   rshift 2/
-wk fetch-copies 68     @ c@ w@ l@ 2@
-wk store-copies 2664   ! c! w!
-wk store-copies 2664   l! +! 2!
+wk copies 6845   dup drop swap
+wk copies 6845   over + -
+wk copies 6845   '*' negate 1+
+wk copies 6845   1- abs min
+wk copies 6845   max and or
+wk copies 6845   xor invert rot
+wk copies 6845   nip tuck 2dup
+wk copies 6845   2drop = '<>'
+wk copies 6845   '<' '>' '<='
+wk copies 6845   '>=' 'u<' 'u<='
+wk copies 6845   'u>=' 0= '0<>'
+wk copies 6845   '0<' '0>' 's>d'
+wk copies 6845   'um*' 'm*' lshift
+wk copies 6845   rshift 2/
+wk fetch-copies 85     @ c@ w@ l@ 2@
+wk store-copies 3330   ! c! w!
+wk store-copies 3330   l! +! 2!
 wk_when=
 wx "pick, copied and called"  "$wk_pre
-pick-copies"  "pick: 0 wrong of 32"
+pick-copies"  "pick: 0 wrong of 40"
 wx "here, >body and defer@, compiled and called" \
     "create cr 5 , defer d ' cr is d : t1 here ; : t2 >body ; : t3 defer@ ; t1 here = . ' cr t2 cr = . ' d t3 ' cr = . ' cr >body @ ."  "-1 -1 -1 5"
 
@@ -13697,14 +13697,14 @@ for w in "${wcp[@]}"; do
     hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
 done
 # Beside other things: the sizes add up, less those of an empty definition.
-wsz 'dup *'                     21 20
-wsz 'dup * dup'                 31 28
+wsz 'dup *'                     18 20
+wsz 'dup * dup'                 25 28
 wsz '5 swap'                    26 24
-wsz '4 + dup'                   17 16
-wsz 'dup 4 +'                   17 16
+wsz '4 + dup'                   14 16
+wsz 'dup 4 +'                   14 16
 wsz 'dup v !'                   27 24
 wsz '= drop'                    28 20
-wsz '= 0= drop'                 45 32
+wsz '= 0= drop'                 42 32
 wsz 'dup if drop then'          33 24
 wsz 'dup exit dup'              21 24
 wsz 'recurse dup'               15 12
@@ -13715,7 +13715,7 @@ wsz 'depth dup'                 15 12
 wsz 'dup depth'                 14 8
 wsz 'depth dup exit'            16 20
 wx "postpone copies as well"  "$wz_pre
-: m postpone dup ; immediate : t1 m m ; (code-here) ' t1 - : t2 dup dup ; (code-here) ' t2 - - 100 + ."  "100"
+: m postpone dup ; immediate : t1 m m ; (code-here) ' t1 - : t2 dup [ ] dup ; (code-here) ' t2 - - 100 + ."  "100"
 wx "with the switch off, a call each"  "$wz_pre
 0 (optimize) ! : e ; (code-here) ' e - constant e#
 : t1 dup ; (code-here) ' t1 - e# - constant call#  : t2 dup rot + here ; (code-here) ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
@@ -13725,7 +13725,8 @@ wx "the newest word is called, whatever it is"  "$wz_pre
 
 # --- the marks ---
 # Which primitives may be copied, from their machine code, and whether both
-# architectures say the same. It needs both assemblers: with one it checks what it
+# architectures say the same. For x86-64 also what each needs on the stack, what it
+# leaves, and where its probe is. It needs both assemblers: with one it checks what it
 # can, and says so.
 ck_out=$(python3 "$REPO_ROOT/tests/check_copied_primitives.py" \
     "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
@@ -13735,6 +13736,86 @@ if [ $ck_status = 3 ]; then
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
     "$ck_status ${ck_out%%:*}"  "0 59 may be copied"
+
+# =========================================================================
+section "Probes: Results"
+# =========================================================================
+# On x86-64 a copy or a short form has no probe for an item that is known to be on
+# the stack (docs/Compiler.md, "Probes Left Out"). tests/probe_cases.py runs every
+# copied primitive and every emitter that keeps the count with each number of items
+# that is too few, and with just enough, some of them from the caller and the others
+# from the definition. All of it goes the same with the switch off, and on ARM64.
+for w in $(python3 "$REPO_ROOT/tests/probe_cases.py" groups); do
+    wpr_src=$(python3 "$REPO_ROOT/tests/probe_cases.py" source "$w")
+    wpr_out=$(printf '%s\n' "$wpr_src" | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 |
+        python3 "$REPO_ROOT/tests/probe_cases.py" check "$w"); wpr_status=$?
+    hw_check "one item is missed, and none that is there: $w (${wpr_out##*$'\n'})" \
+        "exit $wpr_status: $wpr_out"  "exit 0: "
+done
+# What is known on one way to a place is not known on another. In each line the
+# definition has items for the last word on the way that is not taken, or did the
+# first time round, and none on the way that is.
+wun() { wx "not known to be there: $1" "$2
+depth 100 + ."  "stack underflow 100"; }
+wun "after then"                 ': t if 5 then 1+ ; 0 t'
+wun "after then, with an else"   ': t if 5 5 else then 1+ ; 0 t'
+wun "after else"                 ': t if 5 5 else 1+ then ; 0 t'
+wun "after a then that ends an else" ': t if else 5 then 1+ ; 1 t'
+wun "after a then, operands of a comparison" ': t = if 5 5 then + ; 1 2 t'
+wun "after begin, the second time"   ': t 5 begin 1+ drop 0 until ; t'
+wun "after begin, with again"        ': t 5 begin negate drop again ; t'
+wun "after repeat"               ': t begin while 5 repeat 1+ ; 0 t'
+wun "in a do loop, the second time"  ': t 5 2 0 do 1+ drop loop ; t'
+wun "in a ?do loop, the second time" ': t 5 2 0 ?do 1+ drop loop ; t'
+wun "after a loop that does not run" ': t 0 0 ?do 5 loop 1+ ; t'
+wun "after a loop"               ': t 5 1 0 do drop loop 1+ ; t'
+wun "after a +loop"              ': t 5 1 0 do drop 1 +loop 1+ ; t'
+wun "after leave"                ': t 9 0 do leave 5 loop 1+ ; t'
+wun "after endcase"              ': t case 1 of 5 5 5 endof endcase 1+ ; 2 t'
+wun "after endof"                ': t case 1 of 5 5 5 endof 1+ + endcase ; 2 t'
+wun "after a call"               ': dr drop ; : t 5 dr 1+ ; t'
+wun "after a call of a deferred word" "defer d ' drop is d : t 5 d 1+ ; t"
+wun "after a does> word"         ': mk create 5 , does> 2drop ; mk x : t 5 x 1+ ; t'
+wun "after recurse"              ': t 5 swap if drop 0 recurse 1+ then drop ; 1 t'
+wun "after exit"                 ': t if 5 exit then 1+ ; 0 t'
+wun "in the next definition"     ': t 5 5 ; : t2 1+ ; t2'
+wun "in a :noname"               ': t 5 5 ; :noname 1+ ; execute'
+wun "after does>"                ': mk create 5 5 2drop does> drop 1+ ; mk x x'
+wun "after five drops"           ': t 5 6 7 8 9 drop drop drop drop drop 1+ ; t'
+wun "after a sum"                'variable v : t v @ v @ + + ; t'
+wx "not known to be there: after a word given up"  ': bad 5 5 nosuchword
+: t 1+ ; t
+depth 100 + .'  "? nosuchword stack underflow 100"
+# A program may take the code pointer for a place to branch to, so where a word of
+# its own has run nothing is known. The sizes say so: 7 bytes for 1+, or 4.
+if [ $wk_arch = x86 ]; then
+    wkn() { wx "is dup known to 1+: $1"  "$wz_pre
+: m (code-here) drop ; immediate : e s\" 1+\" evaluate ; immediate
+: p postpone dup postpone 1+ ; immediate : q postpone 1+ ; immediate : l 5 postpone literal ; immediate
+: t $2 ; (code-here) ' t - empty - 100 + ."  "$((100 + $3))"; }
+    wkn "side by side"                    'dup 1+'                      14
+    wkn "a comment between"               'dup ( so ) 1+'               14
+    wkn "a word of the program's"         'dup m 1+'                    17
+    wkn "[ and ]"                         'dup [ ] 1+'                  17
+    wkn "evaluated"                       'dup e'                       17
+    wkn "postponed"                       'dup q'                       17
+    wkn "both postponed"                  'p'                           17
+    wkn "a number compiled by a program"  'l 1+'                        20
+    wkn "no code by hand"                 'dup [ 0 0 (code,) ] 1+'      17
+    wkn "the end of a typed line"         'dup
+1+'                                                                     17
+    wkn "after if"                        'dup if 1+ then'              30
+    wkn "after if, and then"              'dup if 1+ then 1+'           37
+    wkn "after a comparison and if"       '2dup < if + then'            42
+    wkn "after while"                     'begin dup while 1- repeat'   35
+    wkn "after until"                     'begin dup until 1-'          30
+    wkn "in a loop, with i"               '0 do i 1+ drop loop'         77
+    wkn_dir="$(mktemp -d)"
+    printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "$wkn_dir/lines.fs"
+    wx "is dup known to 1+: the end of a line of a file"  "$wz_pre
+include $wkn_dir/lines.fs"  "114"
+    rm -rf "$wkn_dir"
+fi
 
 # =========================================================================
 section "ARM64: No Saved Return Address Without A Call"

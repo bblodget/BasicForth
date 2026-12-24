@@ -97,6 +97,7 @@ empty loop. `split4-laptop.json` and `split4-pi400.json` are the build after the
 of its own. `split5-laptop.json` and `split5-pi400.json` are the build after the fifth, with headers in one too.
 `tos-pi400.json` is the Pi after step 8 of the engine plan on ARM64, with the top of the stack in a register; x86-64 had
 no change then. `tos-laptop.json` is the laptop after the same step on x86-64, saved the same day.
+`probes-laptop.json` is the laptop after step 9 on x86-64, which leaves out stack probes, saved on 2026-12-24.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.

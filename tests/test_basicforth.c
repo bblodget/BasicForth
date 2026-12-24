@@ -2573,7 +2573,7 @@ static void test_waiting_shapes(void)
           SHAPE(NEEDX SAVEX "C3", NEED SAVE OUT) },
         { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
           SHAPE(SAVEX "41BE05000000" SAVEX "49C7C6FAFFFFFF" SAVEX "4C8B35@"
-                "498B4708498B074D89374989C6C3",
+                "498B074D89374989C6C3",
                 SAVE "D28000B4 " SAVE "928000B4 " SAVE "PAGE10@ F9400154@ "
                 "F940067F F9400269 F9000274 AA0903F4 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
