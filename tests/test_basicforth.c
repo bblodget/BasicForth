@@ -1535,7 +1535,7 @@ static void ref_move(uint8_t *a, uint8_t *b, int64_t u)
 }
 
 static const int64_t copy_lengths[] = {
-    INT64_MIN, -8, -1, 0, 1, 7, 8, 9, 15, 16, 17, 100 };
+    INT64_MIN, -8, -1, 0, 1, 7, 8, 9, 15, 16, 17, 100, 300 };
 #define N_LENGTHS (sizeof copy_lengths / sizeof copy_lengths[0])
 
 /* Every length, with the destination from 110 bytes below the source to 110 above.
@@ -1543,12 +1543,12 @@ static const int64_t copy_lengths[] = {
 static void copy_case(const char *name, void (*fn)(void),
                       void (*ref)(uint8_t *, uint8_t *, int64_t))
 {
-    uint8_t got[400], want[400];
+    uint8_t got[600], want[600];
     int64_t *dsp_in, *dsp_out;
     for (unsigned n = 0; n < N_LENGTHS; n++)
         for (int off = -110; off <= 110; off++) {
             int64_t u = copy_lengths[n];
-            for (int i = 0; i < 400; i++) got[i] = want[i] = (i * 167 + (i >> 3)) & 0xFF;
+            for (int i = 0; i < 600; i++) got[i] = want[i] = (i * 167 + (i >> 3)) & 0xFF;
             dsp_in = stack_top();
             *(--dsp_in) = 77;
             *(--dsp_in) = (int64_t)&got[150];
@@ -1576,7 +1576,7 @@ static void test_copies(void)
 static void test_fill(void)
 {
     static const int64_t chars[] = { 0, 65, 255, 0x1FF, -1, 0x1234567800 };
-    uint8_t got[400], want[400];
+    uint8_t got[600], want[600];
     int64_t *dsp_in, *dsp_out;
     for (unsigned n = 0; n < N_LENGTHS; n++)
         for (unsigned c = 0; c < sizeof chars / sizeof chars[0]; c++)

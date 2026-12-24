@@ -15,14 +15,14 @@
 : ref-cmove> ( a1 a2 u -- )
     begin dup 0 > while 1- >r over r@ + c@ over r@ + c! r> repeat drop 2drop ;
 \ by way of a buffer of its own, so that no overlap can matter
-create scratch 256 allot
+create scratch 400 allot
 : ref-move   ( a1 a2 u -- )
     >r swap scratch r@ ref-cmove  scratch swap r> ref-cmove ;
 : ref-fill   ( a u char -- )
     -rot begin dup 0 > while >r 2dup c! 1+ r> 1- repeat drop 2drop ;
 
 \ --- the two buffers ---
-400 constant size
+600 constant size
 create got size allot   create want size allot
 variable state#
 : noise ( -- c )  state# @ 1103515245 * 12345 + $7FFFFFFF and dup state# !  16 rshift 255 and ;
@@ -32,7 +32,7 @@ variable state#
 \ --- what is tried ---
 create lengths  $8000000000000000 , -4096 , -8 , -1 ,
 0 , 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 , 9 , 10 , 11 , 12 , 13 , 14 , 15 , 16 , 17 , 18 ,
-23 , 24 , 25 , 31 , 32 , 33 , 63 , 64 , 65 , 100 ,
+23 , 24 , 25 , 31 , 32 , 33 , 63 , 64 , 65 , 100 , 255 , 256 , 257 , 300 ,
 here lengths - 8 / constant #lengths
 create offsets  \ of the destination from the source
 0 , 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 , 9 , 10 , 15 , 16 , 17 , 31 , 32 , 99 , 100 , 120 ,

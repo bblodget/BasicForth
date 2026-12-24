@@ -3728,10 +3728,10 @@ assert_result "cmove to three bytes above repeats the three" \
 assert_result "cmove> to one byte below repeats the byte" \
     ': t s" abcdefghijklmnopqrst" pad swap move  pad 1+ pad 19 cmove>  pad 20 type ; t'  "tttttttttttttttttttt"
 # tests/copies.fs holds the four against their meaning written in Forth, a byte to a
-# pass: every length around the multiples of 8, negative ones, and the destination up
+# pass: lengths around the multiples of 8 and up to 300, negative ones, and the destination up
 # to 120 bytes to either side of the source.
 cb_out=$(run_forth "include $REPO_ROOT/tests/copies.fs" | sed '/^> /d')
-for cb_case in "move: 0 wrong of 1221" "cmove: 0 wrong of 1221" "cmove>: 0 wrong of 1221" "fill: 0 wrong of 1782"; do
+for cb_case in "move: 0 wrong of 1369" "cmove: 0 wrong of 1369" "cmove>: 0 wrong of 1369" "fill: 0 wrong of 1998"; do
     hw_check "${cb_case%%:*}: the same as a byte at a time (${cb_case##* } cases)" \
         "$(awk -v w="${cb_case%%:*}: " 'index($0, w) == 1' <<< "$cb_out")"  "$cb_case"
 done
