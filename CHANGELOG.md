@@ -4,12 +4,37 @@
 
 Assembly changed on both architectures.
 
+### Changed: headers have a region of their own
+
+A word's header (its name, its flags and where its code is) goes to a
+region of 16 MB for headers alone. The data region holds only what
+`here`, `,`, `c,`, `allot` and `create` work on. This is the fifth part
+of separating code from data.
+
+    start-up        11 ms to 10    (laptop)    56 ms to 48    (Pi 400)
+
+Looking up a word walks the headers, and they no longer have data
+between them. Programs run as fast as before on both machines.
+
+What changes for a program:
+
+- **Defining a word no longer moves `here` by its header.** `:` and
+  `:noname` leave `here` alone, and do not align it. A constant, a
+  value, a deferred word or `create` moves it by 16 bytes, a variable
+  by 24. A program that measured a definition by the distance `here`
+  moved gets another number.
+- **`data space full`** is the error for a full data region.
+  `dictionary full` now means there is no room for another header.
+- **Headers cannot be run,** like data and strings.
+- **`dis`** takes a word's data to end where the next data word's
+  begins, since no header lies between them.
+
 ### Changed: compiled code has a region of its own
 
-Code, data and the text of strings are in three separate regions of
-memory. A word's machine code goes to the code region; its header, and
-what `here`, `,`, `c,`, `allot` and `create` work on, go to the data
-region. This is the fourth part of separating code from data.
+Code, data and the text of strings are in separate regions of memory. A
+word's machine code goes to the code region; what `here`, `,`, `c,`,
+`allot` and `create` work on goes to the data region. This is the fourth
+part of separating code from data.
 
     start-up        17.8 ms to 11    (laptop)    85 ms to 56    (Pi 400)
 
@@ -18,10 +43,10 @@ between them. Programs run as fast as before on both machines.
 
 What changes for a program:
 
-- **Room:** 64 MB for code, 64 MB for data and 4 MB for the text of
-  strings. The dictionary was 512 KB for all three. `unused` reports the
-  room left for data. Memory is used only where it is written: the
-  program takes 1.3 MB after start-up, as before.
+- **Room:** 64 MB for code, 64 MB for data, 16 MB for headers and 4 MB
+  for the text of strings. The dictionary was 512 KB for all four.
+  `unused` reports the room left for data. Memory is used only where
+  it is written: the program takes 1.3 MB after start-up, as before.
 - **`here`, `,`, `c,` and `allot` mean data inside a definition too.**
   `[ $90 c, ]` in a definition used to lay a byte of code; it now lays a
   byte of data, and the definition's code is not touched. A program that
@@ -30,10 +55,10 @@ What changes for a program:
 - **Data cannot be run.** Only the code region and the program's own
   code are executable; the data region, the string space and the stacks
   are not. A jump into data ends the program, as any wild jump does.
-- **Two new errors.** `code space full`, when the code region is full
-  (`dictionary full` is for data). And `definition too long: name`, for
-  a single definition with more than 1 MB of code, on both
-  architectures: an ARM64 conditional branch reaches no further.
+- **Two new errors.** `code space full`, when the code region is
+  full. And `definition too long: name`, for a single definition with
+  more than 1 MB of code, on both architectures: an ARM64 conditional
+  branch reaches no further.
 - **A word that uses `,`, `c,` or `allot` between `[` and `]`** can now
   end in a tail call, and be the target of one.
 - **ARM64:** code that uses a variable, a value or a deferred word is

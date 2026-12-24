@@ -391,6 +391,38 @@ address in it.
 - **It found a bug:** on ARM64, code laid by hand outside a definition
   was never flushed from the instruction cache. qemu does not show it.
 
+### 12. Headers in a Region of Their Own
+
+The fourth region. A header (the name, the flags, where the code is) now
+goes to a region of 16 MB that holds nothing else, each one a whole
+number of cells and the next one right behind it. The data region is left
+with what `here` and `,` lay down, so defining a colon word does not move
+HERE at all.
+
+No compiled instruction changed. Like step 11, this one moved what a
+lookup has to walk past.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| start-up, in ms | 10.6 to about 10 | 56 to 48 |
+| the programs | within spread | within 2% |
+
+- **Start-up again.** On the laptop it runs 0.3% more instructions in
+  7% fewer cycles, with 2.4 million misses in the first data cache where
+  there were 4.1. A lookup walks the headers, and they no longer have
+  data between them. The laptop's start-up measured between 9.4 and
+  10.3 ms over several runs; the fastest of 300 starts went from 10.5 ms
+  to 9.8.
+- **Over sections 11 and 12 start-up went from 17.8 ms to about 10 on
+  the laptop and from 85 to 48 on the Pi,** with no change to how a word
+  is looked up. The dictionary is still one linked list.
+- **Headers and data together take what they took,** within 60 bytes:
+  `core.fs` has 36,752 bytes of headers and 45,144 of data.
+- **It found a bug from step 11.** Whether a typed line is worth saving
+  was asked of HERE alone, and code no longer moves HERE: after `: foo [`
+  the lines that finished the definition were left out of what `save`
+  writes. The test now adds up every pointer.
+
 ## Where Code Sits
 
 Several results on the laptop turned on where code or data landed in
