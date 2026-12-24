@@ -91,7 +91,7 @@ every primitive that may be copied, with its probe and without (see "Probes
 Left Out" there), and takes the longest that matches. Some things follow from that:
 
 - **Other code with the same bytes gets the name.** `1 +` compiles to what `1+` is,
-  and is shown as `\ 1+`.
+  and is shown as `\ 1+`, `8 +` as `\ cell+` and `3 lshift` as `\ cells`.
 - **`i` and `r@` are the same instructions,** since the index of a loop is on top of
   the return stack. Both are shown as `\ r@ or i`.
 - **Every pop has a `drop` in it:** the load that makes the second item the top, and on

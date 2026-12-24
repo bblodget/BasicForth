@@ -441,7 +441,7 @@ ROT, NIP, TUCK, 2DUP, 2DROP, DEPTH, ?DUP, >R, R>, R@, PICK
 
 ### Arithmetic (all in asm)
 
-\*, /MOD (divide-by-zero safe), 1+, 1-, ABS, MIN, MAX, LSHIFT, RSHIFT, 2/
+\*, /MOD (divide-by-zero safe), 1+, 1-, ABS, MIN, MAX, LSHIFT, RSHIFT, 2\*, 2/, CELLS, CELL+
 
 ### Double-Cell Arithmetic (all in asm)
 
@@ -449,7 +449,7 @@ S>D, UM\*, M\*, UM/MOD, SM/REM, FM/MOD
 
 ### Logic and Comparison (all in asm)
 
-AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
+AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U>, U<=, U>=
 
 ### Memory and Dictionary
 

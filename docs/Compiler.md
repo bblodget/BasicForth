@@ -159,7 +159,7 @@ which is right for any word. It never searches the dictionary for one.
 
 These emit calls that are not references to a word, and use `compile_call` or
 `compile_call_tail` directly: literals (`forth_lit`), `does>`, the `type` of `."`, `to`,
-what an uninitialized deferred word runs, locals, the primitives `of` and `endcase` lay down, and
+what an uninitialized deferred word runs, locals, and
 `recurse`, whose target is always the open definition.
 
 ### Words Compiled in Place
@@ -239,14 +239,14 @@ A push that follows a pop stays: nothing is taken out between two copies. A copy
 without its probe, where the items are known to be there
 ([Probes Left Out](#probes-left-out)): the `*` above is.
 
-These are copied, 59 of them, the same on both architectures:
+These are copied, 63 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
 | stack | `dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` `pick` |
-| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2/` `min` `max` `s>d` `um*` `m*` |
+| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` |
-| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
+| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 | memory | `@` `!` `+!` `2@` `2!` `c@` `c!` `w@` `w!` `l@` `l!` |
 | return stack | `>r` `r>` `r@` `2>r` `2r>` `2r@` |
 
@@ -307,7 +307,7 @@ stops it before it has written anything.
   uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `>body` `type`;
 - a reference with no header, from `compile,`;
 - a reference to LATEST;
-- the calls the compiler lays down itself, such as the `over` and `=` of `of`.
+- the calls the compiler lays down itself, such as the `type` of `."`.
 
 **At the end of a definition** a copy is not a call, so there is nothing to turn
 into a jump. The code pointer has moved past `tail_end`, and the definition ends in a return.
@@ -358,6 +358,7 @@ without. The probe is left out if `known` was no less than `need` already.
 | `5`, `v @`, a value, `i`, a local | one more |
 | `+` | at least 1 |
 | `if`, `while`, `until`, where they do not jump | one less, or two less with a comparison of two items |
+| `of`, where it does not jump | two less |
 
 A place where a branch lands is a fresh start, also when both ways there have the items.
 So in `dup 0< if negate then 1+` the `negate` has no probe and the `1+` has one.
@@ -377,11 +378,11 @@ after it (`DEPTH_MARK`). What ends the count without laying down code says so:
 - the start of each line, unless it is the next line of a file.
 
 **These keep the count:** copied primitives, numbers and addresses, the
-[short forms](#one-known-operand), a comparison kept as its flag, `if` `while` `until`,
+[short forms](#one-known-operand), a comparison kept as its flag, `if` `while` `until` `of`,
 a value, `i`, `j`, and a local read or written.
 
 **In a copied primitive** the last three arguments of its `DEFWORD` are `need`, `net`
-and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 44 that
+and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 48 that
 have one, and the copy starts after it. The other 15 are those of the last row below, and
 `nip`, whose one instruction reads the second item and moves X19. On x86-64 the probe is
 the first instruction or the last, so the copy starts later or ends sooner, or it is
@@ -389,8 +390,8 @@ among the others and stays:
 
 | x86-64 | Words | |
 |---|---|---|
-| `P_FIRST` | `dup` `swap` `over` `rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2/` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 26 |
-| `P_LAST` | `+` `*` `and` `or` `xor` `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` | 14 |
+| `P_FIRST` | `dup` `swap` `over` `rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 29 |
+| `P_LAST` | `+` `*` `and` `or` `xor` `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` | 15 |
 | `P_KEPT` | `-` `min` `max` `lshift` `rshift`: it is among the others, and stays | 5 |
 | none | `drop` `2drop` `!` `c!` `w!` `l!` `+!` `2!` and the six on the return stack, whose own loads do it or which take nothing | 14 |
 
@@ -456,11 +457,12 @@ have seen without a queue.
 | `compile_ref` | calls, copied primitives, values, deferred words, `does>` words |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
-Twelve immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
+Fourteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
-write out anything else. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `(` and `\` either add an item or
-have nothing to do with the code, so `5 ( five ) +` is still one add. While the
-interpreter runs one of them, `wait_direct` is true. When a program runs one
+write out anything else. `of` compiles `over = if drop` as if
+it were typed. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `case` `(` and `\`
+either add an item or have nothing to do with the code, so `5 ( five ) +` is still
+one add. While the interpreter runs one of them, `wait_direct` is true. When a program runs one
 instead, `: lit, postpone literal ;`, `wait_direct` is false and the word writes
 its item out before it returns (`wait_settle`), since the program's code runs next.
 
@@ -479,12 +481,12 @@ arithmetic of its own, so the answer cannot differ from what the call gives.
 | Group | Words |
 |---|---|
 | stack | `dup` `?dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` |
-| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2/` `min` `max` `s>d` `um*` `m*` |
+| arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` `popcount` |
-| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
+| comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 
 Division is not folded, whatever the operands. Neither is a colon word, such as
-`cells`: only primitives can carry the flag.
+`char+`: only primitives can carry the flag.
 
 ### One Known Operand
 
@@ -497,7 +499,7 @@ architectures. The value may be of either type.
 | `+` `-` `and` `or` `xor` | a probe, and one instruction on R14 | a probe, and one instruction on X20 |
 | `*` | a probe, and `imul` | a probe, `MOV` and `MUL` |
 | `lshift` `rshift` | a probe, and one shift, the count modulo 64 | a probe, and one shift |
-| `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=`, when the flag is kept | a probe, compare, `setcc`, `neg` | a probe, `CMP` and `CSETM` |
+| `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=`, when the flag is kept | a probe, compare, `setcc`, `neg` | a probe, `CMP` and `CSETM` |
 | `@` `c@` `w@` `l@` | a push, and a load | a push, address, load |
 | `!` `c!` `w!` `l!` | pop, store | pop, address, store |
 | `+!` | pop, one add to memory | pop, address, load, add, store |
@@ -554,7 +556,7 @@ wrong, or if the architectures differ.
 
 ### A Comparison and Its Branch
 
-`=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` and the zero tests `0=` `0<>` `0<` `0>`
+`=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` and the zero tests `0=` `0<>` `0<` `0>`
 wait when they are met, unless every operand is known and the answer can be
 folded. If the next word is `if`, `while` or `until`, `compile_test` compiles the
 two as one: a compare, and a jump taken when the comparison is false.
@@ -609,12 +611,13 @@ primitive if its operands are on the stack, or the short form with its operand
 built in. `5 < 0= if` makes
 a flag of `5 <` and one compare and jump of `0= if`.
 
+`of` compiles its `=` and its branch as one too (see [Conditionals.md](Conditionals.md)).
+
 These are not taken as one:
 
 - a comparison and its branch on different lines, or with `[ ]` between them;
 - a branch that a macro compiles, since `postpone` leaves nothing waiting;
-- `u>` and `within`, which are colon words;
-- `of`, which compiles calls to `over` and `=` and a branch on the flag;
+- `within`, which is a colon word;
 - `?do`, which has a compare of its own.
 
 ### Adding a Type
@@ -1011,7 +1014,7 @@ internally:
 | `wait_push`       | nothing       | nothing       | Add a number or an address to what waits |
 | `wait_flush`      | each item's   | each item's   | Compile everything that waits |
 | `wait_flag`       | 7-27 bytes    | 8-28 bytes    | Compile a comparison that waits as its flag |
-| `compile_test`    | 16-26 bytes   | 12-28 bytes   | The branch of `if`, `while` and `until`, with a comparison if one waits |
+| `compile_test`    | 16-26 bytes   | 12-28 bytes   | The branch of `if`, `while`, `until` and `of`, with a comparison if one waits |
 | `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operand built in |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at the code pointer |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |

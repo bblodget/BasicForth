@@ -78,11 +78,11 @@ Status: ( ) = not yet implemented, (x) = implemented
 | 1+     | ( n -- n+1 )                                  | asm   | (x)    |                         |
 | 1-     | ( n -- n-1 )                                  | asm   | (x)    |                         |
 | ABS    | ( n -- u )                                    | asm   | (x)    |                         |
-| 2*     | ( x -- x*2 )                                  | forth | (x)    | 1 LSHIFT (core.fs)      |
+| 2*     | ( x -- x*2 )                                  | asm   | (x)    | A left shift of 1       |
 | 2/     | ( x -- x/2 )                                  | asm   | (x)    | Arithmetic shift right   |
 | +!     | ( n a-addr -- )                               | asm   | (x)    | Add to a cell           |
-| CELL+  | ( a-addr -- a-addr+8 )                        | forth | (x)    | 8 + (in core.fs)        |
-| CELLS  | ( n -- n*8 )                                  | forth | (x)    | 8 * (in core.fs)        |
+| CELL+  | ( a-addr -- a-addr+8 )                        | asm   | (x)    |                         |
+| CELLS  | ( n -- n*8 )                                  | asm   | (x)    | A left shift of 3       |
 | CHAR+  | ( c-addr -- c-addr+1 )                        | forth | (x)    | 1+ (in core.fs)         |
 | CHARS  | ( n -- n )                                    | forth | (x)    | no-op (byte-addressed)  |
 
@@ -284,7 +284,7 @@ commonly useful ones:
 | .(         | ( "ccc)" -- )                                 | (x)    | core.fs (IMMEDIATE)     |
 | .R         | ( n1 n2 -- )                                  | (x)    | core.fs                 |
 | U.R        | ( u n -- )                                    | (x)    | core.fs                 |
-| U>         | ( u1 u2 -- flag )                              | (x)    | core.fs                 |
+| U>         | ( u1 u2 -- flag )                              | (x)    | asm                     |
 | HOLDS      | ( c-addr u -- )                               | (x)    | core.fs                 |
 | \\         | ( -- )                                        | (x)    | asm (IMMEDIATE)         |
 
