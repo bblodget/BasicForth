@@ -2,26 +2,54 @@
 
 ## Unreleased
 
-### Changed: on x86-64 a definition checks for a stack item once
+### Changed: a definition checks for a stack item once
 
 A word that touches no memory has a load in front of it that checks its
-items are there. On x86-64 the compiler now leaves that load out where
-the code before it, in the same definition, has already shown that they
-are: `1+ 1+ 1+` checks once. On the laptop, in ms:
+items are there. The compiler now leaves that load out where the code
+before it, in the same definition, has already shown that they are:
+`1+ 1+ 1+` checks once. On the Pi 400, in ms:
+
+    fib     111 to 104      bubble  252 to 237      cd16sim  204 to 200
+    sieve   228 to 221      mandel   59 to  58      fcp      759 to 746
+    matrix  18.4 to 15.9
+
+On the laptop:
 
     fib     20.1 to 18.6     mandel   11.8 to 11.2     fcp   157 to 152
     matrix  2.76 to 2.31     cd16sim  79.4 to 74.8
 
-The sieve and `bubble` are within 1% of what they were.
+The sieve and `bubble` are within 1% there.
 
 - **A program computes what it did, and stack underflow is reported as
   before:** by the word that found too few items, before it changed
   anything. The compiler starts counting afresh in each definition,
   after a call and wherever a branch lands.
-- **`dis` shows fewer instructions.** `help x86-stack` has an example.
-- **Compiled code is smaller.** `core.fs` takes 94,471 bytes of code
-  where it took 96,876.
-- **ARM64 is as it was,** and so is `BASICFORTH_OPTIMIZE=0` on both.
+- **`dis` shows fewer instructions.** `help x86-stack` and
+  `help arm64-stack` have an example.
+- **Compiled code is smaller.** That of `core.fs` is 2,405 bytes
+  smaller on x86-64 and 3,216 on ARM64.
+- **`BASICFORTH_OPTIMIZE=0` is as it was** on both.
+
+### Changed: `move`, `cmove`, `cmove>` and `fill` are primitives
+
+They were colon words that handled one byte in each pass of a loop. Now
+they are assembly, 8 bytes at a time where that gives the same result.
+For 4,096 bytes `move` takes 0.02 ns a byte on the laptop, from 2.3, and
+0.15 on the Pi 400, from 13.4. Programs that copy or fill, in ms:
+
+    Pi 400     cd16sim   410 to 204      sieve  310 to 228
+    laptop     cd16sim  74.1 to 44.8     sieve  36.5 to 26.5
+
+- **The results are the same.** `move` is right at any overlap. `cmove`
+  and `cmove>` give what one byte at a time gives, so `cmove` to one
+  byte above still repeats the first byte. A count of zero or less
+  does nothing.
+- **Too few items is reported by the word itself,** before it stores
+  anything.
+- **`see move` says it is a primitive,** as for the other three.
+- **A copy may load and store 8 bytes at any address.** For memory that
+  a device answers, mapped with `(mmap-dev)`, use the fetch and store
+  of the width the device wants.
 
 ## v0.27.0 — 2026-12-24
 
