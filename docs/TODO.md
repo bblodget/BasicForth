@@ -288,11 +288,21 @@ carry no such limit and run in parallel freely.
     `evaluate`, around which the count starts again (218 probes in
     `fcp`); and a `drop` followed by a push, as a phrase rule.
 
-- [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
-      are colon words. `base`, `>in` and `state` push the address of a
-      variable and could compile as one. `?dup` has a branch. The `over`
-      and `=` that `of` lays down, and what `endcase` lays down, are
-      calls the assembly compiles itself.
+- [ ] **`[ENGINE]` Still called, and short.** `base`, `>in` and `state`
+      push the address of a variable and could compile as one. `?dup`
+      has a branch. `1 of` pushes the 1 and copies `over` before it
+      compares, as `1 over = if drop` does; comparing with the known
+      number directly would be shorter. A colon word of a few
+      instructions is still called: `mandel` spends 76% of its time in
+      four such words of its own.
+  - **Done 2026-12-24:** `cells`, `cell+`, `2*` and `u>` are primitives
+    laid down in place, `u>` joins `if`, `while` and `until`, and `of`
+    and `endcase` lay down no calls. The two builds in turn, three
+    times each, medians in ms. Pi: `cd16sim` 199.7 to 166.8, `fcp`
+    744.8 to 648.4, `mandel` 58.0 to 54.6, `matrix` 15.7 to 14.8.
+    Laptop: `cd16sim` 47.2 to 40.3, `fcp` 155.7 to 130.1, `mandel` 11.7
+    to 11.2, `matrix` 2.25 to 2.13. The others are within 4% and
+    their runs overlap.
   - **Profiled 2026-12-24** (`perf` on the laptop, samples given to
     words by their headers, after the copying primitives). `fib`,
     `bubble`, the sieve and `matrix` spend 93% to 99% in one loop of
@@ -403,10 +413,9 @@ carry no such limit and run in parallel freely.
       `fib` 0.94x; Pi 400 `bubble` 0.82x, `fib` 0.87x, `fcp` 0.96x.
 
 - [ ] **`[ENGINE]` More tests that could be one compare and jump.**
-      `u>` in front of `if` (9 places in `core.fs`; `u>` is a colon
-      word, so it becomes a primitive first), `and if` (18), and a
-      comparison in front of `0= if` (18). `fcp` is mostly `and if`,
-      which is why step 6 moved it little.
+      `and if` (18 places in `core.fs`), and a comparison in front of
+      `0= if` (18). `fcp` is mostly `and if`, which is why step 6 moved
+      it little. `u>` in front of `if` is done (2026-12-24).
 
 - [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
       DONE 2026-12-22.** A number, a constant or a variable's address

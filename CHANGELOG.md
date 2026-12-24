@@ -51,6 +51,25 @@ For 4,096 bytes `move` takes 0.02 ns a byte on the laptop, from 2.3, and
   a device answers, mapped with `(mmap-dev)`, use the fetch and store
   of the width the device wants.
 
+### Changed: `cells`, `cell+`, `2*` and `u>` are primitives, and `of` compiles in place
+
+The four were colon words, reached by a call. They are assembly now, and
+the compiler lays them down in place like `1+`: `cells` is one shift.
+`u>` in front of `if`, `while` or `until` is one compare and one jump.
+`of` lays down what `over = if drop` does where it laid down calls to
+`over`, `=` and `drop`, and `endcase` its `drop` in place. In ms:
+
+    Pi 400     cd16sim   200 to 167      fcp   745 to 648      mandel  58.0 to 54.6
+    laptop     cd16sim  47.2 to 40.3     fcp   156 to 130      mandel  11.7 to 11.2
+
+- **Results are the same,** and so are the errors of `case`, `of`,
+  `endof` and `endcase`.
+- **`see cells` says it is a primitive,** as for the other three.
+- **`dis` names by what the code is.** `8 +` and `cell+` are the same
+  instruction and show as `cell+`; `3 lshift` shows as `cells`.
+- **With `BASICFORTH_OPTIMIZE=0`** `of` and `endcase` lay down calls as
+  before.
+
 ## v0.27.0 — 2026-12-24
 
 ### Changed: the top of the data stack is in a register

@@ -82,7 +82,8 @@ that commit again; the others were saved when the step merged.
 | 13. Top of stack in a register | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
 | 14. Probes left out | 18.6 | 36 | 2.3 | 29 | 10.8 | 72 | 150 |
 | 15. Copying words as primitives | 18.7 | 27 | 2.1 | 30 | 10.7 | 45 | 154 |
-| Of v0.24.0 | 0.18 | 0.17 | 0.07 | 0.06 | 0.13 | 0.07 | 0.09 |
+| 16. Short words in place | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
+| Of v0.24.0 | 0.17 | 0.16 | 0.08 | 0.05 | 0.13 | 0.06 | 0.07 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -101,13 +102,14 @@ before step 14 there, so its row is first.
 | 13. Top of stack in a register | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
 | 15. Copying words as primitives | 111 | 228 | 18.4 | 252 | 59 | 204 | 759 |
 | 14. Probes left out | 104 | 221 | 15.9 | 237 | 58 | 200 | 746 |
-| Of v0.24.0 | 0.35 | 0.38 | 0.31 | 0.23 | 0.33 | 0.15 | 0.20 |
+| 16. Short words in place | 103 | 222 | 14.8 | 238 | 55 | 167 | 648 |
+| Of v0.24.0 | 0.35 | 0.38 | 0.29 | 0.23 | 0.31 | 0.13 | 0.17 |
 
-The laptop ended at 0.06 to 0.18 of its starting times and the Pi at 0.15
+The laptop ended at 0.05 to 0.17 of its starting times and the Pi at 0.13
 to 0.38. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
-copy and fill, on both machines.
+copy and fill, on both machines, and step 16 the two real programs.
 
 ## The Techniques
 
@@ -689,8 +691,56 @@ The Pi is in the table above: `cd16sim` at 0.50 and the sieve at 0.74.
   for each that copies and 1,998 cases for `fill`, the whole buffer
   compared each time. A primitive broken on purpose, six ways, failed.
 
+### 16. Short Words in Place
+
+After step 15 the seven programs were profiled on the laptop, with
+`perf`, each sample given to a word by the dictionary's headers.
+
+| Program | Where the time is |
+|---|---|
+| fib, bubble, siev, matrix | 93% to 99% in one loop of their own |
+| mandel | 76% in four words of 34 bytes or less, three its own and `2*` |
+| cd16sim | 13% in `=` and `over` as called primitives; 26% in words of 48 bytes or less |
+| fcp | 5.0% in `cells`, 1.5% in `u>`, 1.2% in `cell+` |
+
+- **`cells`, `cell+`, `2*` and `u>` were colon words,** each one or two
+  instructions behind a call. They are primitives now, laid down in
+  place: `cells` is a shift by 3, and `u>` in front of `if`, `while` or
+  `until` is a compare and a jump.
+- **`=` and `over` were `of`.** `cd16sim` has 91 of them, and the
+  assembly that compiles `of` laid down calls to `over`, `=` and `drop`
+  by hand, past the optimizer. It now hands the three to the compiler
+  as if they had been typed, so the comparison and its branch are one.
+  The bytes are those of `over = if drop`, and a test compares them.
+- **Each was timed first with a stand-in in the source,** an immediate
+  word that evaluates its text. `cells` and `cell+` gave `fcp` 0.90 on
+  the laptop and 0.99 on the Pi; `of` gave `cd16sim` 0.88 and 0.89.
+
+| In ms | Laptop, before | After | | Pi 400, before | After | |
+|---|---|---|---|---|---|---|
+| fib | 18.8 | 19.5 | 1.04 | 103.4 | 102.5 | 0.99 |
+| siev | 26.9 | 27.6 | 1.02 | 222.5 | 222.3 | 1.00 |
+| matrix | 2.25 | 2.13 | 0.95 | 15.7 | 14.8 | 0.94 |
+| bubble | 32.4 | 33.1 | 1.02 | 236.9 | 238.3 | 1.01 |
+| mandel | 11.7 | 11.2 | 0.96 | 58.0 | 54.6 | 0.94 |
+| cd16sim | 47.2 | 40.3 | 0.85 | 199.7 | 166.8 | 0.84 |
+| fcp | 155.7 | 130.1 | 0.84 | 744.8 | 648.4 | 0.87 |
+
+The two builds were run in turn, three times each. On the laptop the
+runs of `fib`, the sieve and `bubble` overlap, and the machine was
+busier than when the baseline in the scoreboard was saved.
+
+- **`fcp` gained more on the Pi than its stand-in said,** 0.87 against
+  0.99. The stand-in had only `cells` and `cell+`; `u>` and `of` are
+  the rest.
+- **`mandel` gained from `2*` alone.** Its own three short words are
+  still called.
+
 ## Still Open
 
+- **A short colon word is still called.** With `descale`, `fx*` and
+  `square` expanded in the source, `mandel` ran in 0.94 of its time on
+  the laptop and 0.86 on the Pi.
 - **Three probes in a byte loop helped the Pi** (step 14). A loop of that
   shape in a program may be a few percent slower there without them.
 - **`cd16sim` is 3% slower on the Pi after step 7.** Not explained.
@@ -710,6 +760,7 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 13 | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
 | BasicForth after step 14 | 18.6 | 36 | 2.3 | 29 | 10.8 | 72 | 150 |
 | BasicForth after step 15 | 18.7 | 27 | 2.1 | 30 | 10.7 | 45 | 154 |
+| BasicForth after step 16 | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -723,6 +774,8 @@ Gforth's runs spread by 2 to 8 ms.
   behind.
 - After step 15 `cd16sim` is ahead as well, 45 ms to 55. The sieve,
   `matrix`, `bubble` and `fcp` are behind by 1.1 to 1.4 times.
+- After step 16 `fcp` is ahead too, 124 ms to 142. The sieve, `matrix`
+  and `bubble` are behind by 1.25 to 1.4 times.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -739,6 +792,7 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth v0.25.0 | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
 | BasicForth after step 13 | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
 | BasicForth after steps 14 and 15 | 104 | 221 | 15.9 | 237 | 58 | 200 | 746 |
+| BasicForth after step 16 | 103 | 222 | 14.8 | 238 | 55 | 167 | 648 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
@@ -751,12 +805,23 @@ result. Its runs spread by 9 to 34 ms.
 - After steps 14 and 15 it is ahead on the same four, `cd16sim` by 3.2
   times, and behind on the sieve, `bubble` and `matrix` by 1.1 to 1.7
   times.
+- After step 16 it is ahead on the same four, `cd16sim` by 3.8 times,
+  and behind on the sieve, `bubble` and `matrix` by 1.1 to 1.6 times.
 
 ## What Comes Next
 
+**Short colon words in place of a call.** The profile of step 16 puts
+most of `mandel` and a quarter of `cd16sim` in words of a few
+instructions. It is not planned yet: it changes what `dis` shows and
+what redefining a word means for code already compiled.
+
+**The loop itself.** `fib`, `bubble`, the sieve and `matrix` are one
+loop each, and nothing outside the loop is left to gain. The index and
+limit in registers, and more stack items in registers, are the ideas on
+the list.
+
 **Other words that loop over bytes in Forth.** `compare` and
-`-trailing` are colon words that go a byte at a time. Step 15 came from
-a profile of one program, and the other six have not been profiled.
+`-trailing` are colon words that go a byte at a time.
 
 **A push right after a `drop`** stores what the `drop` just loaded. It
 is in `core.fs` 119 times and in `fcp` 29 times, and would be a rule of
