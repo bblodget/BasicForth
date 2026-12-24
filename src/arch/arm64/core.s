@@ -1172,7 +1172,7 @@ forth_dlsym:
 // Call a C function through the AAPCS64 ABI with up to 6 integer/pointer args.
 // arg1 (pushed first, deepest on the stack) becomes the first C parameter,
 // so a call reads left-to-right like C: `ren fmt acc w h 5 fn (ccall)`.
-// The C ABI preserves X19/X21/X22 (DSP/code pointer/LATEST) — callee-saved — and SP
+// The C ABI preserves X19-X22 (DSP, top item, code pointer, LATEST) — callee-saved — and SP
 // is always 16-byte aligned on ARM64.
 .global forth_ccall
 forth_ccall:
@@ -4274,7 +4274,7 @@ forth_colon:
     TAIL_RESET
     // Save data stack depth for control-flow balance check in ;
     ADR X9, colon_dsp
-    STP X19, X20, [X9]              // and colon_top
+    STR X19, [X9]
 
     // Enter compile mode
     ADR X9, state
@@ -5859,22 +5859,19 @@ incl_err_open:   .ascii "Error: cannot open "
 .equ MAX_LEAVES, 32                 // most LEAVEs pending at once, in all the
                                     //   loops open (msg_leave_full says 32)
 
-// restore_colon_stack — back to the data stack as deep as it was at `:`. If the
-// definition has pushed since, what was the top then is in memory, where the
-// first push put it. If it has dropped items that were there before, the cells
-// they were in still hold them, except the top one, which was in X20.
-// Clobbers X9, X10.
+// restore_colon_stack — back to the data stack as deep as it was at `:`. What was
+// the top then is in memory if anything has been pushed since, where the first
+// push put it. If the definition took items that were there before, the depth comes
+// back and their values do not.  Clobbers X9.
 .global restore_colon_stack
 restore_colon_stack:
     ADR X9, colon_dsp
-    LDP X9, X10, [X9]               // X10 = colon_top
+    LDR X9, [X9]
     CMP X19, X9
-    B.EQ 2f                         // X20 is the top
-    B.HI 1f
-    LDUR X10, [X9, #-CELL]
-1:  MOV X20, X10
+    B.EQ 1f                         // X20 is the top
+    LDUR X20, [X9, #-CELL]
     MOV X19, X9
-2:  RET
+1:  RET
 
 // cf_check_tag — verify top of stack matches expected tag.
 // Input: X0 = expected tag.  On mismatch, aborts compilation and
@@ -6700,7 +6697,7 @@ forth_noname:
     TAIL_RESET
     // Save DSP AFTER pushing xt (so ; sees balanced stack)
     ADR X9, colon_dsp
-    STP X19, X20, [X9]              // and colon_top
+    STR X19, [X9]
 
     // Enter compile mode
     ADR X9, state
@@ -8706,9 +8703,8 @@ forth_thread_tramp_addr:
 .global forth_catch
 forth_catch:
     POP X9                          // pop xt (saved DSP excludes it)
-    // The top item goes in the cell xt had, where THROW finds it by the saved
-    // DSP. It is where the first push in xt puts it too.
-    STUR X20, [X19, #-CELL]
+    // The top item was the second until now, so it is in the cell under DSP as
+    // well, and there THROW finds it by the saved DSP.
     STP X29, X30, [SP, #-16]!       // save frame pointer + return address
     // Frame: locals pointer. The one place a saved LP is unavoidable -- every
     // other release is a compile-time add of a known frame size, but THROW
@@ -8931,7 +8927,7 @@ throw_x9:                           // break_entry joins here, with n in X9
     STR XZR, [X10]
 .Lthrow_pushn:
     LDP X29, X30, [SP], #16         // CATCH's frame record
-    LDUR X20, [X19, #-CELL]         // the top item, where CATCH put it
+    LDUR X20, [X19, #-CELL]         // the top item, where CATCH left it
     PUSH X9                         // push n
 .Lthrow_noop:
     RET                             // returns from CATCH to its caller
@@ -10288,9 +10284,6 @@ colon_code_len_addr:                // the newest header's CodeLen field: `;` fi
 .global colon_dsp
 colon_dsp:                          // DSP at `:`, for the control-flow balance check
     .space 8
-.global colon_top
-colon_top:                          // and the item on top of the stack then: right
-    .space 8                        //   behind it (restore_colon_stack)
 .global dict_anchor
 dict_anchor:                        // the fault anchor: where to go back to when a
     .space DICT_RECORD              //   definition is abandoned (dict_save)
@@ -10406,9 +10399,9 @@ thread_ctx:                         // This worker's context block (0 on the REP
 .global lp
 lp:                                 // Locals pointer: the current frame's first
     .quad 0                         //   local. Grows down, like the data stack.
-                                    //   In TLS rather than a register: X20 is
-                                    //   free on paper but in live scratch use,
-                                    //   and reclaiming it is its own job.
+                                    //   In TLS rather than a register: X20 has
+                                    //   the top of the data stack, and X23-X28
+                                    //   are in live scratch use.
 .global lp0
 lp0:                                // This thread's empty-locals-stack mark. The
     .quad 0                         //   unwind contract is "every path that

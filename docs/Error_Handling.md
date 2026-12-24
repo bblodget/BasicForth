@@ -89,6 +89,8 @@ The handler:
    | R12 / X22| 72            | 360          | LATEST           |
    | R13 / X21| 80            | 352          | the code pointer |
 
+   X20 on ARM64, the top item, is left as it is: with an empty stack it means nothing.
+
    The handler also resets `state` to 0 (interpret mode). The dictionary goes back
    by the routines every other rollback uses, `dict_anchor_restore` and
    `drop_partial_header`. They load LATEST and the code pointer, which the handler then
@@ -118,16 +120,21 @@ in a callee-saved register before calling `SYS_write`, because the
 syscall clobbers argument registers.  We use RBX (x86-64) and X23
 (ARM64) for this.
 
-### The DROP Special Case
+### Words That Would Not Touch the Missing Item
 
-Most primitives that read from the stack (`.`, `+`, `@`, etc.) naturally
+On x86-64 most primitives that read from the stack (`.`, `+`, `@`, etc.) naturally
 trigger the guard page when the stack is empty, because they load from
-`[DSP]`.  But `DROP` only increments DSP without reading — it would
-silently move DSP into the guard page without faulting.
+`[DSP]`. But `DROP` only increments DSP without reading — it would
+silently move DSP into the guard page without faulting. So it does a dummy load from
+`[DSP]` before incrementing, and the guard page fires on the `DROP` of an empty stack
+rather than at the next read.
 
-Fix: DROP does a dummy load from `[DSP]` before incrementing.  This
-ensures the guard page fires immediately on `DROP` of an empty stack,
-rather than deferring to the next read.
+On ARM64 the top item is in X20, and more words are like that: `1+` works on X20 alone.
+Each of them reads the cell that is only there with enough items, into XZR (see
+[Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register-arm64)).
+
+On both architectures a primitive makes that read before it stores anything, so too few
+items change no memory.
 
 ## Code, Header and Data Space Full (Software Checks)
 

@@ -164,11 +164,10 @@ options, with the decision:
    and all existing code stay **completely untouched**. It is what every Forth
    programmer expects, and it maps cleanly onto our design: implement the FP
    stack exactly like the data stack — a dedicated memory region with a pointer,
-   **TOS-in-memory** (matching the "pure memory stack, no TOS-in-register"
-   choice). The arithmetic uses the hardware FP/SIMD registers as *scratch*
+   **TOS-in-memory** (as the data stack has it on x86-64). The arithmetic uses the hardware FP/SIMD registers as *scratch*
    (load two doubles into `xmm0/xmm1` or `d0/d1`, `addsd`/`fadd`, store back), so
    no register needs to be permanently reserved and the existing allocation
-   (`R15/R13/R12`, `X19/X21/X22`) is unaffected.
+   (`R15/R13/R12`, `X19` to `X22`) is unaffected.
 2. **Floats on the data stack (one 64-bit cell = one double).** Simpler, but
    `dup`/`swap` no longer know a cell's type, stack comments stop telling the
    truth, and mixed int/float code becomes error-prone. Fights Forth idiom.

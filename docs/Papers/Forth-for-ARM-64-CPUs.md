@@ -70,7 +70,7 @@ memory and a pop loads the next item, so pushing and popping alone gain
 nothing. The gain is in words that use the top and leave a new one. Memory
 accesses per word on ARM64, counted from the source:
 
-| Word | Now | Top in a register |
+| Word | All in memory | Top in a register |
 |---|---|---|
 | `1+` | 2 | 0 |
 | `@` | 3 | 1 |
@@ -81,10 +81,15 @@ accesses per word on ARM64, counted from the source:
 | `drop` | 1 | 1 |
 | `!` | 3 | 3 |
 
-`drop` counts one today because it reads the item, which is what trips the
+`drop` counts one because it reads the item, which is what trips the
 guard page on an empty stack.
 
-What BasicForth's own records say:
+BasicForth keeps the top in X20 on ARM64 (see
+[Core_Primitives.md](../Core_Primitives.md)). Words that need an item and would not
+read its cell read it all the same, for an exact underflow, so `1+` and `dup`
+have one more access than the table says.
+
+What BasicForth's own records said before that:
 
 - `docs/Performance.md`: each added word costs 0.84 ns against 0.45 for
   gforth-fast, and gives the memory stack as the reason.
@@ -100,7 +105,7 @@ What BasicForth's own records say:
   Since then the depth is the base minus the pointer, and an empty stack
   holds nothing.
 
-To settle before trying again:
+What there was to settle:
 
 - what the register means when the stack is empty;
 - how the guard-page check for an empty stack works when a word such as

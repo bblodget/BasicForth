@@ -666,9 +666,39 @@ each build:
   and `1+` on an empty stack, `+` and `over` with one item. Each such
   word gets one load of that slot, its value unused (the probe), as
   `drop` has today. The fault handler does not change.
+  ARM64 has it: [below](#step-8-on-arm64-built).
 - **Inlining colon words.** Needs nested locals.
 - **The registerized `loop`** that was once to come first: an empty loop
   from 0.41 s to 0.36 s by estimate, so it waits for this measurement.
+
+#### Step 8 on ARM64, Built
+
+*2026-12-23.* The top item of the data stack is in X20 on ARM64, and X19 points
+to the second one. x86-64 is as it was. [Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register-arm64)
+has the layout and the rules. In short:
+
+- **The depth is counted as before,** `(sp0 - X19) / 8`. The first push onto an
+  empty stack stores whatever X20 holds in the cell right under `sp0`, which
+  nothing uses.
+- **Underflow is exact.** A word that takes N items reads the cell that is there
+  only with N items, before it stores anything. Words that have no such read of
+  their own have a probe. The guard pages and the fault handler are the same.
+- **`stack.inc` has the macros** for a push, a pop, a drop and the probe.
+- **The top goes along with X19** in `catch`, `throw`, an aborted definition, the
+  call into C and the thread trampoline.
+- **What changed size.** In the compiled code of `core.fs`, 91,004 bytes became
+  87,032. A push is still two instructions, and a pop is two where it was one, so a
+  plain `if` grew from 8 bytes to 12, and `v !` from 12 to 16. `+` went from 16 to
+  12, `4 +` from 12 to 8, `drop` from 8 to 4, and an `i` stayed at 8.
+
+Two things are left out, and this is where they would pay:
+
+- **A push right after a drop.** `drop 5` loads the new top and stores it again.
+  The same pair is behind every `if` whose branch starts with a push, and at the
+  top of a loop body that starts with `i`.
+- **Repeated probes.** `1+ 1+ 1+` reads the same cell three times, and so does any
+  run of words that each need no more items than the first one had shown to be
+  there: `dup *` needs one of its two.
 
 ## The Split Track
 

@@ -182,7 +182,7 @@ docs/
 | X9-X15   | Caller-saved temps    | Scratch within primitives         |
 | X16-X18  | Platform / linker     | Avoid                             |
 | X19      | Callee-saved          | Data stack pointer (DSP)          |
-| X20      | Callee-saved          | Scratch (available)               |
+| X20      | Callee-saved          | The top item of the data stack    |
 | X21      | Callee-saved          | Code pointer                      |
 | X22      | Callee-saved          | LATEST pointer                    |
 | X23-X28  | Callee-saved          | Engine state (STATE, BASE, etc.)  |

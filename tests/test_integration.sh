@@ -13269,51 +13269,51 @@ wsz() {
     wx "one operand known: $1" "$wz_pre
 : t $1 ; (code-here) ' t - empty - 100 + ."  "$((100 + want))"
 }
-wsz '4 +'               4 12
-wsz '-4 +'              4 12
-wsz '127 +'             4 12
-wsz '128 +'             7 12
-wsz '-128 +'            4 12
-wsz '4095 +'            7 12
-wsz '4096 +'            7 12
-wsz '4097 +'            7 16
-wsz '$FFF000 +'         7 12
-wsz '$1000000 +'        7 16
-wsz '5000000000 +'     13 24
-wsz '4 -'               4 12
-wsz '4096 -'            7 12
-wsz 'v +'               7 20
-wsz '3 *'               7 16
-wsz '1000 *'           10 16
-wsz '5000000000 *'     17 24
-wsz '7 and'             4 12
-wsz '-8 and'            4 12
-wsz '$FF0 and'          7 12
-wsz '10 and'            4 16
-wsz '1 or'              4 12
-wsz '$F0 xor'           7 12
-wsz '3 lshift'          4 12
-wsz '3 rshift'          4 12
-for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 15 16; done
-wsz '-4 ='             15 16
-wsz '1000 ='           18 16
-wsz '5000 ='           18 20
+wsz '4 +'               4 8
+wsz '-4 +'              4 8
+wsz '127 +'             4 8
+wsz '128 +'             7 8
+wsz '-128 +'            4 8
+wsz '4095 +'            7 8
+wsz '4096 +'            7 8
+wsz '4097 +'            7 12
+wsz '$FFF000 +'         7 8
+wsz '$1000000 +'        7 12
+wsz '5000000000 +'     13 20
+wsz '4 -'               4 8
+wsz '4096 -'            7 8
+wsz 'v +'               7 16
+wsz '3 *'               7 12
+wsz '1000 *'           10 12
+wsz '5000000000 *'     17 20
+wsz '7 and'             4 8
+wsz '-8 and'            4 8
+wsz '$FF0 and'          7 8
+wsz '10 and'            4 12
+wsz '1 or'              4 8
+wsz '$F0 xor'           7 8
+wsz '3 lshift'          4 8
+wsz '3 rshift'          4 8
+for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 15 12; done
+wsz '-4 ='             15 12
+wsz '1000 ='           18 12
+wsz '5000 ='           18 16
 wsz 'v @'              14 12
 wsz 'v c@'             14 12
 wsz 'v w@'             14 12
 wsz 'v l@'             13 12
-wsz 'v !'              14 12
-wsz 'v c!'             13 12
-wsz 'v w!'             14 12
-wsz 'v l!'             13 12
+wsz 'v !'              14 16
+wsz 'v c!'             13 16
+wsz 'v w!'             14 16
+wsz 'v l!'             13 16
 wsz '5 v !'            11 12
 wsz '5 v c!'            7 12
 wsz '5 v w!'            9 12
 wsz '5 v l!'           10 12
 wsz '5000000000 v !'   17 20
 wsz 'v v !'            11 16
-wsz '2 pick'           11 8
-wsz '300 pick'         14 8
+wsz '2 pick'           11 12
+wsz '300 pick'         14 12
 wx "one operand known: to is a store"  "$wz_pre
 : t1 9 to u ; (code-here) ' t1 - : t2 9 v ! ; (code-here) ' t2 - - 100 + . : t3 to u ; (code-here) ' t3 - : t4 v ! ; (code-here) ' t4 - - 100 + ."  "100 100"
 wx "one operand known: k is as good as 7"  "$wz_pre
@@ -13477,38 +13477,38 @@ wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecim
 # for the opposite of what the word asks.
 for w in '= 85 1' '<> 84 0' '< 8d a' '> 8e d' '<= 8f c' '>= 8c b' 'u< 83 2' 'u<= 87 8' 'u>= 82 3'; do
     set -- $w
-    wcode "$1 if then"        "498b07 4983c710 493947f8 0f${2}00000000"   "a8c1266a eb0a013f 5400002$3"
-    wcode "5 $1 if then"      "49833f05 4d8d7f08 0f${2}00000000"          "f8408669 f100153f 5400002$3"
+    wcode "$1 if then"        "498b07 4983c710 493947f8 0f${2}00000000"   "aa1403ea a8c15269 eb0a013f 5400002$3"
+    wcode "5 $1 if then"      "49833f05 4d8d7f08 0f${2}00000000"          "f100169f f8408674 5400002$3"
 done
-wcode '0= if then'            "49833f00 4d8d7f08 0f8500000000"            "f8408669 b5000029"
-wcode '0<> if then'           "49833f00 4d8d7f08 0f8400000000"            "f8408669 b4000029"
-wcode '0< if then'            "49833f00 4d8d7f08 0f8d00000000"            "f8408669 f100013f 5400002a"
-wcode '0> if then'            "49833f00 4d8d7f08 0f8e00000000"            "f8408669 f100013f 5400002d"
-wcode '0 = if then'           "49833f00 4d8d7f08 0f8500000000"            "f8408669 b5000029"
-wcode '0 <> if then'          "49833f00 4d8d7f08 0f8400000000"            "f8408669 b4000029"
-wcode '0 u< if then'          "49833f00 4d8d7f08 0f8300000000"            "f8408669 f100013f 54000022"
-wcode '-5 < if then'          "49833ffb 4d8d7f08 0f8d00000000"            "f8408669 b100153f 5400002a"
-wcode '1000 < if then'        "49813fe8030000 4d8d7f08 0f8d00000000"      "f8408669 f10fa13f 5400002a"
-wcode '5000 < if then'        "49813f88130000 4d8d7f08 0f8d00000000"      "f8408669 d282710a eb0a013f 5400002a"
-wcode '$123456789 < if then'  "48b88967452301000000 493907 4d8d7f08 0f8d00000000"  "f8408669 d28cf12a f2a468aa f2c0002a eb0a013f 5400002a"
-wcode 'begin < while repeat'  "498b07 4983c710 493947f8 0f8d05000000 e9eaffffff"   "a8c1266a eb0a013f 5400004a 17fffffd"
-wcode 'begin 5 < while repeat' "49833f05 4d8d7f08 0f8d05000000 e9edffffff"         "f8408669 f100153f 5400004a 17fffffd"
-wcode 'begin 0= while repeat' "49833f00 4d8d7f08 0f8505000000 e9edffffff"          "f8408669 b5000049 17fffffe"
-wcode 'begin < until'         "498b07 4983c710 493947f8 0f8defffffff"     "a8c1266a eb0a013f 54ffffca"
-wcode 'begin 5 < until'       "49833f05 4d8d7f08 0f8df2ffffff"            "f8408669 f100153f 54ffffca"
-wcode 'begin 0= until'        "49833f00 4d8d7f08 0f85f2ffffff"            "f8408669 b5ffffe9"
-wcode '5 < ( so ) if then'    "49833f05 4d8d7f08 0f8d00000000"            "f8408669 f100153f 5400002a"
+wcode '0= if then'            "49833f00 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
+wcode '0<> if then'           "49833f00 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
+wcode '0< if then'            "49833f00 4d8d7f08 0f8d00000000"            "f100029f f8408674 5400002a"
+wcode '0> if then'            "49833f00 4d8d7f08 0f8e00000000"            "f100029f f8408674 5400002d"
+wcode '0 = if then'           "49833f00 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
+wcode '0 <> if then'          "49833f00 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
+wcode '0 u< if then'          "49833f00 4d8d7f08 0f8300000000"            "f100029f f8408674 54000022"
+wcode '-5 < if then'          "49833ffb 4d8d7f08 0f8d00000000"            "b100169f f8408674 5400002a"
+wcode '1000 < if then'        "49813fe8030000 4d8d7f08 0f8d00000000"      "f10fa29f f8408674 5400002a"
+wcode '5000 < if then'        "49813f88130000 4d8d7f08 0f8d00000000"      "d282710a eb0a029f f8408674 5400002a"
+wcode '$123456789 < if then'  "48b88967452301000000 493907 4d8d7f08 0f8d00000000"  "d28cf12a f2a468aa f2c0002a eb0a029f f8408674 5400002a"
+wcode 'begin < while repeat'  "498b07 4983c710 493947f8 0f8d05000000 e9eaffffff"   "aa1403ea a8c15269 eb0a013f 5400004a 17fffffc"
+wcode 'begin 5 < while repeat' "49833f05 4d8d7f08 0f8d05000000 e9edffffff"         "f100169f f8408674 5400004a 17fffffd"
+wcode 'begin 0= while repeat' "49833f00 4d8d7f08 0f8505000000 e9edffffff"          "aa1403e9 f8408674 b5000049 17fffffd"
+wcode 'begin < until'         "498b07 4983c710 493947f8 0f8defffffff"     "aa1403ea a8c15269 eb0a013f 54ffffaa"
+wcode 'begin 5 < until'       "49833f05 4d8d7f08 0f8df2ffffff"            "f100169f f8408674 54ffffca"
+wcode 'begin 0= until'        "49833f00 4d8d7f08 0f85f2ffffff"            "aa1403e9 f8408674 b5ffffc9"
+wcode '5 < ( so ) if then'    "49833f05 4d8d7f08 0f8d00000000"            "f100169f f8408674 5400002a"
 # A plain flag, and a comparison with something in between, are what they were.
-wcode 'if then'               "498b07 4983c708 4885c0 0f8400000000"       "f8408669 b4000029"
+wcode 'if then'               "498b07 4983c708 4885c0 0f8400000000"       "aa1403e9 f8408674 b4000029"
 wcode '5 < [ ] if then'       "31c9 49833f05 0f9cc1 48f7d9 49890f 498b07 4983c708 4885c0 0f8400000000" \
-                              "f9400269 f100153f da9fa3e9 f9000269 f8408669 b4000029"
+                              "f940027f f100169f da9fa3f4 aa1403e9 f8408674 b4000029"
 # The sizes x86-64 and ARM64 come to, less those of an empty definition.
-wsz 'case 5 of endof endcase'   52 36
-wsz '5 < depth'                 19 16
+wsz 'case 5 of endof endcase'   52 40
+wsz '5 < depth'                 19 12
 # A call that a branch lands behind stays a call, and one that exit or the end
 # follows directly is a jump.
-wsz '0= if depth then'          19 12
-wsz '0= if depth exit then depth'  23 16
+wsz '0= if depth then'          19 16
+wsz '0= if depth exit then depth'  23 20
 wsz '5 < if depth else depth then'  29 24
 
 # =========================================================================
@@ -13678,13 +13678,13 @@ section "Copied Primitives: What Gets Compiled"
 # The code of a definition that holds one of them is the primitive's, byte for
 # byte, and this long: x86-64 first, then ARM64. The return stack words of x86-64
 # are the exception: the first instructions differ, for want of a return address.
-wcp=('dup 10 8' 'drop 7 8' 'swap 14 16' 'over 11 8' '+ 10 16' '- 10 16' 'negate 3 12' '@ 9 12' '! 14 12' '+! 17 20'
-     '2! 22 16' '2@ 20 12' 'c@ 9 12' 'c! 13 12' '* 13 16' '1+ 4 12' '1- 4 12' 'abs 14 16' 'min 20 20' 'max 20 20'
-     '= 21 20' '<> 21 20' '< 21 20' '> 21 20' '<= 21 20' '>= 21 20' '0= 15 16' '0<> 15 16' '0< 10 12' '0> 15 16'
-     'and 10 16' 'or 10 16' 'xor 10 16' 'invert 3 12' 'rot 22 24' 'nip 10 8' 'tuck 22 24' '2dup 18 20' '2drop 11 12'
-     'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
-     'u< 21 20' 'u<= 21 20' 'u>= 21 20' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12'
-     '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 12' '2r> 13 12' '2r@ 20 12')
+wcp=('dup 10 8' 'drop 7 4' 'swap 14 16' 'over 11 12' '+ 10 12' '- 10 12' 'negate 3 8' '@ 9 8' '! 14 12' '+! 17 20'
+     '2! 22 16' '2@ 20 12' 'c@ 9 8' 'c! 13 12' '* 13 12' '1+ 4 8' '1- 4 8' 'abs 14 12' 'min 20 16' 'max 20 16'
+     '= 21 16' '<> 21 16' '< 21 16' '> 21 16' '<= 21 16' '>= 21 16' '0= 15 12' '0<> 15 12' '0< 10 8' '0> 15 12'
+     'and 10 12' 'or 10 12' 'xor 10 12' 'invert 3 8' 'rot 22 16' 'nip 10 4' 'tuck 22 16' '2dup 18 12' '2drop 11 4'
+     'pick 11 16' 's>d 16 12' 'um* 14 20' 'm* 14 20' 'lshift 16 12' 'rshift 16 12' '2/ 3 8'
+     'u< 21 16' 'u<= 21 16' 'u>= 21 16' 'w@ 9 8' 'w! 14 12' 'l@ 8 8' 'l! 13 12'
+     '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 16' '2r> 13 16' '2r@ 20 16')
 wcp_src="$wk_pre
 true (optimize) !"
 for w in "${wcp[@]}"; do wcp_src="$wcp_src
@@ -13697,14 +13697,14 @@ for w in "${wcp[@]}"; do
     hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
 done
 # Beside other things: the sizes add up, less those of an empty definition.
-wsz 'dup *'                     23 24
-wsz 'dup * dup'                 33 32
+wsz 'dup *'                     23 20
+wsz 'dup * dup'                 33 28
 wsz '5 swap'                    25 24
-wsz '4 + dup'                   14 20
-wsz 'dup 4 +'                   14 20
-wsz 'dup v !'                   24 20
-wsz '= drop'                    28 28
-wsz '= 0= drop'                 43 44
+wsz '4 + dup'                   14 16
+wsz 'dup 4 +'                   14 16
+wsz 'dup v !'                   24 24
+wsz '= drop'                    28 20
+wsz '= 0= drop'                 43 32
 wsz 'dup if drop then'          33 24
 wsz 'dup exit dup'              21 24
 wsz 'recurse dup'               15 12
@@ -14247,6 +14247,362 @@ hw_check "regions: one of more is refused, and leaves nothing behind"  "$rg_out"
 -1 -1 5 6  ok
 definition too long: ;
 7  ok"
+
+# =========================================================================
+section "Data Stack: Too Few Items"
+# =========================================================================
+# Every primitive that takes items, with every number of them short of what it
+# needs, typed and from a definition. Each has to report a stack underflow, and
+# memory has to be as it was: what a word stores comes after it has all its items.
+# The operands are such that the word would do no harm if it did run.
+# Written as: word|operands, the last on top. ' x is one operand.
+us_words=("dup|1" "drop|1" "swap|1 2" "over|1 2" "rot|1 2 3" "nip|1 2" "tuck|1 2" "2dup|1 2" "2drop|1 2" "?dup|1"
+    "+|1 2" "-|1 2" "*|1 2" "/mod|7 2" "/mod|7 0" "negate|1" "1+|1" "1-|1" "abs|1" "min|1 2" "max|1 2" "invert|1" "2/|1"
+    "and|1 2" "or|1 2" "xor|1 2" "lshift|1 2" "rshift|1 2" "popcount|1" "s>d|1" "um*|1 2" "m*|1 2" "um/mod|1 0 2" "um/mod|1 1 2"
+    "um/mod|1 1 0" "sm/rem|1 0 2" "sm/rem|1 0 0" "fm/mod|1 0 2" "fm/mod|1 0 0" "=|1 2" "<>|1 2" "<|1 2" ">|1 2" "<=|1 2" ">=|1 2"
+    "u<|1 2" "u<=|1 2" "u>=|1 2" "0=|1" "0<>|1" "0<|1" "0>|1" "@|b" "c@|b" "w@|b" "l@|b" "2@|b" "(acq@)|b"
+    "!|5 b" "c!|5 b" "w!|5 b" "l!|5 b" "+!|5 b" "2!|5 6 b" "fill32|5 b 2" ",|5" "c,|5" "allot|8" "(str,)|b 1" "(str-room)|1"
+    "pick|7 8 1" "pick|7 0" "roll|7 8 9 2" "roll|7 0" "emit|65" ".|1" "type|b 1" "at-xy|0 0" "ms|0" "(attr!)|0" "#|5 0" "#s|5 0"
+    ">f32|1 2" "number|b 1" "find|b 1" "(find-meta)|b 1" "parse|32" "accept|b 5" "execute|' np" "catch|' np" "throw|3" "evaluate|b 0"
+    "(evaluate-lines)|b 0" "included|b 1" "compile,|' np" ">body|' b" "defer@|' d" "defer!|' np ' d" "arg|0" "bye-code|9"
+    "write-file|b 1 99" "open-file|b 1 0" "create-file|b 1 0" "close-file|99" "read-file|b 1 99" "(getdents)|99 b 1" "file-size|99"
+    "rename-file|b 1 b 1" "delete-file|b 1" "reposition-file|0 0 99" "getenv|b 1" "chdir|b 1" "(exec?)|b 1" "(source-path)|0"
+    "(mmap-anon)|4096" "(munmap)|0 0" "(prot-none)|0 0" "(ioctl)|99 0 0" "(mmap-dev)|99 0 0" "(system)|b 0" "(popen)|b 0 0"
+    "(pclose)|99" "(dict-save)|b" "(hook!)|0 9" "(dlopen)|b" "(dlsym)|0 b" "(ccall)|1 2 2 0" "(ccall)|0 0" "(ccallf)|1 2 1 1 0"
+    "(ccallf)|0 0 0" "(ccallf>f)|1 2 0 2 0" "(lframe)|1 2 2" "(local@)|0" "(local!)|5 0" "(loc-add)|b 1" "(compile-name)|0"
+    "(code,)|5 1" "(lframe,)|0 0" "restore-input|0 0 0 0 0 0 0 0 0 0 0 11" "restore-input|0 0 2")
+us_cases=0
+us_src="variable h  create b 32 allot  b 32 170 fill  defer d  : np ;  ' np is d
+: same ( -- )  depth 4 0 do b i cells + @ -6148914691236517206 xor or loop here h @ xor or if .\" CHANGED \" then ;"
+us_try() {  # <operands and word>
+    us_src="$us_src
+here h !
+$1 .\" not caught: $1 \"
+same"
+    us_cases=$((us_cases + 1))
+}
+for us_w in "${us_words[@]}"; do
+    us_name="${us_w%%|*}"; us_ops=(); us_tick=
+    for us_op in ${us_w#*|}; do
+        if [ "$us_op" = "'" ]; then us_tick="' "; else us_ops+=("$us_tick$us_op"); us_tick=; fi
+    done
+    us_src="$us_src
+: t $us_name ;"
+    for ((us_n = 0; us_n < ${#us_ops[@]}; us_n++)); do
+        # the ones on top are what is there: they lead the word furthest
+        us_in="${us_ops[*]:${#us_ops[@]}-us_n}"
+        us_try "$us_in $us_name"
+        us_try "$us_in t"
+    done
+done
+# These six only in a definition. What they take and what `to` and `is` take.
+us_src="$us_src
+0 value u
+: t1 >r r> drop ;  : t2 2>r 2r> 2drop ;  : t3 to u ;  : t4 is d ;  : t5 if then ;  : t6 0= if then ;  : t7 5 < if then ;
+: t8 < if then ;  : t9 do loop ;  : t10 ?do loop ;  : t11 9 0 do +loop ;  : t12 {: x :} ;  : t13 {: x y | z :} ;  : t14 0 {: x :} to x ;
+: t15 begin until ;  : t16 case 1 of endof endcase ;  : t17 4 + ;  : t18 3 * ;  : t19 6 and ;  : t20 2 lshift ;  : t21 5 = ;
+: t22 b ! ;  : t23 b +! ;  : t24 b c! ;  : t25 2 pick ;  : t26 0 pick ;  : t27 b 2! ;  : t28 4 - ;"
+for us_w in t1 t2 "1 t2" t3 t4 t5 t6 t7 t8 "1 t8" t9 "1 t9" t10 "1 t10" t11 t12 t13 "1 t13" t14 t15 t16 t17 t18 t19 t20 t21 \
+        t22 t23 t24 t25 "1 t25" "1 2 t25" t26 t27 "1 t27" t28 "to u" "is d" "constant k" "value k"; do
+    us_try "$us_w"
+done
+us_out=$(run_forth "$us_src
+u . action-of d ' np = ." | sed '/^> /d; /^\.\.\. /d')
+hw_check "too few items is a stack underflow, and changes no memory: $us_cases cases" \
+    "$(grep -c '^stack underflow$' <<< "$us_out") of $us_cases, $(grep -o 'not caught: .*\|CHANGED.*\|^?.*' <<< "$us_out" | sort | uniq -c | tr -s '\n ' ' ')$(tail -n 1 <<< "$us_out")" \
+    "$us_cases of $us_cases, 0 -1  ok"
+
+# =========================================================================
+section "Data Stack: Its Ends"
+# =========================================================================
+# The top of the stack and the rest of it need not be kept in the same place, and
+# nothing, one item and two are where that shows. Each word that gives back a stack
+# of some depth is tried there.
+ds() {
+    local out; out=$(run_forth "$2" | sed '/^> /d; /^>$/d; /^\.\.\. /d; s/ *ok$//' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Input:    %s\n    Expected: %s\n    Got:      %s\n" \
+            "$1" "$2" "$3" "$out"; ((failed++))
+    fi
+}
+ds "data stack: depth and .s of nothing, one, two and five" \
+    'depth . .s 7 depth . .s 8 depth . .s 1 2 3 .s depth .' \
+    '0 <0> 1 <1> 7 2 <2> 7 8 <5> 7 8 1 2 3 5'
+ds "data stack: ...and from a definition" \
+    ': s depth . .s ; : t s 7 s 8 s ; t s drop s drop s' \
+    '0 <0> 1 <1> 7 2 <2> 7 8 2 <2> 7 8 1 <1> 7 0 <0>'
+ds "data stack: .s changes nothing" \
+    '7 .s .s drop .s 1 2 .s + .s' \
+    '<1> 7 <1> 7 <0> <2> 1 2 <1> 3'
+ds "data stack: pick at every depth of one, two and four items" \
+    '7 0 pick .s 2drop 7 8 0 pick . 1 pick . .s 2drop 1 2 3 4 0 pick . 1 pick . 2 pick . 3 pick . .s' \
+    '<2> 7 7 8 7 <2> 7 8 4 3 2 1 <4> 1 2 3 4'
+ds "data stack: roll at every depth of one, two and four items" \
+    '7 0 roll .s 8 0 roll .s 1 roll .s 2drop 1 2 3 4 0 roll .s 1 roll .s 2 roll .s 3 roll .s' \
+    '<1> 7 <2> 7 8 <2> 8 7 <4> 1 2 3 4 <4> 1 2 4 3 <4> 1 4 3 2 <4> 4 3 2 1'
+ds "data stack: a pick or a roll one too deep" \
+    '7 8 2 pick
+.s 7 8 2 roll
+.s' \
+    'stack underflow <0> stack underflow <0>'
+# There is room for 1024 items. 1023 and one more are all right, and 1024 and one
+# more are not.
+ds "data stack: one more than there is room for: 5" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 5 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: 300000" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 300000 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: dup" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full dup 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: over" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full over 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: depth" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full depth 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: (cur-src)" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full (cur-src) 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: b @" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full b @ 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: b" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full b 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: val" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full val 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: cre" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full cre 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: 2 pick" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 2 pick 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: 0 pick" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 0 pick 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: f" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full f 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: r@" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full >r r@ r@ r> drop 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    'stack overflow 0'
+ds "data stack: one more than there is room for: i" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 1 0 do i loop 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    'stack overflow 0'
+ds "data stack: one more than there is room for: x" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full {: x :} x x 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: one more than there is room for: tuck" \
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full tuck 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+depth .' \
+    '1020 stack overflow 0'
+ds "data stack: two more than there is room for: 2dup" \
+    ': full 0 do i loop ; : t full 2dup 2drop 2drop 2drop ; 1022 t depth . 1023 t
+depth .' \
+    '1018 stack overflow 0'
+
+# CATCH gives back the depth, and what the word it ran did not touch.
+ds "data stack: catch with nothing, one item and two under it" \
+    ': f 5 throw ; '\'' f catch .s drop 7 '\'' f catch .s 2drop 7 8 '\'' f catch .s' \
+    '<1> 5 <2> 7 5 <3> 7 8 5'
+ds "data stack: ...when the word leaves items behind" \
+    ': f 1 2 3 5 throw ; '\'' f catch .s drop 7 '\'' f catch .s 2drop 7 8 '\'' f catch .s' \
+    '<1> 5 <2> 7 5 <3> 7 8 5'
+ds "data stack: ...from deep inside, and in a definition" \
+    ': f 1 2 5 throw ; : g 3 4 f ; : h 7 8 ['\''] g catch ; h .s : k ['\''] g catch ; 2drop k .s' \
+    '<3> 7 8 5 <2> 7 5'
+ds "data stack: ...when the word returns" \
+    ': f 1 2 ; : g ; 7 8 '\'' f catch .s 2drop 2drop 7 8 '\'' g catch .s' \
+    '<5> 7 8 1 2 0 <4> 7 7 8 0'
+ds "data stack: ...when the word took items: the depth comes back" \
+    ': f 2drop 5 throw ; 6 7 8 '\'' f catch . depth . 2drop .' \
+    '5 3 6'
+ds "data stack: ...when the word is throw itself, and nothing is put on the stack first" \
+    ': f ['\''] throw catch ; 8 f .s 2drop 7 8 f .s 2drop drop 7 8 '\'' throw catch .s' \
+    '<2> 8 8 <3> 7 8 8 <3> 7 8 8'
+ds "data stack: ...one catch in another" \
+    ': f 9 5 throw ; : g ['\''] f catch 1 6 throw ; 7 8 '\'' g catch .s' \
+    '<3> 7 8 6'
+ds "data stack: ...an abort, and a throw of 0" \
+    ': f 1 abort ; : g 0 throw 3 ; 7 8 '\'' f catch .s drop '\'' g catch .s' \
+    '<3> 7 8 -1 <4> 7 8 3 0'
+ds "data stack: ...an error in evaluated text" \
+    ': f s" 1 2 nosuchword" evaluate ; 7 8 '\'' f catch .s' \
+    '? nosuchword <3> 7 8 -260'
+ds "data stack: ...with locals" \
+    ': f {: a b :} a b 5 throw ; : g {: a b :} a b 9 ['\''] f catch . . . . a b ; 7 8 g .s' \
+    '5 9 8 7 <2> 7 8'
+ds "data stack: a throw that nothing catches leaves nothing" \
+    '7 8 9 5 throw
+.s 7 .s' \
+    'uncaught exception: 5 <0> <1> 7'
+
+# A definition that is given up leaves the stack as `:` found it.
+ds "data stack: a definition given up, with nothing, one item and two: nosuchword" \
+    ': t nosuchword
+.s 7 : t nosuchword
+.s 8 : t nosuchword
+.s' \
+    '? nosuchword <0> ? nosuchword <1> 7 ? nosuchword <2> 7 8'
+ds "data stack: a definition given up, with nothing, one item and two: if nosuchword" \
+    ': t if nosuchword
+.s 7 : t if nosuchword
+.s 8 : t if nosuchword
+.s' \
+    '? nosuchword <0> ? nosuchword <1> 7 ? nosuchword <2> 7 8'
+ds "data stack: a definition given up, with nothing, one item and two: then" \
+    ': t then
+.s 7 : t then
+.s 8 : t then
+.s' \
+    'mismatched control flow: then <0> mismatched control flow: then <1> 7 mismatched control flow: then <2> 7 8'
+ds "data stack: a definition given up, with nothing, one item and two: 5 6 [ 1 2 ] nosuchword" \
+    ': t 5 6 [ 1 2 ] nosuchword
+.s 7 : t 5 6 [ 1 2 ] nosuchword
+.s 8 : t 5 6 [ 1 2 ] nosuchword
+.s' \
+    '? nosuchword <0> ? nosuchword <1> 7 ? nosuchword <2> 7 8'
+ds "data stack: a definition given up, with nothing, one item and two: begin if 1 do nosuchword" \
+    ': t begin if 1 do nosuchword
+.s 7 : t begin if 1 do nosuchword
+.s 8 : t begin if 1 do nosuchword
+.s' \
+    '? nosuchword <0> ? nosuchword <1> 7 ? nosuchword <2> 7 8'
+ds "data stack: a definition given up, with nothing, one item and two: if ;" \
+    ': t if ;
+.s 7 : t if ;
+.s 8 : t if ;
+.s' \
+    'unresolved control flow: t <0> unresolved control flow: t <1> 7 unresolved control flow: t <2> 7 8'
+ds "data stack: ...a :noname, whose xt is left" \
+    '7 8 :noname nosuchword
+depth . drop . .' \
+    '? nosuchword 3 8 7'
+ds "data stack: ...in evaluated text" \
+    '7 8 : f s" : t if nosuchword" evaluate ; '\'' f catch .s' \
+    '? nosuchword <3> 7 8 -260'
+ds "data stack: a stack fault in a definition, and in what it calls" \
+    ': f drop drop drop ; : g 1 2 f 3 ; 9 g .s drop g
+.s 7 .s' \
+    '<1> 3 stack underflow <0> <1> 7'
+ds "data stack: ...and in a definition that is open" \
+    '7 : k [ drop drop ]
+.s 7 .s' \
+    'stack underflow <0> <1> 7'
+ds "data stack: ...one that took what was there: the depth comes back" \
+    '7 8 : t literal literal nosuchword
+depth . 2drop 7 : t literal nosuchword
+depth .' \
+    '? nosuchword 2 ? nosuchword 1'
+
+# Words that move many items at once.
+ds "data stack: save-input leaves 12 cells on what was there" \
+    '7 8 save-input depth . . 2drop 2drop 2drop 2drop 2drop drop .s' \
+    '14 11 <2> 7 8'
+ds "data stack: restore-input goes back, with items under it" \
+    'variable n 7 8 save-input 1 n +! n @ 3 < [if] restore-input [else] 2drop 2drop 2drop 2drop 2drop 2drop [then] .s' \
+    '<3> 7 8 -1'
+ds "data stack: restore-input from another source takes them all" \
+    ': other save-input ; 7 8 s" other" evaluate restore-input . .s' \
+    '-1 <2> 7 8'
+ds "data stack: locals: none, one, two, and items under them" \
+    ': a {: | z :} z ; : b {: x :} x ; : c {: x y :} y x ; : e {: x y | z :} x y + to z z ; 9 a .s 2drop 9 7 b .s 2drop 9 7 8 c .s 2drop drop 9 7 8 e .s' \
+    '<2> 9 0 <2> 9 7 <3> 9 8 7 <2> 9 15'
+ds "data stack: (lframe) and (lunframe)" \
+    '9 7 8 2 (lframe) .s 0 (local@) 1 (local@) .s 5 0 (local!) 0 (local@) . 2 (lunframe) .s (lp@) (lp0@) = .' \
+    '<1> 9 <3> 9 7 8 5 <3> 9 7 8 -1'
+ds "data stack: loops take their two, and +loop its one" \
+    ': a do i . loop ; : b ?do i . loop ; : c 0 do i . 2 +loop ; 9 3 0 a .s 0 0 b .s 3 1 b .s 5 c .s drop 1 0 a .s 1 1 a .s' \
+    '0 1 2 <1> 9 <1> 9 1 2 <1> 9 0 2 4 <1> 9 0 <0> <0>'
+ds "data stack: a flag comes off, and what is under it stays" \
+    ': a if 1 else 2 then ; : b 0= if 1 else 2 then ; : c 5 < if 1 else 2 then ; : e < if 1 else 2 then ; 9 0 a .s 2drop 9 0 b .s 2drop 9 4 c .s 2drop 9 1 2 e .s 2drop 1 a .s' \
+    '<2> 9 2 <2> 9 1 <2> 9 1 <2> 9 1 <1> 1'
+ds "data stack: data words, with items under them" \
+    '9 7 constant k 8 value u .s create cr1 5 , .s 6 to u k u + . .s :noname 3 ; execute .s' \
+    '<1> 9 <1> 9 13 <1> 9 <2> 9 3'
+ds "data stack: does> with items under it" \
+    ': mk create , does> @ + ; 9 5 mk five .s 1 five .s : t five five ; t .s' \
+    '<1> 9 <2> 9 6 <2> 9 16'
+ds "data stack: a deferred word, with none, one and two items" \
+    'defer d : t d ; '\'' depth is d d t .s drop '\'' dup is d t .s '\'' + is d d .s' \
+    '<2> 0 1 <2> 0 0 <1> 0'
+ds "data stack: a word worked out while compiling keeps what is there" \
+    '7 8 : t 1 2 swap 3 rot 2dup 2drop drop ; .s t .s' \
+    '<2> 7 8 <4> 7 8 1 3'
+ds "data stack: ...with one item, and with none" \
+    '7 : t 1 2 + dup drop ; .s drop : u 5 drop 6 7 nip ; .s t u .s' \
+    '<1> 7 <0> <2> 3 7'
+ds "data stack: roll, over and tuck, with nothing under theirs" \
+    '1 2 tuck .s 2drop drop 1 2 over .s 2drop drop 1 2 3 rot .s 2 roll .s' \
+    '<3> 2 1 2 <3> 1 2 1 <3> 2 3 1 <3> 3 1 2'
+ds "data stack: the return stack and back, with nothing left between" \
+    ': a >r depth r> ; : b 2>r depth 2r> ; : c 2>r 2r@ 2r> ; 7 a .s 2drop 7 8 b .s 2drop drop 7 8 c .s' \
+    '<2> 0 7 <3> 0 7 8 <4> 7 8 7 8'
+
+# A call into C takes its numbers from the stack and leaves one.
+ds "data stack: a call into C with no argument, with nothing, one item and two under it" \
+    'require ffi.fs
+: fn ( addr u -- f )  s" libc.so.6" dlopen -rot dlsym ;  : pid s" getppid" fn 0 swap (ccall) 0> ; pid .s 7 pid .s 7 8 pid .s' \
+    '<1> -1 <3> -1 7 -1 <6> -1 7 -1 7 8 -1'
+ds "data stack: ...with one argument, and with two" \
+    'require ffi.fs
+: fn ( addr u -- f )  s" libc.so.6" dlopen -rot dlsym ;  : a -42 1 s" labs" fn (ccall) ; : b 7 8 -9 1 s" labs" fn (ccall) ; a .s drop 7 a .s 2drop b .s : e s" 77z" drop 0 2 s" atol" fn (ccall) ; e .s' \
+    '<1> 42 <2> 7 42 <3> 7 8 9 <4> 7 8 9 77'
+ds "data stack: ...with three, and with six" \
+    'require ffi.fs
+: fn ( addr u -- f )  s" libc.so.6" dlopen -rot dlsym ;  create m 6 cells allot
+: a 7 m 65 3 3 s" memset" fn (ccall) drop ; a .s m c@ m 2 + c@ m 3 + c@ .s 2drop 2drop
+create f1 37 c, 108 c, 100 c, 37 c, 108 c, 100 c, 37 c, 108 c, 100 c, 0 c,
+: g 9 pad 40 f1 11 22 33 6 s" snprintf" fn (ccall) ; g .s pad 6 type' \
+    '<1> 7 <4> 7 65 65 0 <2> 9 6 112233'
+ds "data stack: ...with too few: nothing is called" \
+    'require ffi.fs
+: fn ( addr u -- f )  s" libc.so.6" dlopen -rot dlsym ;  create m 6 cells allot m 48 7 fill : a 65 3 3 s" memset" fn (ccall) ; a
+.s m c@ . 1 s" labs" fn (ccall)
+.s' \
+    'stack underflow <0> 7 stack underflow <0>'
+
+# A worker has a stack of its own, which starts empty.
+ds "data stack: a worker with nothing, one item and two" \
+    'require threads.fs
+variable r1 variable r2 variable r3 : w depth r1 ! 7 depth r2 ! dup 8 depth r3 ! 10 * + + r1 +! ; 5 6 '\'' w thread drop join .s 2drop r1 @ . r2 @ . r3 @ .' \
+    '<4> 5 6 0 0 94 1 3'
+ds "data stack: ...catch and throw with nothing under them, and two" \
+    'require threads.fs
+variable r1 variable r2 variable r3 : f 1 2 3 5 throw ; : w ['\''] f catch r1 ! depth r2 ! 7 8 ['\''] f catch 100 * swap 10 * + + r3 ! ; 5 6 '\'' w thread drop join .s 2drop r1 @ . r2 @ . r3 @ .' \
+    '<4> 5 6 0 0 5 0 587'
+ds "data stack: ...pick, roll and locals" \
+    'require threads.fs
+variable r1 variable r2 variable r3 : k {: a b :} b a ; : w 1 2 3 2 pick 100 * r1 ! 2 roll 10 * + + r2 ! 7 8 k 10 * + r3 ! ; 5 6 '\'' w thread drop join .s 2drop r1 @ . r2 @ . r3 @ .' \
+    '<4> 5 6 0 0 100 15 78'
+
+# Nothing recovers a fault in a worker (docs/Threading.md): it ends the program,
+# and does so at the instruction that ran short of items.
+ds_out=$( { printf '%s\n' 'require threads.fs
+: w 7 drop ." before " drop ." after " ; 5 6 '"' w thread drop join .s" |
+    (ulimit -c 0; BASICFORTH_PATH="$FORTH_LIB" timeout 30 $FORTH 2> /dev/null); echo "exit $?"; } 2> /dev/null | grep -v '^> ')
+hw_check "data stack: a worker with too few items, and two under main's" "$ds_out" "before exit 139"
 
 # =========================================================================
 # Summary

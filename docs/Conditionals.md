@@ -60,16 +60,17 @@ All use the same offset formula: `target - (offset_field_addr + 4)`.
 
 ### ARM64
 
-**Conditional (0branch)** — 8 bytes (2 instructions):
+**Conditional (0branch)** — 12 bytes (3 instructions):
 ```
-LDR X9, [X19], #8     # pop flag from data stack      [F8408669]
+MOV X9, X20            # the flag, the top item        [AA1403E9]
+LDR X20, [X19], #8     # the item under it is the top  [F8408674]
 CBZ X9, offset         # branch if zero                [B4000009 + offset]
 ```
 
-**With a comparison in front** — 8 to 28 bytes, and no flag. For `5 < if`:
+**With a comparison in front** — 12 to 28 bytes, and no flag. For `5 < if`:
 ```
-LDR X9, [X19], #8     # pop the item                  [F8408669]
-CMP X9, #5             #                               [F100153F]
+CMP X20, #5            #                               [F100169F]
+LDR X20, [X19], #8     # pop, flags unchanged          [F8408674]
 B.GE offset            # branch if false               [5400000A + offset]
 ```
 

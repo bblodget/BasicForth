@@ -93,7 +93,8 @@ Writing to a W register zeroes the upper 32 bits of the corresponding X register
 ### BasicForth Register Allocation
 
 ```
-X19 = Data stack pointer (DSP)     — reserved, points to top item
+X19 = Data stack pointer (DSP)     — reserved, points to the second item
+X20 = Top of the data stack        — reserved, the top item itself
 X21 = code pointer                 — reserved, where the next code goes
 X22 = LATEST pointer               — reserved, newest dictionary entry
 SP  = Return stack                 — hardware stack
@@ -101,12 +102,9 @@ X30 = Link register                — written by every BL; a definition that
                                      calls anything must spill it first
 ```
 
-Those four are the engine state and are held across every call. Everything
-else is scratch — including the registers that look spare. `X20` was freed
-when TOS-in-register was dropped, but it is free only on paper: it carries
-the thread context across calls in the worker trampoline, and the locals
-pointer lives in TLS rather than in X20 for exactly that reason. `X23`-`X28`
-are likewise in heavy scratch use (`X23`/`X24` are pushed as a pair at 32
+The first five are the engine state and are held across every call. Everything
+else is scratch, including the registers that look spare. `X23`-`X28`
+are in heavy scratch use (`X23`/`X24` are pushed as a pair at 32
 sites in `core.s`), not held in reserve for STATE or BASE. All of them are
 callee-saved, so whoever borrows one saves and restores it.
 
@@ -322,8 +320,8 @@ my_function:
     RET
 ```
 
-For BasicForth primitives, X19/X21/X22 are our engine registers (DSP,
-HERE, LATEST) — they persist across all calls because they're callee-saved.
+For BasicForth primitives, X19-X22 are our engine registers (DSP, the top item,
+the code pointer, LATEST) — they persist across all calls because they're callee-saved.
 
 ## Linux Syscall ABI (ARM64)
 

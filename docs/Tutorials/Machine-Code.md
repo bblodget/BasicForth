@@ -36,8 +36,8 @@ Define a word, then ask to see its machine code:
 The banner tells you where the code lives (an address in the
 *dictionary*) and how big it is — a few dozen bytes at most. Then the
 listing, one machine instruction to a line. Normally it is seven instructions
-that do the work and a `ret` (on ARM64 there is also an `stp`/`ldp` pair, which
-saves the return address and restores it). `\ dup` stands beside the first
+that do the work and a `ret` (on ARM64 it is five, with a `nop` before and after them:
+in a longer word an `stp` and an `ldp` there save the return address and restore it). `\ dup` stands beside the first
 instruction of the `dup`, and `\ *` beside the first of the `*`. That's the whole
 word. `next`.
 
@@ -63,10 +63,12 @@ Where did those instructions come from? Look inside `dup`:
 This time the banner says *primitive*: `dup` isn't compiled Forth, it's
 hand-written assembly living in the BasicForth binary itself, under the
 symbol `forth_dup`. Three instructions on x86-64: fetch the top of stack,
-grow the stack, store the copy. They are the ones you saw in `sq`, with a `ret`
+grow the stack, store the copy. Two on ARM64: see that there is something to copy,
+and store it. They are the ones you saw in `sq`, with a `ret`
 after them. The register there (`%r15` on x86-64,
 `x19` on ARM64) is the **data stack pointer** — the stack your numbers
-live on is just memory it points at. `next`.
+live on is just memory it points at. (On ARM64 the top number is not in memory but in a
+register of its own, `x20`, where the work gets done.) `next`.
 
 ## Subroutine Threaded Code
 
@@ -101,7 +103,7 @@ Numbers need different treatment — there's no `call 5`. Look:
     dis five
 
 No call at all. The compiler builds the 5 *into* an instruction that
-writes it straight to the stack, so the number is right there in the
+puts it straight on the stack, so the number is right there in the
 disassembly where you can read it. That is the cheapest thing it could
 possibly do: nothing is fetched, nothing is called. `next`.
 
