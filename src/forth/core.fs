@@ -737,7 +737,7 @@ variable (cap-used)                     \ (dict-used) likewise: a line that made
                                         \ module state even if it defined no word
 \ A number that goes up by every byte laid down, whichever region it goes to. Only
 \ the difference between two of them means anything.
-: (dict-used) ( -- n )  here (code-here) + ;
+: (dict-used) ( -- n )  here (code-here) + (header-here) + ;
 variable (skip-capture)                 \ one-shot: skip logging the next line (RELOAD)
 variable (ce-armed)  0 (ce-armed) !     \ a :e group is being typed: on completion,
 variable (ce-hook)   0 (ce-hook) !      \ run (ce-hook) — splice + reload (set near EOF)
