@@ -4,6 +4,46 @@
 
 Assembly changed on both architectures.
 
+### Changed: compiled code has a region of its own
+
+Code, data and the text of strings are in three separate regions of
+memory. A word's machine code goes to the code region; its header, and
+what `here`, `,`, `c,`, `allot` and `create` work on, go to the data
+region. This is the fourth part of separating code from data.
+
+    start-up        17.8 ms to 11    (laptop)    85 ms to 56    (Pi 400)
+
+Looking up a word walks the headers, and they no longer have code
+between them. Programs run as fast as before on both machines.
+
+What changes for a program:
+
+- **Room:** 64 MB for code, 64 MB for data and 4 MB for the text of
+  strings. The dictionary was 512 KB for all three. `unused` reports the
+  room left for data. Memory is used only where it is written: the
+  program takes 1.3 MB after start-up, as before.
+- **`here`, `,`, `c,` and `allot` mean data inside a definition too.**
+  `[ $90 c, ]` in a definition used to lay a byte of code; it now lays a
+  byte of data, and the definition's code is not touched. A program that
+  laid machine code this way has to change. The internal words
+  `(code-here)` and `(code,)` are what the tests use for it.
+- **Data cannot be run.** Only the code region and the program's own
+  code are executable; the data region, the string space and the stacks
+  are not. A jump into data ends the program, as any wild jump does.
+- **Two new errors.** `code space full`, when the code region is full
+  (`dictionary full` is for data). And `definition too long: name`, for
+  a single definition with more than 1 MB of code, on both
+  architectures: an ARM64 conditional branch reaches no further.
+- **A word that uses `,`, `c,` or `allot` between `[` and `]`** can now
+  end in a tail call, and be the target of one.
+- **ARM64:** code that uses a variable, a value or a deferred word is
+  one instruction longer, since data is further away. The timings are
+  within their spread.
+- **`dis`** shows a word's data at its address in the data region, and on
+  ARM64 names the address an `ADRP` pair builds.
+- **`tutorial Machine-Code`:** the step "Data behind the code" is now
+  "Data apart from the code".
+
 ### Faster: a string in a definition
 
 The text of `s"`, `s\"`, `."`, `c"` and `abort"` is no longer in the code
@@ -20,12 +60,10 @@ separating code from data.
 
 What changes for a program:
 
-- **The string space holds 128 KB.** `core.fs` uses 7 KB of it, and 17 KB
+- **The string space holds 4 MB.** `core.fs` uses 7 KB of it, and 17 KB
   with nine libraries loaded. Past the end is an error like a full
   dictionary: `string space full`, the definition given up, and the
   prompt again.
-- **The dictionary has more room,** since text no longer takes it:
-  `core.fs` takes 177 KB, was 181.
 - **A `marker`, an error in a definition and Ctrl-C** give back the string
   text with the rest.
 - **`dis`** shows the text beside its address: `\ s" hello"`.

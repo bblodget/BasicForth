@@ -895,8 +895,13 @@ has `core.fs` at 170,608 where it was 175,096. The most measured is 13% of the 1
   `bubble`, `mandel`, `cd16sim` and `fcp` are within their spread or a little under.
 - The rows of single words are within theirs. `here` is a call now and no row uses it.
 
-There is no measurement on the Pi 400 yet. A variable or a value takes one more
-instruction there.
+**On the Pi 400** (`tests/bench/split4-pi400.json`, against
+`split3-pi400.json`): start-up takes 56 ms where it took 85, and the seven
+programs are within 2%. A variable or a value takes one more instruction there:
+`var @ drop` reads 0.53 ns where it read 0.42 and `i var !` 1.22 where it read
+1.01, both inside their spread. The suites pass there with the switch on and off,
+with the two tests that qemu skips: data cannot be run, and the kernel's map shows
+the code region alone as executable.
 
 **Size,** x86-64, in bytes:
 
