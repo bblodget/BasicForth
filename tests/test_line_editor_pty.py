@@ -707,6 +707,24 @@ report("...and again after reload",
        t.stop(b"interrupted\r\n ok\r\n> ", 0) and t.alive(), t.last)
 t.close()
 
+# examples/intro.fs, the program of the introductory video: it asks a name, draws
+# a border, and types the greeting a character at a time in changing colors until
+# a key is pressed. With the escape sequences taken out, the greeting is there.
+t = Session(os.path.join(REPO_ROOT, "examples", "intro.fs"))
+t.until(b"What is your name? ")
+asked = t.ok
+t.keys(b"Ada\r")
+t.until(b"!")                           # the end of a first title
+time.sleep(0.5)                         # a few more of them
+t.keys(b" ")
+t.until(b"\x1b[2J\x1b[H> ") or t.until(b"> ")
+shown = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.last)
+report("examples/intro.fs asks a name and shows the greeting until a key",
+       asked and t.ok and b"Hello, Ada!" in shown, t.last)
+report("...and its words are there at the prompt afterwards",
+       t.run(b"greet", b"Hello, Ada! ok"), t.last)
+t.close()
+
 # A file that runs its program while it loads is a script: it dies of SIGINT,
 # unless it catches.
 t = Session(ctrl_c_file("top.fs", ": go  begin .\" Hi \" again ;\ngo\n"))
