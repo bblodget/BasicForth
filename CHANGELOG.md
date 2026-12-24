@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.27.0 — 2026-12-24
 
 ### Changed: the top of the data stack is in a register
 
