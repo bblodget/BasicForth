@@ -3857,12 +3857,12 @@ forth_find_meta:
 // Where the dictionary is: everything a rollback has to put back, in one record.
 // A record is taken at `:`, at `;`, at every prompt, by MARKER and at the start of
 // the session. These two routines are the only code that knows what is in one, so
-// a region with a pointer of its own is added here and nowhere else. The last cell
-// is for the headers, when they have a region of their own.
+// a region with a pointer of its own is added here and nowhere else.
 .equ DR_LATEST,  0
 .equ DR_HERE,    8
 .equ DR_STRINGS, 16
 .equ DR_CODE,    24
+.equ DR_HEADERS, 32
 .equ DICT_RECORD, 5*CELL
 
 // dict_save — note in the record at X16 where the dictionary is.  Clobbers X17.
@@ -3885,6 +3885,9 @@ dict_save:
     ADR X17, data_here
     LDR X17, [X17]
     STR X17, [X16, #DR_HERE]
+    ADR X17, header_here
+    LDR X17, [X17]
+    STR X17, [X16, #DR_HEADERS]
     STR X21, [X16, #DR_CODE]
     STR X22, [X16, #DR_LATEST]
     RET
@@ -3902,6 +3905,9 @@ dict_restore:
     STR X10, [X17]
     ADR X17, data_here
     LDR X10, [X16, #DR_HERE]
+    STR X10, [X17]
+    ADR X17, header_here
+    LDR X10, [X16, #DR_HEADERS]
     STR X10, [X17]
     LDR X21, [X16, #DR_CODE]
     LDR X22, [X16, #DR_LATEST]
@@ -9554,11 +9560,19 @@ forth_code_comma:
     MOV X1, X21
     B platform_flush_icache
 
-// (regions) ( -- addr )  The region table, for tools and tests: six cells, the
-// start and the end of code, strings and data.
+// (regions) ( -- addr )  The region table, for tools and tests: eight cells, the
+// start and the end of code, strings, data and headers.
 .global forth_regions
 forth_regions:
     ADR X9, code_base
+    STR X9, [X19, #-CELL]!
+    RET
+
+// (header-here) ( -- addr )  Where the next header goes, for tools and tests.
+.global forth_header_here
+forth_header_here:
+    ADR X9, header_here
+    LDR X9, [X9]
     STR X9, [X19, #-CELL]!
     RET
 
@@ -10196,7 +10210,8 @@ DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
 DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
 DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
 DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_regions
+DEFWORD dict_header_here, "(header-here)", forth_header_here, dict_regions
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -10531,17 +10546,20 @@ session_hooks:                      // [0]=session-seed [1]=capture-line [2]=cap
 .global session_mark
 session_mark:                       // session restore point, a dictionary record.
     .space DICT_RECORD              //   LATEST 0 = unset
-.global string_here, data_here
+.global string_here, data_here, header_here
 string_here:                        // where the next compiled string goes
     .quad 0
 data_here:                          // HERE: where the next header or data goes.
     .quad 0                         //   Where the next code goes is X21
+header_here:                        // where the next header goes
+    .quad 0
 // The region table: where each region starts and where it ends. regions_init fills
 // it in, and what asks about a region asks here: no other file names one. They are
 // cells so that a test can set a lower limit instead of filling a region. No
 // rollback puts a limit back. (regions) says where the table is, and tests go by
 // the order.
 .global code_base, code_limit, string_base, string_limit, data_base, data_limit
+.global header_base, header_limit
 code_base:                          // machine code
     .quad 0
 code_limit:
@@ -10553,6 +10571,10 @@ string_limit:
 data_base:                          // HERE's region: headers and data
     .quad 0
 data_limit:
+    .quad 0
+header_base:                        // the headers of words
+    .quad 0
+header_limit:
     .quad 0
 .global rp0
 rp0:                                // Return stack pointer at repl_loop entry

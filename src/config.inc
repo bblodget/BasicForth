@@ -69,6 +69,7 @@
 .equ CODE_SPACE_SIZE,   0x4000000 /* 64 MB: machine code. ARM64 allows no more
                                    (regions.s) */
 .equ STRING_SPACE_SIZE, 0x400000 /* 4 MB: the text of strings in definitions */
+.equ HEADER_SPACE_SIZE, 0x1000000 /* 16 MB: the headers of words */
 .equ DATA_SPACE_SIZE,   0x4000000 /* 64 MB: headers, and what HERE , and ALLOT
                                    work on */
 

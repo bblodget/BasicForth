@@ -453,7 +453,7 @@ test_throw_deep:
 .data
 .global error_flag
 error_flag:
-    .quad 0                     // 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full
+    .quad 0                     // 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full, 6=data_full
 
 .text
 .global stack_underflow
@@ -474,6 +474,13 @@ stack_overflow:
 dict_full:
     ADR X9, error_flag
     MOV X10, #3
+    STR X10, [X9]
+    RET
+
+.global data_full
+data_full:
+    ADR X9, error_flag
+    MOV X10, #6
     STR X10, [X9]
     RET
 

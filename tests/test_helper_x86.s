@@ -421,11 +421,11 @@ test_throw_deep:
 
 # Error handler stubs for test harness.
 # Guard pages don't exist in the test binary, so stack_underflow/overflow
-# are stubs. dict_full is still used by CHECK_CODE and CHECK_DATA.
+# are stubs. The _full ones are what CHECK_CODE and its kin go to.
 .data
 .global error_flag
 error_flag:
-    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full
+    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full, 6=data_full
 
 .text
 .global stack_underflow
@@ -441,6 +441,11 @@ stack_overflow:
 .global dict_full
 dict_full:
     movq $3, error_flag(%rip)
+    ret
+
+.global data_full
+data_full:
+    movq $6, error_flag(%rip)
     ret
 
 .global code_full

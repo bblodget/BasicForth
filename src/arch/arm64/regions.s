@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Brandon Blodget
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Where compiled code, the text of strings and data go, and the one routine that
-// says where each of them starts and ends. Everything else asks the region table
+// Where compiled code, the text of strings, headers and data go, and the one routine
+// that says where each of them starts and ends. Everything else asks the region table
 // in core.s, so to move a region or to give it another size is a change here and
 // in config.inc.
 //
@@ -27,6 +27,9 @@ code_space_end:
 string_space:
     .space STRING_SPACE_SIZE
 string_space_end:
+header_space:
+    .space HEADER_SPACE_SIZE
+header_space_end:
 data_space:
     .space DATA_SPACE_SIZE
 data_space_end:
@@ -53,6 +56,9 @@ regions_init:
     SET_REGION data_base, data_space
     SET_REGION data_here, data_space
     SET_REGION data_limit, data_space_end
+    SET_REGION header_base, header_space
+    SET_REGION header_here, header_space
+    SET_REGION header_limit, header_space_end
     RET
 
 // Nothing here needs an executable stack. The linker asks for one unless every
