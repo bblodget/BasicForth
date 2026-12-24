@@ -1,0 +1,537 @@
+# Optimizing BasicForth
+
+A record of the work that made compiled BasicForth code faster, one
+technique at a time: what each one does, what it did to the code, and
+what it gained on two machines that turned out to disagree.
+
+Unlike the other pages in `docs/`, this one is a chronicle. It keeps what
+was tried and what was measured at the time, and it is added to as the
+work goes on. `docs/Engine_Plan.md` is the plan this work follows, and
+`docs/Compiler.md` says how the compiler works now.
+
+## The Two Machines
+
+- **Laptop:** AMD Ryzen 9 8945HS (Zen 4), x86-64.
+- **Pi 400:** Broadcom BCM2711, four Cortex-A72 cores, ARM64.
+
+Both run the same Forth source through the same compiler design, written
+twice in assembly. Every technique here is built on both.
+
+## The Starting Point
+
+v0.24.0, 2026-12-18. BasicForth is subroutine threaded: a definition is a
+run of `call` instructions, one for each word, and the data stack is in
+memory. A number was already compiled as an instruction and not as a call.
+
+One word is followed through this page:
+
+    variable total
+    : add-small ( n -- )  dup 10 < if total +! else drop then ;
+
+In v0.24.0 on x86-64 it compiled to 58 bytes and six calls:
+
+    call   dup
+    sub    $0x8,%r15
+    movq   $0xa,(%r15)
+    call   <
+    mov    (%r15),%rax
+    add    $0x8,%r15
+    test   %rax,%rax
+    je     else
+    call   total
+    call   +!
+    jmp    then
+    call   drop
+    ret
+
+`+!` was itself a Forth word that made five more calls.
+
+## How It Was Measured
+
+`tests/bench/run.py` (`tests/bench/README.md`). Seven programs, timed
+whole, and a set of one-line loops with the empty loop's time taken off.
+
+- `fib`, `siev`, `matrix` and `bubble` are Gforth's benchmark files.
+- `mandel` is a fixed-point Mandelbrot set.
+- `cd16sim` is a simulator of a 16-bit processor and `fcp` is a chess
+  program, both written by other people for other Forths.
+
+The Pi runs the loops with `--loops 20000000`. A saved result from one
+machine says nothing about the other, and a run on another day can differ
+by a few percent, so each step was compared with the step before it on
+the same machine. Every step also passed the whole test suite with the
+optimizations on and with them off (`BASICFORTH_OPTIMIZE=0`), on x86-64,
+on ARM64 under qemu, and on the Pi.
+
+## The Scoreboard
+
+Laptop, in ms. The rows marked * were measured on 2026-12-23 by building
+that commit again; the others were saved when the step merged.
+
+| After | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| v0.24.0 | 104 | 158 | 27.7 | 531 | 82 | 618 | 1767 |
+| 1. Small wins * | 100 | 134 | 26.8 | 316 | 79 | 582 | 1783 |
+| 2. Groundwork * | 97 | 155 | 27.3 | 342 | 76 | 581 | 1583 |
+| 3. Compiled in place | 97 | 120 | 13.1 | 64 | 56 | 216 | 544 |
+| 4. Tail calls * | 95 | 120 | 12.4 | 65 | 42 | 197 | 484 |
+| 5. Waiting operands * | 73 | 103 | 11.7 | 72 | 29 | 181 | 388 |
+| ... primitives aligned | 73 | 101 | 11.0 | 68 | 28 | 176 | 370 |
+| 6. Compare and branch | 69 | 101 | 10.7 | 50 | 28 | 176 | 367 |
+| 7. Primitives copied | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
+| Of v0.24.0 | 0.21 | 0.25 | 0.12 | 0.07 | 0.14 | 0.14 | 0.11 |
+
+Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
+step 1 was not timed there on three of the programs.
+
+| After | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| v0.24.0 | 294 | 585 | 50.7 | 1030 | 178 | 1299 | 3824 |
+| 1. Small wins | 299 | 585 | | 570 | | 1304 | |
+| 3. Compiled in place | 291 | 534 | 36.7 | 498 | 165 | 727 | 2202 |
+| 4. Tail calls | 295 | 515 | 35.6 | 490 | 167 | 699 | 2056 |
+| 5. Waiting operands, aligned | 260 | 509 | 31.9 | 495 | 168 | 663 | 1921 |
+| 6. Compare and branch | 228 | 508 | 32.5 | 408 | 168 | 652 | 1845 |
+| 7. Primitives copied | 181 | 450 | 32.4 | 395 | 163 | 675 | 1800 |
+| 8. No saved return address | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
+| Of v0.24.0 | 0.61 | 0.77 | 0.59 | 0.39 | 0.84 | 0.50 | 0.46 |
+
+The laptop ended at 0.07 to 0.25 of its starting times and the Pi at 0.39
+to 0.84. Most of the difference is step 7.
+
+## The Techniques
+
+Each gain below is against the step before it.
+
+### 1. Small Wins
+
+`2@`, `2!` and `+!` became machine code; they were Forth words that made
+five or six calls each. On x86-64 nine comparisons (`=` `<` `>` and the
+rest) stopped using a conditional jump to make their flag.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| `bubble` | 0.59 | 0.55 |
+| a loop that reads a pair with `2@` | 0.53 | 0.57 |
+| `siev` | 0.85 | 1.00 |
+
+- `bubble` gained on both because its inner loop is `2@` and `2!`.
+- The sieve gained only on the laptop: the comparisons changed only
+  there, and ARM64's never had the jump.
+- A second batch after step 3 did the same for `min` and `max` and made
+  `<>`, `0<>` and `0>` machine code. No program row moved beyond its
+  spread.
+
+### 2. Groundwork
+
+No gain was expected and none was found. One place in the compiler now
+decides how a word reference compiles, each header says what kind of word
+it is, and one switch turns every later optimization off. Compiled code
+was byte for byte what it had been.
+
+What it turned up is under "Where Code Sits" below: with the code
+unchanged, `siev` read 134 ms before this step and 155 after it, and
+`fcp` 1783 and 1583.
+
+### 3. Constants and Variables Compiled in Place
+
+A reference to a constant, a variable, a value or a deferred word stopped
+calling that word. The number or the address is compiled into the
+definition. In `add-small`, `call total` became
+
+    sub    $0x8,%r15
+    movq   $0x45ae80,(%r15)     \ total
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| `bubble` | 0.19 | 0.87 |
+| `fcp` | 0.34 | |
+| `cd16sim` | 0.37 | 0.56 |
+| `matrix` | 0.48 | |
+| a store to a variable in a loop | 31 ns to 0.7 | 13.4 ns to 1.1 |
+
+(The Pi figures for `bubble` and `cd16sim` are against step 1. For `fcp`
+and `matrix` only steps 1 to 3 together were timed there: 0.58 and 0.72.)
+
+- **This is the largest single step on the laptop before step 7,** and a
+  hand measurement had said so before anything was built: a sieve with
+  its variables written as literals ran 5.4 times as fast.
+- **Most of the laptop's gain was not the call.** A variable's cell sat
+  inside the code that pushed its address. On x86-64 a store next to code
+  that is running costs about 125 cycles. Once compiled code stopped
+  running that stub, the store cost nothing extra, with nothing moved.
+- **The Pi has no such penalty,** so it gained only the call.
+
+### 4. Tail Calls
+
+A definition that ends by calling a word jumps to it:
+
+    : a2 a1 ;        call a1 ; ret     became     jmp a1
+
+A word that calls itself last, with `recurse`, became a loop and uses no
+return stack.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| `mandel` | 0.75 | 1.01 |
+| `fcp` | 0.89 | 0.93 |
+| `cd16sim` | 0.91 | 0.96 |
+| three words that each only call the next | 0.31 | 1.44 |
+
+- **Most of the gain is in jumps to primitives,** not to colon words.
+- **The Pi got slower on a chain of wrappers.** On ARM64 a word saves its
+  return address when it starts and loads it back before the jump, and
+  the Cortex-A72 pays for a load that follows its own store that closely.
+  Step 8 answers it.
+- **It is the step that could have broken programs.** A word that reaches
+  for its caller's return address (`r> drop`) must still be called. Two
+  looser rules were built first, each changed what a program printed, and
+  the test suite passed both. The rule that held is a "clean" bit that
+  carries through calls; the tests for it were written before the step.
+
+### 5. Waiting Operands and Folding
+
+A number, a constant or a variable's address is not compiled when the
+compiler meets it. It waits for the next word, which may use it directly:
+`1024 4 *` is one number, `4 +` is one add, `total @` is one load. In
+`add-small` the push of `total` and the call to `+!` became
+
+    mov    (%r15),%rcx
+    add    %rcx,total(%rip)
+    add    $0x8,%r15
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| `mandel` | 0.68 | 1.00 |
+| `fib` | 0.77 | 0.88 |
+| `fcp` | 0.80 | 0.93 |
+| `siev` | 0.86 | 0.99 |
+| `bubble` | 1.11 | 1.01 |
+
+- **Using one known operand is worth more than folding two.** `core.fs`
+  has 8 folds and 1,529 primitives compiled with an operand built in,
+  half of them `@`.
+- **`bubble` got slower on the laptop, and not from this step's code.**
+  See "Where Code Sits": with the primitives aligned it read 1.06, and
+  `fcp` went from 0.80 to 0.76.
+
+### 6. A Comparison and Its Branch as One
+
+A comparison directly in front of `if`, `while` or `until` makes no flag.
+In `add-small`, the call to `<`, the pop and the test became
+
+    cmpq   $0xa,(%r15)
+    lea    0x8(%r15),%r15
+    jge    else
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| `bubble` | 0.71 | 0.82 |
+| `fib` | 0.94 | 0.87 |
+| `fcp` | 0.98 | 0.96 |
+
+- In `core.fs`, 451 of 813 such branches are taken together with a
+  comparison.
+- `fcp` moved little: most of its tests are `and if`, or a flag that a
+  colon word returns.
+
+### 7. Short Primitives Copied in Place
+
+`dup`, `drop`, `swap`, `+`, `@`, `!`, `>r`, `r>` and 54 more short
+primitives are not called. Their own instructions, up to 24 bytes or six
+ARM64 instructions, are copied to where they are used. `add-small` now
+makes no call at all:
+
+    mov    (%r15),%rax          \ dup
+    sub    $0x8,%r15
+    mov    %rax,(%r15)
+    cmpq   $0xa,(%r15)
+    lea    0x8(%r15),%r15
+    jge    else
+    mov    (%r15),%rcx
+    add    %rcx,total(%rip)
+    add    $0x8,%r15
+    jmp    then
+    mov    (%r15),%rax          \ drop
+    add    $0x8,%r15
+    ret
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| `matrix` | 0.31 | 1.00 |
+| `fib` | 0.32 | 0.79 |
+| `siev` | 0.40 | 0.89 |
+| `mandel` | 0.41 | 0.97 |
+| `cd16sim` | 0.48 | 1.03 |
+| `fcp` | 0.53 | 0.98 |
+| `bubble` | 0.74 | 0.97 |
+
+- **The laptop gained two to three times. The Pi gained on two programs
+  and lost 3% on one.** This is the step where the machines part.
+- **On the Pi, four `1+` in a row take 13.4 ns with the calls and 13.4
+  without them.** Each `1+` loads the top of the stack from memory, adds,
+  and stores it back, and the next one waits for that store. The reading:
+  on the Cortex-A72 the time is in that chain, and the calls ran beside
+  it. The copy limit made no difference there at 12, 16 or 24 bytes.
+- **The dictionary grew.** `core.fs` takes 171 KB, was 157.
+
+### 8. ARM64: No Saved Return Address Without a Call
+
+An ARM64 definition opened by saving its return address and loaded it
+back at each way out. After steps 4 and 7 many definitions contain no
+call. At `;` the compiler checks, and replaces the save and each load
+with `nop`. x86-64 has no such pair: its `call` and `ret` do that work.
+
+| | Pi 400 |
+|---|---|
+| three words that each only call the next | 9.7 ns to 3.1 |
+| `matrix` | 0.93 |
+| `mandel` | 0.92 |
+| `fcp` | 0.98 |
+
+### 9. One Stub, and Its Data Beside It
+
+The first part of separating code from data. A constant, a variable, a
+value, a deferred word and a `does>` child now share one short stub: it
+pushes the first cell of a two-cell record and jumps through the second.
+`to`, `is` and `does>` write the record and no longer write into code.
+Before this a stub called a routine that read the number out of the code
+behind the call, and returned past it.
+
+Step 3 had already taken these stubs out of compiled code, so no program
+was expected to move, and none did beyond its spread. What gained is a
+word reached by `execute`, by a tick, or as a deferred word's action, in
+ns:
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| a constant, by `execute` | 5.5 to 1.5 | 14.2 to 4.6 |
+| a `does>` child, by `execute` | 5.9 to 1.5 | 15.9 to 5.1 |
+| a deferred word, by `execute` | 6.1 to 1.8 | 34.9 to 7.3 |
+| a constant, as a deferred word's action | 5.1 to 0.6 | 11.0 to 0.9 |
+
+- **It cost space and start-up time.** About 32 bytes more for each such
+  word: `core.fs` takes 181 KB, was 171. Start-up is 1 ms slower on the
+  laptop and 5 ms on the Pi: the same instructions, more cache misses in
+  the dictionary search, whose headers now lie further apart.
+- **It found a bug:** on x86-64 a second `does>` on a constant wrote past
+  the end of the old stub.
+
+### 10. Strings Out of the Code
+
+The second region. The text of `s"`, `."`, `c"` and `abort"` was laid down
+in the middle of the code, behind a call to a routine that read its own
+return address, pushed the text's address and length, and returned past
+the text. Now the text goes to a string space of its own and the code
+holds two numbers. For `: t s" abc" type ;` on x86-64:
+
+    call   (s")
+    03 00 00 00 00 00 00 00 61 62 63      \ s" abc"
+    jmp    type
+
+became
+
+    sub    $0x8,%r15
+    movq   $0x4b0ee5,(%r15)     \ s" abc"
+    sub    $0x8,%r15
+    movq   $0x3,(%r15)
+    jmp    type
+
+The numbers go through the same path as a typed number, so they wait for
+the next word: `s" abc" nip` compiles the number 3.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| a string handed to a word, in ns | 5.2 to 0.6 | |
+| `s" abc" 2drop`, in ns | 4.5 to 0 | 12.4 to 0 |
+| the programs | within spread | within 1% |
+
+- **No program moved** by more than its spread. The gain is for a
+  program that handles strings in a loop.
+- **The dictionary got room back:** `core.fs` takes 177 KB, was 181.
+- **Every rollback now goes through one record,** which the code and
+  header regions will use in their turn.
+- **It found a bug:** a stack fault on a later line of a definition left
+  the next `:` refused once.
+
+### 11. Code in a Region of Its Own
+
+The third region, and the one the others were for. A word's machine code
+now goes to a code region of 64 MB, and its header and data to a data
+region of 64 MB, with the 4 MB of string text between them. The compiler
+kept its register as the code pointer, so no emitter changed, and HERE
+became a cell in memory. Only the code region can be run.
+
+Nothing a program runs got shorter. On x86-64 the instructions are the
+same, at another address. On ARM64 data is now too far for one
+instruction to reach, so a variable, a value or a deferred word takes
+two: `ADRP` for the page, and the load or store with the rest of the
+address in it.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| start-up, in ms | 17.8 to 11 | 85 to 56 |
+| the programs | within spread, but `fib` | within 2% |
+| `var @ drop` on ARM64, in ns | | 0.42 to 0.53 |
+
+- **Start-up is the gain,** and it was not the aim. It runs the same
+  number of instructions in 41% fewer cycles on the laptop, with 4.1
+  million misses in the first data cache where there were 10.3. Looking
+  up a word walks the headers, and they no longer have code between
+  them. Steps 7 and 9 had made start-up
+  slower; it is now below where it was in v0.24.0.
+- **`fib` on the laptop reads 20.6 ms, was 19.5.** It is where its code
+  lies: see "Where Code Sits". Every definition now starts on a multiple
+  of 16.
+- **The extra ARM64 instruction** is inside the spread of every row
+  that uses a variable.
+- **A definition is limited to 1 MB of code,** which is as far as an
+  ARM64 conditional branch reaches. With a region of 512 KB nothing had
+  to check.
+- **It found a bug:** on ARM64, code laid by hand outside a definition
+  was never flushed from the instruction cache. qemu does not show it.
+
+### 12. Headers in a Region of Their Own
+
+The fourth region. A header (the name, the flags, where the code is) now
+goes to a region of 16 MB that holds nothing else, each one a whole
+number of cells and the next one right behind it. The data region is left
+with what `here` and `,` lay down, so defining a colon word does not move
+HERE at all.
+
+No compiled instruction changed. Like step 11, this one moved what a
+lookup has to walk past.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| start-up, in ms | 10.6 to about 10 | 56 to 48 |
+| the programs | within spread | within 2% |
+
+- **Start-up again.** On the laptop it runs 0.3% more instructions in
+  7% fewer cycles, with 2.4 million misses in the first data cache where
+  there were 4.1. A lookup walks the headers, and they no longer have
+  data between them. The laptop's start-up measured between 9.4 and
+  10.3 ms over several runs; the fastest of 300 starts went from 10.5 ms
+  to 9.8.
+- **Over sections 11 and 12 start-up went from 17.8 ms to about 10 on
+  the laptop and from 85 to 48 on the Pi,** with no change to how a word
+  is looked up. The dictionary is still one linked list.
+- **Headers and data together take what they took,** within 60 bytes:
+  `core.fs` has 36,752 bytes of headers and 45,144 of data.
+- **It found a bug from step 11.** Whether a typed line is worth saving
+  was asked of HERE alone, and code no longer moves HERE: after `: foo [`
+  the lines that finished the definition were left out of what `save`
+  writes. The test now adds up every pointer.
+
+## Where Code Sits
+
+Several results on the laptop turned on where code or data landed in
+memory, with the instructions unchanged.
+
+- **A variable's position.** The same `var @ drop` loop took 6 to 12 ns
+  as the variable moved through eight positions. Step 3 ended it for
+  compiled references.
+- **The primitives' position.** In step 2, 38 bytes added ahead of the
+  primitives slowed `fib` 5% and `mandel` 8%. In step 5, two unrelated
+  branches added primitives and `bubble` ran 11% slower, because `2@` had
+  moved across a cache line. Every x86-64 primitive now starts on a
+  16-byte boundary.
+- **A loop's position.** After step 7, `mandel` reads between 11.1 and
+  12.6 ms as the dictionary is shifted 8 bytes at a time.
+- **One instruction that was slower than three.** `+!` as a single add to
+  memory was slower than the old Forth word, by about 70 cycles a call,
+  wherever the variable sat beside its own stub. The primitive stays a
+  load, an add and a store.
+
+- **A definition's start.** After the split, `fib` takes 21.0 to 24.7 ms
+  as its code is shifted 16 bytes at a time, and in the build before it
+  took 19.8 to 24.3 shifted 8 bytes at a time.
+
+The Pi showed none of these.
+
+## Tried and Not Built
+
+- **Padding.** Putting each variable's body on its own 64-byte line took
+  a store to a variable from 160 cycles to 65. It cost 26 KB and 5% at
+  start-up, made the variable's own stub slower, and added nothing once
+  step 3 was in.
+- **Two simpler rules for tail calls:** any callee but `>r`, `r>` and
+  `r@`, and any callee whose own body has no return-stack word. Each
+  changed what a program printed (step 4).
+- **An earlier top-of-stack register,** removed in April 2026. It missed
+  some stack underflows, and its `depth` was wrong.
+
+## Still Open
+
+- **`cd16sim` is 3% slower on the Pi after step 7.** Not explained.
+- **Still called, and short:** `cells`, `cell+` and `u>` are colon words.
+  `and if` still makes a flag and tests it.
+
+## Against Gforth
+
+gforth-fast on the laptop, in ms, on the same programs. The rows were
+measured on different days between 2026-12-21 and 2026-12-23, and
+Gforth's runs spread by 2 to 8 ms.
+
+| | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| BasicForth v0.24.0 | 104 | 158 | 27.7 | 531 | 82 | 618 | 1767 |
+| BasicForth v0.25.0 | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
+| gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
+| gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
+
+- v0.24.0 was behind 0.7.3 on six of the seven. v0.25.0 is ahead of it on
+  all seven.
+- Against 1.0.2, v0.25.0 is ahead on `fib` and `mandel` and behind on the
+  other five, by 1.4 to 2.2 times.
+- In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
+  `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
+  stack items in registers.
+
+On the Pi 400, in ms. Gforth 1.0.2 was built there from source, except
+for the file that holds its fast engine: compiling that took more memory
+than the Pi has, so it was compiled on the laptop with a cross-compiler
+(GCC 11 where the Pi has GCC 14). Gforth's own tests passed on the
+result. Its runs spread by 9 to 34 ms.
+
+| | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| BasicForth v0.24.0 | 294 | 585 | 50.7 | 1030 | 178 | 1299 | 3824 |
+| BasicForth v0.25.0 | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
+| gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
+
+- v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
+  by 1.6 to 3.3 times: further behind than on the laptop.
+- `i 1+ 1+ 1+ 1+ drop` takes 13.3 ns in BasicForth there and 0.9 ns in
+  Gforth.
+
+## What Comes Next
+
+**The top of the stack in a register** (step 8 of the plan, decided
+2026-12-23, to be built after the split of code and data). Nine kernels
+were written by hand both ways first (`scratch/tos/REPORT.md` on the
+branch `scratch/tos-experiment`). With the register, and one extra load
+that keeps stack underflow exact:
+
+| | Pi 400 | Laptop |
+|---|---|---|
+| `i 1+ 1+ 1+ 1+ drop` | 0.26 | 0.55 without the load |
+| `fib` | 0.61 | 0.91 without the load |
+| `bubble` | 0.56 | 0.86 without the load |
+| the sieve | 0.63 | 0.89 without the load |
+
+Two small kernels were slower on the laptop with the register (1.08 and
+1.19). So the machines are expected to trade places: what step 7 gave
+the laptop, this gives the Pi. By those figures `fib` on the Pi would
+pass Gforth 1.0.2, and `bubble` and the sieve would close most of the
+distance.
+
+## Doing It Again
+
+    tests/bench/run.py --save before.json
+    tests/bench/run.py --compare before.json
+
+`tests/bench/README.md` has the rest, and names the saved result for each
+step. To see a definition's code: `require disasm.fs`, then `dis` and the
+word's name. To see it without the optimizations, start with
+`BASICFORTH_OPTIMIZE=0 basicforth`.

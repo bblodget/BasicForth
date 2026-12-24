@@ -432,10 +432,8 @@ and there are eight.
 
 **Normal return.** `forth_semicolon` and `forth_exit` emit an `lp` restore
 before the `RET`, or before the jump that takes its place, in definitions that
-declared locals. Both go through `compile_return`, one of the six callers of
-`compile_ret`; the other five (`forth_value`, `forth_defer`, `forth_create`,
-`forth_constant`, `forth_does`) emit `RET` for compiler-generated stubs that
-cannot contain locals.
+declared locals. Both go through `compile_return`. A constant, a variable or
+another data word has no locals, and its code returns by itself.
 
 **Cooperative unwind.** `forth_catch` carries one more cell in its frame
 alongside the saved DSP; `forth_throw`'s *caught* path restores `lp` from it.
@@ -446,10 +444,10 @@ alongside the saved DSP; `forth_throw`'s *caught* path restores `lp` from it.
 |---|---|---|
 | `.Lthrow_reset` | `core.s` ~4885 | an **uncaught** throw — resets both stacks |
 | `forth_quit` | `core.s` ~4919 | `QUIT`, which resets the return stack by definition |
-| `dict_full` | `main.s` ~503 | dictionary exhausted |
+| `dict_full` | `main.s` ~503 | headers full, with `data_full`, `code_full` and `string_full` beside it |
 | `.Lcf_longjmp` | `core.s` ~3123 | the interpret-line error unwind |
 | `.Lsig_recover` | `platform_linux.s` ~534 | guard-page SIGSEGV — stack under/overflow |
-| recovery anchor | `core.s` ~2288, ~2469 | `colon_dsp`/`saved_latest`/`saved_here` restore |
+| recovery anchor | `core.s` ~2288, ~2469 | `colon_dsp`/`dict_anchor` restore |
 | REPL re-entry | `main.s` ~507 | fault or ABORT during a startup script |
 | thread start | `core.s` ~4732 | each worker gets its own locals stack |
 

@@ -9,28 +9,36 @@
 \
 \ Alone, `basicforth tests/bench/dictsize.fs` measures core.fs.
 \
-\ It walks the headers from the newest word down to the first one in the
-\ dictionary space and prints four numbers of bytes: the headers (link, flags,
-\ name, code pointer, code length, source), the code (each word's code length,
-\ which includes the text of a string compiled into it), the rest (bodies,
-\ buffers, cells, anything allotted) and their total, which is all that is in
-\ use. docs/Dictionary.md has the layout this reads; docs/Engine_Plan.md, under
+\ It prints numbers of bytes, for each region all that is in use there. The
+\ headers (link, flags, name, code pointer, code length, source). The data
+\ (records, bodies, buffers, anything allotted). In the code region: the code
+\ (each word's code length), what is between (the cell in front of the code of
+\ a constant, a variable and their kin, and what brings the next word to a
+\ multiple of 16) and their total. The last number is the text of the strings
+\ compiled into definitions.
+\
+\ The code is added up over a walk of the headers, from the newest word down to
+\ the first one that is not a primitive. The headers are added up on the way,
+\ and have to come to what their region has in use.
+\ docs/Dictionary.md has the layout this reads; docs/Engine_Plan.md, under
 \ the split track, has what it measured.
 
-here (latest@)                      \ before anything here is defined
-variable (dsz-hdr)  variable (dsz-code)  variable (dsz-rest)  variable (dsz-n)
+\ What is in use, before anything of this file
+(strings) nip  (code-here) (regions) @ -  here (regions) 4 cells + @ -
+(header-here) (regions) 6 cells + @ -  (latest@)
+variable (dsz-hdr)  variable (dsz-code)  variable (dsz-n)
 : (dsz-cp) ( nt -- a )  dup 8 + c@ 31 and 10 + 7 + -8 and + ;   \ its code pointer
-: (dsz-one) {: upper nt | cs len :}
-    nt (dsz-cp) 20 + to cs           \ code starts after the pointer, length and source
-    nt (dsz-cp) 8 + l@ to len
-    cs nt - (dsz-hdr) +!   len (dsz-code) +!   upper cs len + - (dsz-rest) +!
-    1 (dsz-n) +! ;
-\ A word in the dictionary space has its code right after its header. The
-\ primitives, which end the chain, have theirs in the binary.
-: (dsz-walk) ( upper nt -- )
-    begin  dup (dsz-cp) dup @ swap 20 + =  while
-        2dup (dsz-one)  nip dup @
+\ The primitives, which end the chain, have a code length of 0.
+: (dsz-walk) ( nt -- )
+    begin  dup (dsz-cp) 8 + l@ dup  while   ( nt len )
+        (dsz-code) +!  1 (dsz-n) +!
+        dup (dsz-cp) 24 + over - (dsz-hdr) +!   \ the header ends 24 past there
+        @
     repeat 2drop ;
 (dsz-walk)
-(dsz-n) @ . ." words  "  (dsz-hdr) @ . ." headers  "  (dsz-code) @ . ." code  "
-(dsz-rest) @ . ." rest  "  (dsz-hdr) @ (dsz-code) @ + (dsz-rest) @ + . ." total" cr
+: (dsz-check) ( u -- u )
+    dup (dsz-hdr) @ <> abort" the headers do not come to what is in use" ;
+(dsz-check)
+(dsz-n) @ . ." words  "  . ." headers  "  . ." data  code: "
+(dsz-code) @ . ." code  "  dup (dsz-code) @ - . ." between  "  . ." total  "
+. ." strings" cr

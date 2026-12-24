@@ -86,10 +86,13 @@ The handler:
    | RIP / PC | 168           | 440          | `repl_loop`      |
    | RSP / SP | 160           | 432          | `rp0`            |
    | R15 / X19| 96            | 336          | `sp0` (DSP=empty)|
-   | R12 / X22| 72            | 360          | `saved_latest`   |
-   | R13 / X21| 80            | 352          | `saved_here`     |
+   | R12 / X22| 72            | 360          | LATEST           |
+   | R13 / X21| 80            | 352          | the code pointer |
 
-   The handler also resets `state` to 0 (interpret mode).
+   The handler also resets `state` to 0 (interpret mode). The dictionary goes back
+   by the routines every other rollback uses, `dict_anchor_restore` and
+   `drop_partial_header`. They load LATEST and the code pointer, which the handler then
+   copies to the table above; HERE and the string pointer are in memory.
 
 5. **Returns**.  The kernel restores the modified register context, and
    execution resumes at `repl_loop` with a clean stack and prompt.
@@ -126,21 +129,30 @@ Fix: DROP does a dummy load from `[DSP]` before incrementing.  This
 ensures the guard page fires immediately on `DROP` of an empty stack,
 rather than deferring to the next read.
 
-## Dictionary Full (Software Check)
+## Code, Header and Data Space Full (Software Checks)
 
-Dictionary space (`dict_space`, 512 KB — `DICT_SPACE_SIZE`) has no guard page.
-Instead, the `CHECK_DICT n` macro performs an explicit bounds check
-before writing.  It is used by:
+The regions for code, headers and data ([Dictionary.md](Dictionary.md#the-regions))
+have no guard page. Instead, three macros check that `n` more bytes fit before
+anything is written:
 
-- `compile_call` (5 bytes on x86, 4 on ARM64)
-- `compile_ret` (1 byte on x86, 8 on ARM64)
-- `compile_literal` (13 bytes on x86, 12 on ARM64)
-- `compile_prolog` (ARM64 only, 4 bytes)
-- `forth_colon` (up to 128 bytes for header)
+- `CHECK_CODE n` stands at the start of everything that lays down code:
+  `compile_call`, the copy of a primitive, a branch, a number, a data word's stub.
+- `CHECK_HEADER n` is for `build_header`. It asks for `HEADER_MAX`, the 72 bytes that
+  the longest name takes, whatever the name is.
+- `CHECK_DATA n` is for data: `,` and `c,` and a data word's record. `allot` compares by
+  itself, since it can go back as well.
 
-If the check fails, execution jumps to `dict_full` in main.s, which
-prints "dictionary full", resets DSP, RSP, and compile state, and
-returns to the REPL.
+If a check fails, execution jumps to `code_full`, `dict_full` or `data_full` in main.s,
+which prints "code space full", "dictionary full" or "data space full", drops the open
+definition, resets DSP, RSP, and compile state, and returns to the REPL.
+
+## String Space Full (Software Check)
+
+The string space (4 MB, `STRING_SPACE_SIZE`) holds the text of
+compiled strings and has no guard page either. `string_lay`, which copies a text
+there, and `(str-room)`, which hands out the free part, check first that it
+fits. If it does not, execution goes to `string_full`, which prints
+"string space full" and goes on as `dict_full` does.
 
 ## Error During Compilation
 
@@ -148,13 +160,15 @@ When an error occurs while compiling a definition (either a guard page
 fault or a "word not found" error), the system must undo the partial
 definition.  This is handled by:
 
-1. `forth_colon` saves LATEST and HERE to `saved_latest` / `saved_here`
-   before modifying anything.
-2. `repl_loop` also saves them at the start of each line, so they always
-   reflect the most recent good state.
+1. `build_header` notes where the dictionary is (LATEST, HERE, the header pointer, the
+   code pointer and the string pointer) in two records, `dict_anchor` and `dict_open`, before modifying
+   anything. See "Dictionary Records" in [Compiler.md](Compiler.md).
+2. `repl_loop` takes the anchor again at the start of each line, so it always
+   reflects the most recent good state.
 3. On error, the recovery code (the signal handler, or `.Lil_not_found` and
-   the other abort routes in `core.s`) restores LATEST and HERE from the
-   saved values and resets STATE to 0.
+   the other abort routes in `core.s`) goes back to the anchor. If a definition
+   is still open there, it was begun on an earlier line, and
+   `drop_partial_header` goes back to `dict_open`. STATE is reset to 0.
 
 This ensures that:
 - The partial definition is fully discarded
@@ -172,7 +186,7 @@ with which of them are gated by nesting depth and which are not.
 There are **three** recovery shapes, and they differ in what happens to the
 data stack. Confusing them is easy, because all three end at a fresh prompt.
 
-**Full reset** — guard-page fault, `dict_full`, and an uncaught `THROW`
+**Full reset** — guard-page fault, `code_full`, `dict_full`, `data_full`, `string_full`, and an uncaught `THROW`
 (including `ABORT`, which is `-1 THROW`). These abandon every nesting level at
 once and resume at `repl_loop`:
 
@@ -181,8 +195,7 @@ once and resume at `repl_loop`:
 | DSP         | sp0 (empty data stack)                    |
 | RSP / SP    | rp0 (clean return stack)                  |
 | LP          | lp0 (locals stack empty)                  |
-| LATEST      | Last good value (from `saved_latest`)     |
-| HERE        | Last good value (from `saved_here`)       |
+| LATEST, HERE, the header, code and string pointers | From `dict_anchor`, or as before the open definition |
 | STATE       | 0 (interpreting)                          |
 | Execution   | Resumes at `repl_loop` (prints prompt) — but see "Startup Script Errors" below |
 
@@ -255,7 +268,11 @@ REPL for debugging. See also the "Exiting With a Status" section of the Manual.
 |-------------------|---------------------|----------------------|
 | Stack underflow   | Guard page (SIGSEGV)| `stack underflow`    |
 | Stack overflow    | Guard page (SIGSEGV)| `stack overflow`     |
-| Dictionary full   | CHECK_DICT macro    | `dictionary full`    |
+| Code space full   | CHECK_CODE macro    | `code space full`    |
+| Header space full | CHECK_HEADER macro  | `dictionary full`    |
+| Data space full   | CHECK_DATA macro, `allot` | `data space full` |
+| Over 1 MB of code | `;`                 | `definition too long: <name>` |
+| String space full | `string_lay`        | `string space full`  |
 | Word not found    | Outer interpreter   | `? <token>`          |
 | Ctrl-C            | SIGINT, as a THROW  | `interrupted`        |
 
@@ -271,8 +288,7 @@ it goes through `throw`, so a program can catch it.
 - **The underflow guard page is 4096 bytes** (512 cells).  A single word
   cannot underflow by more than 512 cells without going past the guard
   page.  This is not a practical concern.
-- **Dictionary space** still uses software checks.  A future improvement
-  could add a guard page after dict_space for consistency.
+- **The four regions** use software checks and have no guard pages.
 
 ## Inspiration
 

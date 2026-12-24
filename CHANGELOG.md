@@ -1,5 +1,139 @@
 # Changelog
 
+## v0.26.0 — 2026-12-23
+
+**Code, headers, data and the text of strings each have a region of
+their own.** In v0.25.0 they lay one after another in a dictionary of
+512 KB. Start-up is faster, there is room for far larger programs, and
+only code can be run. Assembly changed on both architectures.
+
+### Changed: code, headers, data and strings each have a region of their own
+
+A word's machine code goes to a code region and its header (its name, its
+flags and where its code is) to a region for headers. The data region
+holds only what `here`, `,`, `c,`, `allot` and `create` work on, and the
+text of strings has a space of its own (below).
+
+    start-up        19 ms to 10    (laptop)    83 ms to 48    (Pi 400)
+
+Looking up a word walks the headers, and they no longer have code and
+data between them. Programs run as fast as before on both machines.
+
+What changes for a program:
+
+- **Room:** 64 MB for code, 64 MB for data, 16 MB for headers and 4 MB
+  for the text of strings. The dictionary was 512 KB for all four.
+  `unused` reports the room left for data. Memory is used only where
+  it is written: the program takes 1.3 MB after start-up, as before.
+- **`here`, `,`, `c,` and `allot` mean data inside a definition too.**
+  `[ $90 c, ]` in a definition used to lay a byte of code; it now lays a
+  byte of data, and the definition's code is not touched. A program that
+  laid machine code this way has to change. The internal words
+  `(code-here)` and `(code,)` are what the tests use for it.
+- **Defining a word moves `here` only by its data.** `:` and `:noname`
+  leave `here` alone, and do not align it. A constant, a value, a
+  deferred word or `create` moves it by 16 bytes, a variable by 24. A
+  program that measured a definition by the distance `here` moved gets
+  another number.
+- **Only code can be run.** The code region and the program's own code
+  are executable; the data region, the headers, the string space and
+  the stacks are not. A jump into data ends the program, as any wild
+  jump does.
+- **New errors.** `code space full`, when the code region is full, and
+  `data space full`, when the data region is. `dictionary full` now
+  means there is no room for another header. And `definition too long:
+  name`, for a single definition with more than 1 MB of code, on both
+  architectures: an ARM64 conditional branch reaches no further.
+- **A word that uses `,`, `c,` or `allot` between `[` and `]`** can now
+  end in a tail call, and be the target of one.
+- **ARM64:** code that uses a variable, a value or a deferred word is
+  one instruction longer, since data is further away. The timings are
+  within their spread.
+- **`dis`** shows a word's data at its address in the data region, takes
+  it to end where the next data word's begins, and on ARM64 names the
+  address an `ADRP` pair builds.
+- **`tutorial Machine-Code`:** the step "Data behind the code" is now
+  "Data apart from the code".
+
+### Faster: a string in a definition
+
+The text of `s"`, `s\"`, `."`, `c"` and `abort"` is no longer in the code
+of the definition that uses it. It goes to a string space of its own, and
+the code holds two plain numbers, the address and the length. Nothing is
+called to fetch a string, and the numbers can be used directly by the next
+word: `s" abc" nip` compiles the number 3.
+
+    a string handed to a word        5.2 ns to 0.6    (laptop)
+    s" abc" 2drop                    4.5 ns to none   12.4 ns to none
+
+(laptop, then Pi 400.) Programs run as fast as before on both machines.
+
+What changes for a program:
+
+- **The string space holds 4 MB.** `core.fs` uses 7 KB of it, and 17 KB
+  with nine libraries loaded. Past the end is an error like a full
+  dictionary: `string space full`, the definition given up, and the
+  prompt again.
+- **A `marker`, an error in a definition and Ctrl-C** give back the string
+  text with the rest.
+- **`dis`** shows the text beside its address: `\ s" hello"`.
+- **`tutorial Machine-Code`:** the step on text is now "Text becomes two
+  numbers".
+
+### Fixed: `:` refused once after a stack fault in a long definition
+
+A stack underflow or overflow on the second or later line of a definition
+left that definition half open, and the next `:` answered that a
+definition was still open. The fault now drops the whole definition.
+
+### Faster: a constant, variable, value or deferred word reached by `execute`
+
+These words, and the children of a `does>` word, now share one short piece
+of code and keep what they push in two cells of data beside it. `to`, `is`,
+`defer!` and `does>` write those cells and no longer write into code.
+
+A definition that names such a word already compiled it in place, so
+programs run as fast as before. What gains is the word reached another
+way: by `execute`, through a tick, or as the action of a deferred word.
+
+    a constant, by execute                  5.5 ns to 1.5    14.2 ns to 4.6
+    a deferred word, by execute             6.1 ns to 1.8    34.9 ns to 7.3
+    a constant, as a deferred word's action 5.1 ns to 0.6    11.0 ns to 0.9
+
+(laptop, then Pi 400.)
+
+What changes for a program:
+
+- **Each such word takes about 32 bytes more.** `core.fs` takes 188 KB
+  over the four regions, was 171.
+- **`dis` of such a word** shows the shared code and then its two cells,
+  as `\ pushes: 42` and `\ then: return`.
+- **`>body` of a colon word** gave the first number in its code. It gives
+  a number that means nothing; the standard defines `>body` only for a
+  word made with `create`.
+- **`tutorial Machine-Code`** has a new step on where such a word keeps
+  its data, and a `does>` example.
+
+### Changed: `does>` on a colon definition, and `defer@` on a word that is not deferred, are errors
+
+- **`does>` run when the newest word is a colon definition or a `:noname`**
+  prints `does>: the newest word is a colon definition` and aborts. It
+  used to overwrite the middle of that word's code; on x86-64 the word
+  could then not be run at all. A defining word with no `create` in it now
+  says so the first time it is used. `does>` on a constant, a value or a
+  deferred word works as before.
+- **`defer@` given an xt that is not a deferred word's** prints
+  `defer@: not a deferred word` and aborts, as `defer!` does. It used to
+  return a number that meant nothing.
+
+Both can be caught with `catch`, as -1.
+
+### Fixed: `does>` twice on a constant or a value (x86-64)
+
+A second `does>` applied to a word made by `constant` or `value` wrote
+past the end of that word's code, and whatever was laid down next with
+`,` was corrupted. ARM64 was right.
+
 ## v0.25.0 — 2026-12-23
 
 **The compiler optimizes, and the standard's core tests pass.** A

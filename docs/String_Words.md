@@ -1,9 +1,9 @@
 # BasicForth — String Words
 
-BasicForth provides string output and inline string literals. TYPE is
+BasicForth provides string output and string literals. TYPE is
 an ASM primitive that writes strings to stdout. Inside a definition,
-S" and ." embed string data inline in the compiled code, using a
-runtime helper to skip past the data and push the address and length.
+S" and ." copy the text to the [string space](#the-string-space) and compile
+its address and length as two numbers. No text is in the code.
 At the interpreter prompt (and at the top level of included files) they
 also work directly: S" returns the string in a transient buffer and ."
 types it immediately (see "Interpreted S" and ."" below).
@@ -20,9 +20,9 @@ word — all other string printing builds on it.
 
 `S" ( -- c-addr u )` — IMMEDIATE (STATE-smart)
 
-When compiling, S" parses the input buffer for the closing `"` and
-compiles the string data inline in the definition. At runtime, it pushes
-the address and length of the inline string onto the data stack. When
+When compiling, S" parses the input buffer for the closing `"`, copies the
+text to the string space, and compiles its address and its length. At run time
+those are two numbers that are pushed like any other. When
 interpreting, it returns the string in a transient buffer (see
 "Interpreted S" and ."" below).
 
@@ -37,69 +37,89 @@ For `: test s" Hello" type ;`:
 
 **x86-64:**
 ```
-CALL forth_s_quote_runtime   ; 5 bytes
-.quad 5                       ; 8 bytes — string length
-Hello                         ; 5 bytes — string data
-CALL forth_type              ; 5 bytes — (compiled by subsequent TYPE)
+sub  $8,%r15                  ; push the address, 11 bytes
+movq $address,(%r15)
+sub  $8,%r15                  ; push the length, 11 bytes
+movq $5,(%r15)
+jmp  forth_type               ; TYPE, the last call, is a jump
 ```
 
 **ARM64:**
 ```
-BL forth_s_quote_runtime     ; 4 bytes
-.quad 5                       ; 8 bytes — string length
-Hello                         ; 5 bytes — string data
-.align 4                      ; 0-3 bytes padding to instruction boundary
-BL forth_type                ; 4 bytes
+mov  x9, #address, low 16 bits
+movk x9, #address, high 16 bits
+str  x9, [x19, #-8]!
+mov  x9, #5
+str  x9, [x19, #-8]!
+ldp  x29, x30, [sp], #16
+b    forth_type
 ```
 
-### Runtime Helper: forth_s_quote_runtime
+They go through `compile_number`, as a number that was typed does, so they wait
+for the next word (see "Waiting Items" in [Compiler.md](Compiler.md)):
+`s" abc" nip` compiles one number, 3, and `s" abc" 2drop` compiles nothing. With
+the optimizations off they are two plain pushes.
 
-Works like `forth_lit` but for strings. Called via CALL/BL, it reads
-the inline length and string data after the return address:
+S" and S\" and C" are among the words with `F2_WAITS`: they lay down no code that
+could care what waits in front of them. The primitive has the flag in its
+`DEFWORD`, and in core.fs `(waits)` sets it.
 
-1. Read the 8-byte length from the return address
-2. Compute c-addr = return address + 8 (past the length field)
-3. Push c-addr and length onto the data stack
-4. Adjust the return address to skip past the string data
-5. On ARM64: align the adjusted address to a 4-byte boundary
+## The String Space
 
-The caller never executes the inline data — the return address
-adjustment skips over it, just like `forth_lit` skips its inline value.
+The text of every string compiled into a definition is in one region, 4 MB
+(`STRING_SPACE_SIZE` in `src/config.inc`), between the code and the data
+([Dictionary.md](Dictionary.md#the-regions)). It is not executable, and nothing
+writes to a text once it is there.
 
-### ARM64 Alignment
+- **A text is its bytes and a zero byte after them.** There is no alignment and
+  no length in front. The length is a number in the code; the zero byte tells
+  `dis` where to stop.
+- **C" puts the count in front,** as part of the text, and compiles the address of
+  the count.
+- **Every string has its own text.** Two that are the same are stored twice.
 
-On ARM64, instructions must be 4-byte aligned. Since string data can
-be any length, the compiler pads the string to a 4-byte boundary.
-The runtime helper also aligns the adjusted return address:
+`string_lay` is the one routine that puts text there. The place is held in three
+cells:
 
-```
-ADD X30, X30, #3
-AND X30, X30, #~3
-```
+| Cell | Holds |
+|---|---|
+| `string_here` | where the next text goes |
+| `string_base`, `string_limit` | where the space starts and ends |
 
-x86-64 has no alignment requirement for instructions.
+`strings_init` sets them at startup, and is the only code that names the region.
+They are memory and not registers, since only the REPL thread compiles.
+
+`string_here` goes back when a definition is given up or a `marker` runs, as HERE
+does. It is part of the dictionary record: see "Dictionary Records" in
+[Compiler.md](Compiler.md).
+
+When a text does not fit, the message is `string space full`. The definition is
+given up and the prompt comes back, as when the dictionary is full (see
+[Error_Handling.md](Error_Handling.md)).
+
+`core.fs` has 6,913 bytes there. With nine libraries loaded it is 17,496.
+
+Three primitives work on it, for core.fs, `dis` and the tests:
+
+| Word | |
+|---|---|
+| `(str-room) ( u -- c-addr )` | the free part, once it is known that `u` bytes fit |
+| `(str,) ( c-addr u -- c-addr' )` | copy a text there, and say where it is |
+| `(strings) ( -- c-addr u )` | the part in use |
 
 ## ." — Print String Literal
 
 `." ( -- )` — IMMEDIATE (STATE-smart)
 
-Like S" but also compiles a call to TYPE after the string data. The
+Like S" but also compiles a call to TYPE. The
 string is printed at runtime without leaving anything on the stack.
 When interpreting, ." types the string immediately.
 
-For `: greet ." Hello!" ;`:
-
-**x86-64:**
-```
-CALL forth_s_quote_runtime   ; 5 bytes
-.quad 6                       ; 8 bytes — length of "Hello!"
-Hello!                        ; 6 bytes — string data
-CALL forth_type              ; 5 bytes — prints the string
-```
+`: greet ." Hello!" ;` compiles what `: greet s" Hello!" type ;` does.
 
 Both S" and ." share the same compile-time helper (`compile_s_quote`)
-that parses the input and emits the inline data. ." simply adds an
-extra `CALL/BL forth_type` at the end.
+that parses the input and compiles the string. ." writes out what waits, and
+compiles a call to `forth_type`.
 
 ## Interpreted S" and ."
 
@@ -113,7 +133,7 @@ s" hello.txt" included        \ no colon definition needed
 
 This is implemented by STATE-smart wrappers in core.fs that shadow the
 ASM primitives. When STATE is compiling they EXECUTE the primitive
-(which parses and compiles the inline string exactly as before); when
+(which parses and compiles the string); when
 interpreting:
 
 - **S"** parses to the closing `"` and copies the string into one of
@@ -140,20 +160,20 @@ open is refused with `no definition is open`.
 
 ## S\" and C"
 
-Both are in core.fs, over the primitive `(string,) ( c-addr u -- )`, which
+Both are in core.fs. S\" ends in the primitive `(string,) ( c-addr u -- )`, which
 compiles a string that is already in memory: the second half of what S" does
-with the text it parsed. So the compiled code is the same as for S", and `dis`
-knows it.
+with the text it parsed. So the compiled code is the same as for S".
 
 **S\"** cannot use PARSE, since the `\"` in its text is not the end of it. It
 takes one character at a time and translates the escapes as it goes.
 Interpreting, the text goes into one of the two S" buffers. Compiling, it is put
-together in the free space 32 bytes above HERE, and `(string,)` copies it down
-into the definition. An escape that is not in the standard's list is refused
+together at the free end of the string space, where `(string,)` leaves it. There
+has to be room for as much text as the line it is on, whatever its length turns
+out to be. An escape that is not in the standard's list is refused
 with `bad escape: \d`.
 
-**C"** puts the count and the text together in the same place and compiles them
-as one string, followed by DROP: what is left is the address of the count. It
+**C"** puts the count and the text together in the same place. `(str,)` takes them
+as one text, and LITERAL compiles its address. It
 does not look at STATE, so a postponed one needs no compiling half. A text of
 more than 255 characters aborts with `counted string too long`.
 
@@ -180,10 +200,9 @@ Used by 2OVER in core.fs: `: 2OVER 3 pick 3 pick ;`
 
 ## Bounds Checking
 
-The `compile_s_quote` helper checks that the total space needed fits
-in dict_space before writing: CALL/BL size + 8-byte length field +
-string bytes (+ alignment padding on ARM64). If the string would
-overflow the dictionary, `dict_full` is triggered.
+`string_lay` checks that the text and its zero byte fit in the string space before
+it writes anything, and goes to `string_full` if they do not. The two numbers are
+checked against the dictionary as any code is.
 
 ## Word Reference
 
@@ -191,12 +210,12 @@ overflow the dictionary, `dict_full` is triggered.
 Write u characters starting at c-addr to stdout.
 
 ### S" ( -- c-addr u )
-Compiling: parse to closing `"`, compile inline string data; at runtime
-push string address and length. Interpreting: parse to closing `"`,
+Compiling: parse to closing `"`, copy the text to the string space; at runtime
+push its address and length. Interpreting: parse to closing `"`,
 return the string in a transient buffer (two alternate, 256 bytes each).
 
 ### ." ( -- )
-Compiling: parse to closing `"`, compile inline string data + TYPE; the
+Compiling: parse to closing `"`, the same, and TYPE; the
 string prints at runtime. Interpreting: type the string immediately.
 
 ### COUNT ( c-addr -- c-addr+1 u )

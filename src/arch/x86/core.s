@@ -9,7 +9,7 @@
 #         (equals sp0 when stack is empty)
 #   (R14 was freed when TOS-in-register was dropped, but it is NOT reserved:
 #    it is in ordinary scratch use below, saved and restored like RBX/RBP.)
-#   R13 = HERE pointer (dictionary free space)
+#   R13 = code pointer (where the next code goes; HERE, for data, is data_here)
 #   R12 = LATEST pointer (most recent dictionary entry)
 #   RSP = Return stack
 #
@@ -56,7 +56,7 @@
 # safe: calls to it stay calls.
 .equ F2_CLEAN,      0x10            # a colon word that touches no return address
                                     #   but its own, and calls only such words.
-                                    #   `;` sets it, (does>) clears it
+                                    #   `;` sets it
 .equ F2_CALLED,     0x20            # a primitive that has to be called: it reads
                                     #   or moves its return address, or runs an
                                     #   xt that may
@@ -120,6 +120,9 @@
 # Source-metadata: byte count of the trailing (SrcId,Len,Off) block, and the
 # SrcId sentinel for assembly primitives.
 .equ SRC_META_BYTES, 8
+# The most a header takes (build_header has the layout): the fixed part and a name
+# of F_LENMASK characters.
+.equ HEADER_MAX, ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
 .equ PRIM_SRCID,     0xFFFF
 
 # Source table: maps a source-id (>=1) to the absolute path of a file loaded by
@@ -133,12 +136,24 @@
 .equ ABS_PATH_MAX,   1024           # getcwd + path build buffer size
 
 
-# CHECK_DICT n: verify HERE + n bytes fits in dict_space.
-# Always active — dictionary has no guard page.
-.macro CHECK_DICT n
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rcx
+# CHECK_CODE n, CHECK_DATA n, CHECK_HEADER n: verify that n more bytes fit in the
+# region, for code, for data or for headers. None has a guard page.  Clobber RCX, RDX.
+.macro CHECK_CODE n
+    mov code_limit(%rip), %rcx
     lea \n(%r13), %rdx
     cmp %rcx, %rdx
+    ja code_full
+.endm
+.macro CHECK_DATA n
+    mov data_here(%rip), %rdx
+    add $\n, %rdx
+    cmp data_limit(%rip), %rdx
+    ja data_full
+.endm
+.macro CHECK_HEADER n
+    mov header_here(%rip), %rdx
+    add $\n, %rdx
+    cmp header_limit(%rip), %rdx
     ja dict_full
 .endm
 
@@ -202,8 +217,8 @@
 771:
 .endm
 
-# TAIL_BY_HAND: the program is laying down bytes itself. Inside a definition that
-# can be machine code, which nothing here can judge.  Changes no register.
+# TAIL_BY_HAND: the program is laying down code itself, which nothing here can
+# judge.  Changes no register.
 .macro TAIL_BY_HAND
     testb $F_HIDDEN, 8(%r12)
     jz 772f
@@ -1289,7 +1304,7 @@ forth_dlsym:
 # arg1 (pushed first, deepest on the stack) becomes the first C parameter,
 # so a call reads left-to-right like C: `ren fmt acc w h 5 fn (ccall)`.
 # AL=0 tells variadic callees there are no vector-register args. The C ABI
-# preserves R12/R13/R15 (LATEST/HERE/DSP) — callee-saved — and requires RSP
+# preserves R12/R13/R15 (LATEST/code pointer/DSP) — callee-saved — and requires RSP
 # 16-byte aligned at the call, which our return stack doesn't guarantee, so
 # align around the call.
 .balign 16
@@ -1383,7 +1398,7 @@ forth_flush:
 forth_ccallf:
     call platform_flush
     # R12/R13 are never borrowed on the REPL thread: a Ctrl-C can take it out
-    # of any instruction here, and they must still be LATEST and HERE.
+    # of any instruction here, and they must still be LATEST and the code pointer.
     push %rbp
     mov %rsp, %rbp
     push %rbx
@@ -2159,6 +2174,8 @@ msg_no_def: .ascii "no definition is open: "
 .equ msg_no_def_len, . - msg_no_def
 msg_unbalanced: .ascii "unresolved control flow: "
 .equ msg_unbalanced_len, . - msg_unbalanced
+msg_too_long: .ascii "definition too long: "
+.equ msg_too_long_len, . - msg_too_long
 msg_is_local: .ascii "is: that name is a local, not a deferred word: "
 .equ msg_is_local_len, . - msg_is_local
 msg_does_locals: .ascii "does> cannot see the defining word's locals: "
@@ -2184,6 +2201,10 @@ msg_defer_store: .ascii "defer!"      # runs on into the next
 msg_not_defer: .ascii ": not a deferred word\n"
 .equ msg_not_defer_len, . - msg_not_defer
 .equ msg_defer_store_len, . - msg_defer_store
+msg_defer_fetch: .ascii "defer@: not a deferred word\n"
+.equ msg_defer_fetch_len, . - msg_defer_fetch
+msg_does_colon: .ascii "does>: the newest word is a colon definition\n"
+.equ msg_does_colon_len, . - msg_does_colon
 msg_not_value: .ascii ": not a value or deferred word\n"
 .equ msg_not_value_len, . - msg_not_value
 msg_uncaught: .ascii "uncaught exception: "
@@ -2213,17 +2234,17 @@ forth_lit:
     jmp *%rax                       # continue
 
 # ---------- compile_call (internal) ----------
-# Compile a CALL instruction at HERE to the address in RAX.
-# Advances HERE (R13) by 5 bytes.
+# Compile a CALL instruction at the code pointer to the address in RAX.
+# Advances the code pointer (R13) by 5 bytes.
 # Clobbers RCX.
 .global compile_call
 compile_call:
-    CHECK_DICT 5
+    CHECK_CODE 5
     movb $0xE8, (%r13)             # E8 opcode (CALL rel32)
     lea 5(%r13), %rcx              # RCX = address after the CALL
     sub %rcx, %rax                 # RAX = relative offset
     mov %eax, 1(%r13)              # write 32-bit relative offset
-    add $5, %r13                   # advance HERE
+    add $5, %r13                   # advance the code pointer
     ret
 
 # ---------- compile_word (internal) ----------
@@ -2231,7 +2252,7 @@ compile_call:
 # interpreter comes in at compile_ref, which may leave a number or an address
 # waiting (wait_push). POSTPONE, what it leaves to run and COMPILE, come in at
 # compile_word, which leaves nothing: a program's own code runs next, and that
-# may look at HERE.
+# may look at the code pointer.
 #
 # The calls the compiler makes to its own helpers (forth_lit, the runtime behind
 # does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
@@ -2269,9 +2290,9 @@ compile_ref:
     jmp compile_call
 
 # How each type code compiles, one entry for every value the code can hold, so
-# no header can index past the end. The routines read the word's stub: its cell
-# is at xt+5, and the jump (does>) wrote into it at xt+13. Nothing is recorded;
-# the stub stays as it is for ', execute, >body, `to` and `is`.
+# no header can index past the end. The routines go by the word's record, whose
+# address is at xt-8 (data_stub_open). Nothing is recorded; the word stays as it
+# is for ', execute, >body, `to` and `is`.
 .section .data.rel.ro,"aw"
 .balign 8
 compile_table:
@@ -2290,8 +2311,7 @@ compile_table:
 # A call, and one that may end the definition as a jump if RSI says so.  5 bytes
 # A primitive may not need the call (known_word).
 compile_plain_ref:
-    lea dict_space(%rip), %rcx
-    cmp %rcx, %rax
+    cmp code_base(%rip), %rax
     jb known_word
     call wait_flush
 .Lcpr_call:
@@ -2335,19 +2355,24 @@ tail_judge:
     je .Ltj_done
     cmp $T_DOES, %ecx
     je .Ltj_does
-    lea dict_space(%rip), %rcx      # a colon word, then, that is not clean, or
-    cmp %rcx, %rax                  #   a primitive with no F2_CALLED
+    cmp code_base(%rip), %rax       # a colon word, then, that is not clean, or
+                                    #   a primitive with no F2_CALLED
     jae .Ltj_unclean
     jmp .Ltj_may
 .Ltj_does:                          # the code is the word's that holds its does>:
-    movslq 14(%rax), %rcx           #   the newest header at or below it
-    lea 18(%rax,%rcx), %rcx
+    mov -CELL(%rax), %rcx           #   the newest whose code starts at or below
+    mov CELL(%rcx), %rcx            #   it, since code is laid in order
     mov %rdx, %rdi
 1:  mov (%rdi), %rdi
-    cmp %rcx, %rdi
-    ja 1b
     test %rdi, %rdi
     jz .Ltj_unclean
+    movzbl 8(%rdi), %esi
+    and $F_LENMASK, %esi
+    lea 17(%rdi,%rsi), %rsi
+    and $~7, %rsi                   # its CodePtr, as in meta_from_entry
+    cmp %rcx, (%rsi)
+    ja 1b
+    xor %esi, %esi
     testb $F2_CLEAN, 9(%rdi)
     jz .Ltj_unclean
 .Ltj_may:
@@ -2465,14 +2490,17 @@ tail_self_exits:
     ret
 
 # A constant's number and a created word's body address wait like a number that
-# was typed. The stub's cell has it, and nothing writes that cell once the word
-# is complete.  11 bytes if it is pushed after all, or 17 for a wide number
+# was typed. Each is the first cell of the word's record, and nothing writes that
+# cell once the word is complete.
+#                 11 bytes if it is pushed after all, or 17 for a wide number
 compile_constant_ref:
-    mov 5(%rax), %rax
+    mov -CELL(%rax), %rax
+    mov (%rax), %rax
     xor %ecx, %ecx                  # WAIT_NUMBER
     jmp wait_push
 compile_create_ref:
-    mov 5(%rax), %rax
+    mov -CELL(%rax), %rax
+    mov (%rax), %rax
     mov $WAIT_ADDRESS, %ecx
     jmp wait_push
 
@@ -2480,11 +2508,11 @@ compile_create_ref:
 #   mov cell(%rip),%rax ; sub $8,%r15 ; mov %rax,(%r15)             14 bytes
 compile_value_ref:
     call wait_flush
-    CHECK_DICT 14
+    CHECK_CODE 14
     movb $0x48, 0(%r13)             # mov rel32(%rip), %rax
     movb $0x8B, 1(%r13)
     movb $0x05, 2(%r13)
-    lea 5(%rax), %rax               # the cell...
+    mov -CELL(%rax), %rax           # the cell...
     lea 7(%r13), %rcx               # ...from the end of the instruction
     sub %rcx, %rax
     mov %eax, 3(%r13)
@@ -2503,25 +2531,26 @@ compile_value_ref:
 #   call *cell(%rip)                                                 6 bytes
 compile_defer_ref:
     call wait_flush
-    CHECK_DICT 6
+    CHECK_CODE 6
     movb $0xFF, 0(%r13)
     movb $0x15, 1(%r13)
-    lea 5(%rax), %rax
+    mov -CELL(%rax), %rax
     lea 6(%r13), %rcx
     sub %rcx, %rax
     mov %eax, 2(%r13)
     add $6, %r13
     ret
 
-# Push the body address, then call the does> code the stub jumps to.  16 bytes
+# Push the body address, then call the does> code: the two cells of the word's
+# record.                                                          16 bytes
 compile_does_ref:
     call wait_flush
+    mov -CELL(%rax), %rax
     push %rax
-    mov 5(%rax), %rax
+    mov (%rax), %rax
     call compile_literal_imm
-    pop %rcx
-    movslq 14(%rcx), %rax           # the stub's jmp rel32...
-    lea 18(%rcx,%rax), %rax         # ...counts from the end of the jmp
+    pop %rax
+    mov CELL(%rax), %rax
     jmp .Lcpr_call
 
 # ---------- Waiting items ----------
@@ -2533,7 +2562,7 @@ compile_does_ref:
 # The rule: everything waiting is written out before any call or branch, any
 # place a branch lands, any immediate word without F2_WAITS, a local, and the
 # end of the line. So the queue is empty whenever anything but the outer
-# interpreter's own loop is running, and HERE can be trusted there.
+# interpreter's own loop is running, and the code pointer can be trusted there.
 #
 # A comparison waits too, for IF, WHILE or UNTIL to make one compare and jump of
 # it (compile_test). It is the only item then: whatever was under it has been
@@ -2600,7 +2629,7 @@ wait_pop:
 
 # wait_settle — the end of a word with F2_WAITS that may leave something waiting.
 # Only the outer interpreter knows what comes next. If a program ran the word
-# (`postpone literal`), its own code comes next, and that may look at HERE.
+# (`postpone literal`), its own code comes next, and that may look at the code pointer.
 wait_settle:
     cmpq $0, wait_direct(%rip)
     je wait_flush
@@ -2671,7 +2700,7 @@ copy_or_call:
     cmp $COPY_MAX, %ecx
     jae compile_call_tail
 .Lcw_copy:
-    CHECK_DICT COPY_MAX
+    CHECK_CODE COPY_MAX
     push %rsi
     push %rdi
     movzbl %r10b, %ecx
@@ -2789,11 +2818,9 @@ known_fold:
     sub $CELL, %rdi
     mov (%rdi), %rax
     mov %rbp, %rcx
-    lea dict_space(%rip), %rdx
-    cmp %rdx, %rax
+    cmp data_base(%rip), %rax
     jb 3f
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rdx
-    cmp %rdx, %rax
+    cmp data_limit(%rip), %rax
     jb 5f
 3:  xor %ecx, %ecx                  # WAIT_NUMBER
 5:  call wait_append
@@ -2855,7 +2882,7 @@ known_take:
     call wait_flush
 known_room:
     push %rdx
-    CHECK_DICT KNOWN_MAX
+    CHECK_CODE KNOWN_MAX
     pop %rdx
     ret
 
@@ -3110,24 +3137,21 @@ known_pick:
     ret
 
 # ---------- compile_ret (internal) ----------
-# Compile a RET instruction at HERE.  Advances HERE by 1 byte.
+# Compile a RET instruction at the code pointer.  Advances the code pointer by 1 byte.
 .global compile_ret
 compile_ret:
-    CHECK_DICT 1
+    CHECK_CODE 1
     movb $0xC3, (%r13)             # C3 opcode (RET)
-    inc %r13                       # advance HERE
+    inc %r13                       # advance the code pointer
     ret
 
 # ---------- compile_literal_imm (internal) ----------
 # Compile "push RAX's value" as an IMMEDIATE, with no call and no inline data.
 #
-# THE TWO ARE NOT INTERCHANGEABLE. compile_literal below emits a CALL plus an
-# 8-byte cell, and several features use that cell as PATCHABLE STORAGE at a
-# known offset: >body reads xt+5, TO writes it, DEFER/IS patch the xt inside
-# `CALL lit ; <xt> ; CALL execute`, and a CREATE body is `CALL lit + value +
-# RET`. Those sites must keep calling compile_literal. This one is for the
-# other half -- compiling a number, LITERAL, ['], [char], POSTPONE -- where the
-# value is only ever pushed and nothing ever looks at where it was stored.
+# compile_literal below emits a CALL plus an 8-byte cell instead. It is for the
+# places where something reads that cell back out of the code: `dis` names the
+# word whose xt or header it holds. Everything else -- a number, LITERAL, [char]
+# -- is only ever pushed, and belongs here.
 #
 # Why it is worth a second emitter: forth_lit reaches its operand through its
 # own return address and returns PAST it, so every literal mispredicts the
@@ -3145,7 +3169,7 @@ compile_ret:
 # back space rather than spending it.
 .global compile_literal_imm
 compile_literal_imm:
-    CHECK_DICT 17
+    CHECK_CODE 17
     movslq %eax, %rcx               # sign-extend the low 32 bits
     cmp %rax, %rcx                  # unchanged? then imm32 represents it exactly
     jne .Lcli_wide
@@ -3175,21 +3199,21 @@ compile_literal_imm:
 
 # ---------- compile_literal (internal) ----------
 # Compile a CALL to forth_lit followed by an 8-byte inline value.
-# Value is taken from RAX.  Advances HERE by 13 bytes.
+# Value is taken from RAX.  Advances the code pointer by 13 bytes.
 # Clobbers RCX.
 #
-# Keep using this wherever the inline cell is STORAGE someone later reads or
-# patches (see compile_literal_imm above for the list). For a value that is
-# only pushed, compile_literal_imm is faster and usually smaller.
+# Only for a cell that something reads back out of the code (see
+# compile_literal_imm above). For a value that is only pushed,
+# compile_literal_imm is faster and usually smaller.
 .global compile_literal
 compile_literal:
-    CHECK_DICT 13
+    CHECK_CODE 13
     push %rax                       # save the literal value
     lea forth_lit(%rip), %rax       # target = forth_lit
     call compile_call               # emit CALL forth_lit (5 bytes)
     pop %rax
     mov %rax, (%r13)               # emit inline 8-byte value
-    add $CELL, %r13                # advance HERE past value
+    add $CELL, %r13                # advance past value
     ret
 
 # ---------- Branch Compile Helpers ----------
@@ -3221,7 +3245,7 @@ compile_literal:
 # compile_0branch — emit forward conditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_0branch:
-    CHECK_DICT 16
+    CHECK_CODE 16
     TAIL_FLOW
     movb $0x49, (%r13)             # mov (%r15), %rax
     movb $0x8B, 1(%r13)
@@ -3237,7 +3261,7 @@ compile_0branch:
     movb $0x84, 11(%r13)
     movl $0, 12(%r13)              # placeholder offset
     lea 12(%r13), %rax             # RAX = address of offset field
-    add $16, %r13                  # advance HERE
+    add $16, %r13                  # advance the code pointer
     ret
 
 # compile_test — what IF, WHILE and UNTIL compile: a conditional branch with a
@@ -3284,35 +3308,35 @@ compile_test:
 # compile_branch — emit forward unconditional branch with placeholder offset.
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_branch:
-    CHECK_DICT 5
+    CHECK_CODE 5
     TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     movl $0, 1(%r13)               # placeholder offset
     lea 1(%r13), %rax              # RAX = address of offset field
-    add $5, %r13                   # advance HERE
+    add $5, %r13                   # advance the code pointer
     ret
 
-# patch_forward — patch a forward branch to jump to current HERE.
+# patch_forward — patch a forward branch to jump to the current code pointer.
 # Input: RAX = address of the 4-byte offset field.
 patch_forward:
     TAIL_FLOW
     mov %r13, tail_join(%rip)      # a return compiled here has two ways in
-    mov %r13, %rcx                 # RCX = HERE (target)
-    sub %rax, %rcx                 # RCX = HERE - offset_addr
-    sub $4, %rcx                   # RCX = HERE - (offset_addr + 4)
+    mov %r13, %rcx                 # RCX = the code pointer (target)
+    sub %rax, %rcx                 # RCX = the code pointer - offset_addr
+    sub $4, %rcx                   # RCX = the code pointer - (offset_addr + 4)
     mov %ecx, (%rax)               # write 32-bit offset
     ret
 
 # compile_branch_back — emit unconditional backward branch to known target.
 # Input: RAX = target address.
 compile_branch_back:
-    CHECK_DICT 5
+    CHECK_CODE 5
     TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
     lea 5(%r13), %rcx              # RCX = address after instruction
-    sub %rcx, %rax                 # RAX = target - (HERE + 5)
+    sub %rcx, %rax                 # RAX = target - (the code pointer + 5)
     mov %eax, 1(%r13)              # write offset
-    add $5, %r13                   # advance HERE
+    add $5, %r13                   # advance the code pointer
     ret
 
 # ---------- source-metadata helpers ----------
@@ -3569,23 +3593,78 @@ forth_find_meta:
     movq $0, (%r15)                # flag = not found
     ret
 
+# ---------- Dictionary records ----------
+# Where the dictionary is: everything a rollback has to put back, in one record.
+# A record is taken at `:`, at `;`, at every prompt, by MARKER and at the start of
+# the session. These two routines are the only code that knows what is in one, so
+# a region with a pointer of its own is added here and nowhere else.
+.equ DR_LATEST,  0
+.equ DR_HERE,    8
+.equ DR_STRINGS, 16
+.equ DR_CODE,    24
+.equ DR_HEADERS, 32
+.equ DICT_RECORD, 5*CELL
+
+# dict_save — note in the record at RDX where the dictionary is.  Clobbers RCX.
+# dict_anchor_save is for the anchor, which an error goes back to, and
+# dict_open_save, for the start of a definition, for dict_open as well: that one
+# stays while the definition is open, and the anchor moves on at every prompt.
+# Both clobber RCX and RDX.
+dict_open_save:
+    lea dict_open(%rip), %rdx
+    call dict_save
+.global dict_anchor_save
+dict_anchor_save:
+    lea dict_anchor(%rip), %rdx
+dict_save:
+    mov string_here(%rip), %rcx
+    mov %rcx, DR_STRINGS(%rdx)
+    mov data_here(%rip), %rcx
+    mov %rcx, DR_HERE(%rdx)
+    mov header_here(%rip), %rcx
+    mov %rcx, DR_HEADERS(%rdx)
+    mov %r13, DR_CODE(%rdx)
+    mov %r12, DR_LATEST(%rdx)
+    ret
+
+# dict_restore — put the dictionary back to the record at RDX, or for
+# dict_anchor_restore to the anchor.  LATEST goes last: until it does, an open
+# definition is still seen to be open. Clobbers RCX, and the second RDX.
+# The fault handler calls it too, and moves R12 and R13 on to where they resume.
+.global dict_anchor_restore
+dict_anchor_restore:
+    lea dict_anchor(%rip), %rdx
+dict_restore:
+    mov DR_STRINGS(%rdx), %rcx
+    mov %rcx, string_here(%rip)
+    mov DR_HERE(%rdx), %rcx
+    mov %rcx, data_here(%rip)
+    mov DR_HEADERS(%rdx), %rcx
+    mov %rcx, header_here(%rip)
+    mov DR_CODE(%rdx), %r13
+    mov DR_LATEST(%rdx), %r12
+    ret
+
 # ---------- build_header (internal helper) ----------
-# Parse the next word and create a dictionary header at HERE.
-# Saves LATEST/HERE for error recovery, updates LATEST to new entry.
+# Parse the next word and create a dictionary header, in the header region.
+# Notes where the dictionary is for error recovery, updates LATEST to new entry.
 # Entry is marked HIDDEN — caller must clear it when done.
-# On return: HERE points to code area, R12 = new entry (LATEST).
+# On return: header_here is behind the header, R13 = where its code goes, R12 = RBX = the
+# new entry (LATEST).
 # Uses RBX, RBP internally (caller must save if needed).
-# Returns: CF=0 on success, CF=1 on error (empty name or dict full).
+# Returns: CF=0 on success, CF=1 on error (empty name). A full region does not return.
 #
 # Dictionary entry layout:
-#   [Link:8] [Flags+Len:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
-#   Then HERE points to where compiled code will go.
+#   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
+#   [SrcId:2] [Len:2] [Off:4] [4 bytes not used]
+# That is a whole number of cells, and the next header follows at once: the region
+# holds nothing else. HERE does not move. The code is in the code region, and
+# CodePtr says where. It starts on a multiple of 16, so that where a word falls in a cache line depends on
+# the words before it by whole steps only.
 build_header:
     testb $F_HIDDEN, 8(%r12)        # a definition is still open?
     jnz .Lbh_open_named
-    # Save LATEST and HERE for error recovery
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    call dict_open_save             # where an error goes back to
 
     # Parse name
     call forth_parse_word           # ( -- c-addr u )
@@ -3819,17 +3898,12 @@ redef_load_warn:
 build_header_anon:
     testb $F_HIDDEN, 8(%r12)        # a definition is still open?
     jnz .Lbh_open
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    call dict_open_save
     xor %ecx, %ecx                  # name length 0
     xor %esi, %esi                  # no name bytes (copy loop is skipped)
 
 .Lbh_build:
-    # Check dictionary space (need ~128 bytes for header)
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rax
-    lea 128(%r13), %rdx
-    cmp %rax, %rdx
-    ja .Lbh_dict_full
+    CHECK_HEADER HEADER_MAX
 
     # Clamp name length to F_LENMASK (31) max
     cmp $F_LENMASK, %rcx
@@ -3837,24 +3911,23 @@ build_header_anon:
     mov $F_LENMASK, %rcx
 .Lbh_len_ok:
 
-    # Align HERE to 8 before starting new entry
-    add $7, %r13
-    and $~7, %r13
+    # RDI is header_here until all of the header is written.
+    mov header_here(%rip), %rdi
 
     # Write link pointer (8 bytes) — points to old LATEST
-    mov %r12, (%r13)
-    mov %r13, %rbx                  # RBX = new entry address
-    add $CELL, %r13
+    mov %r12, (%rdi)
+    mov %rdi, %rbx                  # RBX = new entry address
+    add $CELL, %rdi
 
     # Write flags+len byte (HIDDEN | length)
     mov %ecx, %eax
     or $F_HIDDEN, %al
-    movb %al, (%r13)
-    inc %r13
+    movb %al, (%rdi)
+    inc %rdi
 
     # Write Flags2 byte (type = 0, plain code; the defining word retags after)
-    movb $0, (%r13)
-    inc %r13
+    movb $0, (%rdi)
+    inc %rdi
 
     # Write name (lowercase)
     mov %rcx, %rbp
@@ -3868,36 +3941,38 @@ build_header_anon:
     ja .Lbh_store
     add $0x20, %al
 .Lbh_store:
-    movb %al, (%r13)
-    inc %r13
+    movb %al, (%rdi)
+    inc %rdi
     inc %rsi
     dec %rbp
     jmp .Lbh_name
 
 .Lbh_name_done:
-    # Align HERE to 8
-    add $7, %r13
-    and $~7, %r13
+    # Align to 8
+    add $7, %rdi
+    and $~7, %rdi
 
-    # Write code pointer — points past CodePtr(8)+CodeLen(4)+SrcMeta(8)
-    lea 20(%r13), %rax
-    mov %rax, (%r13)
-    add $CELL, %r13                 # past CodePtr
+    # Write code pointer — where the next code goes
+    add $15, %r13
+    and $~15, %r13
+    mov %r13, (%rdi)
+    add $CELL, %rdi                 # past CodePtr
 
     # Write code_len placeholder (0), save its address
-    mov %r13, colon_code_len_addr(%rip)
-    movl $0, (%r13)
-    add $4, %r13                    # past CodeLen
+    mov %rdi, colon_code_len_addr(%rip)
+    movl $0, (%rdi)
+    add $4, %rdi                    # past CodeLen
 
     # Write source metadata: SrcId/Off from the current source context (set by
     # forth_included; 0/0 at the REPL). Len stays 0 until the definition's span
     # is finalized at end of line.
     mov cur_source_id(%rip), %rax
-    mov %ax, (%r13)                 # SrcId:2
-    movw $0, 2(%r13)               # Len:2 (filled at finalize)
+    mov %ax, (%rdi)                 # SrcId:2
+    movw $0, 2(%rdi)               # Len:2 (filled at finalize)
     mov cur_line_off(%rip), %rax
-    mov %eax, 4(%r13)             # Off:4
-    add $SRC_META_BYTES, %r13       # past metadata — HERE now at code area
+    mov %eax, 4(%rdi)             # Off:4
+    add $SRC_META_BYTES+4, %rdi     # past metadata, to a cell boundary
+    mov %rdi, header_here(%rip)
 
     # Update LATEST
     mov %rbx, %r12                  # LATEST = new entry (still HIDDEN)
@@ -3905,20 +3980,16 @@ build_header_anon:
     clc                             # success
     ret
 
-.Lbh_dict_full:
-    jmp dict_full
-
 .Lbh_err:
     stc                             # error
     ret
 
-# A definition is still open: LATEST is hidden, and its code is being compiled
-# straight into the dictionary at HERE. A new header here would land in the
-# MIDDLE of that code -- the outer word would then execute a header as
-# instructions, and `;` would clear HIDDEN on the newcomer instead of on the
+# A definition is still open: LATEST is hidden, and its code is being compiled at
+# the code pointer. The code of a second word would land in the MIDDLE of that code,
+# and `;` would clear HIDDEN on the newcomer instead of on the
 # word being defined, stranding it hidden and unreachable forever.
 #
-# Refuse before touching saved_latest/saved_here, or the recovery anchor moves
+# Refuse before touching dict_anchor and dict_open, or the recovery anchor moves
 # to a point the rollback must never return to.
 #
 # STATE is not the test: `[` interprets inside an open definition, so a nested
@@ -3953,7 +4024,7 @@ build_header_anon:
     # errors and leaves the dictionary alone -- but a definition is open by
     # definition here, so its header would stay LATEST and stay HIDDEN, and
     # this very guard would then refuse EVERY later definition: the session
-    # could never define another word. .Lcf_abort rolls LATEST/HERE back to
+    # could never define another word. .Lcf_abort rolls LATEST and the pointers back to
     # the anchor, which still points before the open definition precisely
     # because the guard refused before touching it.
     #
@@ -3966,7 +4037,7 @@ build_header_anon:
 
 # ---------- COLON (Forth-level) ----------
 # ( -- )
-# Parse the next word, create a dictionary header at HERE, and enter
+# Parse the next word, create a dictionary header, and enter
 # compile mode.  The new entry is marked HIDDEN until ; completes it.
 .balign 16
 .global forth_colon
@@ -4019,6 +4090,17 @@ forth_semicolon:
     call compile_return
     movq $0, locals_count(%rip)
 
+    # Its size is final. ARM64 cannot branch across more than this, and a program
+    # that one of the two takes should not be refused by the other.
+    mov colon_code_len_addr(%rip), %rax
+    test %rax, %rax
+    jz 1f
+    mov %r13, %rcx
+    sub -CELL(%rax), %rcx
+    cmp $MAX_DEFINITION, %rcx
+    ja .Lsemi_too_long
+1:
+
     # Nothing in it reached past its own return address: say so in the header,
     # and let its own tail recursions jump.
     cmpq $0, tail_unclean(%rip)
@@ -4036,8 +4118,8 @@ forth_semicolon:
     mov colon_code_len_addr(%rip), %rax   # RAX = code_len field address
     test %rax, %rax
     jz .Lsemi_noname                      # :NONAME has no code_len field
-    lea 12(%rax), %rcx                    # RCX = code start (past CodeLen + 8-byte SrcMeta)
-    mov %r13, %rdx                        # RDX = HERE (right after compiled code)
+    mov -CELL(%rax), %rcx                 # RCX = code start, from CodePtr
+    mov %r13, %rdx                        # RDX = the code pointer (right after last instruction)
     sub %rcx, %rdx                        # RDX = code length
     mov %edx, (%rax)                      # write code_len (32-bit)
 
@@ -4048,24 +4130,31 @@ forth_semicolon:
     # Return to interpret mode
     movq $0, state(%rip)
     # A completed definition is a consistent recovery point: a later guard
-    # fault rolls the dictionary back to HERE, not to before this definition
+    # fault rolls the dictionary back to here, not to before this definition
     # (build_header's entry snapshot covers a fault DURING one).
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
-    ret
+    jmp dict_anchor_save
 
+.Lsemi_too_long:
+    lea msg_too_long(%rip), %rax
+    mov $msg_too_long_len, %edx
+    jmp .Lsemi_refuse
 .Lsemi_unbalanced:
-    # Unresolved control flow. Report through the standard protocol (err_pfx +
-    # err_token) rather than printing here, so a load gets its "file:line:"
+    lea msg_unbalanced(%rip), %rax
+    mov $msg_unbalanced_len, %edx
+.Lsemi_refuse:
+    # RAX and RDX = what is wrong with it. Report through the standard protocol
+    # (err_pfx + err_token) rather than printing here, so a load gets its "file:line:"
     # prefix -- and that same error return STOPS the load. This label used to
     # print bare and `ret`, so the file went on loading against a word that
     # never got defined: one missing THEN reported with no location at all,
     # then a second, unrelated-looking "? name" wherever it was first used,
     # dozens of lines away. (Found 2026-08-11 in a large program: line 167
     # was the typo, line 213 was the only line number printed.)
-    #
+    mov %rax, err_pfx_addr(%rip)
+    mov %rdx, err_pfx_len(%rip)
+
     # Name the definition, copied OUT of the partial header -- .Lcf_abort drops
-    # that header and HERE moves back over it, so err_token must not point into
+    # that header and the next one goes over it, so err_token must not point into
     # reclaimed space. Two guards: F_HIDDEN, because only a header we opened is
     # ours to name, and a non-zero length, because :NONAME builds a real hidden
     # header too (type T_NONAME) with an EMPTY name -- without that test an
@@ -4073,19 +4162,15 @@ forth_semicolon:
     # way it falls back to whatever the interpreter parsed, which is `;`.
     # Name bytes start at +10: the flags byte is at +8 and Flags2 at +9.
     testb $F_HIDDEN, 8(%r12)
-    jz .Lsemi_ub_say
+    jz .Lcf_abort
     movzbl 8(%r12), %ecx
     and $F_LENMASK, %ecx
-    jz .Lsemi_ub_say                # anonymous -- no name to give
+    jz .Lcf_abort                   # anonymous -- no name to give
     mov %rcx, err_token_len(%rip)
     lea 10(%r12), %rsi
     lea err_name_buf(%rip), %rdi
     mov %rdi, err_token_addr(%rip)
     rep movsb
-.Lsemi_ub_say:
-    lea msg_unbalanced(%rip), %rax
-    mov %rax, err_pfx_addr(%rip)
-    movq $msg_unbalanced_len, err_pfx_len(%rip)
     jmp .Lcf_abort                  # performs the identical rollback this
                                     #   label used to open-code
 
@@ -4094,7 +4179,7 @@ forth_semicolon:
     # before here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is
     # the backstop for the paths that bypass that check, notably ' ; EXECUTE
     # and a word that postpones it.
-    # Do nothing: compiling a RET at HERE would corrupt whatever is there.
+    # Do nothing: compiling a RET at the code pointer would corrupt whatever is there.
     ret
 
 # ---------- IMMEDIATE (Forth-level) ----------
@@ -4173,7 +4258,7 @@ forth_tick:
 # ( -- ) Returns status in RAX: 0=success, 1=error
 # Caller must set source_addr, source_len, to_in before calling.
 # On error: saves offending token in err_token_addr/err_token_len,
-#           resets STATE and restores LATEST/HERE if compiling.
+#           resets STATE and restores LATEST and the pointers if compiling.
 # On success: cleans up stack, returns 0.
 .balign 16
 .global forth_interpret_line
@@ -4260,7 +4345,7 @@ forth_interpret_line:
     call compile_ref
     jmp .Lil_loop
 
-    # An immediate word can do anything: read HERE, lay down bytes, compile a
+    # An immediate word can do anything: lay down code, compile a
     # branch. So what is waiting is written out first, and nothing waits while a
     # program's own code runs. The few with F2_WAITS see to it themselves, and
     # wait_direct tells them that it was the interpreter that ran them.
@@ -4356,8 +4441,7 @@ forth_interpret_line:
     movq $0, state(%rip)            # reset to interpret mode
     movq $0, locals_count(%rip)     # ...and the names it declared
     mov colon_dsp(%rip), %r15       # restore DSP (drop compile-time stack)
-    mov saved_latest(%rip), %r12    # restore LATEST
-    mov saved_here(%rip), %r13      # restore HERE
+    call dict_anchor_restore        # LATEST and the regions' pointers
     call drop_partial_header        # a definition spanning lines leaves one
     movq $0, do_depth(%rip)         # reset DO nesting
     movq $0, leave_count(%rip)      # reset leave chain
@@ -4373,7 +4457,7 @@ forth_interpret_line:
     ret
 
 .Lil_done:
-    call wait_flush                 # what runs between lines may look at HERE
+    call wait_flush                 # what runs between lines may look at the code pointer
     # End of line — drop 0 0 from PARSE-WORD
     add $2*CELL, %r15
     xor %eax, %eax                  # return 0 = success
@@ -5110,8 +5194,8 @@ forth_included:
     # back to what the caller had, not blindly to 0 — a load that began inside
     # a definition must be handed back still compiling. The dictionary rollback
     # applies only to a definition THIS file opened: a file that merely left
-    # STATE set (see above) has nothing to roll back, colon_dsp/saved_here
-    # would be stale from an earlier `:`, and an inherited definition belongs
+    # STATE set (see above) has nothing to roll back, colon_dsp and the
+    # anchor would be stale from an earlier `:`, and an inherited definition belongs
     # to the caller.
     mov incl_entry_state(%rip), %rax
     mov %rax, state(%rip)
@@ -5121,12 +5205,11 @@ forth_included:
     cmp %rax, %r12
     je .Lincl_err_tail
     mov colon_dsp(%rip), %r15       # restore DSP (drop compile-time stack)
-    mov saved_latest(%rip), %r12    # restore LATEST
-    mov saved_here(%rip), %r13      # restore HERE
+    call dict_anchor_restore        # LATEST and the regions' pointers
     # A definition spanning lines leaves a half-built header, and the snapshot
     # points AT it, so the restore above keeps its HIDDEN bit — drop it, or
     # every later "is a definition open?" test answers yes. But only when it is
-    # OURS: saved_latest can BE the caller's still-open definition, because our
+    # OURS: the anchor's LATEST can BE the caller's still-open definition, because our
     # own `:` is what recorded it, and unlinking that deletes work in progress
     # and leaves `;` staring at a broken chain (verified: segfault).
     mov incl_entry_latest(%rip), %rax
@@ -5305,8 +5388,7 @@ cf_check_tag:
     # Abort compilation — restore state and longjmp.
     # Caller must set err_token_addr/len before jumping here.
     mov colon_dsp(%rip), %r15       # restore DSP
-    mov saved_latest(%rip), %r12    # restore LATEST
-    mov saved_here(%rip), %r13      # restore HERE
+    call dict_anchor_restore        # LATEST and the regions' pointers
     call drop_partial_header        # a definition spanning lines leaves one
     movq $0, state(%rip)            # interpret mode
     movq $0, locals_count(%rip)     # ...and the names it declared
@@ -5384,20 +5466,20 @@ forth_else:
     mov %rax, CELL(%r15)            # push else-patch
     movq $CF_ORIG, (%r15)           # push tag
     mov %rbx, %rax
-    call patch_forward              # patch IF's JZ to HERE
+    call patch_forward              # patch IF's JZ to the code pointer
     ret
 
 # ---------- BEGIN / UNTIL / AGAIN / WHILE / REPEAT ----------
 
 # BEGIN ( C: -- dest )  IMMEDIATE, COMPILE_ONLY
-# Mark loop start by pushing (HERE CF_DEST).
+# Mark loop start by pushing (the code pointer CF_DEST).
 .balign 16
 .global forth_begin
 forth_begin:
     TAIL_FLOW
     mov %r13, tail_join(%rip)       # the branch back lands here
     sub $2*CELL, %r15
-    mov %r13, CELL(%r15)            # push HERE
+    mov %r13, CELL(%r15)            # push the code pointer
     movq $CF_DEST, (%r15)           # push tag
     ret
 
@@ -5476,7 +5558,7 @@ forth_repeat:
     push %rbx                       # save while-patch
     call compile_branch_back        # JMP back to begin
     pop %rax                        # RAX = while-patch
-    call patch_forward              # patch WHILE's JZ to HERE
+    call patch_forward              # patch WHILE's JZ to the code pointer
     ret
 
 # ---------- RECURSE ----------
@@ -5647,14 +5729,110 @@ forth_source_id:
     mov %rax, (%r15)
     ret
 
+# ---------- Data words: one stub, one record ----------
+# A constant, a value, a created word and a deferred word all have the same code
+# and differ in two cells of data, the word's record:
+#
+#   record+0   what the word pushes: the constant's number, the value, the
+#              address of the body, or the action of a deferred word
+#   record+8   the code it goes on to: a return, the code after does>, or
+#              EXECUTE for a deferred word
+#
+#   xt-8:  .quad record                                          8 bytes
+#   xt:    mov  record(%rip), %rax                               7
+#          sub  $8, %r15                                         4
+#          mov  %rax, (%r15)                                     3
+#          jmp  *record+8(%rip)                                  6
+#
+# `to`, `is` and defer! write the first cell and (does>) the second, so none of
+# them writes to code. The body of a created word is right behind the record.
+#
+# The record's address is at xt-8, in the code region, for whatever has only an xt
+# or a header. Nothing assumes where the record is: data_stub_close is the one
+# place that decides, and that is HERE.
+.equ DATA_STUB, 20                  # bytes of code
+.equ DATA_RECORD, 2*CELL
+
+# data_stub_open — after build_header: room for the record's address and the
+# stub. The code starts on a cell boundary, so the header's code pointer moves.
+# Clobbers RAX, RCX, RDX.
+data_stub_open:
+    CHECK_CODE 2*CELL+DATA_STUB
+    add $2*CELL-1, %r13
+    and $~(CELL-1), %r13
+    mov colon_code_len_addr(%rip), %rax
+    mov %r13, -CELL(%rax)           # the header's CodePtr
+    add $DATA_STUB, %r13
+    ret
+
+# data_stub_close — lay down the record at HERE and the stub, and finish the
+# header. RAX = the record's first cell (a created word's is worked out here), RBX =
+# its second, ECX = the type code. Leaves HERE behind the record.
+# Clobbers RAX, RCX, RDX, RDI.
+data_stub_close:
+    push %rax
+    push %rcx
+    CHECK_DATA CELL+DATA_RECORD
+    mov colon_code_len_addr(%rip), %rdx
+    mov -CELL(%rdx), %rdi           # RDI = xt
+    mov %r13, %rax
+    sub %rdi, %rax
+    mov %eax, (%rdx)                # CodeLen
+    mov data_here(%rip), %rdx       # RDX = the record
+    add $CELL-1, %rdx
+    and $~(CELL-1), %rdx
+    mov %rdx, -CELL(%rdi)
+    lea -7(%rdx), %rax
+    sub %rdi, %rax                  # from the end of the mov to the record
+    movl $0x00058B48, 0(%rdi)       # mov rel32(%rip), %rax
+    mov %eax, 3(%rdi)
+    movl $0x08EF8349, 7(%rdi)       # sub $8, %r15
+    movl $0xFF078949, 11(%rdi)      # mov %rax, (%r15)
+    movw $0x25FF, 14(%rdi)          # jmp *rel32(%rip)
+    sub $DATA_STUB-7-CELL, %eax     # from the end of the jmp to its second cell
+    mov %eax, 16(%rdi)
+    pop %rcx
+    pop %rax
+    cmp $T_CREATE, %ecx
+    jne 1f
+    lea DATA_RECORD(%rdx), %rax     # the body
+1:  mov %rax, (%rdx)
+    mov %rbx, CELL(%rdx)
+    add $DATA_RECORD, %rdx
+    mov %rdx, data_here(%rip)
+    # The type, then HIDDEN. HIDDEN goes last: it is what says the word is
+    # unfinished if a Ctrl-C arrives here.
+    movb %cl, 9(%r12)
+    andb $~F_HIDDEN, 8(%r12)
+    ret
+
+# What a data word goes on to when there is nothing more to do.
+.balign 16
+data_stub_done:
+    ret
+
+# data_record — RAX = an xt, kept. Returns RDX = the record of the data word it
+# belongs to, or 0 if it is any other code: the stub is what tells, by an
+# instruction that reads the very address at xt-8.  Clobbers RCX.
+data_record:
+    xor %edx, %edx
+    mov (%rax), %ecx
+    and $0xFFFFFF, %ecx
+    cmp $0x058B48, %ecx             # mov rel32(%rip), %rax
+    jne 1f
+    movslq 3(%rax), %rcx
+    lea 7(%rax,%rcx), %rcx
+    cmp %rcx, -CELL(%rax)
+    jne 1f
+    mov %rcx, %rdx
+1:  ret
+
 # ---------- VALUE ----------
 # VALUE ( x "name" -- )
-# Create a named value. Like CONSTANT: the value is stored inline.
-# TO can modify the inline value at xt+5 (after the CALL forth_lit opcode).
+# Create a named value: a data word whose first cell TO writes.
 .balign 16
 .global forth_value
 forth_value:
-    # Identical to CONSTANT
     push %rbx
     push %rbp
 
@@ -5666,22 +5844,11 @@ forth_value:
     call build_header
     jc .Lvalue_err
 
-    # Compile code that pushes the value
+    call data_stub_open
     pop %rax                        # restore value
-    call compile_literal            # emit CALL forth_lit + value
-    call compile_ret                # emit RET
-
-    # Fill code_len
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx             # code start (past CodeLen + 8-byte SrcMeta)
-    mov %r13, %rdx
-    sub %rcx, %rdx
-    mov %edx, (%rax)
-
-    # Tag Flags2 as a value, then clear HIDDEN. HIDDEN goes last: it is what
-    # says the word is unfinished if a Ctrl-C arrives here.
-    movb $T_VALUE, 9(%r12)
-    andb $~F_HIDDEN, 8(%r12)
+    lea data_stub_done(%rip), %rbx
+    mov $T_VALUE, %ecx
+    call data_stub_close
 
     pop %rbp
     pop %rbx
@@ -5699,7 +5866,7 @@ forth_value:
 # TO ( x "name" -- ) IMMEDIATE
 # Assign a new value to a VALUE word. In interpret mode, stores immediately.
 # In compile mode, compiles code to store at runtime.
-# Value address is xt + 5 (skip CALL opcode + 4-byte rel32 of forth_lit).
+# The cell written is the first of the word's record, whose address is at xt-8.
 .balign 16
 .global forth_is
 forth_is:
@@ -5771,8 +5938,7 @@ forth_to:
     jne .Lto_type_err               # to: values or defers
 .Lto_target_ok:
 
-    # Value address = xt + 5 (past CALL forth_lit opcode)
-    lea 5(%rax), %rbx               # RBX = addr of inline value
+    mov -CELL(%rax), %rbx           # RBX = the word's cell
 
     # Check STATE
     cmpq $0, state(%rip)
@@ -5781,14 +5947,14 @@ forth_to:
     # Interpret mode: pop x from stack, store to value address
     mov (%r15), %rax                # x
     add $CELL, %r15
-    mov %rax, (%rbx)                # store x at value address
+    mov %rax, (%rbx)
     movq $1, assign_flag(%rip)      # signal a direct TO/IS so the session log
     pop %rbx                        #   can persist this line (read via (assign?))
     ret
 
 .Lto_compile:
     # Compile mode: what `cell !` would compile, the cell's address known
-    mov %rbx, %rax                  # addr of inline value
+    mov %rbx, %rax
     cmpq $0, optimize(%rip)
     je .Lto_plain
     mov $WAIT_ADDRESS, %ecx
@@ -5851,12 +6017,16 @@ forth_assign_query:
 
 # ---------- DEFER ----------
 # DEFER ( "name" -- )  Create a deferred (vectored) word. Executing it runs the
-# xt stored in its inline cell (at xt+5, the same layout VALUE uses); set that
-# xt with IS. Body compiled: CALL forth_lit ; <xt> ; CALL forth_execute ; RET —
-# forth_lit pushes the stored xt, forth_execute runs it. The cell starts out
-# pointing at a per-word uninit stub compiled after the RET, which pushes this
-# word's own header and reports "<name>: uninitialized deferred word"; IS
-# overwrites the cell, after which the stub is simply dead code.
+# xt in the first cell of its record, the cell VALUE keeps its number in; set
+# that xt with IS. It is a data word that goes on to EXECUTE: it pushes the xt
+# and jumps, so the action runs in this word's place, with the caller's return
+# address on top, exactly as a reference compiled in place runs it
+# (compile_defer_ref). R> DROP in an action then means the same thing whichever
+# way it was reached.
+#
+# The cell starts out pointing at a few instructions compiled behind the stub,
+# which push this word's own header and report "<name>: uninitialized deferred
+# word"; once IS has overwritten the cell nothing reaches them.
 .balign 16
 .global forth_defer
 forth_defer:
@@ -5866,38 +6036,16 @@ forth_defer:
     call build_header
     jc .Ldefer_err
 
-    xor %eax, %eax                      # placeholder action (patched below)
-    call compile_literal                # CALL forth_lit + 8-byte action cell
-    lea -8(%r13), %rbx                  # RBX = &action cell
-    lea forth_execute(%rip), %rax
-    call compile_call                   # CALL forth_execute...
-    movb $0xE9, -5(%r13)                # ...made a JMP: the action runs in this
-                                        #   word's place, with the caller's
-                                        #   return address on top, exactly as a
-                                        #   reference compiled in place runs it
-                                        #   (compile_defer_ref). R> DROP in an
-                                        #   action then means the same thing
-                                        #   whichever way it was reached.
-    call compile_ret                    # RET: never reached; kept so the cell
-                                        #   and the stub below stay where the
-                                        #   disassembler expects them
-
-    # Per-word uninit stub: push our header, report-and-abort (never returns).
-    mov %r13, (%rbx)                    # action cell ← the stub (starts at HERE)
+    call data_stub_open
+    push %r13                           # the first action: what comes next
     mov %r12, %rax                      # this word's header (nt)
-    call compile_literal                # stub: CALL forth_lit + nt cell
+    call compile_literal_imm
     lea forth_undef_defer(%rip), %rax
-    call compile_call                   # stub: CALL forth_undef_defer
-
-    # Fill code_len (code starts past CodeLen + 8-byte SrcMeta = +12)
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx
-    mov %r13, %rdx
-    sub %rcx, %rdx
-    mov %edx, (%rax)
-
-    movb $T_DEFER, 9(%r12)              # Flags2: tag as a deferred word
-    andb $~F_HIDDEN, 8(%r12)            # clear HIDDEN, last (see VALUE)
+    call compile_call                   # never returns
+    pop %rax
+    lea forth_execute(%rip), %rbx
+    mov $T_DEFER, %ecx
+    call data_stub_close
 
     pop %rbp
     pop %rbx
@@ -5909,8 +6057,8 @@ forth_defer:
     ret
 
 # Uninitialized-defer trap ( nt -- ): print "<name>: uninitialized deferred
-# word" and abort. Reached only via the per-word stub DEFER compiles; nt is the
-# deferred word's own header, pushed by the stub.
+# word" and abort. Reached only from the code DEFER compiles behind the stub; nt
+# is the deferred word's own header, pushed there.
 .balign 16
 .global forth_undef_defer
 forth_undef_defer:
@@ -5926,22 +6074,21 @@ forth_undef_defer:
     jmp forth_abort
 
 # defer! ( xt2 xt1 -- )  set the action of the deferred word xt1 to xt2. Standard
-# Forth 2012. Like IS it refuses anything else, whose code the store would
-# overwrite. An xt has no way back to its header, so this looks for what only a
-# deferred word has after its cell: the jump to forth_execute.
+# Forth 2012. Like IS it refuses anything else, which has no such cell. An xt has
+# no way back to its header, so this looks for what only a deferred word has: a
+# record that goes on to EXECUTE.
 .balign 16
 .global forth_defer_store
 forth_defer_store:
     mov (%r15), %rax                    # xt1
-    cmpb $0xE9, 13(%rax)                # JMP rel32...
-    jne .Lds_type_err
-    movslq 14(%rax), %rcx
-    lea 18(%rax,%rcx), %rcx             # ...to here
-    lea forth_execute(%rip), %rdx
-    cmp %rdx, %rcx
+    call data_record
+    test %rdx, %rdx
+    jz .Lds_type_err
+    lea forth_execute(%rip), %rcx
+    cmp %rcx, CELL(%rdx)
     jne .Lds_type_err
     mov CELL(%r15), %rcx                # xt2
-    mov %rcx, 5(%rax)
+    mov %rcx, (%rdx)
     add $2*CELL, %r15
     ret
 .Lds_type_err:
@@ -5950,18 +6097,27 @@ forth_defer_store:
     call platform_write
     jmp forth_abort
 
-# defer@ ( xt1 -- xt2 )  fetch a deferred word's current action — the inline
-# cell at xt+5, the same slot IS writes. Standard Forth 2012. Applying it to a
-# non-deferred xt reads garbage; checked callers (action-of, SEE) test the
-# Flags2 type first.
+# defer@ ( xt1 -- xt2 )  fetch a deferred word's current action, the cell IS
+# writes. Standard Forth 2012. Like defer! it refuses anything else, and tells a
+# deferred word the same way: a record that goes on to EXECUTE.
 .balign 16
 .global forth_defer_fetch
 forth_defer_fetch:
-    mov (%r15), %rax
-    mov 5(%rax), %rax
+    mov (%r15), %rax                    # xt1
+    call data_record
+    test %rdx, %rdx
+    jz .Ldf_type_err
+    lea forth_execute(%rip), %rcx
+    cmp %rcx, CELL(%rdx)
+    jne .Ldf_type_err
+    mov (%rdx), %rax
     mov %rax, (%r15)
-.Lforth_defer_fetch_end:
     ret
+.Ldf_type_err:
+    lea msg_defer_fetch(%rip), %rsi
+    mov $msg_defer_fetch_len, %rdx
+    call platform_write
+    jmp forth_abort
 
 # ---------- :NONAME ----------
 # :NONAME ( -- xt )
@@ -5982,7 +6138,7 @@ forth_noname:
     # Tag Flags2: anonymous definition (RBX = new entry)
     movb $T_NONAME, 9(%rbx)
 
-    # Push xt (HERE = code area)
+    # Push xt (the code pointer = code area)
     sub $CELL, %r15
     mov %r13, (%r15)
 
@@ -6020,7 +6176,7 @@ forth_question_do:
     mov leave_count(%rip), %rax
     mov %rax, 3*CELL(%r15)
     movq $CF_LEAVE, 2*CELL(%r15)   # tag
-    mov %r13, CELL(%r15)           # body address = HERE
+    mov %r13, CELL(%r15)           # body address = the code pointer
     movq $CF_DEST, (%r15)          # tag
     ret
 
@@ -6029,7 +6185,7 @@ forth_question_do:
 # return stack, so an equal-bounds loop is skipped with a clean return stack.
 # Returns: RAX = address of JE offset field (for LOOP to patch).
 compile_question_do_inline:
-    CHECK_DICT 22
+    CHECK_CODE 22
     movb $0x49, 0(%r13)            # mov (%r15), %rax      (index)
     movb $0x8B, 1(%r13)
     movb $0x07, 2(%r13)
@@ -6829,40 +6985,51 @@ forth_latest_at:
     mov %r12, (%r15)                # push LATEST (R12)
     ret
 
-# (restore-dict) ( here latest -- )  rewind the dictionary: set HERE and LATEST.
-# MARKER's runtime calls this to forget everything defined after the marker.
+# (dict-record) ( -- u )  the size of a dictionary record, in bytes.
 .balign 16
-.global forth_restore_dict
-forth_restore_dict:
-    mov (%r15), %r12               # latest (TOS)
-    mov CELL(%r15), %r13          # here
-    add $2*CELL, %r15             # pop both
-    # Re-anchor fault recovery: without this, a guard fault after a forget
-    # (-session/marker/reload) would restore the PRE-forget LATEST/HERE and
-    # resurrect the forgotten words.
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+.global forth_dict_record
+forth_dict_record:
+    sub $CELL, %r15
+    movq $DICT_RECORD, (%r15)
     ret
 
-# (session-mark!) ( -- )  record the current HERE/LATEST as the session restore
+# (dict-save) ( a -- )  note in the record at a where the dictionary is now.
+.balign 16
+.global forth_dict_save
+forth_dict_save:
+    mov (%r15), %rdx
+    add $CELL, %r15
+    jmp dict_save
+
+# (dict-restore) ( a -- )  rewind the dictionary to the record at a.
+# MARKER's runtime calls this to forget everything defined after the marker.
+.balign 16
+.global forth_dict_restore
+forth_dict_restore:
+    mov (%r15), %rdx
+    add $CELL, %r15
+    call dict_restore
+    # Re-anchor fault recovery: without this, a guard fault after a forget
+    # (-session/marker/reload) would restore the PRE-forget LATEST and the pointers and
+    # resurrect the forgotten words.
+    jmp dict_anchor_save
+
+# (session-mark!) ( -- )  record where the dictionary is as the session restore
 # point (set once at session startup, just past core.fs).
 .balign 16
 .global forth_session_mark
 forth_session_mark:
-    mov %r13, session_mark_here(%rip)
-    mov %r12, session_mark_latest(%rip)
-    ret
+    lea session_mark(%rip), %rdx
+    jmp dict_save
 
-# (session-restore) ( -- )  rewind HERE/LATEST to the session restore point,
+# (session-restore) ( -- )  rewind the dictionary to the session restore point,
 # forgetting everything defined after it. No-op if no point was recorded.
 .balign 16
 .global forth_session_restore
 forth_session_restore:
-    cmpq $0, session_mark_latest(%rip)
-    je .Lsr_done
-    mov session_mark_here(%rip), %r13
-    mov session_mark_latest(%rip), %r12
-.Lsr_done:
+    lea session_mark(%rip), %rdx
+    cmpq $0, DR_LATEST(%rdx)
+    jne dict_restore
     ret
 
 # (included?) ( c-addr u -- ior )  like INCLUDED, but leaves forth_included's
@@ -6924,32 +7091,30 @@ forth_cursor_on:
 # ---------- HERE, ALLOT, COMMA, C-COMMA ----------
 
 # HERE ( -- addr )
-# Push the current dictionary free-space pointer.
+# Push where the next data goes. Inside a definition too: where its code goes is
+# (code-here).
 .balign 16
 .global forth_here
 forth_here:
+    mov data_here(%rip), %rax
     sub $CELL, %r15
-    mov %r13, (%r15)                # push HERE (R13)
-.Lforth_here_end:
+    mov %rax, (%r15)
     ret
 
 # ALLOT ( n -- )
-# Reserve n bytes in dictionary space.
+# Reserve n bytes of data space.
 .balign 16
 .global forth_allot
 forth_allot:
     mov (%r15), %rax
     add $CELL, %r15                 # pop n
-    TAIL_BY_HAND
-    # Bounds check: dict_space <= HERE + n <= dict_space + SIZE
-    lea (%r13,%rax), %rcx           # RCX = HERE + n
-    lea dict_space(%rip), %rdx
-    cmp %rdx, %rcx
-    jb dict_full                    # below dict_space start
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rdx
-    cmp %rdx, %rcx
-    ja dict_full                    # above dict_space end
-    add %rax, %r13                  # HERE += n
+    # Bounds check: data_base <= HERE + n <= data_limit
+    add data_here(%rip), %rax       # RAX = HERE + n
+    cmp data_base(%rip), %rax
+    jb data_full
+    cmp data_limit(%rip), %rax
+    ja data_full
+    mov %rax, data_here(%rip)
     ret
 
 # , ( x -- )
@@ -6957,12 +7122,11 @@ forth_allot:
 .balign 16
 .global forth_comma
 forth_comma:
-    CHECK_DICT 8
-    TAIL_BY_HAND
+    CHECK_DATA 8
     mov (%r15), %rax
     add $CELL, %r15                 # pop x
-    mov %rax, (%r13)                # store at HERE
-    add $CELL, %r13                 # advance HERE
+    mov %rax, -CELL(%rdx)           # RDX = HERE + 8, from the check
+    mov %rdx, data_here(%rip)
     ret
 
 # C, ( c -- )
@@ -6970,19 +7134,18 @@ forth_comma:
 .balign 16
 .global forth_c_comma
 forth_c_comma:
-    CHECK_DICT 1
-    TAIL_BY_HAND
+    CHECK_DATA 1
     mov (%r15), %rax
     add $CELL, %r15                 # pop c
-    movb %al, (%r13)                # store byte at HERE
-    inc %r13                        # advance HERE
+    movb %al, -1(%rdx)              # RDX = HERE + 1, from the check
+    mov %rdx, data_here(%rip)
     ret
 
 # ---------- CREATE ----------
 
 # CREATE ( "name" -- )
-# Parse name, build dictionary header, compile code that pushes the
-# data field address. Does not enter compile mode.
+# Parse name, build dictionary header, and make a data word that pushes the
+# address of the data field, which starts at HERE. Does not enter compile mode.
 .balign 16
 .global forth_create
 forth_create:
@@ -6992,36 +7155,10 @@ forth_create:
     call build_header
     jc .Lcreate_done                # error → bail
 
-    # Compile code with placeholder data address (0), then patch after aligning
-    xor %eax, %eax                  # placeholder = 0
-    call compile_literal            # emit CALL forth_lit + 0
-    lea -8(%r13), %rbx              # RBX = address of inline value (to patch)
-    call compile_ret                # emit RET
-    # Reserve 4 NOP bytes for DOES> to overwrite (RET + 4 NOPs = 5 bytes for JMP rel32)
-    movb $0x90, 0(%r13)
-    movb $0x90, 1(%r13)
-    movb $0x90, 2(%r13)
-    movb $0x90, 3(%r13)
-    add $4, %r13
-
-    # Align HERE to CELL for data field
-    add $7, %r13
-    and $~7, %r13
-
-    # Patch the literal with the actual aligned data field address
-    mov %r13, (%rbx)                # write real data_addr into the literal
-
-    # Fill code_len (code = from code_start to just before alignment padding)
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx             # code start (past CodeLen + 8-byte SrcMeta)
-    mov %rbx, %rdx                 # end of code = literal value addr
-    add $8, %rdx                   # + 8 bytes for the value itself
-    add $5, %rdx                   # + 5 bytes for RET + 4 NOPs
-    sub %rcx, %rdx
-    mov %edx, (%rax)               # write code_len
-
-    movb $T_CREATE, 9(%r12)        # Flags2: the type, then
-    andb $~F_HIDDEN, 8(%r12)       # clear HIDDEN, last (see VALUE)
+    call data_stub_open
+    lea data_stub_done(%rip), %rbx
+    mov $T_CREATE, %ecx
+    call data_stub_close
 
 .Lcreate_done:
     pop %rbp
@@ -7031,7 +7168,7 @@ forth_create:
 # ---------- CONSTANT ----------
 
 # CONSTANT ( x "name" -- )
-# Parse name, build dictionary header, compile code that pushes x.
+# Parse name, build dictionary header, and make a data word that pushes x.
 .balign 16
 .global forth_constant
 forth_constant:
@@ -7046,20 +7183,11 @@ forth_constant:
     call build_header
     jc .Lconst_err                  # error → bail
 
-    # Compile code that pushes the constant value
+    call data_stub_open
     pop %rax                        # restore value
-    call compile_literal            # emit CALL forth_lit + value
-    call compile_ret                # emit RET
-
-    # Fill code_len
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rcx             # code start (past CodeLen + 8-byte SrcMeta)
-    mov %r13, %rdx
-    sub %rcx, %rdx
-    mov %edx, (%rax)
-
-    movb $T_CONSTANT, 9(%r12)       # Flags2: the type, then
-    andb $~F_HIDDEN, 8(%r12)        # clear HIDDEN, last (see VALUE)
+    lea data_stub_done(%rip), %rbx
+    mov $T_CONSTANT, %ecx
+    call data_stub_close
 
     pop %rbp
     pop %rbx
@@ -7076,52 +7204,43 @@ forth_constant:
 # ---------- DOES> ----------
 
 # (DOES>) runtime helper — called during defining word execution.
-# Patches the most recently CREATE'd word (via colon_code_len_addr)
-# to JMP to the does-body instead of RETurning.
+# Points the newest word at the does-body: the code it goes on to after it has
+# pushed its cell is in the second cell of its record, so no code is written.
 # does_body = our return address + 1 (skip the RET byte after CALL us).
 #
-# The word's type code changes with its code. It is 0 while the patch is being
-# written, since a Ctrl-C can stop here and a plain call is right either way.
-# Only a word that pushes a cell of its own can take the new code: does> on a
-# colon definition overwrites the middle of it, and that stays plain code. And
-# only if LATEST is still the word being patched: a marker run in between
-# leaves colon_code_len_addr behind.
+# The word's type code changes with it. It is 0 while that is being done, since a
+# Ctrl-C can stop here and a plain call is right either way.
+#
+# Two kinds of word are not data words. A colon definition, or a :noname, has no
+# record and nothing to go on to: that is an error, and its code is left as it
+# was. And after a marker run between CREATE and DOES>, LATEST is not the word
+# that colon_code_len_addr was left at; that one is gone, and nothing is done.
 .balign 16
 .global forth_does_runtime
 forth_does_runtime:
-    push %rbx
-    xor %edx, %edx                 # RDX = the header to retag, or 0
     mov %r12, %rax
     call meta_from_entry           # RAX = its metadata block; clobbers RCX
     sub $4, %rax                   # its CodeLen field
     cmp colon_code_len_addr(%rip), %rax
-    jne 1f
-    andb $~F2_CLEAN, 9(%r12)       # what `;` found is about to be overwritten
-    movzbl 9(%r12), %eax
-    and $F2_TYPE_MASK, %eax
+    jne 2f
+    mov (%rsp), %rcx               # our return address
+    inc %rcx                       # RCX = does_body (skip the 1-byte RET)
+    movzbl 9(%r12), %edx
+    and $F2_TYPE_MASK, %edx
     jz 1f
-    cmp $T_NONAME, %eax
+    cmp $T_NONAME, %edx
     je 1f
-    mov %r12, %rdx
-    movb $0, 9(%rdx)
-1:
-    # Get does_body address from our return address
-    mov 8(%rsp), %rax              # return addr (8 = 1 pushed reg)
-    lea 1(%rax), %rbx              # RBX = does_body (skip the 1-byte RET)
-    # Get CREATE'd word's code start from colon_code_len_addr
-    mov colon_code_len_addr(%rip), %rax
-    lea 12(%rax), %rdi             # RDI = code_start (past CodeLen + 8-byte SrcMeta)
-    # Patch offset 13 (RET + NOPs) with JMP rel32 to does_body
-    movb $0xE9, 13(%rdi)          # JMP opcode
-    lea 18(%rdi), %rcx            # address after JMP (offset 13 + 5 = 18)
-    mov %rbx, %rax
-    sub %rcx, %rax                # offset = does_body - after_jmp
-    mov %eax, 14(%rdi)            # write rel32
-    test %rdx, %rdx
-    jz 2f
-    movb $T_DOES, 9(%rdx)
-2:  pop %rbx
-    ret
+    movb $0, 9(%r12)
+    mov -CELL(%rax), %rax          # its xt
+    mov -CELL(%rax), %rax          # its record
+    mov %rcx, CELL(%rax)
+    movb $T_DOES, 9(%r12)
+2:  ret
+1:  # A colon definition: refused
+    lea msg_does_colon(%rip), %rsi
+    mov $msg_does_colon_len, %rdx
+    call platform_write
+    jmp forth_abort
 
 # DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
 # Compile-time: emit CALL (does>) + RET, then continue compiling
@@ -7145,7 +7264,7 @@ forth_does:
     call compile_call
     # Compile RET (ends defining word's normal path)
     call compile_ret
-    # Does-body starts at HERE now. Subsequent words compile into it.
+    # Does-body starts at the code pointer now. Subsequent words compile into it.
     # ; will close it with RET.
     ret
 
@@ -7264,28 +7383,32 @@ sharp_digit:
     movb $48, (%rsi)
     ret
 
-# UNUSED ( -- u )  Return number of free bytes in dictionary space.
+# UNUSED ( -- u )  Return number of free bytes in the data region.
 .balign 16
 .global forth_unused
 forth_unused:
     sub $CELL, %r15
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rax
-    sub %r13, %rax                  # end - HERE
+    mov data_limit(%rip), %rax
+    sub data_here(%rip), %rax       # end - HERE
     mov %rax, (%r15)
     ret
 
 # ---------- System Words ----------
 
 # >BODY ( xt -- a-addr )  Convert execution token to data field address.
-# For CREATE'd words, the code is: CALL forth_lit(5) + value(8) + RET + NOPs
-# The inline value at offset 5 IS the data field address.
+# What a data word pushes, the first cell of its record: a created word's body,
+# and also a value's contents and a constant's number. Any other word has no
+# record, and gives eight bytes of its code.
 .balign 16
 .global forth_to_body
 forth_to_body:
     mov (%r15), %rax                # xt
-    mov 5(%rax), %rax               # read inline value (data field address)
+    call data_record
+    test %rdx, %rdx
+    jnz 1f
+    lea 5(%rax), %rdx
+1:  mov (%rdx), %rax
     mov %rax, (%r15)
-.Lforth_to_body_end:
     ret
 
 # >IN ( -- a-addr )  Push address of >IN variable.
@@ -7526,7 +7649,7 @@ locals_lookup:
 # have no relocations, so they are emitted directly, as compile_loop_inline
 # already does for DO/LOOP.
 compile_local_fetch:
-    CHECK_DICT 23
+    CHECK_CODE 23
     push %rbx
     mov %rax, %rbx                  # RBX = index (survives the copy)
     lea lp_load_tmpl(%rip), %rsi
@@ -7534,7 +7657,7 @@ compile_local_fetch:
     mov $LP_LOAD_LEN, %rcx
     cld
     rep movsb                       # mov %fs:lp@tpoff, %rax
-    mov %rdi, %r13                  # HERE advanced by the copy
+    mov %rdi, %r13                  # the code pointer advanced by the copy
     movb $0x48, 0(%r13)             # mov disp32(%rax), %rax
     movb $0x8B, 1(%r13)
     movb $0x80, 2(%r13)
@@ -7557,7 +7680,7 @@ compile_local_fetch:
 # reason: `to x` inside a loop is as hot as reading x. Same template trick for
 # the one instruction carrying a TLS relocation.
 compile_local_store:
-    CHECK_DICT 23
+    CHECK_CODE 23
     push %rbx
     mov %rax, %rbx                  # RBX = index (survives the copy)
     lea lp_load_tmpl(%rip), %rsi
@@ -7610,7 +7733,7 @@ compile_local_store:
 .global forth_lframe_comma
 forth_lframe_comma:
     mov (%r15), %rax                # ntotal
-    mov CELL(%r15), %rsi            # nargs -- RSI survives CHECK_DICT
+    mov CELL(%r15), %rsi            # nargs -- RSI survives CHECK_CODE
     add $2*CELL, %r15
     test %rax, %rax
     jz .Llfc_done                   # no locals: emit nothing at all
@@ -7618,7 +7741,7 @@ forth_lframe_comma:
     # val store are both 8 bytes here, so the mix does not matter -- but the
     # ARM64 mirror of this line was 8 bytes short from exactly that kind of
     # hand arithmetic, so both are now expressions.
-    CHECK_DICT (LP_LOAD_LEN + 6 + LP_STORE_LEN + LOCALS_MAX * 8 + 7)
+    CHECK_CODE (LP_LOAD_LEN + 6 + LP_STORE_LEN + LOCALS_MAX * 8 + 7)
     push %rbx
     push %rbp
     mov %rax, %rbx                  # RBX = ntotal
@@ -7702,7 +7825,7 @@ compile_local_release:
     mov locals_count(%rip), %rax
     test %rax, %rax
     jz .Lclr_none
-    CHECK_DICT 24
+    CHECK_CODE 24
     push %rbx
     mov %rax, %rbx                  # RBX = n
     lea lp_load_tmpl(%rip), %rsi
@@ -7865,7 +7988,7 @@ forth_thread_rsize:
 #
 # This is a C function as far as glibc's start_thread is concerned, so it owes
 # the SysV ABI every callee-saved register: RBX, RBP, R12-R15. It clobbers R15
-# (DSP), R13 (HERE) and R12 (LATEST) itself, and the Forth word it runs is free
+# (DSP), R13 (the code pointer) and R12 (LATEST) itself, and the Forth word it runs is free
 # to use the rest. glibc's thread teardown runs after we return and expects
 # them intact.
 .balign 16
@@ -8195,7 +8318,7 @@ throw_rax:                          # break_entry joins here, with n in RAX
 # Where a Ctrl-C re-enters Forth: the signal handler points the interrupted
 # program here, or break_check jumps here on the way back from C. From then on
 # it is an ordinary THROW, so CATCH sees THROW_BREAK and can clean up.
-# Any register but R12/R13 (LATEST/HERE) may hold anything; THROW takes the
+# Any register but R12/R13 (LATEST/code pointer) may hold anything; THROW takes the
 # stacks from the CATCH frame, or resets them.
 .global break_entry
 break_entry:
@@ -8240,13 +8363,14 @@ forth_abort:
 # Safe because only `:`/`:noname` set F_HIDDEN and only `;` clears it, so
 # hidden ⇒ incomplete. Call this ONLY on abort paths: during a live `[ ... ]`
 # inside a definition, STATE is 0 and the header is legitimately still hidden.
+# Clobbers RCX, RDX.
 .global drop_partial_header
 drop_partial_header:
     call tail_reset
     testb $F_HIDDEN, 8(%r12)
     jz .Ldph_done
-    mov %r12, %r13                  # HERE = the abandoned header, space back
-    mov (%r12), %r12                # LATEST = its link
+    lea dict_open(%rip), %rdx       # to where build_header found things
+    jmp dict_restore
 .Ldph_done:
     ret
 
@@ -8528,25 +8652,30 @@ forth_roll:
 
 # ---------- S" and ." ----------
 
-# forth_s_quote_runtime — runtime helper for inline strings.
-# Called via CALL. Reads 8-byte length + string after return address.
-# Pushes ( c-addr u ) to data stack. Adjusts return address to skip string.
-.balign 16
-.global forth_s_quote_runtime
-forth_s_quote_runtime:
-    pop %rax                    # return address
-    mov (%rax), %rcx            # length (8 bytes)
-    lea 8(%rax), %rdx           # c-addr = retaddr + 8
-    lea 8(%rax,%rcx), %rax      # new retaddr = past string
-    push %rax                   # push adjusted return address
-    sub $2*CELL, %r15
-    mov %rdx, CELL(%r15)        # push c-addr (second)
-    mov %rcx, (%r15)            # push u (top)
+# The text of a string in a definition is not in its code. It goes to the string
+# space, each text followed by a zero byte, and what the code holds is numbers: for
+# S" the address and the length, for C" the address of the count.
+
+# string_lay — copy a text to the string space: RSI = its address, RAX = its
+# length. Returns RAX = where it is now.  Clobbers RCX, RDX, RSI, RDI.
+# The text may already lie at string_here, as (str-room) has it put together.
+string_lay:
+    mov string_here(%rip), %rdi
+    mov string_limit(%rip), %rcx
+    sub %rdi, %rcx                  # room left
+    cmp %rcx, %rax                  # unsigned, and it needs one more byte
+    jae string_full
+    mov %rax, %rcx
+    mov %rdi, %rax
+    cld
+    rep movsb
+    movb $0, (%rdi)
+    inc %rdi
+    mov %rdi, string_here(%rip)     # last: until now it was free space
     ret
 
 # S" compile helper — shared by S" and ."
-# Parses input for closing ", compiles CALL s_quote_runtime + length + string.
-# Returns with HERE past the string.
+# Parses input for closing ", and compiles the text as compile_string does.
 compile_s_quote:
     push %rbx
     push %rbp
@@ -8584,32 +8713,16 @@ compile_s_quote:
     pop %rbx
     # fall through
 
-# compile_string — compile a string: CALL s_quote_runtime + length + string.
-# RSI = its address, RAX = its length. The text may lie in the free space above
-# HERE, as long as it starts past the call and the length: the copy goes up.
+# compile_string — compile a string: its text to the string space, its address
+# and length as two numbers, which may wait for the next word as any other does.
+# RSI = its address, RAX = its length.
 # Clobbers RAX, RCX, RDX, RSI, RDI.
 compile_string:
-    # Bounds check: need CALL(5) + CELL(8) + string bytes in dict_space
-    lea dict_space+DICT_SPACE_SIZE(%rip), %rcx
-    lea (5+CELL)(%r13,%rax), %rdx  # HERE + 5 + CELL + string_length
-    cmp %rcx, %rdx
-    ja dict_full
-    # Compile CALL forth_s_quote_runtime
-    push %rax                   # save length
-    push %rsi                   # save string addr
-    lea forth_s_quote_runtime(%rip), %rax
-    call compile_call
-    pop %rsi
-    pop %rcx                    # RCX = length
-    # Compile .quad length
-    mov %rcx, (%r13)
-    add $CELL, %r13
-    # Copy string bytes to HERE
-    mov %r13, %rdi              # RDI = HERE (destination)
-    cld
-    rep movsb                   # copy
-    mov %rdi, %r13              # advance HERE past string
-    ret
+    push %rax                       # the length
+    call string_lay
+    call compile_number             # the address
+    pop %rax
+    jmp compile_number
 .Lsq_empty:
 .Lsq_no_close:
     # No closing quote — abort compilation
@@ -8621,21 +8734,113 @@ compile_string:
     jmp .Lcf_abort
 
 # (string,) ( c-addr u -- )  Compile a string that is already in memory, as S"
-# compiles the text it parses. For S\" and C" in core.fs.
+# compiles the text it parses. For S\" in core.fs.
 .balign 16
 .global forth_string_comma
 forth_string_comma:
     mov (%r15), %rax                # u
     mov CELL(%r15), %rsi            # c-addr
     add $2*CELL, %r15
-    jmp compile_string
+    call compile_string
+    jmp wait_settle
+
+# (str,) ( c-addr u -- c-addr' )  Copy a text to the string space, and say where
+# it is. For C" in core.fs.
+.balign 16
+.global forth_str_comma
+forth_str_comma:
+    mov (%r15), %rax                # u
+    mov CELL(%r15), %rsi            # c-addr
+    add $CELL, %r15
+    call string_lay
+    mov %rax, (%r15)
+    ret
+
+# (str-room) ( u -- c-addr )  The free part of the string space, where a text of
+# up to u bytes can be put together for (string,) or (str,) to take. No room for
+# it is the error that laying it down would be.
+.balign 16
+.global forth_str_room
+forth_str_room:
+    mov string_here(%rip), %rax
+    mov string_limit(%rip), %rcx
+    sub %rax, %rcx
+    cmp %rcx, (%r15)
+    jae string_full
+    mov %rax, (%r15)
+    ret
+
+# (strings) ( -- c-addr u )  The part of the string space that is in use. For DIS
+# and the tests.
+.balign 16
+.global forth_strings
+forth_strings:
+    mov string_base(%rip), %rax
+    mov string_here(%rip), %rcx
+    sub %rax, %rcx
+    sub $2*CELL, %r15
+    mov %rax, CELL(%r15)
+    mov %rcx, (%r15)
+    ret
+
+# ---------- Code laid by hand ----------
+
+# (code-here) ( -- addr )  Where the next instruction goes.
+.balign 16
+.global forth_code_here
+forth_code_here:
+    sub $CELL, %r15
+    mov %r13, (%r15)
+    ret
+
+# (code,) ( x u -- )  Lay the low u bytes of x, the lowest first, as code. u is 0
+# to 8, and is not checked. With 0 nothing is laid, and an open definition counts
+# as holding code by hand all the same. Not listed by HELP: `,` and `c,` are for
+# data.
+.balign 16
+.global forth_code_comma
+forth_code_comma:
+    CHECK_CODE 8
+    TAIL_BY_HAND
+    mov (%r15), %rcx                # u
+    mov CELL(%r15), %rax            # x
+    add $2*CELL, %r15
+.Lcode_comma_next:
+    test %rcx, %rcx
+    jz .Lcode_comma_done
+    mov %al, (%r13)
+    inc %r13
+    shr $8, %rax
+    dec %rcx
+    jmp .Lcode_comma_next
+.Lcode_comma_done:
+    ret
+
+# (regions) ( -- addr )  The region table, for tools and tests: eight cells, the
+# start and the end of code, strings, data and headers.
+.balign 16
+.global forth_regions
+forth_regions:
+    lea code_base(%rip), %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
+
+# (header-here) ( -- addr )  Where the next header goes, for tools and tests.
+.balign 16
+.global forth_header_here
+forth_header_here:
+    mov header_here(%rip), %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
 
 # S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_s_quote
 forth_s_quote:
     call compile_s_quote
-    ret
+    jmp wait_settle
 
 # ." ( -- )  IMMEDIATE, COMPILE_ONLY
 # Like S" but also compiles CALL forth_type after the string.
@@ -8643,6 +8848,7 @@ forth_s_quote:
 .global forth_dot_quote
 forth_dot_quote:
     call compile_s_quote
+    call wait_flush                 # TYPE takes them from the stack
     lea forth_type(%rip), %rax
     call compile_call_tail
     ret
@@ -8655,7 +8861,7 @@ forth_dot_quote:
 # compile_do_inline — emit DO's inline code (22 bytes).
 # Returns: RAX = address of JE offset field (for LOOP to patch).
 compile_do_inline:
-    CHECK_DICT 22
+    CHECK_CODE 22
     movb $0x49, 0(%r13)            # mov (%r15), %rax
     movb $0x8B, 1(%r13)
     movb $0x07, 2(%r13)
@@ -8682,7 +8888,7 @@ compile_do_inline:
 # compile_loop_inline — emit LOOP's inline code (17 bytes).
 # Input: RAX = loop body address (backward target).
 compile_loop_inline:
-    CHECK_DICT 17
+    CHECK_CODE 17
     movb $0x58, 0(%r13)            # pop %rax (index)
     movb $0x5A, 1(%r13)            # pop %rdx (limit)
     movb $0x48, 2(%r13)            # inc %rax
@@ -8707,7 +8913,7 @@ compile_loop_inline:
 # Uses boundary-crossing detection: exit when (old-limit) XOR (new-limit)
 # has the sign bit set (index crossed the limit in either direction).
 compile_plus_loop_inline:
-    CHECK_DICT 36
+    CHECK_CODE 36
     movb $0x58, 0(%r13)            # pop %rax (old index)
     movb $0x5A, 1(%r13)            # pop %rdx (limit)
     movb $0x49, 2(%r13)            # mov (%r15), %rcx  (increment)
@@ -8758,7 +8964,7 @@ forth_do:
     mov leave_count(%rip), %rax    # save current leave count
     mov %rax, 3*CELL(%r15)
     movq $CF_LEAVE, 2*CELL(%r15)   # tag
-    mov %r13, CELL(%r15)           # body address = HERE
+    mov %r13, CELL(%r15)           # body address = the code pointer
     movq $CF_DEST, (%r15)          # tag
     ret
 
@@ -8789,7 +8995,7 @@ forth_loop:
     push %rbx                       # save skip-patch
     call compile_loop_inline
     pop %rax                        # skip-patch
-    call patch_forward              # patch DO's JE to HERE
+    call patch_forward              # patch DO's JE to the code pointer
     # Patch all LEAVEs for this loop
     mov leave_count(%rip), %rbx     # current count
     pop %rcx                        # saved leave count (from DO)
@@ -8872,7 +9078,7 @@ forth_plus_loop:
 .balign 16
 .global forth_i
 forth_i:
-    CHECK_DICT 11
+    CHECK_CODE 11
     mov do_depth(%rip), %rax        # with no loop open it reads the return
     sub tail_unloops(%rip), %rax    #   address
     cmp $1, %rax
@@ -8897,7 +9103,7 @@ forth_i:
 .balign 16
 .global forth_j
 forth_j:
-    CHECK_DICT 12
+    CHECK_CODE 12
     mov do_depth(%rip), %rax        # likewise, unless two loops are open
     sub tail_unloops(%rip), %rax
     cmp $2, %rax
@@ -8928,7 +9134,7 @@ forth_leave:
     je .Lcf_mismatch                # no — trigger mismatch error
     cmpq $MAX_LEAVES, leave_count(%rip)
     jae .Lleave_full                # no room to note another
-    CHECK_DICT 4                    # UNLOOP = 4 bytes (compile_branch does its own CHECK_DICT)
+    CHECK_CODE 4                    # UNLOOP = 4 bytes (compile_branch does its own CHECK_CODE)
     movb $0x48, 0(%r13)            # add $16, %rsp  (UNLOOP inline)
     movb $0x83, 1(%r13)
     movb $0xC4, 2(%r13)
@@ -8951,7 +9157,7 @@ forth_leave:
 .balign 16
 .global forth_unloop
 forth_unloop:
-    CHECK_DICT 4
+    CHECK_CODE 4
     incq tail_unloops(%rip)         # one more than the loops open here takes
     mov do_depth(%rip), %rax        #   return addresses off
     cmp %rax, tail_unloops(%rip)
@@ -9045,7 +9251,7 @@ DEFWORD dict_again,      "again",      forth_again,       dict_until,     F_IMME
 DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_repeat,     "repeat",     forth_repeat,      dict_while,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_recurse,    "recurse",    forth_recurse,     dict_repeat,    F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_here,       "here",       forth_here,        dict_recurse, 0, 0, 0, 0, COPY
+DEFWORD dict_here,       "here",       forth_here,        dict_recurse
 DEFWORD dict_allot,      "allot",      forth_allot,       dict_here
 DEFWORD dict_comma,      ",",          forth_comma,       dict_allot
 DEFWORD dict_c_comma,    "c,",         forth_c_comma,     dict_comma
@@ -9062,10 +9268,13 @@ DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMME
 DEFWORD dict_type,       "type",       forth_type,        dict_does
 DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK, 0, COPY
 DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
-DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_str_comma,  "(str,)",     forth_str_comma,   dict_string_comma
+DEFWORD dict_str_room,   "(str-room)", forth_str_room,    dict_str_comma
+DEFWORD dict_strings,    "(strings)",  forth_strings,     dict_str_room
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_strings, 0, F2_PURE, 0, 1, COPY
 DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
@@ -9091,7 +9300,7 @@ DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_
 DEFWORD dict_exit,       "exit",       forth_exit,        dict_bracket_char, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_compile_comma, "compile,", forth_compile_comma, dict_exit
 DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone, 0, 0, 0, 0, COPY
+DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
 DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
@@ -9147,8 +9356,10 @@ DEFWORD dict_entropy,     "entropy",      forth_entropy,     dict_getenv
 DEFWORD dict_mmap_anon,   "(mmap-anon)",  forth_mmap_anon,   dict_entropy
 DEFWORD dict_munmap,      "(munmap)",     forth_munmap,      dict_mmap_anon
 DEFWORD dict_latest_at,   "(latest@)",    forth_latest_at,   dict_munmap
-DEFWORD dict_restore_dict,"(restore-dict)",forth_restore_dict,dict_latest_at
-DEFWORD dict_session_mark,"(session-mark!)",forth_session_mark,dict_restore_dict
+DEFWORD dict_dict_record, "(dict-record)", forth_dict_record, dict_latest_at
+DEFWORD dict_dict_save,   "(dict-save)",  forth_dict_save,   dict_dict_record
+DEFWORD dict_dict_restore,"(dict-restore)",forth_dict_restore,dict_dict_save
+DEFWORD dict_session_mark,"(session-mark!)",forth_session_mark,dict_dict_restore
 DEFWORD dict_session_restore,"(session-restore)",forth_session_restore,dict_session_mark
 DEFWORD dict_included_ior,"(included?)",  forth_included_ior, dict_session_restore
 DEFWORD dict_hook_store,  "(hook!)",      forth_hook_store,  dict_included_ior
@@ -9174,7 +9385,7 @@ DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
 DEFWORD dict_system,      "(system)",     forth_system,      dict_tty
 DEFWORD dict_popen,       "(popen)",      forth_popen,       dict_system
 DEFWORD dict_pclose,      "(pclose)",     forth_pclose,      dict_popen
-DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose, 0, 0, 0, 0, COPY
+DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose
 DEFWORD dict_defer_store, "defer!",       forth_defer_store, dict_defer_fetch
 DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_store
 DEFWORD dict_dlopen,      "(dlopen)",     forth_dlopen,      dict_fill32
@@ -9214,7 +9425,11 @@ DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
 DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
 DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_compile_name
+DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
+DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
+DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
+DEFWORD dict_header_here, "(header-here)", forth_header_here, dict_regions
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -9313,15 +9528,18 @@ guard_page_underflow:
 #   R12 LATEST    the open header is LATEST with F_HIDDEN set. build_header
 #                 refuses while one is open, `;` clears HIDDEN on LATEST, and
 #                 drop_partial_header unlinks one hidden header, not two.
-#   R13 HERE      code is laid down here; the inner code lands in the middle
+#   R13 code ptr  code is laid down here; the inner code lands in the middle
 #                 of the outer, which has to jump over it.
 #   R15 DSP       open control flow (address and tag pairs) is on the data
 #                 stack, between DSP and colon_dsp. It can stay there: a new
 #                 colon_dsp below it hides it from the inner definition.
-#   the anchor    saved_latest/saved_here are the global fault anchor, not a
-#                 snapshot of this definition. `;`, every prompt and
-#                 (restore-dict) move them forward, so an inner `;` leaves them
-#                 inside the outer definition until they are restored.
+#   the anchor    dict_anchor is the global fault anchor, not a snapshot of this
+#                 definition. `;`, every prompt and (dict-restore) move it
+#                 forward, so an inner `;` leaves it inside the outer definition
+#                 until it is restored. dict_open is the snapshot.
+#   strings       string_here: the inner definition's text follows the outer's.
+#   data          data_here: so does its data, if it is a data word.
+#   headers       header_here: so does its header.
 #   source spans  cur_source_id and cur_line_off say where the input is, not
 #                 what is open, and are stamped into the header as it is built.
 #                 src_finalize fills in Len at the end of the line, and stops
@@ -9331,7 +9549,7 @@ guard_page_underflow:
 #   an error      il_rsp, the CATCH frames and err_pfx/err_token belong to the
 #                 line being interpreted. Every abort path resets this block
 #                 for one definition, the outermost.
-#   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+#   core.fs       the capture log's (pend), (cap-latest) and (cap-used) follow a
 #                 typed group of lines, however many definitions are in it.
 #   the frame     a definition's locals are released by code `;` and EXIT lay
 #                 down from locals_count; the inner one starts from 0.
@@ -9347,12 +9565,12 @@ colon_code_len_addr:                # the newest header's CodeLen field: `;` fil
 .global colon_dsp
 colon_dsp:                          # DSP at `:`, for the control-flow balance check
     .space 8
-.global saved_latest
-saved_latest:                       # the fault anchor: LATEST and HERE to go back
-    .space 8                        #   to when a definition is abandoned
-.global saved_here
-saved_here:
-    .space 8
+.global dict_anchor
+dict_anchor:                        # the fault anchor: where to go back to when a
+    .space DICT_RECORD              #   definition is abandoned (dict_save)
+.global dict_open
+dict_open:                          # where the newest header was started, for
+    .space DICT_RECORD              #   drop_partial_header
 .global do_depth
 do_depth:                           # DO nesting depth (for LEAVE validation)
     .space 8
@@ -9370,12 +9588,12 @@ leave_stack:                        # patch addresses of the pending LEAVEs;
     .space MAX_LEAVES * 8           #   LEAVE refuses one more than fits
 # For tail calls (compile_return). tail_reset clears all but the sites.
 .global tail_end
-tail_end:                           # HERE just after a call that may become a
+tail_end:                           # the code pointer just after a call that may become a
     .space 8                        #   jump; 0 when there is none
 tail_target:                        # what that call calls
     .space 8
 .global tail_join
-tail_join:                          # HERE where a branch last landed
+tail_join:                          # the code pointer where a branch last landed
     .space 8
 .global tail_unloops
 tail_unloops:                       # UNLOOPs since the last way out
@@ -9426,17 +9644,6 @@ locals_stack_top:
 .global lguard_page_underflow
 lguard_page_underflow:
     .space 4096
-
-# ---------- Dictionary Space ----------
-# Page-aligned: made executable at startup with mprotect (STC compiles
-# machine code into it; see platform_init_guard_pages).
-.equ DICT_SPACE_SIZE, 524288    # 512KB (128 whole pages)
-.balign 4096
-.global dict_space
-dict_space:
-    .space DICT_SPACE_SIZE
-.global dict_space_end
-dict_space_end:
 
 # ---------- Per-thread variables (TLS) ----------
 # These three must read differently in each thread, so they live in thread-local
@@ -9554,11 +9761,38 @@ session_hooks:                      # [0]=session-boot [1]=capture-line [2]=capt
     .quad 0
     .quad 0
     .quad 0
-.global session_mark_here
-session_mark_here:                  # session restore point (HERE) — 0 = unset
+.global session_mark
+session_mark:                       # session restore point, a dictionary record.
+    .space DICT_RECORD              #   LATEST 0 = unset
+.global string_here, data_here, header_here
+string_here:                        # where the next compiled string goes
     .quad 0
-.global session_mark_latest
-session_mark_latest:                # session restore point (LATEST) — 0 = unset
+data_here:                          # HERE: where the next data goes.
+    .quad 0                         #   Where the next code goes is R13
+header_here:                        # where the next header goes
+    .quad 0
+# The region table: where each region starts and where it ends. regions_init fills
+# it in, and what asks about a region asks here: no other file names one. They are
+# cells so that a test can set a lower limit instead of filling a region. No
+# rollback puts a limit back. (regions) says where the table is, and tests go by
+# the order.
+.global code_base, code_limit, string_base, string_limit, data_base, data_limit
+.global header_base, header_limit
+code_base:                          # machine code
+    .quad 0
+code_limit:
+    .quad 0
+string_base:                        # the text of strings in definitions
+    .quad 0
+string_limit:
+    .quad 0
+data_base:                          # HERE's region: data
+    .quad 0
+data_limit:
+    .quad 0
+header_base:                        # the headers of words
+    .quad 0
+header_limit:
     .quad 0
 .global rp0
 rp0:                                # Return stack pointer at repl_loop entry
@@ -9655,3 +9889,7 @@ source_id:                          # Input source identifier (0=keyboard, -1=EV
 .global pad
 pad:
     .space PAD_SIZE
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

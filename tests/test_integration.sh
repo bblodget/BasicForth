@@ -3117,9 +3117,9 @@ section "System Words"
 # =========================================================================
 
 # >BODY — meaningful for CREATEd words only.  A created word stores a POINTER
-# to its data field and >body follows it; a value/constant/colon word keeps
-# something else in that slot, so >body hands back a plausible NUMBER that is
-# not an address (@ on it faults).  The standard leaves those cases undefined
+# to its data field and >body follows it; a value or a constant keeps its number
+# in that cell and a colon word has none, so >body hands back a plausible NUMBER
+# that is not an address (@ on it faults).  The standard leaves those cases undefined
 # and gforth answers differently — it returns a real address for every word,
 # which it can because its bodies sit at a fixed offset from the xt and ours
 # do not.  Pinned here so the divergence is a decision, not a surprise.
@@ -5954,7 +5954,7 @@ else
 fi
 
 # A guard fault on the SAME LINE as a forget must not resurrect the forgotten
-# words: (restore-dict) re-anchors the recovery snapshot.
+# words: (dict-restore) re-anchors the recovery snapshot.
 fm_out=$( printf 'marker m\n: x 1 ;\nm +\nx .\n: y 2 ;\ny .\nbye\n' \
     | BASICFORTH_SESSION=1 timeout 5 $FORTH 2>&1 )
 if [[ "$fm_out" == *"stack underflow"* && "$fm_out" == *"? x"* && "$fm_out" == *"2  ok"* ]]; then
@@ -6797,6 +6797,25 @@ if [[ "$mk_marker" == "0" && "$mk_keeper" == "1" ]]; then
 else
     printf "  ${RED}FAIL${NC}  marker rollback captured\n    marker-lines: %q  keeper: %q\n" "$mk_marker" "$mk_keeper"; ((failed++))
 fi
+# What a line lays down counts whichever region it goes to. A line that ends inside
+# `[` leaves the definition open with STATE 0, so each line of it is judged alone,
+# and the later ones have no word to show: only code.
+mk_saved() {  # <lines typed> -> the file that SAVE writes, its lines joined by |
+    local d; d="$(mktemp -d)"
+    ( cd "$d" && printf '%s\nsave mod.fs\nbye\n' "$1" \
+        | BASICFORTH_SESSION=1 BASICFORTH_PATH="$FORTH_LIB" timeout 5 $sv_forth >/dev/null 2>&1
+      tr '\n' '|' < mod.fs )
+    rm -rf "$d"
+}
+hw_check "a definition that a line leaves inside [ is saved whole" \
+    "($(mk_saved ': foo [ 1
+2 + ] literal
+5 + ;
+foo .'))"  "(: foo [ 1|2 + ] literal|5 + ;|)"
+hw_check "a line that runs a marker and lays down less than that gave back is not saved" \
+    "($(mk_saved 'marker -m
+: a 1 ;
+-m 150 allot'))"  "(marker -m|: a 1 ;|)"
 if [[ "$mk_verbs" == "0" ]]; then
     printf "  ${GREEN}PASS${NC}  the module verbs do not capture themselves\n"; ((passed++))
 else
@@ -8937,22 +8956,37 @@ dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
     assert_contains "dis primitive: banner" \
         "$(printf '%s\ndis dup' "$dis_pre")"  "(in the binary)"
     # stage 2: inline data is split out of the stream, not decoded as code.
-    # A CONSTANT is the probe for that now, because a plain number compiles to
-    # an immediate with no inline data at all (2026-08-15). The constant's cell
-    # is the case that MUST still split -- when the disassembler's calibration
-    # probe was left as `: five 5 ;` it silently stopped resolving and printed
-    # a constant's 8 data bytes as three bogus instructions.
-    assert_contains "dis splits a constant's inline cell" \
-        "$(printf '%s\n42 constant answer\ndis answer' "$dis_pre")"  "literal: 42"
-    assert_contains "dis keeps the ret after a constant's cell" \
-        "$(printf '%s\n42 constant answer\ndis answer' "$dis_pre")"  "ret"
+    # A constant, a variable and their kin have the same code. What tells them apart
+    # is two cells of data behind it, which are printed as what they are.
+    dis_data="$dis_pre
+42 constant kk variable vv 5 value uu defer dd defer de ' dup is de
+: mk create , does> @ ; 6 mk ww : dk constant does> 1+ ; 7 dk wk"
+    for dis_w in 'kk|pushes: 42|then: return' 'vv|pushes: its body|then: return' 'uu|pushes: 5|then: return' \
+                 'dd|action: no named word|then: execute' 'de|action: dup|then: execute' \
+                 'ww|pushes: its body|then: does> of mk' 'wk|pushes: 7|then: does> of dk'; do
+        IFS='|' read -r dis_w dis_a dis_b <<< "$dis_w"
+        dis_out=$(run_forth "$dis_data
+dis $dis_w" | sed '/^> /d')
+        hw_check "dis shows the data of $dis_w: $dis_a, $dis_b" \
+            "$(grep -cF "\\ $dis_a" <<< "$dis_out") $(grep -cF "\\ $dis_b" <<< "$dis_out") $(grep -c '[\] lit$' <<< "$dis_out")"  "1 1 0"
+    done
+    assert_absent "dis shows no such cells for a colon word" \
+        "$(printf '%s\n: w 5 ;\ndis w' "$dis_pre")"  "then: "
     # ...and a plain number is now an immediate: no call, and no cell to split.
     # Asserted as an ABSENCE because the instruction that replaced it differs
     # per architecture (movq $0x5 against movz #5), and this suite runs on both.
     assert_absent "dis: a number compiles no call to lit" \
         "$(printf '%s\n: five 5 ;\ndis five' "$dis_pre")"  "literal: 5"
-    assert_contains "dis decodes inline strings" \
-        "$(printf '%s\n: greet ." hi there" ;\ndis greet' "$dis_pre")"  's" hi there"'
+    # The text of a string is found by the address the code holds.
+    for dis_w in 's"|hi there"|s" hi there"' '."|hi there"|s" hi there"' 'abort"|hi there"|s" hi there"' \
+                 'c"|hi there"|c" hi there"' 's\"|hi\tth\"re"|s" hi.th"re"' 's"|"|s" "' \
+                 's"|0123456789012345678901234567890123456789abc"|s" 0123456789012345678901234567890123456789..."'; do
+        IFS='|' read -r dis_w dis_a dis_b <<< "$dis_w"
+        dis_out=$(run_forth "$dis_pre
+: greet $dis_w $dis_a ;
+dis greet" | sed '/^> /d')
+        hw_check "dis shows the text of a string: $dis_w $dis_a"  "$dis_out"  "\\ $dis_b"
+    done
     assert_contains "dis names an xt literal" \
         "$(printf "%s\n: runner ['] dup execute ;\ndis runner" "$dis_pre")"  "xt: dup"
     # An address compiled in place has the word's name looked up for it. The
@@ -8973,6 +9007,15 @@ dis t" | sed '/^> /d'; }
         dis_n=vv; [[ $dis_w == *uu* ]] && dis_n=uu
         hw_check "dis names what an instruction works on: ${dis_w#"$dis_on "}"  "$(dis_in "$dis_w")"  "\\ $dis_n"
     done
+    # Each once. On ARM64 the address of a cell is in two instructions, and the first
+    # holds only that of its page, which can lie in the body of some other word.
+    if [ "$OPT_MODE" = "off" ]; then dis_exp='\ vv \ @ \ uu \ dd \ ww \ big'
+    else dis_exp='\ vv \ uu \ dd \ ww \ does> of mk \ big + 4096'; fi
+    hw_check "dis names an address once, and not its page" \
+        "$(run_forth "$dis_pre
+create big 9000 allot  variable vv 5 value uu defer dd : mk create , does> @ ; 6 mk ww
+: t vv @ uu dd ww big $([ "$OPT_MODE" = "off" ] || echo '4096 + ') ;
+dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' ')"  "$dis_exp "
     dis_buf="create buf 40 allot create nx 1 , : t"
     if [ "$OPT_MODE" = "off" ]; then dis_exp='\ buf'; else dis_exp='\ buf + 16'; fi
     hw_check "dis names a place inside a buffer" \
@@ -8983,6 +9026,19 @@ dis t" | sed '/^> /d')"  "$dis_exp"
         "$(run_forth "$dis_pre
 $dis_buf buf 40 + ;
 dis t" | sed '/^> /d' | grep -c 'buf + ')"  "0"
+    # A header is not where a body ends: the words in between have no data.
+    if [ "$OPT_MODE" = "off" ]; then dis_exp='\ buf'; else dis_exp='\ buf + 39'; fi
+    for dis_w in 'variable' '5 constant' '5 value' 'defer' 'create'; do
+        dis_buf2="create buf 40 allot : sq dup * ; $dis_w nx :noname 5 ; drop : t"
+        hw_check "dis: the last byte of a buffer, a colon word, and then: $dis_w" \
+            "$(run_forth "$dis_pre
+$dis_buf2 buf 39 + c@ ;
+dis t" | sed '/^> /d')"  "$dis_exp"
+        hw_check "dis: ...and the next one is not in the buffer" \
+            "$(run_forth "$dis_pre
+$dis_buf2 buf 40 + ;
+dis t" | sed '/^> /d' | grep -c 'buf + ')"  "0"
+    done
     dis_calls=$(dis_in "kk vv uu ww" | grep -cE "(call|bl)[[:space:]].*[\\] (kk|vv|uu|ww)")
     dis_num=$(dis_in kk | grep -c "0x2a")
     if [ "$OPT_MODE" = "off" ]; then dis_exp="4 0"; else dis_exp="0 1"; fi
@@ -8996,7 +9052,7 @@ dis t" | sed '/^> /d' | grep -c 'buf + ')"  "0"
         "$(dis_in "postpone vv 5 0= drop" | grep -c '[\] nt: vv') $(dis_in "postpone vv" | grep -c '[\] nt: vv') $(dis_in "{: a b :} postpone vv" | grep -c '[\] nt: vv')"  "1 1 1"
     hw_check "dis reads a word of every kind to its end" \
         "$(run_forth "$dis_kinds
-: t kk vv uu dd ww s\" xyz\" 2drop 5 ;
+: t kk vv uu dd ww s\" xyz\" type 5 ;
 dis t" | sed '/^> /d' | grep -E 'bytes at|s" xyz|ret' | wc -l)"  "3"
     assert_error  "dis unknown word" \
         "$(printf '%s\ndis nosuchword' "$dis_pre")"  "? nosuchword"
@@ -9161,7 +9217,7 @@ else
 fi
 # A file that merely leaves STATE set has no definition to name and nothing to
 # roll back — it must still report, and must not restore the dictionary from a
-# stale colon_dsp/saved_here. A stray `]` was the usual way to get there until
+# stale colon_dsp/dict_anchor. A stray `]` was the usual way to get there until
 # `]` began refusing with no definition open (2026-12-14); storing to STATE is
 # what is left, and the stray `]` is now reported on its own line instead.
 unb_out=$(printf 'state @ .\nok1 .\nbye\n' | BASICFORTH_SESSION=1 \
@@ -9220,12 +9276,12 @@ if [[ "$unm_out" == *"definition not closed: bad"* && "$unm_out" == *"0  ok"* \
 else
     printf "  ${RED}FAIL${NC}  multi-line unclosed partial header\n    Got: %q\n" "$unm_out"; ((failed++))
 fi
-# ...and dropping that header must not reach an INHERITED one. saved_latest
+# ...and dropping that header must not reach an INHERITED one. dict_anchor
 # can BE the caller's still-open definition, since the included file's own `:`
 # is what recorded it — unlinking that deletes work in progress and leaves `;`
 # with a broken chain (it segfaulted). The file is included twice on purpose:
 # the second load adds no require sentinel, so LATEST is not shifted and
-# saved_latest lands squarely on the caller's open definition.
+# dict_anchor lands squarely on the caller's open definition.
 # REWRITTEN 2026-08-16, and honestly labeled: the version before this one used
 # `include` for both loads, and `include` is the FORTH wrapper, which refuses
 # outright when a definition is open ("load it before, or after, the
@@ -9509,7 +9565,8 @@ assert_contains "unwind: data-stack underflow (guard page)" "1 1 (lframe) drop
 assert_contains "unwind: data-stack overflow (guard page)" ": t 1 1 (lframe) begin 1 again ;
 t
 (lp@) (lp0@) = ."                                                        "-1"
-assert_contains "unwind: dictionary full" ": t 1 1 (lframe) begin 1 , again ;
+assert_contains "unwind: data space full" ": t 1 1 (lframe) begin 1 , again ;
+here 10000 + (regions) 40 + !
 t
 (lp@) (lp0@) = ."                                                        "-1"
 
@@ -9780,7 +9837,7 @@ if [[ "$lb_out" == *"note: local i"* ]]; then
 else
     printf "  ${RED}FAIL${NC}  locals: an aborted load does not wedge the loading flag\n    Got: %q\n" "$lb_out"; ((failed++))
 fi
-# ...nor does a dictionary exhausted MID-LOAD while interpreting. dict_full
+# ...nor does data space exhausted MID-LOAD while interpreting. data_full
 # returns to the REPL by two routes, and the "were we compiling?" test guards
 # only one of them -- so clearing the flag under that test skipped exactly the
 # interpreting case. `[` also makes STATE 0 inside an open definition, so the
@@ -9793,29 +9850,29 @@ printf 'create ldblob unused 1000 + allot\n' > "$ld_dir/full.fs"
 ld_out=$(printf 's" %s/full.fs" included\n: ldafter {: i :} i ;\nbye\n' "$ld_dir" \
     | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1)
 rm -rf "$ld_dir"
-if [[ "$ld_out" == *"dictionary full"* && "$ld_out" == *"note: local i"* ]]; then
-    printf "  ${GREEN}PASS${NC}  locals: ...nor a dictionary exhausted mid-load\n"; ((passed++))
+if [[ "$ld_out" == *"data space full"* && "$ld_out" == *"note: local i"* ]]; then
+    printf "  ${GREEN}PASS${NC}  locals: ...nor data space exhausted mid-load\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  locals: ...nor a dictionary exhausted mid-load\n    Got: %q\n" "$ld_out"; ((failed++))
+    printf "  ${RED}FAIL${NC}  locals: ...nor data space exhausted mid-load\n    Got: %q\n" "$ld_out"; ((failed++))
 fi
-# dict_full rolls back the OPEN DEFINITION too, not just the compile state.
-# `[` interprets inside an open definition, so a dictionary exhausted there
+# data_full rolls back the OPEN DEFINITION too, not just the compile state.
+# `[` interprets inside an open definition, so data space exhausted there
 # left the partial header alive: the definition-open guard then refused every
 # later definition and the session was wedged, with nothing on screen saying
 # why. STATE alone cannot answer "is a definition open" -- LATEST's hidden bit
 # has to be checked with it, as the ` ok` suppression already does.
-dw_out=$(printf ': dwfill 40000 0 do 1 , loop ;
-: dwt {: a :} [ dwfill dwfill dwfill dwfill dwfill dwfill dwfill dwfill ] a ;
+dw_out=$(printf ': dwfill 1000 0 do 1 , loop ;  here 4000 + (regions) 40 + !
+: dwt {: a :} [ dwfill ] a ;
 : dwnext 5 . ;
 dwnext
 bye\n' | BASICFORTH_PATH="$FORTH_LIB" timeout 30 $FORTH 2>&1 | sed '/^> /d; /^\.\.\. /d')
 # Echo stripped above: run_forth captures the ECHOED input too, and
 # `: dwnext 5 . ;` contains a "5" -- so this passed without dwnext ever running.
-if [[ "$dw_out" == *"dictionary full"* && "$dw_out" == *"5"* \
+if [[ "$dw_out" == *"data space full"* && "$dw_out" == *"5"* \
       && "$dw_out" != *"definition still open"* ]]; then
-    printf "  ${GREEN}PASS${NC}  locals: dictionary full inside [ ] does not wedge the session\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  locals: data space full inside [ ] does not wedge the session\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  locals: dictionary full inside [ ] does not wedge the session\n    Got: %q\n" "$(echo "$dw_out" | tail -4)"; ((failed++))
+    printf "  ${RED}FAIL${NC}  locals: data space full inside [ ] does not wedge the session\n    Got: %q\n" "$(echo "$dw_out" | tail -4)"; ((failed++))
 fi
 
 # =========================================================================
@@ -11541,16 +11598,7 @@ assert_result 's\" and c": compiling leaves those buffers alone' \
 assert_result 's\": it does not write over what WORD returned' \
     'bl word abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz s\" 012345678901234567890" 2drop count type ." |"' \
     "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz|"
-assert_error  's\": no room left for the text' 'unused 100 - allot
-: t s\" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;'  "dictionary full"
-# The space above HERE holds the start of the text, but not the whole of it.
-for cext_w in 's\"' 'c"'; do
-    assert_result "$cext_w: ...and nothing is written past the end" \
-        ": past 0 here unused + 24 over + swap do  i c@ [char] Q = +  loop ;
-: t [ unused 60 - allot ] $cext_w QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\" ;
-past ."                                                        "dictionary full
-0 "
-done
+# ...the end of the string space is under "Strings Outside The Code".
 
 # --- c" ------------------------------------------------------------------
 assert_result 'c": a counted string'                           ': t c" abc" ; t c@ . t count type ." |" depth .'  "3 abc|0"
@@ -12126,9 +12174,11 @@ assert_result "type code: a variable is 5"        "variable w $nt"            "1
 assert_result "type code: does> makes it 6"       ": mk create , does> @ ; 5 mk w $nt"  "106"
 assert_result "type code: a 2constant is 6"       "1 2 2constant w $nt"       "106"
 assert_result "type code: does> on a constant"    ": d does> 1+ ; 5 constant w d $nt"   "106"
-# does> on a colon definition overwrites the middle of it: still plain code.
+# does> on a colon definition is refused, and the word is left as it was.
 assert_result "type code: does> leaves a colon word 0" \
-    ": d does> 1+ ; : w 1 2 3 4 5 ; d $nt"  "100"
+    ": d does> 1+ ; : w 1 2 3 4 5 ; d
+$nt"  "does>: the newest word is a colon definition
+100"
 # A marker run between create and does> leaves LATEST at an older word, which is
 # not the word being patched and must keep its own code.
 assert_result "type code: does> spares an unrelated word" \
@@ -12145,7 +12195,7 @@ assert_result "a word of each kind, compiled" \
 : t k v ! v @ u d w c @ + + + + ; t . 30 to u t .'  "33 56"
 
 # The table has an entry for every code the four bits can hold. The ones that
-# belong to a data word read its stub, so a colon word can only try the others.
+# belong to a data word read its record, so a colon word can only try the others.
 assert_result "every other type code compiles a reference that runs" \
 ': w 3 ; (latest@) 9 + constant f2
 variable sum 0 sum !
@@ -12156,11 +12206,11 @@ variable sum 0 sum !
 # How many bytes a definition holding one reference takes, plus 100: the only
 # sign, without a disassembler, that the reference is not a call to the word.
 cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create w 4 , patch
-: sz here swap - 100 + . ;'
+: sz (code-here) swap - 100 + . ;'
 cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
-case "$OPT_MODE $(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$OPT_MODE $(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     "on 101"*)   cp_want="112 112 115 107 116" cp_onoff="106 112 106" ;;
-    "on 112"*)   cp_want="120 120 120 120 120" cp_onoff="116 120 116" ;;
+    "on 112"*)   cp_want="120 124 124 124 124" cp_onoff="116 120 116" ;;
     "off 101"*)  cp_want="106 106 106 106 106" cp_onoff="106 112 106" ;;
     "off 112"*)  cp_want="116 116 116 116 116" cp_onoff="116 120 116" ;;
     *)           cp_want="unknown"             cp_onoff="unknown" ;;
@@ -12181,6 +12231,23 @@ assert_result "(optimize) off makes the next reference a call, and only that" \
     "$cp_kinds
 0 (optimize) ! : t1 k ; ' t1 sz  true (optimize) ! : t2 k ; ' t2 sz  0 (optimize) ! : t3 k ; ' t3 sz"  "$cp_onoff"
 
+# ARM64 puts the low 12 bits of an address in the load or store that goes there, if
+# they are a multiple of its size: the first and the last cell of a page, and the
+# places inside a body that are no multiple of anything. `at` puts the cell of the
+# next value there; the body of a created word is two cells further on.
+cp_at='align here 5 value z1 '\'' z1 8 - @ swap - constant dist
+: at ( u -- ) align dist - here - 4095 and allot ;  : lo ( xt -- ) 8 - @ @ 4095 and . ;'
+assert_result "in place: at the first and the last cell of a page" "$cp_at
+0 at 5 value v0  4088 at 6 value v8  0 at defer d0  4088 at defer d8  ' 1+ dup is d0 is d8
+4080 at create c0 70 ,  4072 at create c8 80 ,  : mk create , does> @ ;  4080 at 90 mk w0  4072 at 100 mk w8
+: t v0 d0 . v8 d8 . c0 @ . c8 @ . w0 . w8 .  9 to v0 3 +to v8 v0 . v8 .  1 c0 +! 2 c8 ! c0 @ . c8 c@ . ;
+' v0 8 - @ 4095 and .  ' v8 8 - @ 4095 and .  ' c0 lo ' c8 lo ' w0 lo ' w8 lo  t" \
+"0 4088 0 4088 0 4088 6 7 70 80 90 100 9 9 71 2"
+assert_result "in place: at places that are no multiple of the size" \
+'create b $1122334455667788 , $99AABBCCDDEEFF00 ,
+: t b @ . b 1+ @ . b 3 + l@ . b 5 + w@ . b 7 + c@ . 0 b 1+ w! b @ . 0 b 9 + l! b 8 + @ . -1 b 5 + ! b @ . b 8 + @ . 1 b 3 + +! b @ . ;
+hex t'  "1122334455667788 11223344556677 22334455 2233 11 1122334455000088 -6655450000000000 -BBAAFFFF78 -6655440000000001 -BBA9FFFF78"
+
 # A number too wide for one short immediate, on both sides of zero.
 assert_result "in place: constants of every width" \
 '5000000000 constant a -5000000000 constant b -7 constant c 2147483648 constant d -2147483648 constant e
@@ -12193,7 +12260,7 @@ assert_result "in place: constants of every width" \
 # compile a reference to LATEST itself, and that has to be a call, or the does>
 # that follows would leave it stale. The size of a bare compile, says which.
 assert_result "a reference to LATEST is a call" \
-'create w 5 , here -1 state ! w [ here swap - here '\'' w compile, here swap - = 100 + .'  "99"
+'create w 5 , (code-here) -1 state ! w [ (code-here) swap - (code-here) '\'' w compile, (code-here) swap - = 100 + .'  "99"
 assert_result "a reference compiled after does> runs the does> code" \
 ': patch does> @ 1+ ; create w 41 , patch : t w ; t .'  "42"
 assert_result "does> after a later definition leaves a compiled reference alone" \
@@ -12253,15 +12320,16 @@ assert_result "in place next to locals, recurse, control flow and strings" \
 assert_result "in place inside begin while repeat and ?do" \
 '5 constant k variable v 0 value u : t 0 v ! begin v @ k < while 1 v +! u 2 + to u repeat u . v @ . k k ?do 9 . loop ; t'  "10 5"
 
-# Every routine stops at the end of the dictionary, and the line is rolled back.
+# Every routine stops at the end of the code region, and the line is rolled back.
+# The region is made to end where the test wants it to.
 for cp_w in k c u d w; do
-    assert_result "dictionary full in a run of: $cp_w" \
+    assert_result "code space full in a run of: $cp_w" \
         "$cp_kinds
-: many 60 0 do s\" $cp_w\" evaluate loop ; immediate
-unused 200 - allot
+: many 60 0 do s\" $cp_w\" evaluate loop ; immediate  (regions) 8 + constant lim
+(code-here) 200 + lim !
 : t many ;
-unused 100 + .
-: t2 k 100 + . ; t2"  "dictionary full
+lim @ (code-here) - 100 + .
+: t2 k 100 + . ; t2"  "code space full
 300  ok
 105"
 done
@@ -12351,6 +12419,185 @@ assert_result "(optimize) can be changed while running" \
 '42 constant k 0 (optimize) ! : a k ; true (optimize) ! : b k ; a b + .'  "84"
 
 # =========================================================================
+section "Data Words: Code and Cells"
+# =========================================================================
+# A constant, a variable, a created word, a value, a deferred word and a does>
+# child have the same few instructions and snap what they work on in two cells of
+# data (docs/Defining_Words.md). Everything here runs with the optimizations on
+# and again with them off, whichever way the suite was started.
+#
+# code gives a word's instructions and their length, from its header. snap notes
+# the bytes of them, and kept? says if they are the same as before. lits counts
+# the calls to forth_lit in them; where that is comes from a definition that
+# holds a tick.
+dw_pre=': code ( xt -- a u )  (xt>nt) 0= if 0 0 else (nt>code) then ;
+create kept 200 allot
+: snap ( xt -- )  code kept swap cmove ;
+: kept? ( xt -- )  code dup 0> -rot kept over compare 0= and if ." same " else ." CHANGED " then ;
+:noname ['\''] dup drop ; constant probe
+probe c@ $E8 = constant x86?
+: sx ( u bit -- n )  2dup and if 2* - else drop then ;
+: calls ( a -- a2 )
+    x86? if  dup c@ $E8 <> if drop 0 exit then  dup 1+ l@ $80000000 sx + 5 + exit  then
+    dup l@ $FC000000 and $94000000 <> if drop 0 exit then
+    dup l@ $3FFFFFF and $2000000 sx 4 * + ;
+probe x86? 0= 4 and + calls constant lit
+: lits ( xt -- )  0 swap code over + swap ?do  i calls lit = if 1+ then  x86? if 1 else 4 then +loop  . ;
+: ones 1111 ; : twos 2222 ;
+5 constant k   variable v  50 v !   create c 60 ,   7 value u   defer d  '\'' ones is d
+: mk create , does> @ 1+ ;   80 mk w
+: p1 does> @ 100 + ;  : p2 does> @ 200 + ;       \ for a created word
+: q1 does> 1000 + ;  : q2 does> 2000 + ;         \ for one that pushes a number
+: x1 does> execute 1+ ;  : x2 does> execute 2 + ;'
+dw() {
+    local out="" m
+    for m in true false; do
+        out+="$(run_forth "$dw_pre
+$m (optimize) !
+$2" | sed '/^> /d; /^\.\.\. /d; s/ *ok$//; s/redefined [^ ]* *//g' | tr -s '\n ' ' ')|"
+    done
+    hw_check "data words: $1"  "[$out]"  "[$3 |$3 |]"
+}
+
+# The check itself: a definition with one literal cell in it has one such call.
+dw "lits finds a call to forth_lit"         ': t ['\''] dup drop ; '\'' t lits  : t2 5 ; '\'' t2 lits'  "1 0"
+dw "no code of theirs calls forth_lit"      "defer e ' k lits ' v lits ' c lits ' u lits ' d lits ' e lits ' w lits"  "0 0 0 0 0 0 0"
+dw "to, typed and compiled, writes no code of the value" \
+    "' u snap 8 to u ' u kept? : t to u ; 9 t ' u kept? u ."  "same same 9"
+dw "is, typed and compiled, writes no code of the deferred word" \
+    "' d snap ' twos is d ' d kept? : t is d ; ' ones t ' d kept? d ."  "same same 1111"
+dw "defer! writes no code of the deferred word" \
+    "' d snap ' twos ' d defer! ' d kept? d ."  "same 2222"
+dw "does> writes no code of a created word, once or twice" \
+    "create x 5 , ' x snap p1 ' x kept? x . p2 ' x kept? x ."  "same 105 same 205"
+dw "...nor of a constant, a value or a deferred word" \
+    "5 constant x ' x snap q1 ' x kept? x . 6 value y ' y snap q1 ' y kept? y .
+defer z ' ones is z ' z snap x1 ' z kept? z ."  "same 1005 same 1006 same 1112"
+
+# Each kind, reached by its xt: typed, compiled, and as the action of another word.
+dw "execute, typed"                         "' k execute . ' v execute @ . ' c execute @ . ' u execute . ' d execute . ' w execute ."  "5 50 60 7 1111 81"
+dw "execute of a tick in a definition"      ": t ['] k execute . ['] v execute @ . ['] c execute @ . ['] u execute . ['] d execute . ['] w execute . ; t"  "5 50 60 7 1111 81"
+dw "as the action of a deferred word"       "defer e ' k is e e . ' v is e e @ . ' c is e e @ . ' u is e e . ' d is e e . ' w is e : t e . ; t"  "5 50 60 7 1111 81"
+dw "through compile,"                       ": x, compile, ; immediate : t [ ' k ] x, [ ' u ] x, [ ' d ] x, [ ' w ] x, . . . . ; t"  "81 1111 7 5"
+dw "they leave the stack as they should"    ": t 9 k drop v drop c drop u drop d drop w drop . depth . ; t 9 ' k execute drop ' u execute drop ' d execute drop ' w execute drop . depth ."  "9 0 9 0"
+dw "a constant of every width, by its xt"   "-1 constant a 5000000000 constant b -1 1 rshift negate constant e 0 constant f ' a execute . ' b execute . ' e execute . ' f execute ."  "-1 5000000000 -9223372036854775807 0"
+dw "with the stack full they overflow"      ": t begin ['] k execute again ; t
+depth . : t2 begin ['] u execute again ; t2
+depth ."  "stack overflow 0 stack overflow 0"
+
+# >body and the words that go by an xt.
+dw ">body of each created kind"             "' v >body v = . ' c >body c = . ' c >body @ . ' w >body @ . : t ['] v >body ['] c >body ['] w >body ; t @ . @ . @ ."  "-1 -1 60 80 80 60 50"
+dw ">body is where the word began, and on a cell" "create x here x = . ' x >body here = . here 7 and ."  "-1 -1 0"
+dw ">body before and after does>"           "create x 5 , ' x >body p1 ' x >body = . ' x >body @ ."  "-1 5"
+dw ">body of a value and a constant"        "' u >body . 8 to u ' u >body . ' k >body ."  "7 8 5"
+dw ">body of other words comes back"        "' dup >body drop ' ones >body drop depth ."  "0"
+
+# to, is, defer!, defer@ and action-of.
+dw "to, typed: every way to read the value" ": t u ; 8 to u u . t . ' u execute ."  "8 8 8"
+dw "to, compiled: every way to read it"     ": t u ; : s to u ; : s8 8 to u ; 9 s u . t . ' u execute . s8 u . t . ' u execute ."  "9 9 9 8 8 8"
+dw "is, typed: every way to run it"         ": t d ; ' twos is d d . t . ' d execute ."  "2222 2222 2222"
+dw "is, compiled: every way to run it"      ": t d ; : s is d ; : s2 ['] twos is d ; s2 d . t . ' d execute . ' ones s d . t . ' d execute ."  "2222 2222 2222 1111 1111 1111"
+dw "defer!, typed and compiled"             ": t d ; : s ['] d defer! ; ' twos ' d defer! t . ' ones s t ."  "2222 1111"
+dw "defer@ and action-of, typed and compiled" "' d defer@ ' ones = . action-of d ' ones = . ' twos is d : t ['] d defer@ ; t ' twos = . action-of d ' twos = ."  "-1 -1 -1 -1"
+dw "to on a deferred word sets its action"  "' twos to d d . : t to d ; ' ones t d ."  "2222 1111"
+dw "each value and deferred word has its own" "1 value a 2 value b defer e defer f 3 to a 4 to b ' ones is e ' twos is f a . b . e . f . u . d ."  "3 4 1111 2222 7 1111"
+dw "an uninitialized one still says so"     "defer e ' e execute
+: t e ; t
+' ones is e t ."  "e: uninitialized deferred word e: uninitialized deferred word 1111"
+dw "see reports what a deferred word runs"  "defer e see e ' ones is e see e"  "see: e defined, but no source captured \\ currently: uninitialized see: e defined, but no source captured \\ currently: ' ones is e"
+for dw_x in 'k' 'v' 'u' 'w' 'ones' 'dup'; do
+    dw "defer! refuses what is no deferred word: $dw_x" "' dup ' $dw_x defer!
+u . ' ones ' d defer! d ."  "defer!: not a deferred word 7 1111"
+done
+dw "defer! refuses one that does> has changed" "defer e x1 ' dup ' e defer!"  "defer!: not a deferred word"
+for dw_x in 'k' 'v' 'c' 'u' 'w' 'ones' 'dup'; do
+    dw "defer@ refuses what is no deferred word: $dw_x" "' $dw_x defer@
+depth . ' d defer@ ' ones = ."  "defer@: not a deferred word 0 -1"
+done
+dw "defer@ refuses it when compiled, and can be caught" ": t defer@ ; ' k ' t catch . drop ' d t ' ones = ."  "defer@: not a deferred word -1 -1"
+dw "defer@ refuses one that does> has changed" "defer e ' ones is e x1 ' e defer@"  "defer@: not a deferred word"
+
+# does> on a colon definition or a :noname has nothing to change: an error, and
+# the word still runs as it was written.
+dw "does> refuses a colon definition, which stays as it was" ": x 1 2 3 4 5 6 7 8 + + + + + + + ; q1
+x . q2
+x . : y x ; y ."  "does>: the newest word is a colon definition 36 does>: the newest word is a colon definition 36 36"
+dw "does> refuses an empty colon definition" ": x ; q1
+5 x . depth ."  "does>: the newest word is a colon definition 5 0"
+dw "does> refuses a :noname, which stays as it was" "variable h :noname 1 2 3 4 5 6 7 8 + + + + + + + ; h ! q1
+h @ execute . depth ."  "does>: the newest word is a colon definition 36 0"
+dw "does> refuses the defining word itself" ": x does> 1+ ; x
+5 constant j x j ."  "does>: the newest word is a colon definition 6"
+dw "does> on a colon definition can be caught" ": x 5 ; ' q1 catch . x ."  "does>: the newest word is a colon definition -1 5"
+
+# does>. A reference to a word while it is LATEST, which only `-1 state !` can
+# compile, has to be a call, since does> can still change what the word does.
+dw "a reference to LATEST calls the word, which a later does> changes" \
+    "create x 5 , (code-here) -1 state ! x [ calls ' x = . ' x p1 execute ."  "-1 105"
+dw "references compiled after it run the new code, older words keep theirs" \
+    ": o c @ ; create x 5 , p1 : t x ; t . o . create y 6 , p2 : t2 x y ; t2 . . t ."  "105 60 206 105 105"
+dw "a tick taken before does> follows it"   "create x 5 , ' x p1 execute ."  "105"
+dw "does> twice: the last one holds"        "create x 5 , ' x p1 x . dup execute . p2 x . execute . : t x ; t ."  "105 105 205 205 205"
+dw "does> on a constant, twice"             "5 constant x ' x q1 x . dup execute . q2 1 , x . execute . : t x ; t ."  "1005 1005 2005 2005 2005"
+dw "does> on a value, twice"                "5 value x ' x q1 x . dup execute . q2 1 , x . execute . : t x ; t ."  "1005 1005 2005 2005 2005"
+dw "does> on a deferred word, twice"        "defer x ' ones is x ' x x1 x . dup execute . x2 1 , x . execute . : t x ; t ."  "1112 1112 1113 1113 1113"
+dw "each child keeps its own"               ": arr create cells allot does> swap cells + ; 3 arr a 3 arr b 7 1 a ! 8 1 b ! 1 a @ . 1 b @ . 1 ' a execute @ . 1 ' b execute @ ."  "7 8 7 8"
+
+# marker
+dw "marker forgets words of every kind"     "marker m 1 constant k variable v 2 v ! create c 3 , 4 value u defer d ' twos is d 5 mk w m k . v @ . c @ . u . d . w ."  "5 50 60 7 1111 81"
+dw "...leaves the older ones their cells, and gives the room back" \
+    "unused marker m 1 constant kk 2 value uu defer dd create cc 5 mk ww 8 to u ' twos is d m unused = . u . d . 3 value uu uu . : t uu ; 4 to uu t ."  "-1 8 2222 3 4"
+
+# The end of the data region, at each place in each kind: some do not fit, some do,
+# none runs past the end, and what was there before is as it was.
+for dw_x in "5 constant" "5 value" "variable" "create" "defer" "5 mk"; do
+    dw_src="$dw_pre
+variable past  : fill unused swap - allot ;"
+    for i in {0..64..2}; do dw_src+="
+marker gone $i fill $dw_x a unused 0< past +!
+gone u . d . 100000 unused < ."; done
+    dw_src+="
+past @ 100 + ."
+    dw_out=$(run_forth "$dw_src" | sed '/^> /d')
+    dw_no=$(grep -c '^data space full' <<< "$dw_out")
+    hw_check "data words: the data space full in the middle of: $dw_x" \
+        "$(grep -c '7 1111 -1' <<< "$dw_out") $((dw_no > 5 && dw_no < 33)) $(tail -1 <<< "$dw_out")"  "33 1 100 "
+done
+# The same for the end of the code region, where the stub goes.
+for dw_x in "5 constant" "5 value" "variable" "create" "defer" "5 mk"; do
+    dw_src="$dw_pre
+variable past  (regions) 8 + constant lim  lim @ constant end"
+    for i in {0..96..3}; do dw_src+="
+marker gone (code-here) $i + lim ! $dw_x a (code-here) lim @ > past +!
+end lim ! gone u . d . (code-here) 100000 + end < ."; done
+    dw_src+="
+past @ 100 + ."
+    dw_out=$(run_forth "$dw_src" | sed '/^> /d')
+    dw_no=$(grep -c '^code space full' <<< "$dw_out")
+    hw_check "data words: the code space full in the middle of: $dw_x" \
+        "$(grep -c '7 1111 -1' <<< "$dw_out") $((dw_no > 5 && dw_no < 33)) $(tail -1 <<< "$dw_out")"  "33 1 100 "
+done
+
+# A worker may run to and is, and a definition of the REPL's that names the words
+# may be compiled at the same time. The two meet: the worker goes on until it is
+# told to stop, and the counts say that both did some work.
+dw_thr=$(printf '%s\n' "$dw_pre" 'require threads.fs
+variable stop  variable turns  variable bad
+: work  begin  turns @ dup to u  1 and if ['\''] ones else ['\''] twos then is d
+        u turns @ <> if 1 bad +! then  1 turns +!  stop @ until ;
+: define  s" : t u drop d dup 1111 = swap 2222 = or 0= if 1 bad +! then k v @ + ;" evaluate ;
+: check  s" t" evaluate 55 <> if 1 bad +! then ;
+'\'' u snap  : u-ok '\'' u kept? ;
+: go  ['\''] work thread drop  begin turns @ until
+      400 0 do s" marker gone" evaluate define check s" gone" evaluate loop
+      turns @ >r  begin turns @ r@ 1000 + > until  r> drop
+      1 stop !  join . . ;
+go bad @ . turns @ 1000 > .  u turns @ 1- = .  d 2222 turns @ 1- 1 and 1111 * - = .
+u-ok 5 to u : after u k + ; after .' \
+    | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d; /^\.\.\. /d; s/ *ok$//; s/redefined [^ ]* *//g' | tr -s '\n ' ' ')
+hw_check "data words: a worker runs to and is while the REPL compiles"  "[$dw_thr]"  "[ 0 0 0 -1 -1 -1 same 10 ]"
+
+# =========================================================================
 section "Tail Calls: What a Program Can See"
 # =========================================================================
 # With the optimizations on, a definition that ends in a call ends in a jump, and
@@ -12362,7 +12609,7 @@ tc_p=': pa 65 emit ; : pb 66 emit ; : pc 67 emit ; : pd 68 emit ; : pe 69 emit ;
 tc() { assert_result "$1" "$tc_p
 $2"  "$3"; }
 # The size of an empty definition says which architecture this is.
-case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     101*) tc_arch=x86 ;;
     112*) tc_arch=arm64 ;;
     *)    tc_arch=unknown ;;
@@ -12469,22 +12716,22 @@ fi
 
 # --- machine code by hand ---
 # One instruction that drops a return address: pop %rax, and ldp x29, x30.
-if [ $tc_arch = x86 ]; then tc_pop='$58 c,'; else tc_pop='$fd c, $7b c, $c1 c, $a8 c,'; fi
-if [ $tc_arch = x86 ]; then tc_nop='$90 c,'; else tc_nop='$1f c, $20 c, $03 c, $d5 c,'; fi
+if [ $tc_arch = x86 ]; then tc_pop='$58 1 (code,)'; else tc_pop='$a8c17bfd 4 (code,)'; fi
+if [ $tc_arch = x86 ]; then tc_nop='$90 1 (code,)'; else tc_nop='$d503201f 4 (code,)'; fi
 tc "a return address dropped by hand-laid code" \
     ": h pa [ $tc_pop ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
 tc "...laid down by a word" \
     ": pop, $tc_pop ; : h pa [ pop, ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
 tc "...by an immediate word" \
     ": pop, $tc_pop ; immediate : h pa pop, ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
-tc "...with allot" \
-    ": h pa [ here $([ $tc_arch = x86 ] && echo '1 allot $58 swap c!' || echo '4 allot $a8c17bfd swap l!') ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
+tc "...eight bytes of it at once" \
+    ": h pa [ $([ $tc_arch = x86 ] && echo '$9090909090909058' || echo '$d503201fa8c17bfd') 8 (code,) ] ; : h1 h ; : h2 h1 pb ; : h3 h2 pc ; [[ h3 ]]"  "[ABC]"
 tc "hand-laid code around calls" \
     ": h [ $tc_nop ] pa [ $tc_nop ] pb ; : h1 h ; : h2 h1 pc ; [[ h2 ]]"  "[ABC]"
 tc "hand-laid code between a call and the end" \
     ": h pa [ $tc_nop ] ; : h1 h pb ; [[ h1 ]]"  "[AB]"
 tc "data laid down inside a definition, and jumped over" \
-    ": h 0 if [ 1234 , 5678 , ] then pa ; : h1 h ; : h2 h1 pb ; [[ h2 ]]"  "[AB]"
+    ": h 0 if [ 1234 8 (code,) 5678 8 (code,) ] then pa ; : h1 h ; : h2 h1 pb ; [[ h2 ]]"  "[AB]"
 
 # --- does> ---
 tc "a does> child in tail position" \
@@ -12597,11 +12844,13 @@ tc "recurse at exit, with hand-laid code after it" \
 tc "recurse in a does> body calls the defining word" \
     ': mk dup 0= if drop pb exit then create , does> pa @ recurse ; 0 mk 5 mk x : t 0 [ '\'' x drop ] mk ; [[ t ]]'  "[B]"
 
-# --- a colon word that does> patches afterwards ---
-# (On x86-64 the patch lands inside an instruction of such a word, which then
-# cannot be run at all; its clean bit is looked at below.)
-[ $tc_arch = arm64 ] && tc "a patched word that returns past its caller" \
-    ': pt does> drop r> drop ; : w 1 2 3 4 2drop 2drop ; pt : t pa w ; : u t pb ; : v u pc ; [[ v ]]'  "[ABC]"
+# --- a colon word that does> is run on ---
+# It is refused, so the word stays clean and a call that ends a definition is
+# still a jump to it.
+tc "a colon word that does> was run on is as it was" \
+    ': pt does> drop r> drop ; : w pa ; pt
+: t w ; : u t pb ; : v u pc ; [[ v ]]'  "does>: the newest word is a colon definition
+[ABC]"
 
 # --- the switch, moved while running ---
 tc "a word compiled with the switch off keeps its rules" \
@@ -12613,7 +12862,7 @@ tc "the switch turned inside a definition" \
 
 # --- a definition given up ---
 tc "an abandoned definition leaves nothing for the next" \
-    ': bad r> [ 1 c, ] 2 0 do unloop unloop nosuchword
+    ': bad r> [ 1 1 (code,) ] 2 0 do unloop unloop nosuchword
 : t pa ; : u t pb ; [[ u ]]'  "[AB]"
 tc "a word that returns past its caller, after an abandoned one" \
     ': bad pa pb nosuchword
@@ -12635,12 +12884,12 @@ section "Tail Calls: What Gets Compiled"
 tj_pre=': p 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : iv invert ; : du dup ; : mi 1- ; : dr drop ;
 : mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
-: u1 ; here '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
+: u1 ; (code-here) '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
 tj() {  # <name> <body> <ways out that are jumps> [<lines to run first>]
     assert_result "$1" "$tj_pre
 $4
-0 (optimize) ! : t1 $2 ; here ' t1 -
-true (optimize) ! : t2 $2 ; here ' t2 - - unit / 100 + ."  "$((100 + $3))"
+0 (optimize) ! : t1 $2 ; (code-here) ' t1 -
+true (optimize) ! : t2 $2 ; (code-here) ' t2 - - unit / 100 + ."  "$((100 + $3))"
 }
 tj "a colon word"                          'p'                 1
 tj "a primitive"                           'depth'             1
@@ -12671,8 +12920,9 @@ tj "exit and end with locals"              '{: a :} a if p exit then p'  2
 tj "recurse at the end"                    'du if mi recurse then p'  1
 tj "recurse, in the word's last place"     'mi recurse'        1
 tj "recurse in a word that is not clean"   'r recurse'   0
-tj "code laid by hand"                     'p [ here 0 c, -1 allot drop ] p'  0
-tj "c, once the definition is closed"      'p'                 1  ': x p ; 5 c, 5 , here drop'
+tj "code laid by hand"                     'p [ 0 0 (code,) ] p'  0
+tj "data laid down in between"             'p [ 5 , 6 c, 7 allot ] p'  1
+tj "...once the definition is closed"      'p'                 1  ': x p ; 5 1 (code,)'
 tj "a does> child is no word to jump to by its xt" "[ ' w compile, ]"  0
 # (does>) is followed by a return that does> compiles, and children enter behind
 # it: the call must stay a call. What follows does> is a way out like another.
@@ -12681,27 +12931,35 @@ tj "a defining word called last"           '5 mk'              1
 
 # A reference to a deferred word is not a call to it, so its size is asked another
 # way: the second of two takes as much room as the first.
-tj_two() {  # <name> <word> <0: the last is a call too, 1: a jump>
+tj_two() {  # <name> <word> <0: the last is a call too, 1: a jump> [<lines to run first>]
     assert_result "$1" "$tj_pre
-true (optimize) ! : t0 ; here ' t0 -  : t1 $2 ; here ' t1 -  : t2 $2 $2 ; here ' t2 -
+$4
+true (optimize) ! : t0 ; (code-here) ' t0 -  : t1 $2 ; (code-here) ' t1 -  : t2 $2 $2 ; (code-here) ' t2 -
 swap 2* - + unit / 100 + ."  "$((100 + $3))"
 }
 tj_two "a deferred word last"              'd'                 0
 tj_two "a colon word last"                 'p'                 1
+# The code a does> child goes on to is the defining word's, and it is that word
+# which is clean or not, whatever else was defined in between.
+tj_dm=': u2 r ; : mk2 create does> drop p ; : u3 r ; : mk3 create does> r> 2drop ; : u4 p ;'
+tj_two "a does> child last"                'x1'                1  "$tj_dm mk2 x1"
+tj_two "...of a word that is not clean"    'x1'                0  "$tj_dm mk3 x1"
+tj_two "...with words defined after it"    'x1'                1  "$tj_dm mk2 x1 mk3 x2 : u5 r ; : mk4 create does> r> 2drop ;"
+tj_two "...and the same, not clean"        'x2'                0  "$tj_dm mk2 x1 mk3 x2 : u5 p ; : mk4 create does> drop p ;"
 
 # The newest word may still be patched by does>, which can only be reached with no
 # definition open: the first of these calls it, the second calls it once it is
 # not the newest any more. The marker makes it the newest again after another.
 assert_result "no jump to a word that does> may still patch" "$tj_pre
 true (optimize) ! : t0 1 drop ;  marker gone : t1 ; gone
-here -1 state ! t0 exit [ here swap - : t1 ;
-here -1 state ! t0 exit [ here swap - - unit / 100 + ."  "101"
+(code-here) -1 state ! t0 exit [ (code-here) swap - : t1 ;
+(code-here) -1 state ! t0 exit [ (code-here) swap - - unit / 100 + ."  "101"
 
 # A definition given up leaves nothing for the next one to inherit.
-tj "after an abandoned definition with hand-laid code"  'p'  1  ': bad [ 1 c, ] nosuchword'
+tj "after an abandoned definition with hand-laid code"  'p'  1  ': bad [ 1 1 (code,) ] nosuchword'
 tj "after an abandoned definition that was not clean"   'p'  1  ': bad r> nosuchword'
 tj "after an abandoned definition with loops open"      'p'  1  ': bad 2 0 do unloop unloop nosuchword'
-tj "after a definition left by abort"                   'p'  1  ': bad r> [ 1 c, abort'
+tj "after a definition left by abort"                   'p'  1  ': bad r> [ 1 1 (code,) abort'
 
 # The same question asked of the header: is this word clean? The bit is kept with
 # the switch on and off, since the switch may be turned for the next definition.
@@ -12718,6 +12976,8 @@ tb ">r r> in balance"                  ': t 1 >r 2 r> 2drop ;'              n
 tb "r@"                                ': t 1 r@ drop ;'                    n
 tb "a call to a word that is not"      ': t p r p ;'                        n
 tb "a deferred word"                   ': t d ;'                            n
+tb "a does> child"                     ': mk create does> drop p ; : u r ; mk x : u2 r ; : t x ;'  y
+tb "a does> child of a word that is not" ': mk create does> r> 2drop ; : u p ; mk x : u2 p ; : t x ;'  n
 tb "execute"                           ": t ['] p execute ;"                n
 tb "compile,"                          ": t [ ' p compile, ] ;"             n
 tb "a loop"                            ': t 3 0 do i drop loop ;'           y
@@ -12732,14 +12992,18 @@ tb "unloop, and on round the loop"     ': t 3 0 do unloop loop ;'           n
 tb "i with no loop"                    ': t i drop ;'                       n
 tb "j in one loop"                     ': t 3 0 do j drop loop ;'           n
 tb "i after unloop"                    ': t 3 0 do unloop i drop exit loop ;'  n
-tb "code laid by hand, with c,"        ': t [ 0 c, ] ;'                     n
-tb "code laid by hand, with ,"         ': t [ 0 , ] ;'                      n
-tb "room made by allot"                ': t [ 8 allot ] ;'                  n
-tb "bytes laid down after it"          ': t p ; 5 c, 5 ,'                   y
+# , c, and allot are for data, which is nowhere near the code.
+tb "code laid by hand"                 ': t [ 0 1 (code,) ] ;'              n
+tb "...and none of it"                 ': t [ 0 0 (code,) ] ;'              n
+tb "bytes laid down with c,"           ': t [ 0 c, ] ;'                     y
+tb "a cell laid down with ,"           ': t [ 0 , ] ;'                      y
+tb "room made by allot"                ': t [ 8 allot ] ;'                  y
+tb "bytes laid down after it"          ': t p ; 5 c, 5 , 5 1 (code,)'       y
 tb "recurse"                           ': t 1- recurse ;'                   y
 tb "locals"                            ': t {: a b :} a b 2drop ;'          y
-tb "a word does> has patched"          ': pt does> drop ; : t 1 2 3 4 2drop 2drop ; pt'  n
-tb "a word after an abandoned one"     ': bad r> [ 1 c, ] nosuchword
+tb "a word does> was refused on"       ': pt does> drop ; : t 1 2 3 4 2drop 2drop ; pt
+'  y
+tb "a word after an abandoned one"     ': bad r> [ 1 1 (code,) ] nosuchword
 : t p ;'                               y
 
 # --- constant return stack ---
@@ -12762,7 +13026,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 248 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 257 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -12873,7 +13137,7 @@ ww "a value"                     ': t 10 u - . 10 u . . ; t'                    
 ww "a does> child"               ': t 2 ch . ; t'                                  "42"
 ww "a word compiled by its xt"   ": t 5 [ ' sq compile, ] . ; t"                   "25"
 ww "the newest word, which does> may still change" \
-   ': q p. ; here -1 state ! 7 q [ c@ here -1 state ! 7 [ c@ = .'                  "-1"
+   ': q p. ; (code-here) -1 state ! 7 q [ c@ (code-here) -1 state ! 7 [ c@ = .'                  "-1"
 ww "the last word, as a jump"    ': t 5 sq ; t .'                                  "25"
 ww "a local"                     ': t {: a :} 10 a - . 10 a . . ; 4 t'             "6 4 10"
 ww "to a local"                  ': t {: a :} 1 9 to a a . . ; 4 t'                "9 1"
@@ -12895,7 +13159,7 @@ ww "leave"                       ': t 5 0 do i 2 = if 77 leave then loop . ; t' 
 ww "unloop and exit"             ': t 5 0 do i 2 = if 77 unloop exit then loop 1 ; t .'  "77"
 ww "exit"                        ': t if 5 exit then 6 ; 1 t . 0 t .'              "5 6"
 ww "the end"                     ': t 5 ; : t2 6 ; t . t2 .'                       "5 6"
-ww "[, for here"                 ': t 5 [ here ] 6 + . [ here < p. ] ; t'          "99 11"
+ww "[, for (code-here)"          ': t 5 [ (code-here) ] 6 + . [ (code-here) < p. ] ; t'          "99 11"
 ww "[, and literal after it"     ': t 5 [ 2 3 + ] literal - . ; t'                 "0"
 ww "[ ... ] with code in it"     ': t 5 [ 6 ] literal [ 7 ] literal . . . ; t'     "7 6 5"
 ww "literal in a word that compiles"  ': l+ postpone literal postpone + ; immediate : t 5 [ 6 ] l+ . ; t'  "11"
@@ -12907,22 +13171,22 @@ ww "recurse"                     ': t dup if . 0 recurse 5 . else 9 . drop then 
 ww "postpone"                    ': c 5 postpone sq . ; immediate : t 3 c . ; t'   "5 9"
 ww "postpone of an immediate word" ': i5 5 . ; immediate : c 3 postpone i5 . ; c'  "5 3"
 ww "does>"                       ': mk2 create 5 , 6 does> @ 1 + . ; mk2 x . x'    "6 6"
-ww "a macro that reads here"     ': m here ; immediate : t 5 m [ here = p. ] . ; t'  "99 5"
-ww "code that runs after literal"  ': m 5 postpone literal here ; immediate : t m [ here = p. ] . ; t'  "99 5"
-ww "code that runs after postpone" ': m postpone k here ; immediate : t m [ here = p. ] . ; t'  "99 9"
-ww "code that runs after compile,"  ": m [ ' k ] literal compile, here ; immediate : t m [ here = p. ] . ; t"  "99 9"
+ww "a macro that reads (code-here)"  ': m (code-here) ; immediate : t 5 m [ (code-here) = p. ] . ; t'  "99 5"
+ww "code that runs after literal"  ': m 5 postpone literal (code-here) ; immediate : t m [ (code-here) = p. ] . ; t'  "99 5"
+ww "code that runs after postpone" ': m postpone k (code-here) ; immediate : t m [ (code-here) = p. ] . ; t'  "99 9"
+ww "code that runs after compile,"  ": m [ ' k ] literal compile, (code-here) ; immediate : t m [ (code-here) = p. ] . ; t"  "99 9"
 ww "code that runs after a caught to" \
-   ": ev s\" to v\" evaluate ; : m ['] ev catch drop 5 postpone literal here ; immediate : t m [ here = p. ] . ; t"  \
+   ": ev s\" to v\" evaluate ; : m ['] ev catch drop 5 postpone literal (code-here) ; immediate : t m [ (code-here) = p. ] . ; t"  \
    "v: not a value or deferred word 99 5"
-ww "a macro that lays down bytes, and removes them" \
-   ': m 1 c, -1 allot ; immediate : t 5 m 6 m + . ; t'                             "11"
+ww "a macro that lays down code" \
+   ": m $tc_nop ; immediate : t 5 m 6 m + . ; t"                                    "11"
 ww "a word that evaluates"       ': m s" 5 +" evaluate ; immediate : t 4 m 3 m . . ; t'  "8 9"
 ww "...and stops with a number"  ': m s" 5" evaluate ; immediate : t m 4 m + . . ; t'  "9 5"
-ww "...in front of code"         ': m s" 5" evaluate here ; immediate : t m [ here = p. ] . ; t'  "99 5"
+ww "...in front of code"         ': m s" 5" evaluate (code-here) ; immediate : t m [ (code-here) = p. ] . ; t'  "99 5"
 ww "the end of a line" ': t 5
 6 +
-[ here ] 7
-[ here < p. ] . . ; t'  "99 7 11"
+[ (code-here) ] 7
+[ (code-here) < p. ] . . ; t'  "99 7 11"
 ww "a file's line"               ': t 5 \ five
 6 ( six ) + ( eleven )
 . ; t'  "11"
@@ -12938,7 +13202,7 @@ ww "[char] and the word after"   ': t [char] A [char] B emit emit [char] C 1 + e
 wf() {
     local out; out=$(run_forth ": boom -9 throw ; immediate : ab abort ; immediate variable v
 $2
-here clearstack : t 3 . ; t depth . here -1 state ! [ here = 100 + .
+here clearstack : t 3 . ; t depth . (code-here) -1 state ! [ (code-here) = 100 + .
 : t2 2 + ; 40 t2 . depth ." | sed '/^> /d; /^>$/d; /^\.\.\. /d')
     hw_check "nothing left waiting by $1" "$(tail -3 <<< "$out" | tr '\n' '|')"  "3 0 99  ok|42 0  ok|"
 }
@@ -12976,11 +13240,11 @@ section "Waiting Constants: What Gets Compiled"
 # The switch is set by the definitions themselves, so these hold in both modes.
 # A size says which instructions were chosen: the same body with the switch off
 # holds a push and a call, and no other shape has these sizes.
-wz_pre=': sz ( xt -- n ) here swap - ; true (optimize) ! : t0 ; here '\'' t0 - constant empty
+wz_pre=': sz ( xt -- n ) (code-here) swap - ; true (optimize) ! : t0 ; (code-here) '\'' t0 - constant empty
 variable v 5 value u 7 constant k'
 # Folded: the code is the code for the answer alone.
 wfold() { wx "worked out while compiling: $1" "$wz_pre
-: t1 $1 ; here ' t1 - : t2 $2 ; here ' t2 - - 100 + . t1 t2 - ."  "100 0"; }
+: t1 $1 ; (code-here) ' t1 - : t2 $2 ; (code-here) ' t2 - - 100 + . t1 t2 - ."  "100 0"; }
 for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 xor:6' '1 4 lshift:16' '256 4 rshift:16' \
          '3 3 =:-1' '3 3 <>:0' '3 4 <:-1' '3 4 >:0' '3 4 <=:-1' '3 4 >=:0' '3 -4 u<:-1' '3 4 u<=:-1' '3 4 u>=:0' \
          '3 4 min:3' '3 4 max:4' '5 negate:-5' '5 1+:6' '5 1-:4' '-5 abs:5' '5 0=:0' '5 0<>:-1' '5 0<:0' '5 0>:-1' \
@@ -12989,21 +13253,21 @@ for w in '1024 4 *:4096' '3 4 +:7' '3 4 -:-1' '12 10 and:8' '12 3 or:15' '12 10 
     wfold "${w%:*}" "${w##*:}"
 done
 wx "not worked out while compiling: division" "$wz_pre
-: t1 12 4 / ; here ' t1 - : t2 3 ; here ' t2 - - 0 > 100 + . t1 t2 - ."  "99 0"
+: t1 12 4 / ; (code-here) ' t1 - : t2 3 ; (code-here) ' t2 - - 0 > 100 + . t1 t2 - ."  "99 0"
 wx "not worked out while compiling: /mod and um/mod" "$wk_pre
-: t1 17 5 /mod u ; here ' t1 - : t2 2 3 u ; here ' t2 - - 0 > 100 + .
-: t3 17 0 5 um/mod u ; here ' t3 - : t4 2 3 u ; here ' t4 - - 0 > 100 + . t1 drop t2 drop d= t3 drop t4 drop d= and ."  "99 99 -1"
+: t1 17 5 /mod u ; (code-here) ' t1 - : t2 2 3 u ; (code-here) ' t2 - - 0 > 100 + .
+: t3 17 0 5 um/mod u ; (code-here) ' t3 - : t4 2 3 u ; (code-here) ' t4 - - 0 > 100 + . t1 drop t2 drop d= t3 drop t4 drop d= and ."  "99 99 -1"
 wx "a number that is dropped leaves no code"  "$wz_pre
-: t 5 drop 6 7 2drop ; here ' t - empty - 100 + ."  "100"
+: t 5 drop 6 7 2drop ; (code-here) ' t - empty - 100 + ."  "100"
 # One operand known. The first size is x86-64's, the second ARM64's.
-case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
 wsz() {
     local want="$2"; [ $wk_arch = arm64 ] && want="$3"
     wx "one operand known: $1" "$wz_pre
-: t $1 ; here ' t - empty - 100 + ."  "$((100 + want))"
+: t $1 ; (code-here) ' t - empty - 100 + ."  "$((100 + want))"
 }
 wsz '4 +'               4 12
 wsz '-4 +'              4 12
@@ -13018,7 +13282,7 @@ wsz '$1000000 +'        7 16
 wsz '5000000000 +'     13 24
 wsz '4 -'               4 12
 wsz '4096 -'            7 12
-wsz 'v +'               7 16
+wsz 'v +'               7 20
 wsz '3 *'               7 16
 wsz '1000 *'           10 16
 wsz '5000000000 *'     17 24
@@ -13034,10 +13298,10 @@ for w in = '<>' '<' '>' '<=' '>=' 'u<' 'u<=' 'u>='; do wsz "4 $w" 15 16; done
 wsz '-4 ='             15 16
 wsz '1000 ='           18 16
 wsz '5000 ='           18 20
-wsz 'v @'              14 8
+wsz 'v @'              14 12
 wsz 'v c@'             14 12
 wsz 'v w@'             14 12
-wsz 'v l@'             13 8
+wsz 'v l@'             13 12
 wsz 'v !'              14 12
 wsz 'v c!'             13 12
 wsz 'v w!'             14 12
@@ -13047,19 +13311,19 @@ wsz '5 v c!'            7 12
 wsz '5 v w!'            9 12
 wsz '5 v l!'           10 12
 wsz '5000000000 v !'   17 20
-wsz 'v v !'            11 12
+wsz 'v v !'            11 16
 wsz '2 pick'           11 8
 wsz '300 pick'         14 8
 wx "one operand known: to is a store"  "$wz_pre
-: t1 9 to u ; here ' t1 - : t2 9 v ! ; here ' t2 - - 100 + . : t3 to u ; here ' t3 - : t4 v ! ; here ' t4 - - 100 + ."  "100 100"
+: t1 9 to u ; (code-here) ' t1 - : t2 9 v ! ; (code-here) ' t2 - - 100 + . : t3 to u ; (code-here) ' t3 - : t4 v ! ; (code-here) ' t4 - - 100 + ."  "100 100"
 wx "one operand known: k is as good as 7"  "$wz_pre
-: t1 k + k v ! ; here ' t1 - : t2 7 + 7 v ! ; here ' t2 - - 100 + ."  "100"
+: t1 k + k v ! ; (code-here) ' t1 - : t2 7 + 7 v ! ; (code-here) ' t2 - - 100 + ."  "100"
 # With the switch off nothing waits: a push and a call each.
 wx "with the switch off, nothing waits" "$wz_pre
-0 (optimize) ! : e ; here ' e - constant e#
-: t1 5 ; here ' t1 - e# - constant lit#
-: t2 dup ; here ' t2 - e# - constant call#
-: t3 3 5 + ; here ' t3 - e# - lit# 2* call# + - 100 + . : t4 5 + ; here ' t4 - e# - lit# call# + - 100 + ."  "100 100"
+0 (optimize) ! : e ; (code-here) ' e - constant e#
+: t1 5 ; (code-here) ' t1 - e# - constant lit#
+: t2 dup ; (code-here) ' t2 - e# - constant call#
+: t3 3 5 + ; (code-here) ' t3 - e# - lit# 2* call# + - 100 + . : t4 5 + ; (code-here) ' t4 - e# - lit# call# + - 100 + ."  "100 100"
 wx "the switch, turned while something waits" "$wz_pre
 : t 5 [ 0 (optimize) ! ] 6 + [ true (optimize) ! ] 7 + ; t ."  "18"
 
@@ -13069,7 +13333,7 @@ wx "the switch, turned while something waits" "$wz_pre
 ck_out=$(python3 "$REPO_ROOT/tests/check_known_primitives.py" \
     "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
 hw_check "the primitives that can be worked out are marked, the same on both architectures" \
-    "$ck_status $ck_out"  "0 43 are pure, 31 have a short form, 9 see to what waits"
+    "$ck_status $ck_out"  "0 43 are pure, 31 have a short form, 10 see to what waits"
 
 # =========================================================================
 section "Compare And Branch: Results"
@@ -13135,7 +13399,7 @@ wb "the end of a line between"   ': t 5 <
 if y else < \ here
 if y else n then then ; 4 t 1 2 5 t 2 1 5 t'  "yyn"
 wb "[ ] between"                 ': t 5 < [ ] if y else n then ; 4 t 5 t : t2 5 [ ] < if y else n then ; 4 t2 5 t2 : t3 < [ here drop ] if y else n then ; 1 2 t3 2 1 t3'  "ynynyn"
-wb "a comparison written out for here"  ': m here ; immediate : t < m [ here = . ] if y else n then ; 1 2 t 2 1 t'  "-1 yn"
+wb "a comparison written out for (code-here)"  ': m (code-here) ; immediate : t < m [ (code-here) = . ] if y else n then ; 1 2 t 2 1 t'  "-1 yn"
 wb "literal between"             ': t 5 < [ 7 ] literal swap if . else drop n then ; 4 t 5 t : t2 [ 5 ] literal < if y else n then ; 4 t2 5 t2'  "7 nyn"
 wb "[char] and to between"       ': t 5 < [char] A swap if emit else drop then ; 4 t 5 t : t2 5 < 9 to u if u . then ; 4 t2'  "A9"
 wb "postpone of the comparison"  ': m postpone < ; immediate : t m if y else n then ; 1 2 t 2 1 t : m5 5 postpone literal postpone < ; immediate : t2 m5 if y else n then ; 4 t2 5 t2'  "ynyn"
@@ -13143,7 +13407,7 @@ wb "postpone of the branch"      ': m postpone if ; immediate : t 5 < m y else n
 : t2 begin dup 3 < w dup . 1+ repeat drop begin 1- dup 0= r . ; 3 1 t2'  "yn 1 2 0"
 wb "postpone of both"            ': m postpone 0= postpone if ; immediate : t m y else n then ; 0 t 1 t : m2 7 postpone literal postpone = postpone if ; immediate : t2 m2 y else n then ; 7 t2 1 t2'  "ynyn"
 wb "evaluated"                   ': m s" 5 < if" evaluate ; immediate : t m y else n then ; 4 t 5 t : c s" 5 <" evaluate ; immediate : t2 c if y else n then ; 4 t2 5 t2'  "ynyn"
-wb "a macro that reads here"     ': m here ; immediate : t 5 < m [ here = . ] if y else n then ; 4 t 5 t'  "-1 yn"
+wb "a macro that reads (code-here)" ': m (code-here) ; immediate : t 5 < m [ (code-here) = . ] if y else n then ; 4 t 5 t'  "-1 yn"
 wb "a string, and abort\""       ': t 5 < s" ab" type if y then ; 4 t : t2 5 < abort" low" y ; 5 t2 4 t2'  "abyylow"
 wb "the switch turned in between" ': t 5 < [ 0 (optimize) ! ] if y else n then < [ -1 (optimize) ! ] if y else n then ; 1 2 4 t 2 1 5 t'  "yynn"
 wb "nine numbers in front"       ': t 1 2 3 4 5 6 7 8 0= if y else n then + + + + + + . ; t : t2 1 2 3 4 5 6 7 8 < if y else n then + + + + + . ; t2 : t3 1 2 3 4 5 6 7 8 9 > if y else n then + + + + + + . ; t3'  "n28 y21 n28"
@@ -13202,7 +13466,7 @@ section "Compare And Branch: What Gets Compiled"
 wc_pre="$wz_pre
 : h. ( u -- ) base @ >r hex 0 <# # # #> type r> base ! ;
 ' t0 c@ \$C3 = constant x86?
-: code ( xt -- ) here x86? if 1- swap do i c@ h. loop else
+: code ( xt -- ) (code-here) x86? if 1- swap do i c@ h. loop else
     8 - swap 4 + do i 3 + c@ h. i 2 + c@ h. i 1+ c@ h. i c@ h. 4 +loop then ;"
 wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecimal
     local want="$2"; [ $wk_arch = arm64 ] && want="$3"
@@ -13277,7 +13541,7 @@ wk store-copies 2664   l! +! 2!
 wk_when=
 wx "pick, copied and called"  "$wk_pre
 pick-copies"  "pick: 0 wrong of 32"
-wx "here, >body and defer@, copied and called" \
+wx "here, >body and defer@, compiled and called" \
     "create cr 5 , defer d ' cr is d : t1 here ; : t2 >body ; : t3 defer@ ; t1 here = . ' cr t2 cr = . ' d t3 ' cr = . ' cr >body @ ."  "-1 -1 -1 5"
 
 wq() { wx "copied primitives: $1" ": y 121 emit ; : n 110 emit ; : sq dup * ; variable v 7 constant k 3 value u
@@ -13315,7 +13579,7 @@ wq "at the end of a line"        ': t dup
 * swap
 [ here drop ] dup
 * + ; 3 4 t .'  "25"
-wq "a macro that reads here"     ': m here ; immediate : t dup m [ here = 100 + . ] * ; 4 t .'  "99 16"
+wq "a macro that reads (code-here)" ': m (code-here) ; immediate : t dup m [ (code-here) = 100 + . ] * ; 4 t .'  "99 16"
 wq "evaluated"                   ': m s" dup *" evaluate ; immediate : t m 1+ m ; 2 t .'  "25"
 wq "under a word of the same name" ': t dup ; : dup 5 ; : t2 dup ; 1 t . . t2 .'    "1 1 5"
 wq "the switch turned in between" ': t dup [ 0 (optimize) ! ] dup * [ true (optimize) ! ] + dup ; 4 t . .'  "20 20"
@@ -13398,15 +13662,15 @@ wf "a copied word, then a throw"           ': bad dup boom'
 wf "numbers and copied words"              ': bad 5 dup swap 6 over nosuchword'
 # Every number of bytes left, so the end falls at each place in a copy. The line
 # stops there: P3 would say that the copies went on past the end.
-wcf_src=': fill unused swap - allot ;'
+wcf_src='(regions) 8 + constant lim  lim @ constant end  : fill (code-here) + lim ! ;'
 for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32; do
     wcf_src="$wcf_src
 marker gone 130 $i + fill : t $(printf 'rot %.0s' {1..45}) [ 80 emit 1 2 + . ] ;
-gone : t2 dup * ; 3 t2 100 + . unused 100000 > ."
+end lim ! gone : t2 dup * ; 3 t2 100 + . lim @ (code-here) - 100000 > ."
 done
 wcf_out=$(run_forth "$wcf_src" | sed '/^> /d')
-hw_check "the dictionary is full in the middle of a copy, at 33 places" \
-    "$(grep -c '^dictionary full' <<< "$wcf_out") $(grep -c '109 -1' <<< "$wcf_out") $(grep -c 'P3' <<< "$wcf_out")"  "33 33 0"
+hw_check "the code space is full in the middle of a copy, at 33 places" \
+    "$(grep -c '^code space full' <<< "$wcf_out") $(grep -c '109 -1' <<< "$wcf_out") $(grep -c 'P3' <<< "$wcf_out")"  "33 33 0"
 
 # =========================================================================
 section "Copied Primitives: What Gets Compiled"
@@ -13418,8 +13682,8 @@ wcp=('dup 10 8' 'drop 7 8' 'swap 14 16' 'over 11 8' '+ 10 16' '- 10 16' 'negate 
      '2! 22 16' '2@ 20 12' 'c@ 9 12' 'c! 13 12' '* 13 16' '1+ 4 12' '1- 4 12' 'abs 14 16' 'min 20 20' 'max 20 20'
      '= 21 20' '<> 21 20' '< 21 20' '> 21 20' '<= 21 20' '>= 21 20' '0= 15 16' '0<> 15 16' '0< 10 12' '0> 15 16'
      'and 10 16' 'or 10 16' 'xor 10 16' 'invert 3 12' 'rot 22 24' 'nip 10 8' 'tuck 22 24' '2dup 18 20' '2drop 11 12'
-     'here 7 4' 'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
-     'u< 21 20' 'u<= 21 20' 'u>= 21 20' '>body 10 12' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12' 'defer@ 10 12'
+     'pick 11 16' 's>d 16 20' 'um* 14 24' 'm* 14 24' 'lshift 16 16' 'rshift 16 16' '2/ 3 12'
+     'u< 21 20' 'u<= 21 20' 'u>= 21 20' 'w@ 9 12' 'w! 14 12' 'l@ 8 12' 'l! 13 12'
      '>r 8 8' 'r> 8 8' 'r@ 11 8' '2>r 11 12' '2r> 13 12' '2r@ 20 12')
 wcp_src="$wk_pre
 true (optimize) !"
@@ -13451,13 +13715,13 @@ wsz 'depth dup'                 15 12
 wsz 'dup depth'                 14 8
 wsz 'depth dup exit'            16 20
 wx "postpone copies as well"  "$wz_pre
-: m postpone dup ; immediate : t1 m m ; here ' t1 - : t2 dup dup ; here ' t2 - - 100 + ."  "100"
+: m postpone dup ; immediate : t1 m m ; (code-here) ' t1 - : t2 dup dup ; (code-here) ' t2 - - 100 + ."  "100"
 wx "with the switch off, a call each"  "$wz_pre
-0 (optimize) ! : e ; here ' e - constant e#
-: t1 dup ; here ' t1 - e# - constant call#  : t2 dup rot + here ; here ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
+0 (optimize) ! : e ; (code-here) ' e - constant e#
+: t1 dup ; (code-here) ' t1 - e# - constant call#  : t2 dup rot + here ; (code-here) ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
     "100 $([ $wk_arch = arm64 ] && echo 104 || echo 105)"
 wx "the newest word is called, whatever it is"  "$wz_pre
-here -1 state ! t0 [ here swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
+(code-here) -1 state ! t0 [ (code-here) swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
 
 # --- the marks ---
 # Which primitives may be copied, from their machine code, and whether both
@@ -13470,7 +13734,7 @@ if [ $ck_status = 3 ]; then
     ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
-    "$ck_status ${ck_out%%:*}"  "0 62 may be copied"
+    "$ck_status ${ck_out%%:*}"  "0 59 may be copied"
 
 # =========================================================================
 section "ARM64: No Saved Return Address Without A Call"
@@ -13486,9 +13750,9 @@ nf_pre=': p 1 drop ; hex
     0 -rot swap do i l@ A8C17BFD = if 1+ then 4 +loop . ; decimal'
 nf() {  # <name> <definition of t> <frame|none> <LDPs left> [<then run>] [<its output>]
     assert_result "no frame: $1" "$nf_pre
-true (optimize) ! $2 ' t here fr $5"  "$3 $4 $6"
+true (optimize) ! $2 ' t (code-here) fr $5"  "$3 $4 $6"
 }
-case "$(run_forth ': b ; here '\'' b - 100 + .' | sed '/^> /d')" in
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) nf_arch=arm64 ;;
     *)    nf_arch=x86 ;;
 esac
@@ -13508,13 +13772,14 @@ nf "locals"                          ': t {: a b :} a b + ;'       none 0  '3 4 
 nf "the return stack keeps it"       ': t >r 1+ r> ;'              frame 1
 nf "a word that drops a return"      ': t r> drop ;'               frame 1
 nf "execute keeps it"                ': t execute ;'               frame 1
-nf "a string keeps it"               ': t s" abc" ;'               frame 1
+nf "a string is only numbers"        ': t s" abc" ;'               none 0  't type'  'abc'
+nf "a string that is printed"        ': t ." abc" 1 ;'             frame 1
 nf "recurse that is a call"          ': t dup 0> if 1- recurse then ;'  frame 1
 nf "recurse that became a jump"      ': t dup 0> if 1- recurse exit then ;'  none 0  '1000000 t .'  '0'
 nf "does> keeps both"                ': t create , does> @ ;'      frame 2
 nf "a word that is not clean, called" ': r r> drop ; : t r ;'      frame 1
 assert_result "no frame: none with the switch off" "$nf_pre
-0 (optimize) ! : t dup * ; ' t here fr"  "frame 1"
+0 (optimize) ! : t dup * ; ' t (code-here) fr"  "frame 1"
 assert_result "no frame: called from a word with a frame, in a loop" "$nf_pre
 true (optimize) ! : sq dup * ; : t 0 100 0 do i sq + loop ; t ."  "328350"
 assert_result "no frame: a throw through one" "$nf_pre
@@ -13524,6 +13789,464 @@ else
     # Not a skip: there is nothing on x86-64 to test, on any machine.
     printf "  (x86-64 has no such pair: nothing to test)\n"
 fi
+
+# =========================================================================
+section "Strings Outside The Code"
+# =========================================================================
+# The text of a string in a definition goes to a space of its own, and the code
+# holds its address and length as numbers (docs/String_Words.md).
+
+# at: where the text is in a piece of memory. Its own text is in the string space
+# too, so that is searched from where it ended before the definition.
+str_pre=': code ( xt -- a u )  (xt>nt) drop (nt>code) ;
+: in? ( addr a u -- f )  over + within ;
+: at ( a u -- a2 | 0 )  over + swap ?do  i 5 s" zebra" compare 0= if  i unloop exit  then loop 0 ;'
+# st NAME SOURCE EXPECTED -- with the switch on, and with it off
+st() {
+    local m out=""
+    for m in true false; do
+        out+="$(run_forth "$str_pre
+$m (optimize) !
+$2" | sed '/^> /d; /^\.\.\. /d; s/ *ok$//' | tr -s '\n ' ' ')|"
+    done
+    hw_check "strings: $1"  "[$out]"  "[$3 |$3 |]"
+}
+
+# Every word that puts text into a definition: how it is written | how it is run.
+# Is the text in the code? In the string space, is it what the word uses? The last
+# is asked by changing the text there and running the word. A fourth field is the xt
+# whose code holds the string, where that is not t's.
+while IFS='|' read -r str_n str_d str_r str_x; do
+    st "$str_n leaves no text in the code"  "$str_d
+${str_x:-"' t"} code at 0= ."  "-1"
+    st "$str_n puts it in the string space, and uses it there"  "(strings) + $str_d
+char Z over 100 at c! drop
+$str_r"  "Zebra"
+done <<'END'
+s"|: t s" zebra" ;|t type
+s\"|: t s\" z\x65bra" ;|t type
+."|: t ." zebra" ;|t
+c"|: t c" zebra" ;|t count type
+abort"|: t abort" zebra" ;|1 ' t catch drop drop
+s", postponed|: p postpone s" ; immediate : t p zebra" ;|t type
+s\", postponed|: p postpone s\" ; immediate : t p zebra" ;|t type
+.", postponed|: p postpone ." ; immediate : t p zebra" ;|t
+c", postponed|: p postpone c" ; immediate : t p zebra" ;|t count type
+abort", postponed|: p postpone abort" ; immediate : t p zebra" ;|1 ' t catch drop drop
+s" in a :noname|:noname s" zebra" ; constant x : t x execute ;|t type|x
+s" behind does>|: mk create does> drop s" zebra" ; mk t|t type|' mk
+END
+for str_w in 's" zebra" drop' 's\" zebra" drop' 'c" zebra"'; do
+    st "the address is in the string space and not in the code: $str_w" \
+        ": t $str_w ; t (strings) in? . t ' t code in? ."  "-1 0"
+done
+
+# What is compiled is two numbers.
+st "the length is a number the next word can use"  ': t s" abc" nip ; t . : u 5 s" ab" rot + . drop ; u'  "3 7"
+st "a comparison in front of one"           ': t < s" ab" type if ." y" else ." n" then ; 1 2 t 2 1 t'  "abyabn"
+st "more waiting than there is room for"    ': t 1 2 3 4 5 6 7 s" abc" 8 9 ; t . . type . . . . . . .'  "9 8 abc7 6 5 4 3 2 1"
+st "in a loop, with locals and an exit"     ': t {: n :} n 0 do s" ab" type i 1 = if s" c" type unloop exit then loop ; 5 t'  "ababc"
+st "in the middle of case and begin"        ': t 2 begin dup while dup case 1 of s" one" endof 2 of s" two" endof >r s" " r> endcase type 1- repeat drop ; t'  "twoone"
+st "typed at the prompt, one is not in the string space"  "(strings) nip s\" quagga\" 2drop .\" yes \" (strings) nip = ."  "yes -1"
+if [ "$OPT_MODE" = "on" ]; then
+    assert_result "strings: what waits in front of one goes on waiting" \
+        ': e 8 ; : t 5 s" abc" nip + ; '"' t (xt>nt) drop (nt>code) nip ' e (xt>nt) drop (nt>code) nip = . t ."  "-1 8"
+    assert_result "strings: one that is dropped compiles nothing" \
+        ': e ; : t s" abc" 2drop ; '"' t (xt>nt) drop (nt>code) nip ' e (xt>nt) drop (nt>code) nip = ."  "-1"
+fi
+
+# The text comes through whole.
+st "an empty one, of every kind" \
+    ': a s" " ; : b s\" " ; : c c" " ; : d ." " ; a nip . b nip . c c@ . d a drop c@ . ." end"'  "0 0 0 0 end"
+st "two definitions, and two in one, do not overlap" \
+    ': a s" first" ; : b s" second" s" third" ; : c c" fourth" ; a type b type type c count type a + b drop 2drop u< space .'  "firstthirdsecondfourth -1"
+str_dir="$(mktemp -d)"
+str_255=$(printf 'abcde%.0s' {1..51})
+printf ': a c" %s" ;\n: b s" next" ;\n' "$str_255" > "$str_dir/255.fs"
+st "a counted one of 255 characters" \
+    "s\" $str_dir/255.fs\" included : sum 0 -rot bounds ?do i c@ + loop ; a c@ . a count sum . b type"  "255 25245 next"
+{ printf ': long s" '; head -c 5000 /dev/zero | tr '\0' 'x'; printf 'y" ;\n: after s" after" ;\n'; } > "$str_dir/long.fs"
+st "one of 5001 characters, from a file" \
+    "s\" $str_dir/long.fs\" included : sum 0 -rot bounds ?do i c@ + loop ; long nip . long sum . after type"  "5001 600121 after"
+
+# --- rolling back --------------------------------------------------------
+# A definition that is given up gives its strings back, by whatever way it goes.
+# After it LATEST and the pointers of all four regions are where they were, a new
+# string is whole, and so is one from before. The bad lines may say anything, but the last line is checked whole.
+printf ': f1 1 ;\n: f2 s" lost lost lost"\n  s" more" ;\n: f3 s" lost" nosuchword ;\n' > "$str_dir/err.fs"
+printf ': f2 s" lost lost lost"\n  s" more"\n' > "$str_dir/open.fs"
+sr() {
+    local m out=""
+    for m in true false; do
+        out+="$(run_forth "$m (optimize) !
+: old s\" older\" ;  variable n  : sp (strings) nip ;  : used sp n @ - . ;
+variable nc  variable nd  variable nh  variable nl
+: back (code-here) nc @ =  here nd @ =  and  (header-here) nh @ =  and  (latest@) nl @ =  and . ;
+(regions) 8 + constant lim  lim @ constant end  : room end lim ! ;
+(regions) 56 + constant hlim  hlim @ constant hend  : hroom hend hlim ! ;
+(code-here) nc !  here nd !  (header-here) nh !  (latest@) nl !  sp n !
+$2
+.\" !\" used back : fresh s\" newer\" ; fresh type old type space used .\" !\"" \
+            | sed '/^> /d; /^\.\.\. /d; s/ *ok$//' | tr -s '\n ' ' ' | sed 's/^[^!]*!/!/')|"
+    done
+    hw_check "strings, code, data and headers rolled back: $1"  "[$out]"  "[!0 -1 newerolder 6 ! |!0 -1 newerolder 6 ! |]"
+}
+str_l=': t s" lost lost lost" 2drop'
+sr "a word that is not found"             "$str_l nosuchword ;"
+sr "...on a later line"                   "$str_l
+s\" more\" type
+s\" and more\" nosuchword"
+sr "control flow that does not match"     "$str_l then ;"
+sr "...on a later line"                   "$str_l
+c\" more\" then"
+sr "control flow that is not closed"      "$str_l if ;"
+sr "a string that is not closed"          "$str_l s\" more"
+sr "an escape that there is not"          "$str_l
+s\\\" more\\d\" ;"
+sr "a tick between brackets"              "$str_l
+[ ' nosuchword ] ;"
+sr "a definition begun inside it"         "$str_l
+: u ;"
+sr "a throw"                              "$str_l [ 5 throw ] ;"
+sr "...on a later line"                   "$str_l
+s\" more\" type [ 5 throw ] ;"
+sr "abort"                                "$str_l
+[ abort ]"
+sr "quit"                                 "$str_l
+[ quit ]"
+sr "a fault"                              "$str_l [ drop drop ] ;"
+sr "...on a later line"                   "$str_l
+s\" more\" type [ drop drop ] ;"
+sr "the code space full"                  "$str_l [ (code-here) 8 + lim ! ] s\" more\" type ;
+room"
+sr "...on a later line"                   "$str_l
+[ (code-here) 8 + lim ! ] s\" more\" type ;
+room"
+sr "the data space full"                  "$str_l [ unused 1+ allot ] ;"
+sr "...on a later line"                   "$str_l
+[ unused 1+ allot ] ;"
+sr "the header space full"                "(header-here) 71 + hlim !
+$str_l ;
+hroom"
+sr "...for a :noname"                     "(header-here) 71 + hlim !
+:noname s\" lost\" ;
+hroom"
+sr "the string space full"                "$str_l [ 5000000 (str-room) ] ;"
+sr "...on a later line"                   "$str_l
+[ here 5000000 (str,) ] ;"
+sr "a :noname"                            ":noname s\" lost\" type
+s\" more\" nosuchword"
+sr "a marker"                             "marker m $str_l ; : u .\" lost\" c\" x\" ; m"
+sr "...run by a definition"               "marker m $str_l ; : u .\" lost\" m ; u"
+sr "...one inside another"                "marker m $str_l ; marker m2 : u .\" lost\" ; m2 : u c\" x\" ; m"
+sr "a file that does not close one"       "s\" $str_dir/open.fs\" included"
+sr "the session mark"                     "(session-mark!) $str_l ; : u .\" lost\" ; (session-restore)"
+# What was finished before the error stays, with its strings.
+sr "a file with an error in it, and a marker" "marker m
+s\" $str_dir/err.fs\" included
+f2 type f2 2drop type
+m"
+rm -rf "$str_dir"
+st "what an error leaves is whole" \
+    ': a s" one" ; : b s" two" ; : c s" lost" nosuch
+: d s" four" ; a type b type d type'  "? nosuch onetwofour"
+st "a marker leaves older strings and those that follow whole" \
+    ': a s" one" ; marker m : b s" two" ; m : c s" three" ; a type c type'  "onethree"
+
+# --- the string space full -----------------------------------------------
+# The space is made to end after 128 KB. (left) is how much is free, and `only`
+# leaves so much.
+str_fill='(regions) 24 + constant lim  (strings) drop 131072 + lim !
+: (left) lim @ (strings) + - ;
+: only ( u -- )  (left) swap - 1- here swap (str,) drop ;
+: past ( -- u )  0 lim @ 32 bounds do i c@ + loop ;  variable was'
+str_full() {
+    st "$1"  "$str_fill
+$2"  "$3"
+}
+for str_w in 's"' '."' 'abort"'; do
+    str_full "full: $str_w with a byte too few, and with just enough" "past was ! 5 only
+: t $str_w zebra\" ;
+(left) . : t $str_w zebr\" ;
+(left) . past was @ = ."  "string space full 5 0 -1"
+done
+# These two put the text together at the free end first. The text is long, and the
+# look is further on.
+str_dir="$(mktemp -d)"
+for str_w in 's\"' 'c"'; do
+    { printf ': t %s ' "$str_w"; printf 'zebra%.0s' {1..50}; printf '" ;%2000s\n' ' '; } > "$str_dir/far.fs"
+    str_full "full: $str_w writes nothing past the end" ": far ( -- u )  0 lim @ 60 + 100 bounds do i c@ + loop ;
+far was ! 20 only
+s\" $str_dir/far.fs\" included
+(left) . far was @ = ."  "string space full 20 -1"
+done
+rm -rf "$str_dir"
+str_full "full: with nothing left at all" '0 only
+: t s" " ;
+(left) . : t 5 ; t . 4 5 + .'  "string space full 0 5 9"
+str_full "full: a typed string needs none" '0 only s" zebra" type'  "zebra"
+# Filled by definitions, as a program would, and then used.
+str_dir="$(mktemp -d)"
+for ((i = 0; i < 800; i++)); do
+    printf ': w%d s" %0200d" ;\n' "$i" "$i"
+done > "$str_dir/fill.fs"
+str_full "full: by a file of definitions" "marker m
+s\" $str_dir/fill.fs\" included
+(left) 201 u< . w600 + 3 - 3 type
+: t s\" x\" ; t type m (left) 100000 u> . : t s\" y\" ; t type"  "string space full -1 600 x-1 y"
+rm -rf "$str_dir"
+
+# =========================================================================
+section "Regions"
+# =========================================================================
+# Machine code, the text of strings, headers and data are in a region each
+# (docs/Dictionary.md). (regions) is a table of where each starts and ends: code,
+# strings, data, headers.
+rg_pre=': rg ( n -- a )  cells (regions) + ;  0 rg constant code<  1 rg constant code>  4 rg constant data<  5 rg constant data>
+6 rg constant head<  7 rg constant head>
+: in-head? ( a -- f )  head< @ head> @ within ;
+: in-code? ( a -- f )  code< @ code> @ within ;  : in-data? ( a -- f )  data< @ data> @ within ;'
+rg() { assert_result "regions: $1" "$rg_pre
+$2"  "$3"; }
+
+# A return is 1 byte on x86-64 and 4 on ARM64.
+case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
+    101*) rg_arch=x86 ;;
+    *)    rg_arch=arm64 ;;
+esac
+
+rg "they are apart, in the order code, strings, headers, data" \
+    '0 rg @ 1 rg @ < . 1 rg @ 2 rg @ > . 2 rg @ 3 rg @ < . 3 rg @ head< @ > . head< @ head> @ < . head> @ 4 rg @ > . 4 rg @ 5 rg @ < . (strings) + 3 rg @ < .'  "-1 0 -1 0 -1 0 -1 -1"
+rg "16 MB for headers"  'head> @ head< @ - .'  "16777216"
+rg "here is in data, (header-here) in headers and (code-here) in code" \
+    ': where dup in-data? . dup in-head? . in-code? . ; here where (header-here) where (code-here) where'  "-1 0 0 0 -1 0 0 0 -1"
+rg ", c, and allot move here and not (code-here)" \
+    '(code-here) here 1 , 2 c, 8 allot here swap - . (code-here) = .'  "17 -1"
+rg "the same inside a definition, which is none the longer" \
+    ': e 7 ; : t [ (code-here) here 1 , 2 c, 8 allot here swap - . (code-here) = . ] 7 ;
+: len ( xt -- u ) (xt>nt) drop (nt>code) nip ; '\'' e len '\'' t len = . t .'  "17 -1  ok
+-1 7"
+# A header is its name, padded, and 24 bytes more: 40 with a name of up to 6
+# characters, or with none.
+rg "a definition moves (header-here) and not here, on a cell boundary or off it" \
+    'align here (header-here) : ab 1 2 3 + + . ; (header-here) swap - . here = .
+1 c, here (header-here) :noname 5 ; drop (header-here) swap - . here = .'  "40 -1  ok
+40 -1"
+# From a cell boundary, and with a byte in front, which takes 7 more to come to one.
+rg_moves() {  # <word>  -> how far it moves here, and then (header-here)
+    printf '%s' "align here (header-here) $1 w1 (header-here) swap - swap here swap - . .
+align here 1 c, (header-here) $1 w2 (header-here) swap - swap here swap - . ."
+}
+for rg_w in "5 constant:16" "5 value:16" "defer:16" "create:16" "variable:24" "5 mk:24" "marker:56"; do
+    rg_n=${rg_w##*:}; rg_w=${rg_w%:*}
+    rg "$rg_w moves here by its record and its body, $rg_n bytes" \
+        ": mk create , does> @ ;
+$(rg_moves "$rg_w")"  "$rg_n 40  ok
+$((rg_n + 8)) 40"
+done
+rg "a header with a name of 31 characters, and with one of more" \
+    '(header-here) : a23456789b23456789c23456789d234 ; (header-here) swap - .
+(header-here) : a23456789b23456789c23456789d234xyz ; (header-here) swap - .'  "72  ok
+72"
+rg "(code,) lays the low bytes of a number, the lowest first" \
+    '(code-here) $1122334455667788 5 (code,) dup (code-here) swap - . hex dup l@ . 4 + c@ .'  "5 55667788 44"
+
+# Where each kind of word has its code, its record and its body.
+rg "the code and the data of a word of each kind" \
+    ': where ( xt -- )  dup in-code? . 8 - @ dup in-data? . @ dup in-data? 100 + . drop ;
+: mk create , does> @ ;  5 constant k 6 value u defer d variable v create c 9 mk w
+'\'' k where '\'' u where '\'' d where '\'' v where '\'' c where '\'' w where : t ; '\'' t in-code? . :noname ; in-code? .'  \
+    "-1 -1 100 -1 -1 100 -1 -1 100 -1 -1 99 -1 -1 99 -1 -1 99 -1 -1"
+
+# Every word there is, from the newest down: its header is in the header region, its
+# record and body in the data region and its code in the code region. Each header
+# starts where the one before it ends, so the region holds nothing but headers. The
+# code region holds nothing but code.
+# What is between two words is what brings the second to a multiple of 16, and a
+# data word has the cell with its record's address in front of its code.
+rg_walk='variable bad  variable upper  variable hupper
+: hsize ( nt -- u )  8 + c@ 31 and 10 + 7 + -8 and 24 + ;
+: no ( f nt -- )  swap if drop else 1 bad +! ." bad: " dup 10 + swap 8 + c@ 31 and type space then ;
+: one ( nt -- )
+    dup in-head? over no  dup dup hsize + hupper @ = over no  dup hupper !
+    dup (xt-of) in-code? over no
+    dup (nt>code) over + upper @ swap - 0 16 within 2 pick no                ( nt xt )
+    over (nt-type) dup 0<> swap 3 <> and if
+        8 -  dup @ in-data? 2 pick no
+        over (nt-type) 5 7 within if dup @ @ in-data? 2 pick no then
+    then
+    dup 15 and 0= 2 pick no  upper ! drop ;
+: prim ( nt -- )  dup in-head? 0= over no  dup (xt-of) in-code? 0= swap no ;
+: walk ( -- )  (code-here) upper !  (header-here) hupper !  (latest@)
+    begin dup (nt>code) nip while dup one @ repeat
+    upper @ code< @ = .  hupper @ head< @ = .  begin dup while dup prim @ repeat drop  bad @ . ;'
+rg "every word of core.fs is in its place, and no byte of code or headers is unaccounted for"  "$rg_walk
+walk"  "-1 -1 0"
+rg "...and those of the libraries" "$(printf 'require %s.fs\n' disasm ffi fontcore font-vga-8x8 pkg shellutil threads voice)
+$rg_walk
+walk"  "-1 -1 0"
+
+# The tool that says how much of each region is in use adds the headers up too, and
+# stops if they do not come to what their region has.
+hw_check "regions: dictsize.fs measures them" \
+    "($(printf 'marker -m\n: x ;\n5 constant five\ninclude %s\n' "$REPO_ROOT/tests/bench/dictsize.fs" \
+        | BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 \
+        | sed -n 's/^[0-9]* words  [0-9]* headers  [0-9]* data  code: [0-9]* code  [0-9]* between  [0-9]* total  [0-9]* strings$/measured/p'))"  "(measured)"
+
+rg "a thread has the same HERE as the REPL" \
+    'require threads.fs
+variable th  : w here th ! ; '\'' w thread drop join 2drop th @ here = . 1 , '\'' w thread drop join 2drop th @ here = .'  "-1 -1"
+
+rg "a marker puts HERE, the header and the code pointer back" \
+    '(code-here) (header-here) here marker m : aa s" x" type ; variable vv 5 , m here = . (header-here) = . (code-here) = .'  "-1 -1 -1"
+rg "...and so does the end of a session" \
+    '(code-here) (header-here) here : aa s" x" type ; variable vv 5 , -session here - 0<> . (header-here) - 0<> . (code-here) - 0<> .
+: gg (regions) @ (code-here) < ; variable gv (code-here) (header-here) here -session : gg (regions) @ (code-here) < ; variable gv here = . (header-here) = . (code-here) = . gg .'  "-1 -1 -1  ok
+-1 -1 -1 -1"
+
+# --- a region full -------------------------------------------------------
+# Each kind of thing that is laid down, at 33 places in front of the end of the
+# region. The limit is moved to where the end should be, and the bytes behind it
+# are marked: none of them may change. Then the pointers have to be where they
+# were, and the next definition has to work.
+rf_pre="$rg_pre
+"'variable end  code> @ end !  variable dend  data> @ dend !  variable hend  head> @ hend !
+variable ch  variable dh  variable hh  variable lt
+: note ( -- )  (code-here) ch !  here dh !  (header-here) hh !  (latest@) lt ! ;
+: far> ( a -- )  64 $5A fill ;  : far? ( a -- f )  true swap 64 bounds do i c@ $5A = and loop ;
+: cset ( n -- )  note  (code-here) + dup code> ! far> ;
+: dset ( n -- )  note  here + dup data> ! far> ;
+: hset ( n -- )  note  (header-here) + dup head> ! far> ;
+: low ( -- a )  code> @ end @ <> if code> @ exit then  data> @ dend @ <> if data> @ exit then  head> @ ;
+: ok? ( -- )  low far? 0= 100 +
+    (code-here) ch @ = here dh @ = and (header-here) hh @ = and (latest@) lt @ = and +
+    end @ code> ! dend @ data> ! hend @ head> ! . ;
+: mk create , ;
+: foo 1 drop ;  variable v  5 value u  defer d'
+rf() {  # <name> <start of a definition> <what is repeated> <how the limit is set> <message> <first place> [<places>]
+    local src="$rf_pre
+: many 60 0 do s\" $3\" evaluate loop ; immediate" i out
+    for ((i = 0; i < ${7:-33}; i++)); do src+="
+$(( $6 + i )) $4 $2 many ;
+ok? : t2 dup * ; 3 t2 200 + ."; done
+    out=$(run_forth "$src" | sed '/^> /d; s/redefined [^ ]* //g')
+    hw_check "regions: $5 in the middle of $1" \
+        "$(grep -c "^$5" <<< "$out") $(grep -c '^99 209 ' <<< "$out")"  "${7:-33} ${7:-33}"
+}
+rf "copies"             ': t'         'rot'                     cset  "code space full"  130
+rf "numbers"            ': t'         '$123456789ABCD emit'     cset  "code space full"  130
+rf "calls"              ': t'         'foo'                     cset  "code space full"  130
+rf "variables"          ': t'         'v @ emit 1 v +!'         cset  "code space full"  130
+rf "values"             ': t'         'u to u d'                cset  "code space full"  130
+rf "branches"           ': t'         'if else then'            cset  "code space full"  130
+rf "comparisons"        ': t'         '5 < if then'             cset  "code space full"  130
+rf "loops"              ': t'         'do loop'                 cset  "code space full"  130
+rf "locals"             ': t {: a :}' 'a to a'                  cset  "code space full"  130
+rf "ways out"           ': t'         'exit exit exit'          cset  "code space full"  130
+rf "code laid by hand"  ': t ['       '$90 1 (code,)'           cset  "code space full"  10
+rf "cells"              ': t ['       '1 ,'                     dset  "data space full"  190
+rf "bytes"              ': t ['       '1 c, 2 c, 3 c, 4 c,'                    dset  "data space full"  130
+rf "room"               ': t ['       '7 allot'                 dset  "data space full"  190
+# A word that makes a header, and one that needs data, from no room at all up to a
+# byte too little. A header is refused if it might not fit: room for the longest is
+# 72 bytes. A record is refused if 24 bytes are not there.
+for rf_w in ':' ':noname' 'marker' '5 constant' '5 value' 'variable' 'create' 'defer' '5 mk'; do
+    rf_n=a23456789b23456789c23456789d234; [ "$rf_w" = ':noname' ] && rf_n=''
+    rf "the header of: $rf_w"  "$rf_w $rf_n"  'dup'  hset  "dictionary full"  0  72
+done
+for rf_w in 'marker' '5 constant' '5 value' 'variable' 'create' 'defer' '5 mk'; do
+    rf "the record of: $rf_w"  "$rf_w a"  'dup'  dset  "data space full"  0  24
+done
+rg "the longest header fits in 72 bytes, exactly" \
+    '(header-here) 72 + dup head> ! 64 $5A fill
+: a23456789b23456789c23456789d234 5 . ; head> @ (header-here) - . a23456789b23456789c23456789d234 head> @ c@ .
+: b ;'  "0 5 90  ok
+dictionary full"
+rg "what just fits does fit" \
+    'here 9 + data> ! 1 , 2 c, unused . 3 c,
+here 1- c@ . unused . (code-here) 8 + code> ! 1 8 (code,) code> @ (code-here) - . 1 1 (code,)'  "0 data space full
+2 0 0 code space full"
+
+# --- what may be run -----------------------------------------------------
+# Only the code region holds code, and only it can be executed. A program that jumps
+# into data dies of it like any other wild jump: r holds a return instruction, for
+# the architecture it is on, and running it must not come back. The other half of
+# the test puts the same instruction in the code region, where it does.
+#
+# An emulator may let data be run, and qemu-user 6.2 does. Its /proc/self/maps does
+# not tell the regions apart either. Both checks want the machine itself.
+rx_run() {  # <where r is>  -> the output and the exit status
+    { printf '%s\n' "$rg_pre" "$1" 'r execute .( came back)' 'bye' \
+        | BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>/dev/null | sed '/^> /d' | tr -d '\n'
+      echo " ${PIPESTATUS[1]}"; } 2>/dev/null
+}
+rx_ret='$c3'; [ "$rg_arch" = x86 ] || rx_ret='$d65f03c0'
+rx_code=$(rx_run "(code-here)  $rx_ret 4 (code,)  constant r")
+rx_data=$(rx_run "create r $rx_ret ,")
+rx_head=$(rx_run "$rx_ret (header-here) 1024 + tuck !  constant r")
+hw_check "regions: a return laid by hand in the code region runs"  "$rx_code"  "came back okGoodbye! 0"
+if [[ "$FORTH" == *qemu* && "$rx_data" == *"came back"* ]]; then
+    printf "  ${YELLOW}SKIP${NC}  regions: data cannot be run (this qemu runs it; natively it is checked)\n"
+    printf "  ${YELLOW}SKIP${NC}  regions: headers cannot be run (the same)\n"
+else
+    hw_check "regions: the same one in data cannot be run, and ends the program"  "$rx_data"  " 139"
+    hw_check "regions: ...nor among the headers"  "$rx_head"  " 139"
+fi
+rx_maps='create mb 300 allot  variable lo  variable hi
+: num ( c-addr u -- c-addr u n )  0 0 2swap >number 2swap drop ;
+: over? ( a -- f )  lo @ hi @ within ;
+: line ( c-addr u -- )  num lo !  1 /string  num hi !  1 /string
+    code< @ over? if 2dup drop 3 type space then  code> @ 1- over? if 2dup drop 3 type space then
+    2 rg @ over? if 2dup drop 3 type space then
+    head< @ over? if 2dup drop 3 type space then  head> @ 1- over? if 2dup drop 3 type space then  data< @ over? if 2dup drop 3 type space then
+    data> @ 1- over? if 2dup drop 3 type space then  2dup dup 7 - 0 max /string s" [stack]" compare 0= if drop 3 type space else 2drop then ;
+: maps s" /proc/self/maps" r/o open-file throw >r
+    begin mb 300 r@ read-line throw while mb swap line repeat drop r> close-file drop ; hex'
+if [[ "$FORTH" == *qemu* ]]; then
+    printf "  ${YELLOW}SKIP${NC}  regions: the kernel's map (this qemu does not tell the regions apart)\n"
+else
+    rg "the kernel's map: code can be run; strings, headers, data and the stack cannot" \
+        "$rx_maps
+maps"  "rwx rwx rw- rw- rw- rw- rw- rw-"
+fi
+
+# --- reach ---------------------------------------------------------------
+# From the last page of the code region: a call and a jump to a primitive and to
+# the first word there is, and data of each kind.
+rg "a definition at the far end of the code region reaches everything" \
+    ': sq dup * ;  variable v 7 v ! 5 value u defer d '\'' sq is d : mk create , does> @ ; 9 mk w
+create r (dict-record) allot  create back (dict-record) allot  back (dict-save)
+r (dict-save)  code> @ 4096 - r 24 + !  r (dict-restore)
+: a depth ; : b sq ; : t 3 b . a . v @ . u . 2 d . w . 6 to u u . 1 v +! v @ . s" abc" type (code-here) code> @ 4096 - > . ;
+t (code-here) code> @ 4096 - > .'  "9 0 7 5 4 9 6 8 abc-1 -1"
+rg "...and going back leaves it all as it was" \
+    'create r (dict-record) allot  create back (dict-record) allot  back (dict-save)
+r (dict-save)  code> @ 4096 - r 24 + !  r (dict-restore)
+: t 1 ; back (dict-restore) (code-here) code> @ 4096 - < . : t 2 ; t .'  "-1 2"
+
+# ARM64 branches 1 MB at most when there is a condition, so a definition may have
+# that much code, on both architectures. e# is how long an empty one is.
+rg_long="$rg_pre
+: nop8 $([ "$rg_arch" = x86 ] && echo '$9090909090909090' || echo '$d503201fd503201f') ;
+"': lay ( n -- )  dup 8 / 0 ?do nop8 8 (code,) loop  7 and nop8 swap (code,) ;
+: len ( xt -- u ) (xt>nt) drop (nt>code) nip ;  : e [ 0 lay ] ;  '\'' e len constant e#'
+rg_mb=$((1024 * 1024))
+assert_result "regions: branches across a definition of nearly 1 MB" "$rg_long
+: t if [ $((rg_mb - 200)) lay ] 1 . else 2 . then ; 1 t 0 t
+: u begin [ $((rg_mb - 200)) lay ] 1- dup 0= until . ; 3 u"  "1 2  ok
+0"
+assert_result "regions: a definition of exactly 1 MB" "$rg_long
+: t [ $rg_mb e# - lay ] ; t ' t len ."  "$rg_mb"
+rg_out=$(run_forth "$rg_long
+: old 5 . ;  (code-here) here
+: t [ $rg_mb e# - 4 + lay ] ;
+here = . (code-here) = . old : t 6 ; t .
+:noname [ $rg_mb lay ] ;
+: tt 7 ; tt ." | sed '/^> /d')
+hw_check "regions: one of more is refused, and leaves nothing behind"  "$rg_out"  "definition too long: t
+-1 -1 5 6  ok
+definition too long: ;
+7  ok"
 
 # =========================================================================
 # Summary

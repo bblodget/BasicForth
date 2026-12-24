@@ -153,9 +153,9 @@ persist), or **ends with `keep`** (see below). Other transient actions are
 ```
 
 The test is what the line *changed*, not what it looked like: a definition
-moves LATEST, data rows move HERE, and both are your program. A line that moves
-neither only made something happen, and belongs in your session rather than
-your file. Rollbacks (`marker`, `-session`) move the pointers backward and are
+moves LATEST, data rows move HERE, the rest of a definition left inside `[` moves the
+code pointer, and all are your program. A line that moves none of them only made
+something happen, and belongs in your session rather than your file. Rollbacks (`marker`, `-session`) move the pointers backward and are
 never captured.
 
 ### `keep` — save a line that defined nothing
@@ -330,7 +330,7 @@ registered with the internal `(hook!)` primitive:
   ones.)
 - `(capture-line)` — after each interpreted line; flushes a completed definition
   to the log (detected by `LATEST` advancing while `STATE` is back to interpret,
-  so bare `ALLOT`/`,`/`C,` that move only `HERE` are not captured).
+  or by the bytes in use having grown, as with a bare `ALLOT`/`,`/`C,`).
 - `(capture-refill)` — before `refill` replaces a typed line; adds that line to
   the pending group, so the group holds all its lines.
 - `(capture-reset)` — at the top of the REPL loop; discards a pending partial

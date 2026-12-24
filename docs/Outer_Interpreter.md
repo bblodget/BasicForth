@@ -10,7 +10,7 @@ depending on the current STATE.
 ```
 _start
   ├── Save argc/argv[1] + the full argv vector (arg_count/arg_base)
-  ├── Initialize engine registers (DSP, HERE, LATEST, sp0) and rp0
+  ├── Initialize engine registers (DSP, code pointer, LATEST), HERE, sp0 and rp0
   ├── Set up guard pages (raw terminal mode is entered lazily on first input)
   ├── Load core.fs via INCLUDED (silent skip if not found)
   ├── If argv[1] given (a script):
@@ -22,7 +22,7 @@ _start
   │
   └── repl_loop:
         ├── If script_running still set (a fault recovered here) → exit non-zero
-        ├── Save rp0, saved_latest, saved_here (for error recovery)
+        ├── Save rp0 and dict_anchor (for error recovery)
         ├── Print "> " prompt
         ├── ACCEPT a line into input buffer (Enter leaves a newline OWED;
         │     the next write to stdout pays it — see below)
@@ -156,7 +156,7 @@ forth_interpret_line:
     │
     └── Error:
         Save token in err_token_addr/err_token_len
-        If STATE != 0: reset STATE, restore LATEST, restore HERE
+        If a definition is open: reset STATE, go back to dict_open
         return 1 (error)
 ```
 
@@ -352,8 +352,8 @@ reached because `hello` caused an abort.
 If an error occurs while compiling a definition, the interpreter also:
 
 1. Resets STATE to 0 (back to interpreting)
-2. Restores LATEST to the value saved by `:` before it started
-3. Restores HERE to the value saved by `:` before it started
+2. Puts LATEST, HERE and the header, code and string pointers back to what `:` saved
+   before it started ([Compiler.md](Compiler.md#dictionary-records))
 
 This discards the partial definition completely. Earlier definitions on the
 same line are not affected — the save point is per-definition (set by `:`),

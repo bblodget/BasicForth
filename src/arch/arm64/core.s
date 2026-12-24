@@ -10,7 +10,7 @@
 //   (X20 was freed when TOS-in-register was dropped, but it is NOT reserved:
 //    it carries ctx across the call in the worker trampoline, and X23-X28 are
 //    in heavy scratch use too. Save what you borrow.)
-//   X21 = HERE pointer (dictionary free space)
+//   X21 = code pointer (where the next code goes; HERE, for data, is data_here)
 //   X22 = LATEST pointer (most recent dictionary entry)
 //   SP  = Return stack
 //
@@ -57,7 +57,7 @@
 // safe: calls to it stay calls.
 .equ F2_CLEAN,      0x10            // a colon word that touches no return address
                                     //   but its own, and calls only such words.
-                                    //   `;` sets it, (does>) clears it
+                                    //   `;` sets it
 .equ F2_CALLED,     0x20            // a primitive that has to be called: it reads
                                     //   or moves its return address or the stack
                                     //   those are on, or runs an xt that may
@@ -118,18 +118,6 @@
 // Ctrl-C: the Forth 2012 code for "user interrupt".
 .equ THROW_BREAK,   -28
 
-// DROP_PARTIAL_HEADER — after an abort, LATEST can be a HALF-BUILT definition:
-// `:` built the header on an earlier input line, so the per-line recovery
-// snapshot points AT it rather than before it. Nothing can ever complete it
-// and FIND can never see it (F_HIDDEN is set), but leaving it as LATEST makes
-// every "is a definition open?" test answer yes forever — the REPL's ok
-// suppression and the Ctrl-D guard both read that bit. Unlink it, space back.
-// Safe because only `:`/`:noname` set F_HIDDEN and only `;` clears it, so
-// hidden => incomplete. Use ONLY on abort paths: during a live `[ ... ]`
-// inside a definition, STATE is 0 and the header is legitimately still hidden.
-// A macro, not a subroutine: these sites are reached mid-unwind, where X30 is
-// not ours to clobber.
-
 // Address of a thread-local variable (local-exec model): the thread pointer
 // TPIDR_EL0 plus the offset the linker assigns. Replaces the ADR that would
 // address a plain global — three instructions instead of one, no lock and no
@@ -171,8 +159,8 @@
 771:
 .endm
 
-// TAIL_BY_HAND: the program is laying down bytes itself. Inside a definition that
-// can be machine code, which nothing here can judge.  Changes X16, X17.
+// TAIL_BY_HAND: the program is laying down code itself, which nothing here can
+// judge.  Changes X16, X17.
 .macro TAIL_BY_HAND
     LDRB W16, [X22, #8]
     TST W16, #F_HIDDEN
@@ -185,19 +173,12 @@
 772:
 .endm
 
-.macro DROP_PARTIAL_HEADER
-    TAIL_RESET
-    LDRB W9, [X22, #8]              // LATEST flags
-    TST W9, #F_HIDDEN
-    B.EQ 9f
-    MOV X21, X22                    // HERE = the abandoned header
-    LDR X22, [X22]                  // LATEST = its link
-9:
-.endm
-
 // Source-metadata: byte count of the trailing (SrcId,Len,Off) block, and the
 // SrcId sentinel for assembly primitives.
 .equ SRC_META_BYTES, 8
+// The most a header takes (build_header has the layout): the fixed part and a name
+// of F_LENMASK characters.
+.equ HEADER_MAX, ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
 .equ PRIM_SRCID,     0xFFFF
 
 // Source table: maps a source-id (>=1) to the absolute path of a file loaded by
@@ -210,12 +191,30 @@
 .equ ABS_PATH_MAX,   1024           // getcwd + path build buffer size
 
 
-// CHECK_DICT n: verify HERE + n bytes fits in dict_space.
-// Always active — dictionary has no guard page.  Clobbers X9, X10.
-.macro CHECK_DICT n
-    ADRP X9, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X9, X9, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
+// CHECK_CODE n, CHECK_DATA n, CHECK_HEADER n: verify that n more bytes fit in the
+// region, for code, for data or for headers. None has a guard page.  Clobber X9, X10.
+.macro CHECK_CODE n
+    ADR X9, code_limit
+    LDR X9, [X9]
     ADD X10, X21, #\n
+    CMP X10, X9
+    B.HI code_full
+.endm
+.macro CHECK_DATA n
+    ADR X9, data_limit
+    LDR X9, [X9]
+    ADR X10, data_here
+    LDR X10, [X10]
+    ADD X10, X10, #\n
+    CMP X10, X9
+    B.HI data_full
+.endm
+.macro CHECK_HEADER n
+    ADR X9, header_limit
+    LDR X9, [X9]
+    ADR X10, header_here
+    LDR X10, [X10]
+    ADD X10, X10, #\n
     CMP X10, X9
     B.HI dict_full
 .endm
@@ -1254,7 +1253,7 @@ forth_dlsym:
 // Call a C function through the AAPCS64 ABI with up to 6 integer/pointer args.
 // arg1 (pushed first, deepest on the stack) becomes the first C parameter,
 // so a call reads left-to-right like C: `ren fmt acc w h 5 fn (ccall)`.
-// The C ABI preserves X19/X21/X22 (DSP/HERE/LATEST) — callee-saved — and SP
+// The C ABI preserves X19/X21/X22 (DSP/code pointer/LATEST) — callee-saved — and SP
 // is always 16-byte aligned on ARM64.
 .global forth_ccall
 forth_ccall:
@@ -2120,6 +2119,8 @@ msg_no_def: .ascii "no definition is open: "
 .equ msg_no_def_len, . - msg_no_def
 msg_unbalanced: .ascii "unresolved control flow: "
 .equ msg_unbalanced_len, . - msg_unbalanced
+msg_too_long: .ascii "definition too long: "
+.equ msg_too_long_len, . - msg_too_long
 msg_is_local: .ascii "is: that name is a local, not a deferred word: "
 .equ msg_is_local_len, . - msg_is_local
 msg_does_locals: .ascii "does> cannot see the defining word's locals: "
@@ -2141,6 +2142,10 @@ sq_unterminated_name: .ascii "unterminated string"
 .equ sq_unterminated_name_len, . - sq_unterminated_name
 msg_undef_defer: .ascii ": uninitialized deferred word\n"
 .equ msg_undef_defer_len, . - msg_undef_defer
+msg_defer_fetch: .ascii "defer@: not a deferred word\n"
+.equ msg_defer_fetch_len, . - msg_defer_fetch
+msg_does_colon: .ascii "does>: the newest word is a colon definition\n"
+.equ msg_does_colon_len, . - msg_does_colon
 msg_defer_store: .ascii "defer!"      // runs on into the next
 msg_not_defer: .ascii ": not a deferred word\n"
 .equ msg_not_defer_len, . - msg_not_defer
@@ -2171,19 +2176,19 @@ forth_lit:
     RET                            // continue execution (jumps to updated LR)
 
 // ---------- compile_call (internal) ----------
-// Compile a BL instruction at HERE to the address in X0.
-// Advances HERE (X21) by 4 bytes.
+// Compile a BL instruction at the code pointer to the address in X0.
+// Advances the code pointer (X21) by 4 bytes.
 // Clobbers X9, X10.
 .global compile_call
 compile_call:
-    CHECK_DICT 4
+    CHECK_CODE 4
     SUB X9, X0, X21                // X9 = offset in bytes
     ASR X9, X9, #2                 // X9 = offset in words (BL uses word offset)
     AND X9, X9, #0x3FFFFFF         // mask to 26 bits
     MOV X10, #0x94000000           // BL opcode
     ORR X10, X10, X9               // BL with offset
-    STR W10, [X21]                 // write instruction at HERE
-    ADD X21, X21, #4               // advance HERE
+    STR W10, [X21]                 // write instruction at the code pointer
+    ADD X21, X21, #4               // advance the code pointer
     RET
 
 // ---------- compile_word (internal) ----------
@@ -2191,7 +2196,7 @@ compile_call:
 // interpreter comes in at compile_ref, which may leave a number or an address
 // waiting (wait_push). POSTPONE, what it leaves to run and COMPILE, come in at
 // compile_word, which leaves nothing: a program's own code runs next, and that
-// may look at HERE.
+// may look at the code pointer.
 //
 // The calls the compiler makes to its own helpers (forth_lit, the runtime behind
 // does>, s" and `to`, the primitives OF and ENDCASE lay down) are not word
@@ -2237,9 +2242,9 @@ compile_ref:
     B compile_call
 
 // How each type code compiles, one entry for every value the code can hold, so
-// no header can index past the end. The routines read the word's stub: its cell
-// is at xt+8, and the branch (does>) wrote into it at xt+20. Nothing is recorded;
-// the stub stays as it is for ', execute, >body, `to` and `is`.
+// no header can index past the end. The routines go by the word's record, whose
+// address is at xt-8 (data_stub_open). Nothing is recorded; the word stays as it
+// is for ', execute, >body, `to` and `is`.
 .section .data.rel.ro,"aw"
 .balign 8
 compile_table:
@@ -2259,8 +2264,8 @@ compile_table:
 //                                                                1 instruction
 // A primitive may not need the call (known_word).
 compile_plain_ref:
-    ADRP X9, dict_space
-    ADD  X9, X9, :lo12:dict_space
+    ADR X9, code_base
+    LDR X9, [X9]
     CMP X0, X9
     B.LO known_word
     STP X29, X30, [SP, #-16]!
@@ -2310,21 +2315,25 @@ tail_judge:
     B.EQ .Ltj_done
     CMP W9, #T_DOES
     B.EQ .Ltj_does
-    ADRP X10, dict_space            // a colon word, then, that is not clean, or
-    ADD  X10, X10, :lo12:dict_space //   a primitive with no F2_CALLED
+    ADR X10, code_base              // a colon word, then, that is not clean, or
+    LDR X10, [X10]                  //   a primitive with no F2_CALLED
     CMP X0, X10
     B.HS .Ltj_unclean
     B .Ltj_may
 .Ltj_does:                          // the code is the word's that holds its does>:
-    ADD X9, X0, #20                 //   the newest header at or below it
-    LDR W10, [X9]
-    SBFX X10, X10, #0, #26
-    ADD X9, X9, X10, LSL #2
+    LDR X9, [X0, #-CELL]            //   the newest whose code starts at or below
+    LDR X9, [X9, #CELL]             //   it, since code is laid in order
     MOV X11, X1
 1:  LDR X11, [X11]
-    CMP X11, X9
-    B.HI 1b
     CBZ X11, .Ltj_unclean
+    LDRB W10, [X11, #8]
+    AND X10, X10, #F_LENMASK
+    ADD X10, X10, #17
+    ADD X10, X10, X11
+    AND X10, X10, #~7               // its CodePtr, as in meta_from_entry
+    LDR X10, [X10]
+    CMP X10, X9
+    B.HI 1b
     LDRB W9, [X11, #9]
     TST W9, #F2_CLEAN
     B.EQ .Ltj_unclean
@@ -2336,12 +2345,6 @@ tail_judge:
     MOV X10, #1
     STR X10, [X9]
 .Ltj_done:
-    RET
-
-// tail_reset: TAIL_RESET, for main.s.
-.global tail_reset
-tail_reset:
-    TAIL_RESET
     RET
 
 // ---------- compile_return (internal) ----------
@@ -2394,7 +2397,7 @@ compile_return:
     STR XZR, [X9]
     SUB X21, X21, #4                // take the call back
     BL compile_local_release
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X9, tail_restores
     LDR X10, [X9]
     ADD X10, X10, #1
@@ -2485,7 +2488,7 @@ tail_no_frame:
     ADR X9, colon_code_len_addr
     LDR X9, [X9]
     CBZ X9, .Ltnf_done              // :noname
-    ADD X9, X9, #12                 // the code, as `;` finds it
+    LDR X9, [X9, #-CELL]            // the code, from CodePtr
     MOV W11, #0x7BFD                // STP X29, X30, [SP, #-16]! = 0xA9BF7BFD
     MOVK W11, #0xA9BF, LSL #16
     MOV W12, #0x7BFD                // LDP X29, X30, [SP], #16 = 0xA8C17BFD
@@ -2531,82 +2534,64 @@ tail_no_frame:
 .Ltnf_done:
     RET
 
-// ADR and LDR (literal) reach 1 MB either way. The code compiled and the cell or
-// body it names are both in dict_space, so its size is what keeps them in reach
-// (checked where the space is reserved).
-
 // A constant's number and a created word's body address wait like a number that
-// was typed. The stub's cell has it, and nothing writes that cell once the word
-// is complete.  2 to 5 instructions if a number is pushed after all, 2 for an
-// address: ADR X9, body ; STR X9, [X19, #-8]!
+// was typed. Each is the first cell of the word's record, and nothing writes that
+// cell once the word is complete.  2 to 5 instructions if a number is pushed after
+// all, 3 for an address: ADRP X9, body ; ADD X9, X9, #low ; STR X9, [X19, #-8]!
 compile_constant_ref:
-    LDR X0, [X0, #8]
+    LDR X0, [X0, #-CELL]
+    LDR X0, [X0]
     MOV X1, #WAIT_NUMBER
     B wait_push
 compile_create_ref:
-    LDR X0, [X0, #8]
+    LDR X0, [X0, #-CELL]
+    LDR X0, [X0]
     MOV X1, #WAIT_ADDRESS
     B wait_push
 
 // Load the cell when the code runs, since `to` may write it at any time.
-//   LDR X9, cell ; STR X9, [X19, #-8]!                           2 instructions
+//   ADRP X10, cell ; LDR X9, [X10, #low] ; STR X9, [X19, #-8]!   3 instructions
 compile_value_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
+    CHECK_CODE 24
+    LDR X0, [X0, #-CELL]            // the cell
+    LDR W1, kt_fetch
+    BL lay_at
+    BL lay_push
     LDP X29, X30, [SP], #16
-    CHECK_DICT 8
-    ADD X0, X0, #8                  // the cell
-    SUB X9, X0, X21
-    UBFX X9, X9, #2, #19            // word offset
-    ADR X11, ref_ldr_tmpl
-    LDR W11, [X11]
-    ORR W11, W11, W9, LSL #5
-    STR W11, [X21], #4
-    ADR X9, lit_push_tmpl
-    LDR W11, [X9]
-    STR W11, [X21], #4
     RET
 
 // Call through the cell, since `is` may write it at any time. Until it does, the
 // cell holds the stub that reports the word as uninitialized.
-//   LDR X9, cell ; BLR X9                                        2 instructions
+//   ADRP X10, cell ; LDR X9, [X10, #low] ; BLR X9                3 instructions
 compile_defer_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
+    CHECK_CODE 24
+    LDR X0, [X0, #-CELL]
+    LDR W1, kt_fetch
+    BL lay_at
+    LDR W9, ref_blr_tmpl
+    STR W9, [X21], #4
     LDP X29, X30, [SP], #16
-    CHECK_DICT 8
-    ADD X0, X0, #8
-    SUB X9, X0, X21
-    UBFX X9, X9, #2, #19
-    ADR X11, ref_ldr_tmpl
-    LDR W11, [X11]
-    ORR W11, W11, W9, LSL #5
-    STR W11, [X21], #4
-    ADR X9, ref_blr_tmpl
-    LDR W11, [X9]
-    STR W11, [X21], #4
     RET
 
-// Push the body address, then call the does> code the stub branches to.
-//                                                                3 instructions
+// Push the body address, then call the does> code: the two cells of the word's
+// record.                                                        4 instructions
 compile_does_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0 and X12
-    STP X0, XZR, [SP, #-16]!
-    LDR X0, [X0, #8]
+    LDR X9, [X0, #-CELL]
+    LDP X0, X9, [X9]
+    STP X9, XZR, [SP, #-16]!
     MOV X1, #WAIT_ADDRESS
-    BL compile_item
-    LDP X9, X10, [SP], #16
+    BL compile_item                 // keeps X12
+    LDP X0, X9, [SP], #16
     LDP X29, X30, [SP], #16
-    ADD X0, X9, #20                 // the stub's B...
-    LDR W10, [X0]
-    SBFX X10, X10, #0, #26          // ...counts words from itself
-    ADD X0, X0, X10, LSL #2
     B compile_plain_ref
 
-// Templates for the above, as for compile_literal_imm.
-ref_ldr_tmpl:
-    LDR X9, .
+// A template for the above, as for compile_literal_imm.
 ref_blr_tmpl:
     BLR X9
 
@@ -2619,7 +2604,7 @@ ref_blr_tmpl:
 // The rule: everything waiting is written out before any call or branch, any
 // place a branch lands, any immediate word without F2_WAITS, a local, and the
 // end of the line. So the queue is empty whenever anything but the outer
-// interpreter's own loop is running, and HERE can be trusted there.
+// interpreter's own loop is running, and the code pointer can be trusted there.
 //
 // A comparison waits too, for IF, WHILE or UNTIL to make one compare and branch
 // of it (compile_test). It is the only item then: whatever was under it has been
@@ -2681,7 +2666,7 @@ wait_flag:
 
 // wait_settle — the end of a word with F2_WAITS that may leave something waiting.
 // Only the outer interpreter knows what comes next. If a program ran the word
-// (`postpone literal`), its own code comes next, and that may look at HERE.
+// (`postpone literal`), its own code comes next, and that may look at the code pointer.
 wait_settle:
     ADR X9, wait_direct
     LDR X9, [X9]
@@ -2722,7 +2707,7 @@ compile_item:
     UBFX X2, X1, #16, #8            // bytes to copy
     TBNZ X1, #2, copy_or_call       // WAIT_STACK
     TBNZ X1, #1, lay_flag           // WAIT_COMPARE
-    CHECK_DICT 20
+    CHECK_CODE 20
     STP X29, X30, [SP, #-16]!
     MOV X2, #9
     BL lay_value
@@ -2732,28 +2717,80 @@ lay_push:                           // STR X9, [X19, #-8]!
     STR W9, [X21], #4
     RET
 
+// An address takes two instructions. ADRP puts the address of its 4 KB page in a
+// register, anywhere within 4 GB of the code, and the next instruction adds the
+// low 12 bits. The regions are close enough by far. An address that a program
+// worked out for itself may be anywhere, and is then built like a number.
+//
 // lay_value — put X0, of type X1, in the register numbered X2. An address is an
-// ADR and a number moves, 1 to 4 of them.  Clobbers X0, X9-X11.
+// ADRP and an ADD, and a number moves, 1 to 4 of them.  Clobbers X0, X9-X11.
 lay_value:
     CBZ X1, lay_number
     // fall through
 
-// lay_address — the same for an address of any kind: an ADR if it reaches.
+// lay_address — the same for an address of any kind. It is always two
+// instructions if the ADRP reaches, so that how much room a definition takes does
+// not depend on where it is.
 lay_address:
-    SUB X9, X0, X21                 // byte offset from the ADR
-    ASR X10, X9, #20                // within 1 MB either way?
-    CMP X10, X9, ASR #63
+    STP X29, X30, [SP, #-16]!
+    BL lay_page
+    LDP X29, X30, [SP], #16
     B.NE lay_number
+    AND X9, X0, #0xFFF
+    LDR W11, lay_low_tmpl
+    ORR W11, W11, W9, LSL #10
+    ORR W11, W11, W2, LSL #5        // Rn
+    ORR W11, W11, W2                // Rd
+    STR W11, [X21], #4
+    RET
+lay_low_tmpl:
+    ADD X0, X0, #0
+
+// lay_page — the ADRP of the address X0 into the register numbered X2. Returns
+// EQ, or NE and nothing laid if it does not reach.  Clobbers X9-X11.
+lay_page:
+    ASR X9, X0, #12
+    SUB X9, X9, X21, ASR #12        // from this page to that one
+    ASR X10, X9, #20                // within 2^20 pages either way?
+    CMP X10, X9, ASR #63
+    B.NE 1f
     AND X10, X9, #3                 // immlo, bits 30:29
     UBFX X9, X9, #2, #19            // immhi, bits 23:5
-    LDR W11, lay_adr_tmpl
+    LDR W11, lay_page_tmpl
     ORR W11, W11, W10, LSL #29
     ORR W11, W11, W9, LSL #5
     ORR W11, W11, W2                // Rd
     STR W11, [X21], #4
+1:  RET
+lay_page_tmpl:
+    .word 0x90000000                // ADRP X0, with no distance
+
+// lay_at — a load or a store at the address X0. W1 = the instruction, which goes
+// through X10 with no offset. The offset it can hold is counted in what it loads
+// or stores, so the low bits of an address fit if that divides them.
+//   ADRP X10, address ; LDR X9, [X10, #low]                                  2
+//   ADRP X10, address ; ADD X10, X10, #low ; LDR X9, [X10]      unaligned    3
+// and up to 5 with the address as a number.  Clobbers X0-X2, X9-X11.
+lay_at:
+    STP X29, X30, [SP, #-16]!
+    MOV X2, #10
+    LSR W9, W1, #30                 // log2 of the size
+    MOV X10, #1
+    LSL X10, X10, X9
+    SUB X10, X10, #1
+    TST X0, X10
+    B.NE 1f                         // unaligned
+    BL lay_page
+    B.NE 1f                         // out of reach: lay_address finds the same
+    AND X9, X0, #0xFFF
+    LSR W10, W1, #30
+    LSR X9, X9, X10
+    ORR W1, W1, W9, LSL #10
+    B 2f
+1:  BL lay_address
+2:  STR W1, [X21], #4
+    LDP X29, X30, [SP], #16
     RET
-lay_adr_tmpl:
-    ADR X0, .
 
 // ---------- copy_word (internal) ----------
 // Compile a reference to a primitive as a copy of the primitive: X0 = xt, X2 =
@@ -2773,7 +2810,7 @@ copy_or_call:
     CMP X9, #COPY_MAX
     B.HS compile_call_tail
 .Lcw_copy:
-    CHECK_DICT COPY_MAX
+    CHECK_CODE COPY_MAX
 1:  LDR W9, [X0], #4
     STR W9, [X21], #4
     SUBS X2, X2, #4
@@ -2888,12 +2925,12 @@ known_fold:
     B.LS 4f
     LDR X0, [X25, #-CELL]!
     MOV X1, X24
-    ADRP X9, dict_space
-    ADD  X9, X9, :lo12:dict_space
+    ADR X9, data_base
+    LDR X9, [X9]
     CMP X0, X9
     B.LO 3f
-    ADRP X9, dict_space_end
-    ADD  X9, X9, :lo12:dict_space_end
+    ADR X9, data_limit
+    LDR X9, [X9]
     CMP X0, X9
     B.LO 5f
 3:  MOV X1, #WAIT_NUMBER
@@ -2979,19 +3016,11 @@ kt_ge:  CSETM X9, GE
 kt_lo:  CSETM X9, LO
 kt_ls:  CSETM X9, LS
 kt_hs:  CSETM X9, HS
-// Through a register, and from a word-aligned address in reach, if there is one.
-kt_fetch:
-    LDR X9, [X10]
-    LDR X9, .
-kt_cfetch:
-    LDRB W9, [X10]
-    .word 0
-kt_wfetch:
-    LDRH W9, [X10]
-    .word 0
-kt_lfetch:
-    LDR W9, [X10]
-    LDR W9, .
+// At the address in X10 (lay_at).
+kt_fetch:   LDR X9, [X10]
+kt_cfetch:  LDRB W9, [X10]
+kt_wfetch:  LDRH W9, [X10]
+kt_lfetch:  LDR W9, [X10]
 kt_store:   STR X9, [X10]
 kt_cstore:  STRB W9, [X10]
 kt_wstore:  STRH W9, [X10]
@@ -3027,7 +3056,7 @@ known_take:
     BL wait_flush
     LDP X29, X30, [SP], #16
 known_room:
-    CHECK_DICT KNOWN_MAX
+    CHECK_CODE KNOWN_MAX
     RET
 known_pop:
     ADR X9, wait_count
@@ -3178,34 +3207,19 @@ lay_flag:
     LDP X29, X30, [SP], #16
     RET
 
-//   LDR X9, address ; STR X9, [X19, #-8]!                                   2
-//   ADR X10, address ; LDRB W9, [X10] ; STR X9, [X19, #-8]!            3 to 6
+//   ADRP X10, address ; LDR X9, [X10, #low] ; STR X9, [X19, #-8]!      3 to 6
 known_fetch:
     BL known_take
-    LDR W10, [X26, #4]
-    CBZ W10, 1f
-    TST X23, #3
-    B.NE 1f
-    SUB X9, X23, X21
-    ASR X11, X9, #20                // within 1 MB either way?
-    CMP X11, X9, ASR #63
-    B.NE 1f
-    UBFX X9, X9, #2, #19
-    ORR W10, W10, W9, LSL #5
-    STR W10, [X21], #4
-    B 2f
-1:  MOV X0, X23
-    MOV X2, #10
-    BL lay_address
-    LDR W9, [X26]
-    STR W9, [X21], #4
-2:  BL lay_push
+    MOV X0, X23
+    LDR W1, [X26]
+    BL lay_at
+    BL lay_push
     B known_done
 
 // With the value on the stack:
-//   LDR X9, [X19], #8 ; ADR X10, address ; STR X9, [X10]                3 to 6
+//   LDR X9, [X19], #8 ; ADRP X10, address ; STR X9, [X10, #low]         3 to 6
 // With the value known too:
-//   MOV X9, #n ; ADR X10, address ; STR X9, [X10]                       3 to 9
+//   MOV X9, #n ; ADRP X10, address ; STR X9, [X10, #low]                3 to 9
 known_store:
     BL known_pop
     MOV X25, X23                    // the address
@@ -3221,17 +3235,16 @@ known_store:
     MOV X2, #9
     BL lay_value
 2:  MOV X0, X25
-    MOV X2, #10
-    BL lay_address
-    LDR W9, [X26]
-    STR W9, [X21], #4
+    LDR W1, [X26]
+    BL lay_at
     B known_done
 
 // With the number on the stack:
-//   LDR X9, [X19], #8 ; ADR X11, address ; LDR X10, [X11]
-//   ADD X9, X9, X10 ; STR X9, [X11]                                     5 to 8
+//   LDR X9, [X19], #8 ; ADRP X11, address ; ADD X11, X11, #low
+//   LDR X10, [X11] ; ADD X9, X9, X10 ; STR X9, [X11]                    6 to 8
 // With the number known too:
-//   ADR X11, address ; LDR X9, [X11] ; ADD X9, X9, #n ; STR X9, [X11]  4 to 11
+//   ADRP X11, address ; ADD X11, X11, #low ; LDR X9, [X11]
+//   ADD X9, X9, #n ; STR X9, [X11]                                     5 to 11
 known_plus_store:
     BL known_pop
     MOV X25, X23                    // the address
@@ -3274,13 +3287,13 @@ known_pick:
     B known_done
 
 // ---------- compile_prolog (internal) ----------
-// Compile STP X29, X30, [SP, #-16]! at HERE.  Advances HERE by 4 bytes.
+// Compile STP X29, X30, [SP, #-16]! at the code pointer.  Advances the code pointer by 4 bytes.
 // This saves the link register so BL instructions within the compiled
 // word don't clobber the return address.
 // Clobbers X9.
 .global compile_prolog
 compile_prolog:
-    CHECK_DICT 4
+    CHECK_CODE 4
     // STP X29, X30, [SP, #-16]! = 0xA9BF7BFD
     MOV W9, #0x7BFD
     MOVK W9, #0xA9BF, LSL #16
@@ -3290,11 +3303,11 @@ compile_prolog:
 
 // ---------- compile_ret (internal) ----------
 // Compile the epilog: LDP X29, X30, [SP], #16 + RET.
-// Advances HERE by 8 bytes.
+// Advances the code pointer by 8 bytes.
 // Clobbers X9, X16, X17.
 .global compile_ret
 compile_ret:
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X16, tail_restores
     LDR X17, [X16]
     ADD X17, X17, #1
@@ -3311,15 +3324,13 @@ compile_ret:
     ADD X21, X21, #4
     RET
 
-// ---------- compile_literal (internal) ----------
 // ---------- compile_literal_imm (internal) ----------
 // Compile "push X0's value" as an IMMEDIATE: no call, no inline data.
 //
-// NOT interchangeable with compile_literal below, which emits a BL plus an
-// 8-byte cell that other features use as PATCHABLE STORAGE at a known offset
-// (>body, TO on a VALUE, IS on a DEFER, a CREATE body). Those keep the call
-// idiom. This is for the other half -- numbers, LITERAL, [char] -- where the
-// value is only pushed and nobody looks at where it was stored.
+// compile_literal below emits a BL plus an 8-byte cell instead. It is for the
+// places where something reads that cell back out of the code: `dis` names the
+// word whose xt or header it holds. Everything else -- numbers, LITERAL, [char]
+// -- is only pushed, and belongs here.
 //
 // forth_lit reaches its operand through its own return address and returns
 // PAST it, so every literal mispredicts the return-stack predictor: 10.6 ns
@@ -3340,7 +3351,7 @@ compile_ret:
 // Nothing is hand-encoded.
 .global compile_literal_imm
 compile_literal_imm:
-    CHECK_DICT 20                   // worst case: 4 moves + the push
+    CHECK_CODE 20                   // worst case: 4 moves + the push
     STP X29, X30, [SP, #-16]!
     MOV X2, #9
     BL lay_number
@@ -3411,22 +3422,23 @@ lit_movk_tmpl:
 lit_push_tmpl:
     STR X9, [X19, #-CELL]!
 
+// ---------- compile_literal (internal) ----------
 // Compile a BL to forth_lit followed by an 8-byte inline value.
-// Value is taken from X0.  Advances HERE by 12 bytes.
+// Value is taken from X0.  Advances the code pointer by 12 bytes.
 // Clobbers X9, X10.
 //
-// Keep using this wherever the inline cell is STORAGE someone later reads or
-// patches; compile_literal_imm above is for values that are only pushed.
+// Only for a cell that something reads back out of the code; compile_literal_imm
+// above is for values that are only pushed.
 .global compile_literal
 compile_literal:
-    CHECK_DICT 12
+    CHECK_CODE 12
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     MOV X23, X0                    // save the literal value (callee-saved)
     ADR X0, forth_lit              // target = forth_lit
     BL compile_call                // emit BL forth_lit (4 bytes)
     STR X23, [X21]                 // emit inline 8-byte value
-    ADD X21, X21, #CELL            // advance HERE past value
+    ADD X21, X21, #CELL            // advance past value
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -3457,8 +3469,7 @@ compile_literal:
 // ARM64 offset encoding:
 //   B:   26-bit signed word offset in bits [25:0]
 //   CBZ, CBNZ, B.cond: 19-bit signed word offset in bits [23:5], which is 1 MB
-//        either way. The dictionary is smaller, and the assembly stops with an
-//        error if it ever is not (DICT_SPACE_SIZE).
+//        either way. No definition is longer (MAX_DEFINITION).
 
 .equ INSN_LDR_X9_X19_POST8, 0xF8408669
 .equ INSN_CBZ_X9,            0xB4000009
@@ -3467,7 +3478,7 @@ compile_literal:
 // compile_0branch — emit forward conditional branch with placeholder.
 // Returns: X0 = address of the CBZ instruction (for patching).
 compile_0branch:
-    CHECK_DICT 8
+    CHECK_CODE 8
     TAIL_FLOW
     MOV W9, #0x8669
     MOVK W9, #0xF840, LSL #16     // LDR X9, [X19], #8
@@ -3542,7 +3553,7 @@ compile_test:
 // compile_branch — emit forward unconditional branch with placeholder.
 // Returns: X0 = address of the B instruction (for patching).
 compile_branch:
-    CHECK_DICT 4
+    CHECK_CODE 4
     TAIL_FLOW
     MOV W9, #0x0000
     MOVK W9, #0x1400, LSL #16     // B +0 (placeholder)
@@ -3551,7 +3562,7 @@ compile_branch:
     ADD X21, X21, #4
     RET
 
-// patch_forward — patch a forward branch to jump to current HERE.
+// patch_forward — patch a forward branch to jump to the current code pointer.
 // Input: X0 = address of the branch instruction to patch.
 // Detects instruction type:
 //   B (unconditional): bits [31:29] = 000 → 26-bit offset in [25:0]
@@ -3561,7 +3572,7 @@ patch_forward:
     ADR X9, tail_join              // a return compiled here has two ways in
     STR X21, [X9]
     LDR W9, [X0]                   // read instruction
-    SUB X10, X21, X0               // byte offset = HERE - instr_addr
+    SUB X10, X21, X0               // byte offset = the code pointer - instr_addr
     ASR X10, X10, #2               // word offset = byte_offset / 4
     // Check for B (unconditional): bits [31:29] = 000
     LSR W11, W9, #29               // W11 = top 3 bits
@@ -3583,7 +3594,7 @@ patch_forward:
 // compile_branch_back — emit unconditional backward branch to known target.
 // Input: X0 = target address.
 compile_branch_back:
-    CHECK_DICT 4
+    CHECK_CODE 4
     TAIL_FLOW
     SUB X10, X0, X21               // byte offset = target - b_addr
     ASR X10, X10, #2               // word offset
@@ -3854,27 +3865,89 @@ forth_find_meta:
     LDP X29, X30, [SP], #16
     RET
 
+// ---------- Dictionary records ----------
+// Where the dictionary is: everything a rollback has to put back, in one record.
+// A record is taken at `:`, at `;`, at every prompt, by MARKER and at the start of
+// the session. These two routines are the only code that knows what is in one, so
+// a region with a pointer of its own is added here and nowhere else.
+.equ DR_LATEST,  0
+.equ DR_HERE,    8
+.equ DR_STRINGS, 16
+.equ DR_CODE,    24
+.equ DR_HEADERS, 32
+.equ DICT_RECORD, 5*CELL
+
+// dict_save — note in the record at X16 where the dictionary is.  Clobbers X17.
+// dict_anchor_save is for the anchor, which an error goes back to, and
+// dict_open_save, for the start of a definition, for dict_open as well: that one
+// stays while the definition is open, and the anchor moves on at every prompt.
+// Both clobber X16 and X17.
+dict_open_save:
+    STP X29, X30, [SP, #-16]!
+    ADR X16, dict_open
+    BL dict_save
+    LDP X29, X30, [SP], #16
+.global dict_anchor_save
+dict_anchor_save:
+    ADR X16, dict_anchor
+dict_save:
+    ADR X17, string_here
+    LDR X17, [X17]
+    STR X17, [X16, #DR_STRINGS]
+    ADR X17, data_here
+    LDR X17, [X17]
+    STR X17, [X16, #DR_HERE]
+    ADR X17, header_here
+    LDR X17, [X17]
+    STR X17, [X16, #DR_HEADERS]
+    STR X21, [X16, #DR_CODE]
+    STR X22, [X16, #DR_LATEST]
+    RET
+
+// dict_restore — put the dictionary back to the record at X16, or for
+// dict_anchor_restore to the anchor.  LATEST goes last: until it does, an open
+// definition is still seen to be open. Clobbers X10, X17, and the second X16.
+// The fault handler calls it too, and moves X21 and X22 on to where they resume.
+.global dict_anchor_restore
+dict_anchor_restore:
+    ADR X16, dict_anchor
+dict_restore:
+    ADR X17, string_here
+    LDR X10, [X16, #DR_STRINGS]
+    STR X10, [X17]
+    ADR X17, data_here
+    LDR X10, [X16, #DR_HERE]
+    STR X10, [X17]
+    ADR X17, header_here
+    LDR X10, [X16, #DR_HEADERS]
+    STR X10, [X17]
+    LDR X21, [X16, #DR_CODE]
+    LDR X22, [X16, #DR_LATEST]
+    RET
+
 // ---------- build_header (internal helper) ----------
-// Parse the next word and create a dictionary header at HERE.
-// Saves LATEST/HERE for error recovery, updates LATEST to new entry.
+// Parse the next word and create a dictionary header, in the header region.
+// Notes where the dictionary is for error recovery, updates LATEST to new entry.
 // Entry is marked HIDDEN — caller must clear it when done.
-// On return: HERE points to code area, X22 = new entry (LATEST).
+// On return: header_here is behind the header, X21 = where its code goes, X22 = the new
+// entry (LATEST).
 // Uses X23-X26 internally (caller must save if needed).
-// Returns: X0=0 on success, X0=1 on error (empty name or dict full).
+// Returns: X0=0 on success, X0=1 on error (empty name). A full region does not return.
 //
 // Dictionary entry layout:
-//   [Link:8] [Flags+Len:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
+//   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
+//   [SrcId:2] [Len:2] [Off:4] [4 bytes not used]
+// That is a whole number of cells, and the next header follows at once: the region
+// holds nothing else. HERE does not move. The code is in the code region, and
+// CodePtr says where. It starts on a multiple of 16, so that where a word falls in a cache line depends on
+// the words before it by whole steps only.
 build_header:
     STP X29, X30, [SP, #-16]!
     LDRB W9, [X22, #8]             // a definition still open?
     TST W9, #F_HIDDEN
     B.NE .Lbh_open_named
 
-    // Save LATEST and HERE for error recovery
-    ADR X9, saved_latest
-    STR X22, [X9]
-    ADR X9, saved_here
-    STR X21, [X9]
+    BL dict_open_save               // where an error goes back to
 
     // Parse name
     BL forth_parse_word             // ( -- c-addr u )
@@ -4123,20 +4196,12 @@ build_header_anon:
     LDRB W9, [X22, #8]             // a definition still open?
     TST W9, #F_HIDDEN
     B.NE .Lbh_open
-    ADR X9, saved_latest
-    STR X22, [X9]
-    ADR X9, saved_here
-    STR X21, [X9]
+    BL dict_open_save
     MOV X24, #0                    // name length 0
     MOV X23, #0                    // no name bytes (copy loop is skipped)
 
 .Lbh_build:
-    // Check dictionary space
-    ADRP X9, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X9, X9, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
-    ADD X10, X21, #128
-    CMP X10, X9
-    B.HI .Lbh_dict_full
+    CHECK_HEADER HEADER_MAX
 
     // Clamp name length
     CMP X24, #F_LENMASK
@@ -4144,24 +4209,21 @@ build_header_anon:
     MOV X24, #F_LENMASK
 .Lbh_len_ok:
 
-    // Align HERE to 8
-    ADD X21, X21, #7
-    AND X21, X21, #~7
+    // X10 is header_here until all of the header is written.
+    ADR X10, header_here
+    LDR X10, [X10]
 
     // Write link pointer
-    STR X22, [X21]
-    MOV X25, X21                    // X25 = new entry address
-    ADD X21, X21, #CELL
+    MOV X25, X10                    // X25 = new entry address
+    STR X22, [X10], #CELL
 
     // Write flags+len byte (HIDDEN | length)
     MOV W9, W24
     ORR W9, W9, #F_HIDDEN
-    STRB W9, [X21]
-    ADD X21, X21, #1
+    STRB W9, [X10], #1
 
     // Write Flags2 byte (type = 0, plain code; the defining word retags after)
-    STRB WZR, [X21]
-    ADD X21, X21, #1
+    STRB WZR, [X10], #1
 
     // Write name (lowercase)
     MOV X26, X24
@@ -4174,37 +4236,38 @@ build_header_anon:
     B.HI .Lbh_store
     ADD W9, W9, #0x20
 .Lbh_store:
-    STRB W9, [X21], #1
+    STRB W9, [X10], #1
     SUB X26, X26, #1
     B .Lbh_name
 
 .Lbh_name_done:
-    // Align HERE to 8
-    ADD X21, X21, #7
-    AND X21, X21, #~7
+    // Align to 8
+    ADD X10, X10, #7
+    AND X10, X10, #~7
 
-    // Write code pointer — points past CodePtr(8)+CodeLen(4)+SrcMeta(8)
-    ADD X9, X21, #20
-    STR X9, [X21]
-    ADD X21, X21, #CELL
+    // Write code pointer — where the next code goes
+    ADD X21, X21, #15
+    AND X21, X21, #~15
+    STR X21, [X10], #CELL
 
     // Write code_len placeholder (0), save its address
     ADR X9, colon_code_len_addr
-    STR X21, [X9]
-    STR WZR, [X21]
-    ADD X21, X21, #4               // past CodeLen
+    STR X10, [X9]
+    STR WZR, [X10], #4
 
     // Write source metadata: SrcId/Off from the current source context (set by
     // forth_included; 0/0 at the REPL). Len stays 0 until the definition's span
     // is finalized at end of line.
     ADR X9, cur_source_id
     LDR X9, [X9]
-    STRH W9, [X21]                 // SrcId:2
-    STRH WZR, [X21, #2]           // Len:2 (filled at finalize)
+    STRH W9, [X10]                 // SrcId:2
+    STRH WZR, [X10, #2]           // Len:2 (filled at finalize)
     ADR X9, cur_line_off
     LDR X9, [X9]
-    STR W9, [X21, #4]            // Off:4
-    ADD X21, X21, #SRC_META_BYTES  // HERE now at code area
+    STR W9, [X10, #4]            // Off:4
+    ADD X10, X10, #SRC_META_BYTES+4 // past metadata, to a cell boundary
+    ADR X9, header_here
+    STR X10, [X9]
 
     // Update LATEST
     MOV X22, X25                   // LATEST = new entry (still HIDDEN)
@@ -4213,22 +4276,17 @@ build_header_anon:
     LDP X29, X30, [SP], #16
     RET
 
-.Lbh_dict_full:
-    LDP X29, X30, [SP], #16
-    B dict_full
-
 .Lbh_err:
     MOV X0, #1                     // error
     LDP X29, X30, [SP], #16
     RET
 
-// A definition is still open: LATEST is hidden, and its code is being compiled
-// straight into the dictionary at HERE. A new header here would land in the
-// MIDDLE of that code -- the outer word would then execute a header as
-// instructions, and `;` would clear HIDDEN on the newcomer instead of on the
+// A definition is still open: LATEST is hidden, and its code is being compiled at
+// the code pointer. The code of a second word would land in the MIDDLE of that code,
+// and `;` would clear HIDDEN on the newcomer instead of on the
 // word being defined, stranding it hidden and unreachable forever.
 //
-// Refuse before touching saved_latest/saved_here, or the recovery anchor moves
+// Refuse before touching dict_anchor and dict_open, or the recovery anchor moves
 // to a point the rollback must never return to.
 //
 // STATE is not the test: `[` interprets inside an open definition, so a nested
@@ -4271,7 +4329,7 @@ build_header_anon:
 
 // ---------- COLON (Forth-level) ----------
 // ( -- )
-// Parse the next word, create a dictionary header at HERE, and enter
+// Parse the next word, create a dictionary header, and enter
 // compile mode.  The new entry is marked HIDDEN until ; completes it.
 .global forth_colon
 forth_colon:
@@ -4336,6 +4394,18 @@ forth_semicolon:
     ADR X9, locals_count
     STR XZR, [X9]
 
+    // Its size is final. IF, WHILE, UNTIL and ?DO branch 1 MB at most (.Lpf_19bit),
+    // and none of them leaves its definition, so this one test covers them all.
+    ADR X9, colon_code_len_addr
+    LDR X9, [X9]
+    CBZ X9, 1f
+    LDR X9, [X9, #-CELL]
+    SUB X9, X21, X9
+    MOV X10, #MAX_DEFINITION
+    CMP X9, X10
+    B.HI .Lsemi_too_long
+1:
+
     // Nothing in it reached past its own return address: say so in the header,
     // and let its own tail recursions jump.
     ADR X9, tail_unclean
@@ -4359,13 +4429,13 @@ forth_semicolon:
     ADR X9, colon_code_len_addr
     LDR X9, [X9]                    // X9 = code_len field address
     CBZ X9, .Lsemi_noname           // :NONAME has no code_len field
-    ADD X10, X9, #12                // X10 = code start (past CodeLen + 8-byte SrcMeta)
+    LDR X10, [X9, #-CELL]           // X10 = code start, from CodePtr
     SUB X11, X21, X10               // X11 = code length
     STR W11, [X9]                   // write code_len (32-bit)
 
     // Flush I-cache for compiled code (I-cache/D-cache not coherent on ARM64)
     MOV X0, X10                     // start = code start
-    MOV X1, X21                     // end = HERE
+    MOV X1, X21                     // end = the code pointer
     BL platform_flush_icache
 
     // Clear HIDDEN flag on new entry (LATEST + 8 is flags byte)
@@ -4376,9 +4446,9 @@ forth_semicolon:
 
 .Lsemi_noname:
     // Flush I-cache for :NONAME compiled code
-    ADR X9, saved_here
-    LDR X0, [X9]                    // start = saved HERE (xt)
-    MOV X1, X21                     // end = HERE
+    ADR X9, dict_open
+    LDR X0, [X9, #DR_CODE]          // start = where the last definition's ends
+    MOV X1, X21                     // end = the code pointer
     BL platform_flush_icache
 
 .Lsemi_done:
@@ -4387,28 +4457,36 @@ forth_semicolon:
     STR XZR, [X9]
 
     // A completed definition is a consistent recovery point: a later guard
-    // fault rolls the dictionary back to HERE, not to before this definition
+    // fault rolls the dictionary back to here, not to before this definition
     // (build_header's entry snapshot covers a fault DURING one).
-    ADR X9, saved_latest
-    STR X22, [X9]
-    ADR X9, saved_here
-    STR X21, [X9]
+    BL dict_anchor_save
 
     LDP X29, X30, [SP], #16
     RET
 
+.Lsemi_too_long:
+    ADR X9, msg_too_long
+    MOV X10, #msg_too_long_len
+    B .Lsemi_refuse
 .Lsemi_unbalanced:
-    // Unresolved control flow. Report through the standard protocol (err_pfx +
-    // err_token) rather than printing here, so a load gets its "file:line:"
+    ADR X9, msg_unbalanced
+    MOV X10, #msg_unbalanced_len
+.Lsemi_refuse:
+    // X9 and X10 = what is wrong with it. Report through the standard protocol
+    // (err_pfx + err_token) rather than printing here, so a load gets its "file:line:"
     // prefix -- and that same error return STOPS the load. This label used to
     // print bare and RET, so the file went on loading against a word that
     // never got defined: one missing THEN reported with no location at all,
     // then a second, unrelated-looking "? name" wherever it was first used,
     // dozens of lines away. (Found 2026-08-11 in a large program: line 167
     // was the typo, line 213 was the only line number printed.)
-    //
+    ADR X11, err_pfx_addr
+    STR X9, [X11]
+    ADR X11, err_pfx_len
+    STR X10, [X11]
+
     // Name the definition, copied OUT of the partial header -- .Lcf_abort drops
-    // that header and HERE moves back over it, so err_token must not point into
+    // that header and the next one goes over it, so err_token must not point into
     // reclaimed space. Two guards: F_HIDDEN, because only a header we opened is
     // ours to name, and a non-zero length, because :NONAME builds a real hidden
     // header too (type T_NONAME) with an EMPTY name -- without that test an
@@ -4417,9 +4495,9 @@ forth_semicolon:
     // Name bytes start at +10: the flags byte is at +8 and Flags2 at +9.
     LDRB W9, [X22, #8]
     TST W9, #F_HIDDEN
-    B.EQ .Lsemi_ub_say
+    B.EQ .Lcf_abort
     AND X9, X9, #F_LENMASK
-    CBZ X9, .Lsemi_ub_say           // anonymous -- no name to give
+    CBZ X9, .Lcf_abort              // anonymous -- no name to give
     ADR X10, err_token_len
     STR X9, [X10]
     ADD X10, X22, #10               // source: the name bytes
@@ -4431,13 +4509,6 @@ forth_semicolon:
     STRB W12, [X11], #1
     SUBS X9, X9, #1
     B.NE .Lsemi_ub_copy
-.Lsemi_ub_say:
-    ADR X9, err_pfx_addr
-    ADR X10, msg_unbalanced
-    STR X10, [X9]
-    ADR X9, err_pfx_len
-    MOV X10, #msg_unbalanced_len
-    STR X10, [X9]
     B .Lcf_abort                    // performs the identical rollback this
                                     //   label used to open-code
 
@@ -4446,7 +4517,7 @@ forth_semicolon:
     // before here (F_COMPILE_ONLY on dict_semicolon, "compile only"); this is
     // the backstop for the paths that bypass that check, notably ' ; EXECUTE
     // and a word that postpones it.
-    // Do nothing: compiling a RET at HERE would corrupt whatever is there.
+    // Do nothing: compiling a RET at the code pointer would corrupt whatever is there.
     RET
 
 // ---------- IMMEDIATE (Forth-level) ----------
@@ -4524,7 +4595,7 @@ forth_tick:
 // ( -- ) Returns status in X0: 0=success, 1=error
 // Caller must set source_addr, source_len, to_in before calling.
 // On error: saves offending token in err_token_addr/err_token_len,
-//           resets STATE and restores LATEST/HERE if compiling.
+//           resets STATE and restores LATEST and the pointers if compiling.
 // On success: cleans up stack, returns 0.
 .global forth_interpret_line
 forth_interpret_line:
@@ -4615,7 +4686,7 @@ forth_interpret_line:
     BL compile_ref
     B .Lil_loop
 
-    // An immediate word can do anything: read HERE, lay down bytes, compile a
+    // An immediate word can do anything: lay down code, compile a
     // branch. So what is waiting is written out first, and nothing waits while a
     // program's own code runs. The few with F2_WAITS see to it themselves, and
     // wait_direct tells them that it was the interpreter that ran them.
@@ -4723,11 +4794,8 @@ forth_interpret_line:
     STR XZR, [X9]                   // ...and the names it declared
     ADR X9, colon_dsp
     LDR X19, [X9]                   // restore DSP (drop compile-time stack)
-    ADR X9, saved_latest
-    LDR X22, [X9]                   // restore LATEST
-    ADR X9, saved_here
-    LDR X21, [X9]                   // restore HERE
-    DROP_PARTIAL_HEADER             // a definition spanning lines leaves one
+    BL dict_anchor_restore          // LATEST and the regions' pointers
+    BL drop_partial_header          // a definition spanning lines leaves one
     ADR X9, do_depth
     STR XZR, [X9]                   // reset DO nesting
     ADR X9, leave_count
@@ -4747,7 +4815,7 @@ forth_interpret_line:
     RET
 
 .Lil_done:
-    BL wait_flush                   // what runs between lines may look at HERE
+    BL wait_flush                   // what runs between lines may look at the code pointer
     // End of line — drop 0 0 from PARSE-WORD
     ADD X19, X19, #2*CELL
     MOV X0, XZR                     // return 0 = success
@@ -5668,8 +5736,8 @@ forth_included:
     // back to what the caller had, not blindly to 0 — a load that began inside
     // a definition must be handed back still compiling. The dictionary rollback
     // applies only to a definition THIS file opened: a file that merely left
-    // STATE set (see above) has nothing to roll back, colon_dsp/saved_here
-    // would be stale from an earlier `:`, and an inherited definition belongs
+    // STATE set (see above) has nothing to roll back, colon_dsp and the
+    // anchor would be stale from an earlier `:`, and an inherited definition belongs
     // to the caller.
     ADR X9, incl_entry_state
     LDR X10, [X9]
@@ -5684,21 +5752,18 @@ forth_included:
     B.EQ .Lincl_err_tail
     ADR X9, colon_dsp
     LDR X19, [X9]                   // restore DSP (drop compile-time stack)
-    ADR X9, saved_here
-    LDR X21, [X9]                   // restore HERE
-    ADR X9, saved_latest
-    LDR X22, [X9]                   // restore LATEST
+    BL dict_anchor_restore          // LATEST and the regions' pointers
     // A definition spanning lines leaves a half-built header, and the snapshot
     // points AT it, so the restore above keeps its HIDDEN bit — drop it, or
     // every later "is a definition open?" test answers yes. But only when it is
-    // OURS: saved_latest can BE the caller's still-open definition, because our
+    // OURS: the anchor's LATEST can BE the caller's still-open definition, because our
     // own `:` is what recorded it, and unlinking that deletes work in progress
     // and leaves `;` staring at a broken chain (verified: segfault).
     ADR X9, incl_entry_latest
     LDR X10, [X9]
     CMP X10, X22
     B.EQ .Lincl_unc_kept
-    DROP_PARTIAL_HEADER
+    BL drop_partial_header
 .Lincl_unc_kept:
     TAIL_RESET                      // with DO nesting and the leave chain
     B .Lincl_err_tail
@@ -5899,11 +5964,8 @@ cf_check_tag:
     // Caller must set err_token_addr/len before jumping here.
     ADR X9, colon_dsp
     LDR X19, [X9]                   // restore DSP
-    ADR X9, saved_latest
-    LDR X22, [X9]                   // restore LATEST
-    ADR X9, saved_here
-    LDR X21, [X9]                   // restore HERE
-    DROP_PARTIAL_HEADER             // a definition spanning lines leaves one
+    BL dict_anchor_restore          // LATEST and the regions' pointers
+    BL drop_partial_header          // a definition spanning lines leaves one
     ADR X9, state
     STR XZR, [X9]                   // interpret mode
     ADR X9, locals_count
@@ -5986,7 +6048,7 @@ forth_else:
     MOV X9, #CF_ORIG
     STR X9, [X19, #-CELL]!         // push tag
     MOV X0, X23
-    BL patch_forward                // patch IF's CBZ to HERE
+    BL patch_forward                // patch IF's CBZ to the code pointer
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -5999,7 +6061,7 @@ forth_begin:
     TAIL_FLOW
     ADR X9, tail_join               // the branch back lands here
     STR X21, [X9]
-    STR X21, [X19, #-CELL]!        // push HERE
+    STR X21, [X19, #-CELL]!        // push the code pointer
     MOV X9, #CF_DEST
     STR X9, [X19, #-CELL]!         // push tag
     RET
@@ -6078,7 +6140,7 @@ forth_repeat:
     MOV X0, X24                     // X0 = begin-addr
     BL compile_branch_back          // B back to begin
     MOV X0, X23                     // X0 = while-patch
-    BL patch_forward                // patch WHILE's CBZ to HERE
+    BL patch_forward                // patch WHILE's CBZ to the code pointer
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -6148,7 +6210,7 @@ forth_endof:
     // Compile unconditional branch
     BL compile_branch              // X0 = branch patch address
     MOV X24, X0                    // save branch patch
-    // Patch OF's 0branch to HERE
+    // Patch OF's 0branch to the code pointer
     MOV X0, X23
     BL patch_forward
     // Push branch's patch address + tag for ENDCASE
@@ -6247,9 +6309,109 @@ forth_source_id:
     STR X9, [X19, #-CELL]!
     RET
 
+// ---------- Data words: one stub, one record ----------
+// A constant, a value, a created word and a deferred word all have the same code
+// and differ in two cells of data, the word's record:
+//
+//   record+0   what the word pushes: the constant's number, the value, the
+//              address of the body, or the action of a deferred word
+//   record+8   the code it goes on to: a return, the code after does>, or
+//              EXECUTE for a deferred word
+//
+//   xt-8:  .quad record
+//   xt:    LDR X9, xt-8
+//          LDP X9, X10, [X9]
+//          STR X9, [X19, #-8]!
+//          BR  X10
+//
+// `to`, `is` and defer! write the first cell and (does>) the second, so none of
+// them writes to code. The body of a created word is right behind the record.
+//
+// The record's address is at xt-8, in the code region, for the stub, and for
+// whatever has only an xt or a header. Nothing assumes where the record is:
+// data_stub_close is the one place that decides, and that is HERE. The stub
+// reaches it at any distance.
+.equ DATA_STUB, 16                  // bytes of code
+.equ DATA_RECORD, 2*CELL
+
+.balign 8                           // so that the LDR has the offset it is copied for
+data_stub_tmpl:
+    LDR X9, .-CELL
+    LDP X9, X10, [X9]
+    STR X9, [X19, #-CELL]!
+    BR X10
+
+// data_stub_open — after build_header: room for the record's address, and the
+// stub. The code starts on a cell boundary, so the header's code pointer moves.
+// Clobbers X9-X11.
+data_stub_open:
+    CHECK_CODE 2*CELL+DATA_STUB
+    ADD X21, X21, #2*CELL-1
+    AND X21, X21, #~(CELL-1)
+    ADR X9, colon_code_len_addr
+    LDR X9, [X9]
+    STR X21, [X9, #-CELL]           // the header's CodePtr
+    ADR X9, data_stub_tmpl
+    LDP X10, X11, [X9]
+    STP X10, X11, [X21], #DATA_STUB
+    RET
+
+// data_stub_close — lay down the record at HERE, and finish the code and the header.
+// X0 = the record's first cell (a created word's is worked out here), X1 = its
+// second, X2 = the type code. Leaves HERE behind the record.
+// Clobbers X0-X6, X9-X11.
+data_stub_close:
+    CHECK_DATA CELL+DATA_RECORD
+    ADR X9, colon_code_len_addr
+    LDR X9, [X9]
+    LDR X10, [X9, #-CELL]           // X10 = xt
+    SUB X11, X21, X10
+    STR W11, [X9]                   // CodeLen
+    ADR X9, data_here
+    LDR X11, [X9]                   // X11 = the record
+    ADD X11, X11, #CELL-1
+    AND X11, X11, #~(CELL-1)
+    STR X11, [X10, #-CELL]
+    CMP W2, #T_CREATE
+    B.NE 1f
+    ADD X0, X11, #DATA_RECORD       // the body
+1:  STP X0, X1, [X11], #DATA_RECORD
+    STR X11, [X9]
+    STP X29, X30, [SP, #-16]!
+    STP X2, XZR, [SP, #-16]!
+    SUB X0, X10, #CELL
+    MOV X1, X21
+    BL platform_flush_icache
+    LDP X2, X9, [SP], #16
+    LDP X29, X30, [SP], #16
+    // The type, then HIDDEN. HIDDEN goes last: it is what says the word is
+    // unfinished if a Ctrl-C arrives here.
+    STRB W2, [X22, #9]
+    LDRB W9, [X22, #8]
+    AND W9, W9, #~F_HIDDEN
+    STRB W9, [X22, #8]
+    RET
+
+// What a data word goes on to when there is nothing more to do.
+data_stub_done:
+    RET
+
+// data_record — X9 = an xt, kept. Returns X10 = the record of the data word it
+// belongs to, or 0 if it is any other code: the stub is what tells.
+// Clobbers X11, X12.
+data_record:
+    MOV X10, XZR
+    ADR X12, data_stub_tmpl
+    LDR X11, [X9]
+    LDR X12, [X12]                  // the LDR of xt-8 and the LDP
+    CMP X11, X12
+    B.NE 1f
+    LDR X10, [X9, #-CELL]
+1:  RET
+
 // ---------- VALUE ----------
 // VALUE ( x "name" -- )
-// Like CONSTANT but TO can modify the inline value.
+// Create a named value: a data word whose first cell TO writes.
 .global forth_value
 forth_value:
     STP X29, X30, [SP, #-16]!
@@ -6263,31 +6425,11 @@ forth_value:
     BL build_header
     CBNZ X0, .Lvalue_err
 
-    // Compile code that pushes the value
+    BL data_stub_open
     LDP X0, X9, [SP], #16          // restore value
-    BL compile_prolog
-    BL compile_literal
-    BL compile_ret
-
-    // Fill code_len
-    ADR X9, colon_code_len_addr
-    LDR X9, [X9]
-    ADD X10, X9, #12               // code start (past CodeLen + 8-byte SrcMeta)
-    SUB X11, X21, X10
-    STR W11, [X9]
-
-    // Flush I-cache
-    ADD X0, X9, #12               // start = code start
-    MOV X1, X21
-    BL platform_flush_icache
-
-    // Tag Flags2 as a value, then clear HIDDEN. HIDDEN goes last: it is
-    // what says the word is unfinished if a Ctrl-C arrives here.
-    MOV W9, #T_VALUE
-    STRB W9, [X22, #9]
-    LDRB W9, [X22, #8]
-    AND W9, W9, #~F_HIDDEN
-    STRB W9, [X22, #8]
+    ADR X1, data_stub_done
+    MOV X2, #T_VALUE
+    BL data_stub_close
 
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
@@ -6304,7 +6446,7 @@ forth_value:
 
 // ---------- TO ----------
 // TO ( x "name" -- ) IMMEDIATE
-// Value address on ARM64 = xt + 8 (past STP prolog + BL forth_lit opcode).
+// The cell written is the first of the word's record, whose address is at xt-8.
 .global forth_to
 .global forth_is
 forth_is:
@@ -6391,8 +6533,7 @@ forth_to:
     B.NE .Lto_type_err              // to: values or defers
 .Lto_target_ok:
 
-    // Value address = xt + 8 (STP=4 + BL=4, then 8-byte inline value)
-    ADD X23, X0, #8                 // X23 = addr of inline value
+    LDR X23, [X0, #-CELL]           // X23 = the word's cell
 
     // Check STATE
     ADR X9, state
@@ -6481,13 +6622,16 @@ forth_assign_query:
 
 // ---------- DEFER ----------
 // DEFER ( "name" -- )  Create a deferred (vectored) word. Executing it runs the
-// xt stored in its inline cell (at xt+8: prolog 4 + BL forth_lit 4, same layout
-// VALUE uses); set that xt with IS. Body: prolog ; BL forth_lit ; <xt> ;
-// BL forth_execute ; epilog — forth_lit pushes the stored xt, forth_execute
-// runs it. The cell starts out pointing at a per-word uninit stub compiled
-// after the epilog, which pushes this word's own header and reports
-// "<name>: uninitialized deferred word"; IS overwrites the cell, after which
-// the stub is simply dead code.
+// xt in the first cell of its record, the cell VALUE keeps its number in; set
+// that xt with IS. It is a data word that goes on to EXECUTE: it pushes the xt
+// and branches, so the action runs in this word's place, with the caller's return
+// address in X30, exactly as a reference compiled in place leaves it
+// (compile_defer_ref). R> DROP in an action then means the same thing whichever
+// way it was reached.
+//
+// The cell starts out pointing at a few instructions compiled behind the stub,
+// which push this word's own header and report "<name>: uninitialized deferred
+// word"; once IS has overwritten the cell nothing reaches them.
 .global forth_defer
 forth_defer:
     STP X29, X30, [SP, #-16]!
@@ -6496,49 +6640,16 @@ forth_defer:
     BL build_header
     CBNZ X0, .Ldefer_err
 
-    BL compile_prolog
-    MOV X0, #0                      // placeholder action (patched below)
-    BL compile_literal              // BL forth_lit + 8-byte action cell
-    SUB X24, X21, #8                // X24 = &action cell
-    // The action runs in this word's place: the frame is dropped first and
-    // forth_execute is reached by a branch, so the action finds the caller's
-    // return address in X30, exactly as a reference compiled in place leaves it
-    // (compile_defer_ref). R> DROP in an action then means the same thing
-    // whichever way it was reached.
-    CHECK_DICT 8
-    MOV W9, #0x7BFD                 // LDP X29, X30, [SP], #16 = 0xA8C17BFD
-    MOVK W9, #0xA8C1, LSL #16
-    STR W9, [X21], #4
-    ADR X0, forth_execute
-    BL compile_branch_back          // B forth_execute
-
-    // Per-word uninit stub: push our header, report-and-abort (never returns,
-    // so it needs no prolog/epilog).
-    STR X21, [X24]                  // action cell ← the stub (starts at HERE)
+    BL data_stub_open
+    MOV X23, X21                    // the first action: what comes next
     MOV X0, X22                     // this word's header (nt)
-    BL compile_literal              // stub: BL forth_lit + nt cell
+    BL compile_literal_imm
     ADR X0, forth_undef_defer
-    BL compile_call                 // stub: BL forth_undef_defer
-
-    // Fill code_len (code starts past CodeLen + 8-byte SrcMeta = +12)
-    ADR X9, colon_code_len_addr
-    LDR X9, [X9]
-    ADD X10, X9, #12
-    SUB X11, X21, X10
-    STR W11, [X9]
-
-    // Flush I-cache over the compiled code
-    ADD X0, X9, #12
-    MOV X1, X21
-    BL platform_flush_icache
-
-    // Tag Flags2 as a deferred word, then clear HIDDEN. HIDDEN goes last: it is
-    // what says the word is unfinished if a Ctrl-C arrives here.
-    MOV W9, #T_DEFER
-    STRB W9, [X22, #9]
-    LDRB W9, [X22, #8]
-    AND W9, W9, #~F_HIDDEN
-    STRB W9, [X22, #8]
+    BL compile_call                 // never returns, so it needs no prolog
+    MOV X0, X23
+    ADR X1, forth_execute
+    MOV X2, #T_DEFER
+    BL data_stub_close
 
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -6550,8 +6661,8 @@ forth_defer:
     RET
 
 // Uninitialized-defer trap ( nt -- ): print "<name>: uninitialized deferred
-// word" and abort. Reached only via the per-word stub DEFER compiles; nt is
-// the deferred word's own header, pushed by the stub.
+// word" and abort. Reached only from the code DEFER compiles behind the stub; nt
+// is the deferred word's own header, pushed there.
 .global forth_undef_defer
 forth_undef_defer:
     LDR X9, [X19], #8               // pop nt
@@ -6565,23 +6676,21 @@ forth_undef_defer:
     B forth_abort
 
 // defer! ( xt2 xt1 -- )  set the action of the deferred word xt1 to xt2. Standard
-// Forth 2012. Like IS it refuses anything else, whose code the store would
-// overwrite. An xt has no way back to its header, so this looks for what only a
-// deferred word has after its cell: the branch to forth_execute.
+// Forth 2012. Like IS it refuses anything else, which has no such cell. An xt has
+// no way back to its header, so this looks for what only a deferred word has: a
+// record that goes on to EXECUTE.
 .global forth_defer_store
 forth_defer_store:
-    LDP X9, X10, [X19]                  // X9 = xt1, X10 = xt2
-    LDR W11, [X9, #20]                  // B imm26...
-    LSR W12, W11, #26
-    CMP W12, #0x05
-    B.NE .Lds_type_err
-    SBFIZ X11, X11, #2, #26
-    ADD X11, X11, X9
-    ADD X11, X11, #20                   // ...to here
+    LDP X9, X13, [X19]                  // X9 = xt1, X13 = xt2
+    STP X29, X30, [SP, #-16]!
+    BL data_record
+    LDP X29, X30, [SP], #16
+    CBZ X10, .Lds_type_err
+    LDR X11, [X10, #CELL]
     ADR X12, forth_execute
     CMP X11, X12
     B.NE .Lds_type_err
-    STR X10, [X9, #8]
+    STR X13, [X10]
     ADD X19, X19, #2*CELL
     RET
 .Lds_type_err:
@@ -6590,17 +6699,28 @@ forth_defer_store:
     BL platform_write
     B forth_abort
 
-// defer@ ( xt1 -- xt2 )  fetch a deferred word's current action — the inline
-// cell at xt+8, the same slot IS writes. Standard Forth 2012. Applying it to a
-// non-deferred xt reads garbage; checked callers (action-of, SEE) test the
-// Flags2 type first.
+// defer@ ( xt1 -- xt2 )  fetch a deferred word's current action, the cell IS
+// writes. Standard Forth 2012. Like defer! it refuses anything else, and tells a
+// deferred word the same way: a record that goes on to EXECUTE.
 .global forth_defer_fetch
 forth_defer_fetch:
-    LDR X9, [X19]
-    LDR X9, [X9, #8]
+    LDR X9, [X19]                       // xt1
+    STP X29, X30, [SP, #-16]!
+    BL data_record
+    LDP X29, X30, [SP], #16
+    CBZ X10, .Ldf_type_err
+    LDR X11, [X10, #CELL]
+    ADR X12, forth_execute
+    CMP X11, X12
+    B.NE .Ldf_type_err
+    LDR X9, [X10]
     STR X9, [X19]
-.Lforth_defer_fetch_end:
     RET
+.Ldf_type_err:
+    ADR X0, msg_defer_fetch
+    MOV X1, #msg_defer_fetch_len
+    BL platform_write
+    B forth_abort
 
 // ---------- :NONAME ----------
 // :NONAME ( -- xt )
@@ -6622,7 +6742,7 @@ forth_noname:
     MOV W9, #T_NONAME
     STRB W9, [X22, #9]
 
-    // xt = HERE (code area), saved before the prolog is compiled there
+    // xt = the code pointer (code area), saved before the prolog is compiled there
     MOV X23, X21
 
     // Compile prolog (STP X29, X30, [SP, #-16]!)
@@ -6669,7 +6789,7 @@ forth_question_do:
     STR X10, [X19, #3*CELL]
     MOV X9, #CF_LEAVE
     STR X9, [X19, #2*CELL]
-    STR X21, [X19, #CELL]          // body address = HERE
+    STR X21, [X19, #CELL]          // body address = the code pointer
     MOV X9, #CF_DEST
     STR X9, [X19]
     LDP X29, X30, [SP], #16
@@ -6680,7 +6800,7 @@ forth_question_do:
 // stack, so an equal-bounds loop is skipped with a clean return stack.
 // Returns: X0 = address of B.EQ instruction (for LOOP to patch).
 compile_question_do_inline:
-    CHECK_DICT 24
+    CHECK_CODE 24
     // LDR X9, [X19]              (index = top of stack)
     MOV W9, #(INSN_LDR_X9_X19 & 0xFFFF)
     MOVK W9, #(INSN_LDR_X9_X19 >> 16), LSL #16
@@ -7503,43 +7623,46 @@ forth_latest_at:
     STR X22, [X19, #-CELL]!         // push LATEST (X22)
     RET
 
-// (restore-dict) ( here latest -- )  rewind the dictionary: set HERE and LATEST.
-// MARKER's runtime calls this to forget everything defined after the marker.
-.global forth_restore_dict
-forth_restore_dict:
-    LDR X22, [X19], #CELL           // latest (TOS), pop
-    LDR X21, [X19], #CELL           // here, pop
-    // Re-anchor fault recovery: without this, a guard fault after a forget
-    // (-session/marker/reload) would restore the PRE-forget LATEST/HERE and
-    // resurrect the forgotten words.
-    ADR X9, saved_latest
-    STR X22, [X9]
-    ADR X9, saved_here
-    STR X21, [X9]
+// (dict-record) ( -- u )  the size of a dictionary record, in bytes.
+.global forth_dict_record
+forth_dict_record:
+    MOV X9, #DICT_RECORD
+    STR X9, [X19, #-CELL]!
     RET
 
-// (session-mark!) ( -- )  record the current HERE/LATEST as the session restore
+// (dict-save) ( a -- )  note in the record at a where the dictionary is now.
+.global forth_dict_save
+forth_dict_save:
+    LDR X16, [X19], #CELL
+    B dict_save
+
+// (dict-restore) ( a -- )  rewind the dictionary to the record at a.
+// MARKER's runtime calls this to forget everything defined after the marker.
+.global forth_dict_restore
+forth_dict_restore:
+    STP X29, X30, [SP, #-16]!
+    LDR X16, [X19], #CELL
+    BL dict_restore
+    LDP X29, X30, [SP], #16
+    // Re-anchor fault recovery: without this, a guard fault after a forget
+    // (-session/marker/reload) would restore the PRE-forget LATEST and the pointers and
+    // resurrect the forgotten words.
+    B dict_anchor_save
+
+// (session-mark!) ( -- )  record where the dictionary is as the session restore
 // point (set once at session startup, just past core.fs).
 .global forth_session_mark
 forth_session_mark:
-    ADR X0, session_mark_here
-    STR X21, [X0]
-    ADR X0, session_mark_latest
-    STR X22, [X0]
-    RET
+    ADR X16, session_mark
+    B dict_save
 
-// (session-restore) ( -- )  rewind HERE/LATEST to the session restore point,
+// (session-restore) ( -- )  rewind the dictionary to the session restore point,
 // forgetting everything defined after it. No-op if no point was recorded.
 .global forth_session_restore
 forth_session_restore:
-    ADR X0, session_mark_latest
-    LDR X1, [X0]
-    CBZ X1, .Lsr_done
-    ADR X0, session_mark_here
-    LDR X21, [X0]
-    ADR X0, session_mark_latest
-    LDR X22, [X0]
-.Lsr_done:
+    ADR X16, session_mark
+    LDR X17, [X16, #DR_LATEST]
+    CBNZ X17, dict_restore
     RET
 
 // (included?) ( c-addr u -- ior )  like INCLUDED, but leaves forth_included's
@@ -7601,55 +7724,59 @@ forth_cursor_on:
 // ---------- HERE, ALLOT, COMMA, C-COMMA ----------
 
 // HERE ( -- addr )
+// Push where the next data goes. Inside a definition too: where its code goes is
+// (code-here).
 .global forth_here
 forth_here:
-    STR X21, [X19, #-CELL]!        // push HERE (X21)
-.Lforth_here_end:
+    ADR X9, data_here
+    LDR X9, [X9]
+    STR X9, [X19, #-CELL]!
     RET
 
 // ALLOT ( n -- )
 .global forth_allot
 forth_allot:
     LDR X9, [X19], #CELL           // pop n
-    TAIL_BY_HAND
-    // Bounds check: dict_space <= HERE + n <= dict_space + SIZE
-    ADD X10, X21, X9
-    ADRP X11, dict_space           // ADRP+ADD for the same reason as
-    ADD  X11, X11, :lo12:dict_space //   dict_space_end below
+    // Bounds check: data_base <= HERE + n <= data_limit
+    ADR X12, data_here
+    LDR X10, [X12]
+    ADD X10, X10, X9                // X10 = HERE + n
+    ADR X11, data_base
+    LDR X11, [X11]
     CMP X10, X11
-    B.LO dict_full                  // below dict_space start
-    ADRP X11, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X11, X11, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
+    B.LO data_full
+    ADR X11, data_limit
+    LDR X11, [X11]
     CMP X10, X11
-    B.HI dict_full                  // above dict_space end
-    ADD X21, X21, X9                // HERE += n
+    B.HI data_full
+    STR X10, [X12]
     RET
 
 // , ( x -- )
 .global forth_comma
 forth_comma:
-    CHECK_DICT 8
-    TAIL_BY_HAND
+    CHECK_DATA 8
     LDR X9, [X19], #CELL           // pop x
-    STR X9, [X21]                   // store at HERE
-    ADD X21, X21, #CELL             // advance HERE
+    STR X9, [X10, #-CELL]           // X10 = HERE + 8, from the check
+    ADR X9, data_here
+    STR X10, [X9]
     RET
 
 // C, ( c -- )
 .global forth_c_comma
 forth_c_comma:
-    CHECK_DICT 1
-    TAIL_BY_HAND
+    CHECK_DATA 1
     LDR X9, [X19], #CELL           // pop c
-    STRB W9, [X21]                  // store byte at HERE
-    ADD X21, X21, #1                // advance HERE
+    STRB W9, [X10, #-1]             // X10 = HERE + 1, from the check
+    ADR X9, data_here
+    STR X10, [X9]
     RET
 
 // ---------- CREATE ----------
 
 // CREATE ( "name" -- )
-// Parse name, build dictionary header, compile code that pushes the
-// data field address. Does not enter compile mode.
+// Parse name, build dictionary header, and make a data word that pushes the
+// address of the data field, which starts at HERE. Does not enter compile mode.
 .global forth_create
 forth_create:
     STP X29, X30, [SP, #-16]!
@@ -7659,41 +7786,10 @@ forth_create:
     BL build_header
     CBNZ X0, .Lcreate_done         // error → bail
 
-    // Compile code with placeholder data address (0), then patch after aligning
-    MOV X0, #0                      // placeholder
-    BL compile_prolog               // STP X29, X30 (4 bytes)
-    BL compile_literal              // BL forth_lit + 0 (12 bytes)
-    SUB X23, X21, #CELL             // X23 = address of inline value (to patch)
-    BL compile_ret                  // LDP + RET (8 bytes)
-
-    // Save code end before alignment
-    MOV X24, X21                    // X24 = HERE before alignment
-
-    // Align HERE to CELL for data field
-    ADD X21, X21, #7
-    AND X21, X21, #~7
-
-    // Patch the literal with the actual aligned data field address
-    STR X21, [X23]                  // write real data_addr into the literal
-
-    // Fill code_len
-    ADR X9, colon_code_len_addr
-    LDR X9, [X9]                   // X9 = code_len field address
-    ADD X10, X9, #12               // code start (past CodeLen + 8-byte SrcMeta)
-    SUB X11, X24, X10              // code length (up to code end, before padding)
-    STR W11, [X9]
-
-    // Flush I-cache for compiled code
-    ADD X0, X9, #12                // start = code start
-    MOV X1, X24                    // end = code end
-    BL platform_flush_icache
-
-    // Tag Flags2 with the type, then clear HIDDEN, last (see VALUE)
-    MOV W9, #T_CREATE
-    STRB W9, [X22, #9]
-    LDRB W9, [X22, #8]
-    AND W9, W9, #~F_HIDDEN
-    STRB W9, [X22, #8]
+    BL data_stub_open
+    ADR X1, data_stub_done
+    MOV X2, #T_CREATE
+    BL data_stub_close
 
 .Lcreate_done:
     LDP X25, X26, [SP], #16
@@ -7704,7 +7800,7 @@ forth_create:
 // ---------- CONSTANT ----------
 
 // CONSTANT ( x "name" -- )
-// Parse name, build dictionary header, compile code that pushes x.
+// Parse name, build dictionary header, and make a data word that pushes x.
 .global forth_constant
 forth_constant:
     STP X29, X30, [SP, #-16]!
@@ -7718,30 +7814,11 @@ forth_constant:
     BL build_header
     CBNZ X0, .Lconst_err           // error → bail
 
-    // Compile code that pushes the constant value
+    BL data_stub_open
     LDP X0, X9, [SP], #16          // restore value
-    BL compile_prolog
-    BL compile_literal
-    BL compile_ret
-
-    // Fill code_len
-    ADR X9, colon_code_len_addr
-    LDR X9, [X9]
-    ADD X10, X9, #12               // code start (past CodeLen + 8-byte SrcMeta)
-    SUB X11, X21, X10
-    STR W11, [X9]
-
-    // Flush I-cache
-    ADD X0, X9, #12               // start = code start
-    MOV X1, X21
-    BL platform_flush_icache
-
-    // Tag Flags2 with the type, then clear HIDDEN, last (see VALUE)
-    MOV W9, #T_CONSTANT
-    STRB W9, [X22, #9]
-    LDRB W9, [X22, #8]
-    AND W9, W9, #~F_HIDDEN
-    STRB W9, [X22, #8]
+    ADR X1, data_stub_done
+    MOV X2, #T_CONSTANT
+    BL data_stub_close
 
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
@@ -7759,65 +7836,46 @@ forth_constant:
 // ---------- DOES> ----------
 
 // (DOES>) runtime helper — called during defining word execution.
-// Patches the most recently CREATE'd word (via colon_code_len_addr)
-// to B (branch) to the does-body instead of RETurning.
+// Points the newest word at the does-body: the code it goes on to after it has
+// pushed its cell is in the second cell of its record, so no code is written.
 // does_body = X30 + 8 (skip LDP + RET compiled after BL to us).
 //
-// The word's type code changes with its code. It is 0 while the patch is being
-// written, since a Ctrl-C can stop here and a plain call is right either way.
-// Only a word that pushes a cell of its own can take the new code: does> on a
-// colon definition overwrites the middle of it, and that stays plain code. And
-// only if LATEST is still the word being patched: a marker run in between
-// leaves colon_code_len_addr behind.
+// The word's type code changes with it. It is 0 while that is being done, since a
+// Ctrl-C can stop here and a plain call is right either way.
+//
+// Two kinds of word are not data words. A colon definition, or a :noname, has no
+// record and nothing to go on to: that is an error, and its code is left as it
+// was. And after a marker run between CREATE and DOES>, LATEST is not the word
+// that colon_code_len_addr was left at; that one is gone, and nothing is done.
 .global forth_does_runtime
 forth_does_runtime:
-    ADD X9, X30, #8                 // X9 = does_body (skip LDP 4 + RET 4)
     STP X29, X30, [SP, #-16]!
-    STP X23, X24, [SP, #-16]!
-    STP X25, X26, [SP, #-16]!
-    MOV X23, X9                     // X23 = does_body (callee-saved)
-    MOV X25, #0                     // X25 = the header to retag, or 0
     MOV X10, X22
     BL meta_from_entry              // X10 = its metadata block; clobbers X11
+    LDP X29, X30, [SP], #16
     SUB X10, X10, #4                // its CodeLen field
     ADR X9, colon_code_len_addr
     LDR X9, [X9]
     CMP X10, X9
-    B.NE 1f
+    B.NE 2f
+    ADD X12, X30, #8                // X12 = does_body (skip LDP 4 + RET 4)
     LDRB W9, [X22, #9]
-    AND W9, W9, #~F2_CLEAN          // what `;` found is about to be overwritten
-    STRB W9, [X22, #9]
-    AND W9, W9, #F2_TYPE_MASK
-    CBZ W9, 1f
-    CMP W9, #T_NONAME
+    AND W11, W9, #F2_TYPE_MASK
+    CBZ W11, 1f
+    CMP W11, #T_NONAME
     B.EQ 1f
-    MOV X25, X22
-    STRB WZR, [X25, #9]
-1:
-    // Get CREATE'd word's code start from colon_code_len_addr
-    ADR X9, colon_code_len_addr
-    LDR X9, [X9]                    // X9 = code_len field address
-    ADD X24, X9, #12                // X24 = code_start (past CodeLen + 8-byte SrcMeta)
-    // Patch: replace RET at offset 20 with B does_body
-    ADD X10, X24, #20              // X10 = address of RET instruction
-    SUB X11, X23, X10              // byte offset = does_body - patch_addr
-    ASR X11, X11, #2               // word offset (B uses word offset)
-    AND W11, W11, #0x3FFFFFF       // mask to 26 bits
-    MOV W12, #0x0000
-    MOVK W12, #0x1400, LSL #16    // B opcode base (0x14000000)
-    ORR W12, W12, W11             // B does_body
-    STR W12, [X10]                 // write patched instruction
-    // Flush I-cache for the patched instruction
-    MOV X0, X10
-    ADD X1, X10, #4
-    BL platform_flush_icache
-    CBZ X25, 2f
+    STRB WZR, [X22, #9]
+    LDR X10, [X10, #-CELL]          // its xt
+    LDR X10, [X10, #-CELL]          // its record
+    STR X12, [X10, #CELL]
     MOV W9, #T_DOES
-    STRB W9, [X25, #9]
-2:  LDP X25, X26, [SP], #16
-    LDP X23, X24, [SP], #16
-    LDP X29, X30, [SP], #16
-    RET
+    STRB W9, [X22, #9]
+2:  RET
+1:  // A colon definition: refused
+    ADR X0, msg_does_colon
+    MOV X1, #msg_does_colon_len
+    BL platform_write
+    B forth_abort
 
 // DOES> ( -- )  IMMEDIATE, COMPILE_ONLY
 // Compile-time: emit BL (does>) + epilog, then compile prolog for
@@ -7973,26 +8031,33 @@ sharp_digit:
     SUB X1, X1, #1
     BR X15
 
-// UNUSED ( -- u )  Return number of free bytes in dictionary space.
+// UNUSED ( -- u )  Return number of free bytes in the data region.
 .global forth_unused
 forth_unused:
-    ADRP X9, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X9, X9, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
-    SUB X9, X9, X21                // end - HERE
+    ADR X9, data_limit
+    LDR X9, [X9]
+    ADR X10, data_here
+    LDR X10, [X10]
+    SUB X9, X9, X10                // end - HERE
     STR X9, [X19, #-CELL]!
     RET
 
 // ---------- System Words ----------
 
 // >BODY ( xt -- a-addr )  Convert execution token to data field address.
-// For CREATE'd words: STP(4) + BL forth_lit(4) + value(8) + LDP+RET(8)
-// The inline value is at offset 8 from xt.
+// What a data word pushes, the first cell of its record: a created word's body,
+// and also a value's contents and a constant's number. Any other word has no
+// record, and gives eight bytes of its code.
 .global forth_to_body
 forth_to_body:
     LDR X9, [X19]                  // xt
-    LDR X9, [X9, #8]              // read inline value (data field address)
+    STP X29, X30, [SP, #-16]!
+    BL data_record
+    LDP X29, X30, [SP], #16
+    CBNZ X10, 1f
+    ADD X10, X9, #8
+1:  LDR X9, [X10]
     STR X9, [X19]
-.Lforth_to_body_end:
     RET
 
 // >IN ( -- a-addr )  Push address of >IN variable.
@@ -8084,7 +8149,7 @@ local_store_tmpl:
 // hand-encoded, on an architecture where every instruction is a bitfield.
 //
 // X10 holds the new LP across the whole sequence; X11 carries each argument.
-// Both are scratch in compiled code -- X19 (DSP), X21 (HERE) and X22 (LATEST)
+// Both are scratch in compiled code -- X19 (DSP), X21 (the code pointer) and X22 (LATEST)
 // are the ones a compiled word must leave alone.
 
 // LP -= ntotal cells. The SUB is word 4 (TLS_ADDR is three instructions), and
@@ -8283,9 +8348,9 @@ locals_lookup:
 // locals SLOWER than the juggling they replace, and no correctness test would
 // notice. The template is copied whole and one imm12 field patched.
 compile_local_fetch:
-    CHECK_DICT LOCAL_FETCH_LEN
+    CHECK_CODE LOCAL_FETCH_LEN
     ADR X9, local_fetch_tmpl
-    MOV X10, X21                    // HERE
+    MOV X10, X21                    // code pointer
     MOV X11, #LOCAL_FETCH_LEN
 .Lclf_copy:
     LDR W12, [X9], #4
@@ -8305,9 +8370,9 @@ compile_local_fetch:
 // The mirror of compile_local_fetch, open-coded for the same reason: `to x`
 // inside a loop is as hot as reading x.
 compile_local_store:
-    CHECK_DICT LOCAL_STORE_LEN
+    CHECK_CODE LOCAL_STORE_LEN
     ADR X9, local_store_tmpl
-    MOV X10, X21                    // HERE
+    MOV X10, X21                    // code pointer
     MOV X11, #LOCAL_STORE_LEN
 .Lcls_copy:
     LDR W12, [X9], #4
@@ -8341,7 +8406,7 @@ forth_lframe_comma:
     // argument is two. DERIVED from the template lengths rather than written
     // out, because the hand-computed version was 8 bytes short -- TLS_ADDR is
     // three instructions, so the head is 24 bytes and not 16.
-    CHECK_DICT (LFRAME_HEAD_LEN + LOCALS_MAX * LFRAME_ARG_LEN + LFRAME_DSP_LEN)
+    CHECK_CODE (LFRAME_HEAD_LEN + LOCALS_MAX * LFRAME_ARG_LEN + LFRAME_DSP_LEN)
     // --- head: LP -= ntotal cells (SUB immediate is a BYTE count)
     ADR X9, lframe_head_tmpl
     MOV X11, #LFRAME_HEAD_LEN
@@ -8403,7 +8468,7 @@ forth_lframe_comma:
     LDP X29, X30, [SP], #16
     RET
 
-// Copy X11 bytes of template from X9 to HERE. HERE is NOT advanced -- the
+// Copy X11 bytes of template from X9 to the code pointer, which is NOT advanced -- the
 // caller patches in place first and advances afterwards.
 .Llfc_copy:
     MOV X10, X21
@@ -8424,7 +8489,7 @@ compile_local_release:
     ADR X9, locals_count
     LDR X0, [X9]
     CBZ X0, .Lclr_none
-    CHECK_DICT LUNFRAME_LEN
+    CHECK_CODE LUNFRAME_LEN
     ADR X9, lunframe_tmpl
     MOV X10, X21
     MOV X11, #LUNFRAME_LEN
@@ -8569,7 +8634,7 @@ forth_thread_rsize:
 //
 // This is a C function as far as glibc's start_thread is concerned, so it owes
 // AAPCS64 every callee-saved register: X19-X28 plus X29/X30. It clobbers X19
-// (DSP), X21 (HERE) and X22 (LATEST) itself, and the Forth word it runs is free
+// (DSP), X21 (the code pointer) and X22 (LATEST) itself, and the Forth word it runs is free
 // to use the rest. glibc's thread teardown runs after we return and expects
 // them intact. (Unlike x86-64, where the return address is already on the C
 // stack, X30 is live here and the BL below would destroy it.)
@@ -8921,13 +8986,11 @@ throw_x9:                           // break_entry joins here, with n in X9
     LDRB W10, [X22, #8]
     TST W10, #F_HIDDEN
     B.EQ .Lthrow_pushn
-    MOV X21, X22                    // DROP_PARTIAL_HEADER, without its X9
-    LDR X22, [X22]
+    BL drop_partial_header          // keeps X9; X30 comes back below
     ADR X10, state
     STR XZR, [X10]
     ADR X10, locals_count
     STR XZR, [X10]
-    TAIL_RESET                      // with DO nesting and the leave chain
 .Lthrow_pushn:
     LDP X29, X30, [SP], #16         // CATCH's frame record
     STR X9, [X19, #-CELL]!          // push n
@@ -8964,7 +9027,7 @@ throw_x9:                           // break_entry joins here, with n in X9
     LDR X10, [X9]                   //   unwinds itself, this one does not
     TLS_ADDR X9, lp
     STR X10, [X9]
-    DROP_PARTIAL_HEADER             // uncaught throw abandons any open def
+    BL drop_partial_header          // uncaught throw abandons any open def
     ADR X9, state
     STR XZR, [X9]
     ADR X9, locals_count
@@ -8981,7 +9044,7 @@ throw_x9:                           // break_entry joins here, with n in X9
 // Where a Ctrl-C re-enters Forth: the signal handler points the interrupted
 // program here, or break_check jumps here on the way back from C. From then on
 // it is an ordinary THROW, so CATCH sees THROW_BREAK and can clean up.
-// Any register but X21/X22 (HERE/LATEST) may hold anything; THROW takes the
+// Any register but X21/X22 (the code pointer/LATEST) may hold anything; THROW takes the
 // stacks from the CATCH frame, or resets them.
 .global break_entry
 break_entry:
@@ -9021,6 +9084,29 @@ forth_abort:
     STR X9, [X19, #-CELL]!
     B forth_throw
 
+// ---------- drop_partial_header ----------
+// After an abort, LATEST can be a HALF-BUILT definition: `:` built the header
+// on an earlier input line, so the per-line recovery snapshot points AT it
+// rather than before it. Nothing can ever complete it and FIND can never see
+// it (F_HIDDEN is set), but leaving it as LATEST makes every "is a definition
+// open?" test answer yes forever — the REPL's ok suppression and the Ctrl-D
+// guard both read that bit. Unlink it and give the space back.
+// Safe because only `:`/`:noname` set F_HIDDEN and only `;` clears it, so
+// hidden => incomplete. Call this ONLY on abort paths: during a live `[ ... ]`
+// inside a definition, STATE is 0 and the header is legitimately still hidden.
+// Those paths reset SP or take X30 back from a frame, so it is free to use.
+// Clobbers X10, X16, X17.
+.global drop_partial_header
+drop_partial_header:
+    TAIL_RESET
+    LDRB W16, [X22, #8]             // LATEST flags
+    TST W16, #F_HIDDEN
+    B.EQ .Ldph_done
+    ADR X16, dict_open              // to where build_header found things
+    B dict_restore
+.Ldph_done:
+    RET
+
 // QUIT ( -- ) ( R: i*x -- )  Reset return stack, enter interpreter loop.
 .global forth_quit
 forth_quit:
@@ -9031,7 +9117,7 @@ forth_quit:
     LDR X10, [X9]
     TLS_ADDR X9, lp
     STR X10, [X9]
-    DROP_PARTIAL_HEADER            // ABORT/THROW abandons any open definition
+    BL drop_partial_header          // ABORT/THROW abandons any open definition
     ADR X9, state
     STR XZR, [X9]                  // reset compile state
     ADR X9, locals_count
@@ -9306,26 +9392,34 @@ forth_roll:
 
 // ---------- S" and ." ----------
 
-// forth_s_quote_runtime — runtime helper for inline strings.
-// Called via BL. Reads 8-byte length + string after return address (X30).
-// Pushes ( c-addr u ) to data stack. Returns past the string.
-// Must align return address to 4 bytes for ARM64 instruction alignment.
-.global forth_s_quote_runtime
-forth_s_quote_runtime:
-    LDR X9, [X30]               // length (8 bytes at return addr)
-    ADD X10, X30, #8            // c-addr = retaddr + 8
-    ADD X30, X30, #8            // skip length
-    ADD X30, X30, X9            // skip string bytes
-    ADD X30, X30, #3            // align up to 4-byte boundary
-    AND X30, X30, #~3
-    SUB X19, X19, #2*CELL
-    STR X10, [X19, #CELL]       // push c-addr (second)
-    STR X9, [X19]               // push u (top)
-    RET                          // returns to adjusted address
+// The text of a string in a definition is not in its code. It goes to the string
+// space, each text followed by a zero byte, and what the code holds is numbers: for
+// S" the address and the length, for C" the address of the count.
+
+// string_lay — copy a text to the string space: X0 = its address, X1 = its
+// length. Returns X0 = where it is now.  Clobbers X1, X9-X12.
+// The text may already lie at string_here, as (str-room) has it put together.
+string_lay:
+    ADR X9, string_here
+    LDR X10, [X9]
+    ADR X11, string_limit
+    LDR X11, [X11]
+    SUB X11, X11, X10               // room left
+    CMP X1, X11                     // unsigned, and it needs one more byte
+    B.HS string_full
+    MOV X11, X10
+1:  CBZ X1, 2f
+    LDRB W12, [X0], #1
+    STRB W12, [X11], #1
+    SUB X1, X1, #1
+    B 1b
+2:  STRB WZR, [X11], #1
+    STR X11, [X9]                   // last: until now it was free space
+    MOV X0, X10
+    RET
 
 // compile_s_quote — shared helper for S" and ."
-// Parses input for closing ", compiles BL s_quote_runtime + length + string.
-// Pads string to 4-byte alignment. Returns with HERE past the string.
+// Parses input for closing ", and compiles the text as compile_string does.
 compile_s_quote:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
@@ -9373,46 +9467,16 @@ compile_s_quote:
     LDP X29, X30, [SP], #16
     // fall through
 
-// compile_string — compile a string: BL s_quote_runtime + length + string.
-// X0 = its address, X1 = its length. The text may lie in the free space above
-// HERE, as long as it starts past the call and the length: the copy goes up.
-// Clobbers X0, X9-X12.
+// compile_string — compile a string: its text to the string space, its address
+// and length as two numbers, which may wait for the next word as any other does.
+// X0 = its address, X1 = its length.
+// Clobbers what compile_number does, and X12.
 compile_string:
-    STP X29, X30, [SP, #-16]!
-    STP X25, X26, [SP, #-16]!
-    MOV X26, X0                 // X26 = string addr
-    MOV X25, X1                 // X25 = string length
-    // Bounds check: need BL(4) + CELL(8) + string bytes + 3 (alignment)
-    ADD X9, X21, #4+CELL+3      // HERE + BL + CELL + alignment
-    ADD X9, X9, X25             // + string length
-    ADRP X10, dict_space_end        // ADRP+ADD, not ADR: the dictionary is
-    ADD  X10, X10, :lo12:dict_space_end  //   512 KB, past ADR's +/-1 MB reach
-    CMP X9, X10
-    B.HI dict_full
-    // Compile BL forth_s_quote_runtime
-    ADR X0, forth_s_quote_runtime
-    BL compile_call
-    // Compile .quad length
-    STR X25, [X21]
-    ADD X21, X21, #CELL
-    // Copy string bytes to HERE
-    MOV X9, X26                 // source
-    MOV X10, X21                // dest = HERE
-    MOV X11, X25                // count = length
-    CBZ X11, .Lsq_copy_done
-.Lsq_copy_loop:
-    LDRB W12, [X9], #1
-    STRB W12, [X10], #1
-    SUBS X11, X11, #1
-    B.NE .Lsq_copy_loop
-.Lsq_copy_done:
-    ADD X21, X21, X25           // advance HERE past string
-    // Align HERE to 4-byte boundary (ARM64 instruction alignment)
-    ADD X21, X21, #3
-    AND X21, X21, #~3
-    LDP X25, X26, [SP], #16
-    LDP X29, X30, [SP], #16
-    RET
+    STP X1, X30, [SP, #-16]!        // the length
+    BL string_lay
+    BL compile_number               // the address
+    LDP X0, X30, [SP], #16
+    B compile_number
 .Lsq_empty:
 .Lsq_no_close:
     // No closing quote — abort compilation
@@ -9428,11 +9492,99 @@ compile_string:
     B .Lcf_abort
 
 // (string,) ( c-addr u -- )  Compile a string that is already in memory, as S"
-// compiles the text it parses. For S\" and C" in core.fs.
+// compiles the text it parses. For S\" in core.fs.
 .global forth_string_comma
 forth_string_comma:
+    STP X29, X30, [SP, #-16]!
     LDP X1, X0, [X19], #2*CELL      // X1 = u, X0 = c-addr
-    B compile_string
+    BL compile_string
+    LDP X29, X30, [SP], #16
+    B wait_settle
+
+// (str,) ( c-addr u -- c-addr' )  Copy a text to the string space, and say where
+// it is. For C" in core.fs.
+.global forth_str_comma
+forth_str_comma:
+    STP X29, X30, [SP, #-16]!
+    LDP X1, X0, [X19], #CELL        // X1 = u, X0 = c-addr; u's cell goes
+    BL string_lay
+    STR X0, [X19]
+    LDP X29, X30, [SP], #16
+    RET
+
+// (str-room) ( u -- c-addr )  The free part of the string space, where a text of
+// up to u bytes can be put together for (string,) or (str,) to take. No room for
+// it is the error that laying it down would be.
+.global forth_str_room
+forth_str_room:
+    ADR X9, string_here
+    LDR X9, [X9]
+    ADR X10, string_limit
+    LDR X10, [X10]
+    SUB X10, X10, X9
+    LDR X11, [X19]
+    CMP X11, X10
+    B.HS string_full
+    STR X9, [X19]
+    RET
+
+// (strings) ( -- c-addr u )  The part of the string space that is in use. For DIS
+// and the tests.
+.global forth_strings
+forth_strings:
+    ADR X9, string_base
+    LDR X9, [X9]
+    ADR X10, string_here
+    LDR X10, [X10]
+    SUB X10, X10, X9
+    STP X10, X9, [X19, #-2*CELL]!   // u on top, c-addr under it
+    RET
+
+// ---------- Code laid by hand ----------
+
+// (code-here) ( -- addr )  Where the next instruction goes.
+.global forth_code_here
+forth_code_here:
+    STR X21, [X19, #-CELL]!
+    RET
+
+// (code,) ( x u -- )  Lay the low u bytes of x, the lowest first, as code. u is 0
+// to 8, and is not checked. With 0 nothing is laid, and an open definition counts
+// as holding code by hand all the same. Not listed by HELP: `,` and `c,` are for
+// data.
+.global forth_code_comma
+forth_code_comma:
+    CHECK_CODE 8
+    TAIL_BY_HAND
+    LDR X10, [X19], #CELL           // u
+    LDR X9, [X19], #CELL            // x
+    MOV X0, X21
+.Lcode_comma_next:
+    CBZ X10, .Lcode_comma_done
+    STRB W9, [X21], #1
+    LSR X9, X9, #8
+    SUB X10, X10, #1
+    B .Lcode_comma_next
+.Lcode_comma_done:
+    // `;` flushes a definition, but this may have been laid outside of one.
+    MOV X1, X21
+    B platform_flush_icache
+
+// (regions) ( -- addr )  The region table, for tools and tests: eight cells, the
+// start and the end of code, strings, data and headers.
+.global forth_regions
+forth_regions:
+    ADR X9, code_base
+    STR X9, [X19, #-CELL]!
+    RET
+
+// (header-here) ( -- addr )  Where the next header goes, for tools and tests.
+.global forth_header_here
+forth_header_here:
+    ADR X9, header_here
+    LDR X9, [X9]
+    STR X9, [X19, #-CELL]!
+    RET
 
 // S" ( -- c-addr u )  IMMEDIATE, COMPILE_ONLY
 .global forth_s_quote
@@ -9440,7 +9592,7 @@ forth_s_quote:
     STP X29, X30, [SP, #-16]!
     BL compile_s_quote
     LDP X29, X30, [SP], #16
-    RET
+    B wait_settle
 
 // ." ( -- )  IMMEDIATE, COMPILE_ONLY
 // Like S" but also compiles BL forth_type after the string.
@@ -9448,6 +9600,7 @@ forth_s_quote:
 forth_dot_quote:
     STP X29, X30, [SP, #-16]!
     BL compile_s_quote
+    BL wait_flush                   // TYPE takes them from the stack
     ADR X0, forth_type
     BL compile_call_tail
     LDP X29, X30, [SP], #16
@@ -9479,7 +9632,7 @@ forth_dot_quote:
 // compile_do_inline — emit DO's inline code (24 bytes, 6 instructions).
 // Returns: X0 = address of B.EQ instruction (for LOOP to patch).
 compile_do_inline:
-    CHECK_DICT 24
+    CHECK_CODE 24
     MOV W9, #(INSN_LDR_X9_X19 & 0xFFFF)
     MOVK W9, #(INSN_LDR_X9_X19 >> 16), LSL #16
     STR W9, [X21], #4
@@ -9509,7 +9662,7 @@ compile_do_inline:
 // LDP pops them. If loop continues, STP pushes them back.
 // When done (B.EQ taken), the LDP has already removed them.
 compile_loop_inline:
-    CHECK_DICT 24
+    CHECK_CODE 24
     STP X29, X30, [SP, #-16]!
     MOV X23, X0
     // LDP X9, X10, [SP], #16  (pop index + limit)
@@ -9548,7 +9701,7 @@ compile_loop_inline:
 .equ INSN_EOR_X16_X16_X17, 0xCA110210   // EOR X16, X16, X17
 .equ INSN_TBNZ_X16_63_3,   0xB7F80070   // TBNZ X16, #63, +3 (skip STP+B)
 compile_plus_loop_inline:
-    CHECK_DICT 36
+    CHECK_CODE 36
     STP X29, X30, [SP, #-16]!
     MOV X23, X0
     // LDP X9, X10, [SP], #16  (pop old index + limit)
@@ -9609,7 +9762,7 @@ forth_do:
     STR X10, [X19, #3*CELL]
     MOV X9, #CF_LEAVE
     STR X9, [X19, #2*CELL]         // tag
-    STR X21, [X19, #CELL]          // body address = HERE
+    STR X21, [X19, #CELL]          // body address = the code pointer
     MOV X9, #CF_DEST
     STR X9, [X19]                   // tag
     LDP X29, X30, [SP], #16
@@ -9708,7 +9861,7 @@ forth_plus_loop:
 // I ( -- index )  IMMEDIATE, COMPILE_ONLY
 .global forth_i
 forth_i:
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X9, do_depth                // with no loop open it reads its frame
     LDR X9, [X9]
     ADR X10, tail_unloops
@@ -9731,7 +9884,7 @@ forth_i:
 // J ( -- index )  IMMEDIATE, COMPILE_ONLY
 .global forth_j
 forth_j:
-    CHECK_DICT 8
+    CHECK_CODE 8
     ADR X9, do_depth                // likewise, unless two loops are open
     LDR X9, [X9]
     ADR X10, tail_unloops
@@ -9763,7 +9916,7 @@ forth_leave:
     CMP X10, #MAX_LEAVES
     B.HS .Lleave_full               // no room to note another
     STP X29, X30, [SP, #-16]!
-    CHECK_DICT 4                    // UNLOOP = 4 bytes (compile_branch does its own)
+    CHECK_CODE 4                    // UNLOOP = 4 bytes (compile_branch does its own)
     // Emit UNLOOP: ADD SP, SP, #16
     MOV W9, #(INSN_ADD_SP_16 & 0xFFFF)
     MOVK W9, #(INSN_ADD_SP_16 >> 16), LSL #16
@@ -9793,7 +9946,7 @@ forth_leave:
 // Just drop them with ADD SP, SP, #16.
 .global forth_unloop
 forth_unloop:
-    CHECK_DICT 4
+    CHECK_CODE 4
     ADR X9, tail_unloops            // one more than the loops open here takes
     LDR X10, [X9]                   //   return addresses off
     ADD X10, X10, #1
@@ -9890,7 +10043,7 @@ DEFWORD dict_again,      "again",      forth_again,       dict_until,     F_IMME
 DEFWORD dict_while,      "while",      forth_while,       dict_again,     F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_repeat,     "repeat",     forth_repeat,      dict_while,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_recurse,    "recurse",    forth_recurse,     dict_repeat,    F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_here,       "here",       forth_here,        dict_recurse, 0, 0, 0, 0, COPY
+DEFWORD dict_here,       "here",       forth_here,        dict_recurse
 DEFWORD dict_allot,      "allot",      forth_allot,       dict_here
 DEFWORD dict_comma,      ",",          forth_comma,       dict_allot
 DEFWORD dict_c_comma,    "c,",         forth_c_comma,     dict_comma
@@ -9907,10 +10060,13 @@ DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMME
 DEFWORD dict_type,       "type",       forth_type,        dict_does
 DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK, 0, COPY
 DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
-DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_string_comma, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_str_comma,  "(str,)",     forth_str_comma,   dict_string_comma
+DEFWORD dict_str_room,   "(str-room)", forth_str_room,    dict_str_comma
+DEFWORD dict_strings,    "(strings)",  forth_strings,     dict_str_room
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_strings, 0, F2_PURE, 0, 1, COPY
 DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2, COPY
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
@@ -9936,7 +10092,7 @@ DEFWORD dict_bracket_char, "[char]",   forth_bracket_char, dict_bracket_tick, F_
 DEFWORD dict_exit,       "exit",       forth_exit,        dict_bracket_char, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_compile_comma, "compile,", forth_compile_comma, dict_exit
 DEFWORD dict_postpone,   "postpone",   forth_postpone,    dict_compile_comma, F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone, 0, 0, 0, 0, COPY
+DEFWORD dict_to_body,    ">body",      forth_to_body,     dict_postpone
 DEFWORD dict_to_in,      ">in",        forth_to_in,       dict_to_body
 DEFWORD dict_source,     "source",     forth_source,      dict_to_in
 DEFWORD dict_refill,     "refill",     forth_refill,      dict_source
@@ -9992,8 +10148,10 @@ DEFWORD dict_entropy,     "entropy",      forth_entropy,     dict_getenv
 DEFWORD dict_mmap_anon,   "(mmap-anon)",  forth_mmap_anon,   dict_entropy
 DEFWORD dict_munmap,      "(munmap)",     forth_munmap,      dict_mmap_anon
 DEFWORD dict_latest_at,   "(latest@)",    forth_latest_at,   dict_munmap
-DEFWORD dict_restore_dict,"(restore-dict)",forth_restore_dict,dict_latest_at
-DEFWORD dict_session_mark,"(session-mark!)",forth_session_mark,dict_restore_dict
+DEFWORD dict_dict_record, "(dict-record)", forth_dict_record, dict_latest_at
+DEFWORD dict_dict_save,   "(dict-save)",  forth_dict_save,   dict_dict_record
+DEFWORD dict_dict_restore,"(dict-restore)",forth_dict_restore,dict_dict_save
+DEFWORD dict_session_mark,"(session-mark!)",forth_session_mark,dict_dict_restore
 DEFWORD dict_session_restore,"(session-restore)",forth_session_restore,dict_session_mark
 DEFWORD dict_included_ior,"(included?)",  forth_included_ior, dict_session_restore
 DEFWORD dict_hook_store,  "(hook!)",      forth_hook_store,  dict_included_ior
@@ -10019,7 +10177,7 @@ DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
 DEFWORD dict_system,      "(system)",     forth_system,      dict_tty
 DEFWORD dict_popen,       "(popen)",      forth_popen,       dict_system
 DEFWORD dict_pclose,      "(pclose)",     forth_pclose,      dict_popen
-DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose, 0, 0, 0, 0, COPY
+DEFWORD dict_defer_fetch, "defer@",       forth_defer_fetch, dict_pclose
 DEFWORD dict_defer_store, "defer!",       forth_defer_store, dict_defer_fetch
 DEFWORD dict_fill32,      "fill32",       forth_fill32,      dict_defer_store
 DEFWORD dict_dlopen,      "(dlopen)",     forth_dlopen,      dict_fill32
@@ -10059,7 +10217,11 @@ DEFWORD dict_sharp,       "#",            forth_sharp,       dict_flush
 DEFWORD dict_sharp_s,     "#s",           forth_sharp_s,     dict_sharp
 DEFWORD dict_optimize,    "(optimize)",   forth_optimize,    dict_sharp_s
 DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_compile_name
+DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
+DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
+DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
+DEFWORD dict_header_here, "(header-here)", forth_header_here, dict_regions
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -10155,15 +10317,18 @@ guard_page_underflow:
 //   X22 LATEST    the open header is LATEST with F_HIDDEN set. build_header
 //                 refuses while one is open, `;` clears HIDDEN on LATEST, and
 //                 drop_partial_header unlinks one hidden header, not two.
-//   X21 HERE      code is laid down here; the inner code lands in the middle
+//   X21 code ptr  code is laid down here; the inner code lands in the middle
 //                 of the outer, which has to jump over it.
 //   X19 DSP       open control flow (address and tag pairs) is on the data
 //                 stack, between DSP and colon_dsp. It can stay there: a new
 //                 colon_dsp below it hides it from the inner definition.
-//   the anchor    saved_latest/saved_here are the global fault anchor, not a
-//                 snapshot of this definition. `;`, every prompt and
-//                 (restore-dict) move them forward, so an inner `;` leaves them
-//                 inside the outer definition until they are restored.
+//   the anchor    dict_anchor is the global fault anchor, not a snapshot of this
+//                 definition. `;`, every prompt and (dict-restore) move it
+//                 forward, so an inner `;` leaves it inside the outer definition
+//                 until it is restored. dict_open is the snapshot.
+//   strings       string_here: the inner definition's text follows the outer's.
+//   data          data_here: so does its data, if it is a data word.
+//   headers       header_here: so does its header.
 //   source spans  cur_source_id and cur_line_off say where the input is, not
 //                 what is open, and are stamped into the header as it is built.
 //                 src_finalize fills in Len at the end of the line, and stops
@@ -10173,7 +10338,7 @@ guard_page_underflow:
 //   an error      il_sp, the CATCH frames and err_pfx/err_token belong to the
 //                 line being interpreted. Every abort path resets this block
 //                 for one definition, the outermost.
-//   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+//   core.fs       the capture log's (pend), (cap-latest) and (cap-used) follow a
 //                 typed group of lines, however many definitions are in it.
 //   the frame     a definition's locals are released by code `;` and EXIT lay
 //                 down from locals_count; the inner one starts from 0.
@@ -10189,12 +10354,12 @@ colon_code_len_addr:                // the newest header's CodeLen field: `;` fi
 .global colon_dsp
 colon_dsp:                          // DSP at `:`, for the control-flow balance check
     .space 8
-.global saved_latest
-saved_latest:                       // the fault anchor: LATEST and HERE to go back
-    .space 8                        //   to when a definition is abandoned
-.global saved_here
-saved_here:
-    .space 8
+.global dict_anchor
+dict_anchor:                        // the fault anchor: where to go back to when a
+    .space DICT_RECORD              //   definition is abandoned (dict_save)
+.global dict_open
+dict_open:                          // where the newest header was started, for
+    .space DICT_RECORD              //   drop_partial_header
 .global do_depth
 do_depth:                           // DO nesting depth (for LEAVE validation)
     .space 8
@@ -10213,12 +10378,12 @@ leave_stack:                        // patch addresses of the pending LEAVEs;
 // For tail calls (compile_return). TAIL_RESET clears all but the sites, and
 // counts on the order.
 .global tail_end
-tail_end:                           // HERE just after a call that may become a
+tail_end:                           // the code pointer just after a call that may become a
     .space 8                        //   jump; 0 when there is none
 tail_target:                        // what that call calls
     .space 8
 .global tail_join
-tail_join:                          // HERE where a branch last landed
+tail_join:                          // the code pointer where a branch last landed
     .space 8
 .global tail_unloops
 tail_unloops:                       // UNLOOPs since the last way out
@@ -10273,20 +10438,6 @@ locals_stack_top:
 .global lguard_page_underflow
 lguard_page_underflow:
     .space 4096
-
-// ---------- Dictionary Space ----------
-// Page-aligned: made executable at startup with mprotect (STC compiles
-// machine code into it; see platform_init_guard_pages).
-.equ DICT_SPACE_SIZE, 524288    // 512KB (128 whole pages)
-.balign 4096
-.if DICT_SPACE_SIZE > 0x100000
-.error "dict_space is past the reach of ADR: see compile_create_ref"
-.endif
-.global dict_space
-dict_space:
-    .space DICT_SPACE_SIZE
-.global dict_space_end
-dict_space_end:
 
 // ---------- Per-thread variables (TLS) ----------
 // These three must read differently in each thread, so they live in thread-local
@@ -10403,11 +10554,38 @@ session_hooks:                      // [0]=session-seed [1]=capture-line [2]=cap
     .quad 0
     .quad 0
     .quad 0
-.global session_mark_here
-session_mark_here:                  // session restore point (HERE) — 0 = unset
+.global session_mark
+session_mark:                       // session restore point, a dictionary record.
+    .space DICT_RECORD              //   LATEST 0 = unset
+.global string_here, data_here, header_here
+string_here:                        // where the next compiled string goes
     .quad 0
-.global session_mark_latest
-session_mark_latest:                // session restore point (LATEST) — 0 = unset
+data_here:                          // HERE: where the next data goes.
+    .quad 0                         //   Where the next code goes is X21
+header_here:                        // where the next header goes
+    .quad 0
+// The region table: where each region starts and where it ends. regions_init fills
+// it in, and what asks about a region asks here: no other file names one. They are
+// cells so that a test can set a lower limit instead of filling a region. No
+// rollback puts a limit back. (regions) says where the table is, and tests go by
+// the order.
+.global code_base, code_limit, string_base, string_limit, data_base, data_limit
+.global header_base, header_limit
+code_base:                          // machine code
+    .quad 0
+code_limit:
+    .quad 0
+string_base:                        // the text of strings in definitions
+    .quad 0
+string_limit:
+    .quad 0
+data_base:                          // HERE's region: data
+    .quad 0
+data_limit:
+    .quad 0
+header_base:                        // the headers of words
+    .quad 0
+header_limit:
     .quad 0
 .global rp0
 rp0:                                // Return stack pointer at repl_loop entry
@@ -10500,3 +10678,7 @@ source_id:                          // Input source identifier (0=keyboard, -1=E
 .global pad
 pad:
     .space PAD_SIZE
+
+// Nothing here needs an executable stack. The linker asks for one unless every
+// object file says so.
+.section .note.GNU-stack,"",%progbits

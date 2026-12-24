@@ -923,12 +923,13 @@ platform_init_guard_pages:
     test %rax, %rax
     jnz .Lguard_fail
 
-    # mprotect(dict_space, dict_space_end - dict_space, RWX)
-    # STC compiles machine code into the dictionary; the dynamically-linked
-    # binary maps .bss read-write only (unlike the old `ld -N` RWX segment).
+    # mprotect(code_base, code_limit - code_base, RWX)
+    # The compiler writes machine code into the code region, which is .bss and so
+    # readable and writable only. The other regions stay as they are: what is in
+    # them is not code, and a jump there faults.
     mov $SYS_mprotect, %rax
-    lea dict_space(%rip), %rdi
-    lea dict_space_end(%rip), %rsi
+    mov code_base(%rip), %rdi
+    mov code_limit(%rip), %rsi
     sub %rdi, %rsi
     mov $7, %rdx                # PROT_READ|PROT_WRITE|PROT_EXEC
     syscall
@@ -994,7 +995,7 @@ sa_restorer_trampoline:
 # Four places cannot be stopped where they stand:
 #   - a child process has the terminal: the key was meant for the child.
 #   - the REPL is reading a line: the line is dropped, nothing is thrown.
-#   - C code (anything outside this program's own image), or a stretch that
+#   - C code (anything but this program's own and what it compiled), or a stretch that
 #     set break_hold: noted in break_pending, answered at break_check.
 #   - another thread took the signal: passed on to the REPL thread.
 
@@ -1079,13 +1080,18 @@ sigint_handler:
 
     cmpq $0, break_hold(%rip)
     jne .Lint_defer
-    mov GREGS_RIP(%rbx), %rdx       # in our own image (the dictionary is in
-    lea __executable_start(%rip), %rax      # .bss, so it counts) or in C?
+    mov GREGS_RIP(%rbx), %rdx       # in Forth, or in C? Forth is what the
+    cmp code_base(%rip), %rdx       #   compiler wrote...
+    jb 1f
+    cmp code_limit(%rip), %rdx
+    jb .Lint_forth
+1:  lea __executable_start(%rip), %rax      # ...and our own program
     cmp %rax, %rdx
     jb .Lint_defer
-    lea _end(%rip), %rax
+    lea _etext(%rip), %rax
     cmp %rax, %rdx
     jae .Lint_defer
+.Lint_forth:
 
     mov %rbp, break_last(%rip)
     cmp $BREAK_QUICK_MS, %rcx
@@ -1333,18 +1339,16 @@ sigsegv_handler:
     mov %fs:lp0@tpoff, %rax
     mov %rax, %fs:lp@tpoff
 
-    # Always restore LATEST and HERE — a fault during forth_colon may
+    # Always restore the dictionary — a fault during forth_colon may
     # have partially modified R12/R13 before STATE was set to compiling.
     movq $0, state(%rip)
     movq $0, locals_count(%rip)         # the names die with the definition
-    movq $0, wait_count(%rip)           # so do the numbers waiting for it
-    movq $0, wait_direct(%rip)
     movq $0, in_load(%rip)              # and any abandoned loader frame
     movq $0, source_id(%rip)            # and its SOURCE-ID, or EVALUATE's
-    mov saved_latest(%rip), %rax
-    mov %rax, GREGS_R12(%rbx)           # R12 = saved LATEST
-    mov saved_here(%rip), %rax
-    mov %rax, GREGS_R13(%rbx)           # R13 = saved HERE
+    call dict_anchor_restore            # R12 and R13 here, and what is in memory
+    call drop_partial_header            # begun on an earlier line, it goes too
+    mov %r12, GREGS_R12(%rbx)           # R12 = saved LATEST
+    mov %r13, GREGS_R13(%rbx)           # R13 = saved code pointer
 
 .Lsig_done:
     # Return from signal handler — kernel restores modified ucontext
@@ -2497,3 +2501,7 @@ ansi_cursor_on:
     .byte 0x1b
     .ascii "[?25h"
 .equ ansi_cursor_on_len, . - ansi_cursor_on
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

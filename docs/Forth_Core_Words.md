@@ -136,7 +136,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | ALIGN   | ( -- )                                        | forth | (x)    | core.fs                 |
 | ALIGNED | ( addr -- a-addr )                            | forth | (x)    | core.fs                 |
 | ALLOT   | ( n -- )                                      | asm   | (x)    | Bounds-checked both directions |
-| HERE    | ( -- addr )                                   | asm   | (x)    | Push HERE register      |
+| HERE    | ( -- addr )                                   | asm   | (x)    | Push where the next data goes |
 | ,       | ( x -- )                                      | asm   | (x)    | Store x at HERE, advance |
 | C,      | ( char -- )                                   | asm   | (x)    | Store byte at HERE      |
 
@@ -234,7 +234,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | ABORT"        | ( flag "ccc" -- )                             | forth | (x)    | core.fs (IMMEDIATE); interpreted: acts now |
 | QUIT          | ( -- )                                        | asm   | (x)    | Reset RSP, enter REPL    |
 | ENVIRONMENT?  | ( c-addr u -- false \| i*x true )             | forth | (x)    | core.fs (always false)   |
-| S"            | ( "ccc" -- c-addr u )                         | both  | (x)    | Inline string literal; interpreted: transient buffer |
+| S"            | ( "ccc" -- c-addr u )                         | both  | (x)    | String literal, text in the string space; interpreted: transient buffer |
 
 ## Core Extension Words (6.2)
 

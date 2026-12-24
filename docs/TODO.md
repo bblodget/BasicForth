@@ -74,7 +74,119 @@ carry no such limit and run in parallel freely.
       ARM64 change below it has measured 637, 638 and 678 ms; why it
       slowed was not found.
 
-- [ ] **`[ENGINE]` Step 8: top of the stack in a register, measured.**
+- [x] **`[ENGINE]` The split track, steps 1 and 2: a data word's cells
+      are outside its code, and no stub calls `lit`. DONE 2026-12-23.**
+      One stub for constants, variables, values, deferred words and
+      `does>` children, working on a two-cell record whose address is
+      at xt-8 (`docs/Engine_Plan.md`, "Steps 1 and 2, Built"). By
+      `execute`: 5.5 ns to 1.5 on the laptop, 14.2 to 4.6 on the Pi.
+      `make gates-all` and the Pi 400 passed with the switch on and off.
+      **Decided and built 2026-12-23:** `does>` on a colon definition
+      or a `:noname` is an error, so nothing in the engine writes into
+      finished code; and `defer@` refuses a word that is not deferred,
+      as `defer!` does. `does>` on a constant, value or deferred word
+      still works: it writes only data.
+      **Seen and left:** `create x`, then a definition that aborts, then
+      a `does>` word: `x` silently keeps its plain address, as before
+      this change.
+
+- [x] **`[ENGINE]` The split track, step 3: the text of a compiled
+      string is outside the code. DONE 2026-12-23.** A string space of
+      128 KB with a pointer of its own; `s"`, `s\"`, `."`, `c"` and
+      `abort"` compile numbers; every rollback goes through one
+      dictionary record (`dict_save`, `dict_restore`) with cells to
+      spare for code and headers; one routine says where the region is
+      (`docs/Engine_Plan.md`, "Step 3, Built"). `make gates-all` and
+      the Pi 400 passed with the switch on and off. Fixed on the way:
+      `:` refused once after a stack fault on a later line of a
+      definition.
+      **Open, Brandon's:** the wording `string space full`; whether a
+      word should report free string space, as `unused` does for
+      data. (Strings keep a region of their own, 4 MB since step 4.)
+      **Seen and left:** `s" abc" nip` leaves the text in the string
+      space though nothing points at it. A file loaded from inside an
+      open definition that leaves a definition unclosed rolls the
+      outer definition's strings back with its HERE, as before for
+      HERE. `(session-restore)` does not move the fault anchor, as
+      before.
+
+- [x] **`[ENGINE]` The split track, step 4: compiled code in a region
+      of its own. DONE 2026-12-23.** Code 64 MB, strings 4 MB and data
+      64 MB side by side, with one table that says where each is
+      (`regions_init`, `(regions)`). The register is the code pointer
+      and HERE is a cell; `here` `,` `c,` `allot` mean data inside a
+      definition too, and code by hand is `(code,)`. Only the code
+      region can be run. New errors `code space full` and
+      `definition too long`. ARM64 reaches data with `ADRP`
+      (`docs/Engine_Plan.md`, "Step 4, Built"). `make gates-all` and
+      the Pi 400 passed with the switch on and off. Start-up fell from
+      17.8 ms to 11 on the laptop and from 85 to 56 on the Pi; the
+      programs did not move.
+      **Fixed on the way:** on ARM64, code laid by hand outside a
+      definition was never flushed from the instruction cache.
+      **Decided 2026-12-23:** `dis` keeps `(dictionary)` beside a
+      compiled word: it says the word was compiled and not built in.
+      **Seen and left:** `fib` on the laptop reads 20.6 ms where it
+      read 19.5, and moves between 21.0 and 24.7 as its code is
+      shifted 16 bytes at a time: where the code lies, not what it is.
+      Other alignments than 16 were not measured. No rollback puts a
+      region's limit back, so a test that lowers one restores it. A
+      worker thread that runs `,` or `allot` moves the REPL's HERE
+      (the docs forbid it). The cost of `here` as a call was not
+      measured: no benchmark row uses it.
+
+- [x] **`[ENGINE]` The split track, step 5: headers in a region of
+      their own. DONE 2026-12-23.** 16 MB between the strings and the
+      data, read and written and not run; `header_here` and
+      `(header-here)`; the fifth cell of the dictionary record; two
+      more cells in the region table. A header is `align8(10 + N) + 24`
+      bytes and the next follows at once. `:` and `:noname` do not
+      move HERE. A full data region reports `data space full`, a full
+      header region `dictionary full` (*decided 2026-12-23*).
+      `make gates-all` and the Pi 400 passed with the switch on and
+      off. Start-up fell from 10.6 ms to about 10 on the laptop and
+      from 56 to 48 on the Pi; the programs did not move
+      (`docs/Engine_Plan.md`, "Step 5, Built").
+      **Fixed on the way:** since step 4, `save` left out the lines
+      that finish a definition begun with `: foo [` on a line of its
+      own. Whether a line laid something down is now asked of HERE,
+      the code pointer and the header pointer together.
+      **Chosen by the worker:** `CHECK_HEADER` always asks for the
+      longest header, 72 bytes, so the region reports full with up to
+      71 bytes left. `dis` ends a body at the next data word's record
+      or at HERE, so data laid after a colon word is named for the
+      `create`d word before it, and the address just past a buffer can
+      be named as the next value or deferred word.
+      **Seen and left:** when `create` succeeds and the rest of a
+      compound word runs out of data (`marker` with 24 to 55 bytes
+      left, `variable` from an odd HERE with 24 to 30), the created
+      word stays defined, as before. A line typed at the prompt that
+      fails part-way keeps what its first words laid down
+      (`1 , 2 , 3 ,` with room for two), as before.
+      **Surveyed for the relocation question:** every call to a
+      primitive is laid by `compile_call` or `compile_call_tail`,
+      except three: `compile_return` turns the last call into a jump
+      with `compile_branch_back`, a data word's stub jumps through the
+      second cell of its record, and `compile_defer_ref` calls through
+      the deferred word's cell. `disasm.fs`, ARM64 `tail_no_frame` and
+      the unit tests read the encoding. `compile_call` has no range
+      check on either architecture.
+
+- [ ] **`[ENGINE]` The split track, step 6: code read-only, written
+      through one gate. Deferred until a macOS port is planned**
+      (*decided 2026-12-23*; `docs/Engine_Plan.md`, "Step 6,
+      Deferred"). Linux does not need it, and a Mac needs the switch
+      around each write and not around a definition, so a Linux
+      version built now would not prove the port. Measured for when
+      it is taken up: one open and close of the region with
+      `mprotect` takes 5 to 8 µs on the laptop and 8 to 14 µs on
+      the Pi 400. `docs/Engine_Plan.md`, "Step 4, Built" and "Step 5,
+      Built", list the writers into code; headers stay writable.
+
+- [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
+      after the split track, on both architectures, with underflow kept
+      exact by a probe load** (*decided 2026-12-23*; `docs/Engine_Plan.md`,
+      step 8). ARM64 first. Measured:
       Branch `scratch/tos-experiment` (not merged) has nine kernels
       built by hand both ways, a harness and `scratch/tos/REPORT.md`.
       With the register, on the Pi 400: 0.53x to 0.61x on `fib`,
@@ -82,13 +194,91 @@ carry no such limit and run in parallel freely.
       slower. On the laptop: about 0.9x on those three, 0.55x on the
       `1+` row, two kernels slower (1.08x and 1.19x). One more load per
       word that leaves a result keeps underflow exact and costs 2 to 10
-      points on the Pi. Whether to build it is Brandon's.
+      points on the Pi.
 
 - [ ] **`[ENGINE]` Still called, and short.** `cells`, `cell+` and `u>`
       are colon words. `base`, `>in` and `state` push the address of a
       variable and could compile as one. `?dup` has a branch. The `over`
       and `=` that `of` lays down, and what `endcase` lays down, are
       calls the assembly compiles itself.
+
+- [ ] **`[ENGINE]` Ideas from the SwiftForth ARM64 talk. Not decided.**
+      From slides of a talk at SVFIG, November 2026, sent by the papers
+      session on 2026-12-23. None is built or timed.
+  - **`dup <number> <compare> if` compares the original.** `: digit
+    dup 9 > if 7 + then [char] 0 + ;` is 9 instructions and 33 bytes on
+    x86-64 at `890fd4f`: `dup` makes a copy, which is compared and
+    dropped. `cmpq $9,(%r15)` and the branch alone would be 5
+    instructions, and an empty stack would still fault, since the same
+    slot is read. `dup 0= if` is the same case. A rough count in
+    `core.fs` source: 61 places with a number and 95 with a comparison
+    against zero. Does not depend on the split or on step 8.
+  - **`drop <number>`** lays down `add $8,%r15` and then `sub $8,%r15`
+    (seen in the same listing). It could be one store.
+  - **These two are phrase rules, and steps 5 and 6 already are a
+    rule-based optimizer** (`1024 4 *`, `4 +`, `total @`, `9 > if`).
+    Sent by the papers session on 2026-12-23 as a way to grow it:
+    - Decide before code is laid down, as waiting operands do, and never
+      rewrite finished instructions. For the `dup` rule, `dup` waits
+      for the next word as a number does, is written out by whatever
+      writes out waiting operands, and compiles as today when no rule
+      matches.
+    - Choose rules by counting: which runs of two to four words are most
+      common in `core.fs`, the libraries and the benchmarks, counted
+      where the compiler handles each word and not in source text. A
+      rule earns its place by being common or by moving a benchmark,
+      since each is written and tested on both architectures.
+    - Rules by hand while they are few; a table of phrase and generator
+      if the list keeps growing.
+    - Every rule respects the off switch, keeps stack underflow exact,
+      and reads well in `dis`.
+    - The `dup` rule could be done at any time. A larger batch waits for
+      step 8, which changes the code nearly every rule produces.
+  - **The loop index and limit in registers.** They are popped and
+    pushed on every pass today. A candidate for after step 8. `catch`
+    and `throw`, calls back from C, threads and nested loops would have
+    to save and restore them.
+  - **HERE and LATEST out of their registers,** which would free two
+    for the loop. A large edit: `%r13` is on about 420 lines of the
+    x86-64 `core.s`.
+  - **A C function declared with its stack comment,** as in
+    `FUNCTION: read ( fd buf count -- n )`, in place of `dlsym` and
+    `(ccall)` by hand. A language feature, so Brandon's to decide.
+  - Their memory is a mirror and not a split: the whole dictionary,
+    code included, is in a read/write block, and newly compiled code is
+    copied into a read/execute block directly below it, where it runs.
+    A register holds the base, since the load address differs each
+    run. It is a fallback for a Mac port and not a reason to change
+    the split. What it suggests for the split is in
+    `docs/Engine_Plan.md`, "Relocation and macOS".
+
+- [ ] **`[ENGINE]` After step 8, an idea: several stack items in
+      registers. Not decided.** From a talk at SVFIG, November 2026, on
+      Machine Forth for RISC-V, sent by the papers session on
+      2026-12-23; static stack caching, as in the 2005 paper by Ertl
+      and Gregg. Nothing was tried.
+  - While compiling, the compiler tracks which register holds which
+    stack item. `swap` then compiles to nothing, and `+`, `dup` and
+    `over` are one instruction each. Everything is back in memory at
+    every branch, label and call.
+  - The compiler could write the items out itself, where it already
+    writes out waiting operands.
+  - It may help the Pi most: there each word waits for the store and
+    load of the one before (`docs/Optimizing_BasicForth.md`, step 7).
+  - Measure first how much straight-line code lies between calls and
+    branches, since the gain depends on it.
+  - To settle: exact stack underflow, `catch` and `throw`, and what
+    `dis` shows for a `swap` that compiled to nothing.
+  - Only if the top-of-stack register pays off once it is built and
+    measured. It would make some phrase rules unnecessary, such as
+    `dup <number> <compare> if`.
+
+- [ ] **Future: the J1 target as a package.** Brandon's idea,
+      2026-12-23: a package in a repository of its own that holds an
+      assembler, a simulator, a cross-compiler and a live link to the
+      board, so that BasicForth on the laptop or the Pi builds small
+      programs for the J1. After the engine work; nothing is built.
+      `docs/WildIdeas.md`, "A J1 Target", has the draft.
 
 - [ ] **The dictionary is nearly full under `cd16sim`.** 480 KB of the
       512 KB used after step 7, 43 KB left. The total may be raised

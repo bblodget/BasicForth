@@ -18,7 +18,13 @@ Offset    Size    Field
 10+N      pad     Padding     .balign 8 (zero bytes to next 8-byte boundary)
 aligned   8       CodePtr     Execution token — address of the code to run
 aligned+8 4       CodeLen     Length of code in bytes (0 for ASM primitives)
++12       8       source      File, length and offset of the definition's text
++20       4       unused
 ```
+
+The next header starts right behind this, and the code is in a region of its own
+([below](#the-regions)). CodePtr is what says where. See "Data Words" in
+[Defining_Words.md](Defining_Words.md).
 
 ### Alignment
 
@@ -85,24 +91,64 @@ Two dedicated registers track dictionary state:
 | Register     | ARM64 | x86-64 | Purpose                            |
 |--------------|-------|--------|------------------------------------|
 | **LATEST**   | X22   | R12    | Points to most recent dictionary entry |
-| **HERE**     | X21   | R13    | Points to next free byte in dictionary space |
+| **code pointer** | X21 | R13 | Where the next machine code goes, in the code region |
 
-Both are callee-saved registers, preserved across C function calls.
+Both are callee-saved registers, preserved across C function calls. **HERE**, where
+the next data goes, is a cell in memory, `data_here`, and so is the place of the
+next header, `header_here`.
 
-## Dictionary Space
+## The Regions
 
-A **512 KB** block of zeroed memory (`dict_space`) is allocated in `.bss` for
-user-defined words. HERE starts at the beginning of this space and advances
-as new definitions are compiled. The size is `DICT_SPACE_SIZE`, one `.equ` per
-architecture; being in `.bss` it costs address space rather than binary size.
+What a program adds to the dictionary goes to four regions, by what it is. They
+lie side by side in `.bss`, in this order:
 
-`core.fs` itself takes about 128 KB of that, leaving roughly 384 KB for your
-own definitions — `unused` reports it. It was 64 KB originally, 256 KB from
-June 2026, and 512 KB from 2026-08-20, when `include core.fs` — which loads a
-second complete copy into the same arena — came within 54 bytes of failing.
+| Region | Size | Holds | Next free byte | In `src/config.inc` |
+|---|---|---|---|---|
+| code | 64 MB | machine code, and in front of a data word's stub the address of its record | R13 / X21, `(code-here)` | `CODE_SPACE_SIZE` |
+| strings | 4 MB | the text of strings in definitions ([String_Words.md](String_Words.md)) | `string_here`, `(strings)` | `STRING_SPACE_SIZE` |
+| headers | 16 MB | the entry of every word, one behind the other | `header_here`, `(header-here)` | `HEADER_SPACE_SIZE` |
+| data | 64 MB | the records of data words, and all that `,` `c,` `allot` and `create` lay down | `data_here`, `here` | `DATA_SPACE_SIZE` |
 
-Static (built-in) primitives live in `.data` and are not in the dictionary
-space — they are assembled at build time and linked into the binary.
+The regions are memory that is zero until it is written and takes real pages only
+where it is touched, so the sizes cost nothing until they are used. Only code can be
+executed (see "Where Code Goes" in [Compiler.md](Compiler.md)).
+
+A region cannot borrow from another. A full one is an error, `code space full`,
+`string space full`, `dictionary full` for headers or `data space full`, and what was
+being defined is dropped. `unused` reports what is left for data. `core.fs` takes about
+99 KB of code, 7 KB of strings, 37 KB of headers and 45 KB of data.
+
+**A header takes `align8(10 + N) + 24` bytes** for a name of N characters: 40 for one
+of up to 6, or for a `:noname`, and 72 for the longest, 31. Headers follow each other
+with nothing in between, so the region has no other bytes in it. A new header is always
+at a higher address than the ones before it.
+
+**HERE moves only for data.** A colon definition or a `:noname` leaves it where it is.
+From a cell boundary, `constant`, `value`, `defer` and `create` move it by 16 bytes, the
+word's record; `variable` by 24, the record and a cell; and `marker` by 56, the record and
+the [dictionary record](Compiler.md#dictionary-records) it goes back to.
+
+**One place says where the regions are.** `regions_init` in `src/arch/*/regions.s` runs
+at startup and fills in the **region table**, eight cells in `core.s`:
+
+```
+code_base  code_limit  string_base  string_limit  data_base  data_limit
+header_base  header_limit
+```
+
+Whatever asks about a region reads the table, and no other file names a region's
+label. `(regions) ( -- a )` gives its address, so a test can lower a limit instead of
+filling 64 MB:
+
+```
+> here 100 + (regions) 40 + !  unused .
+100  ok
+```
+
+`regions.o` is linked last, so the regions come after the program's own variables. The
+primitives reach those with instructions that span 1 MB on ARM64.
+
+Static (built-in) primitives live in `.data` and are not in the regions — they are assembled at build time and linked into the binary.
 
 ## DEFWORD Macro
 
@@ -195,7 +241,7 @@ See docs/Forth_Core_Words.md for the complete vocabulary with stack effects.
    - Compare name lengths (masked with 0x1F)
    - If lengths match, compare names character by character,
      converting both to lowercase (case-insensitive)
-3. On match: compute CodePtr offset as `align8(9 + name_len)` from entry
+3. On match: compute CodePtr offset as `align8(10 + name_len)` from entry
    start, load the execution token, and return it with the appropriate flag
    (checks both IMMEDIATE and COMPILE_ONLY bits to determine flag value)
 4. On miss: follow the link pointer to the previous entry
@@ -220,7 +266,7 @@ The `10` accounts for the 8-byte link field plus the two 1-byte flag fields.
 
 An execution token (xt) is the address stored in the CodePtr field. For
 assembly primitives, it points directly to the code in `.text`. For future
-compiled words, it will point to inline STC code in the dictionary space.
+compiled words, it will point to inline STC code in the code region.
 
 To execute an xt: load it into a register and call it (`call *%rax` on
 x86-64, `BLR X9` on ARM64).

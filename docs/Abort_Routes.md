@@ -147,7 +147,7 @@ resume at `repl_loop`, abandoning every nesting level at once — but they do
 |---|---|---|
 | `forth_quit` | `QUIT` | **preserved** |
 | `.Lthrow_uncaught` → `.Lthrow_reset` | `THROW`/`ABORT` with no handler | emptied |
-| `dict_full` (`main.s`) | Dictionary exhausted | emptied |
+| `code_full`, `dict_full`, `data_full`, `string_full` (`main.s`) | A region exhausted | emptied |
 | `sigsegv_handler` (`platform_linux.s`) | Guard-page hit on either stack | emptied |
 
 `QUIT` is the exception and reads like it is not: it sits beside the others in
@@ -240,7 +240,7 @@ it needs a test in the compiled form specifically.
 
 Recorded so the next attempt does not rediscover them:
 
-1. **The recovery anchor is global.** `saved_latest` / `saved_here` /
+1. **The recovery anchor is global.** `dict_anchor` and
    `colon_dsp` are one anchor that `;` moves forward, not a per-nesting
    snapshot. Saving and restoring them per level segfaults — DSP came back as 0
    across a `core.fs` load.

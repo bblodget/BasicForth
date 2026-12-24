@@ -8,7 +8,7 @@ calling the defined word executes native instructions directly.
 That code is the word's **stub**. It runs when the word is typed, ticked and
 executed, or reached by `compile,`. A definition that names a constant, a
 variable or another data word does not call the stub: the compiler reads the
-stub's cell and does the same work in place. See
+word's data and does the same work in place. See
 [Compiler.md](Compiler.md#words-compiled-in-place).
 
 ## Dictionary Entry Layout
@@ -28,11 +28,16 @@ Every word in the dictionary has this layout:
 | align    | 0-7     | Padding to 8-byte boundary                        |
 | CodePtr  | 8 bytes | Pointer to the start of compiled code              |
 | CodeLen  | 4 bytes | Length of compiled code in bytes                   |
-| code     | varies  | The compiled machine code                          |
+| source   | 8 bytes | Where the definition was read: file, length, offset |
 
 The `build_header` helper creates this structure. It is shared by `:`,
-CREATE, and CONSTANT — each calls `build_header` then compiles different
-code into the entry.
+CREATE, and CONSTANT — each calls `build_header` then compiles different code.
+
+The header is in the header region and the code in the code region
+([Dictionary.md](Dictionary.md#the-regions)). The code of a colon word starts on a
+multiple of 16. That of a constant, a variable or another data word starts 8 bytes
+behind one, with the address of its record in between. Nothing works out where the
+code is from where the header is: everything goes through CodePtr.
 
 ### The Type Code
 
@@ -49,7 +54,7 @@ how to compile a reference to the word by it (`compile_word`, see
 | 3    | `T_NONAME`   | `:noname` |
 | 4    | `T_CONSTANT` | `constant` |
 | 5    | `T_CREATE`   | `create`, and so `variable`, `2variable` and anything else built on it |
-| 6    | `T_DOES`     | the runtime half of `does>`, on the word it patches (`2constant` is one) |
+| 6    | `T_DOES`     | the runtime half of `does>`, on the word it changes (`2constant` is one) |
 
 Each defining word sets its code when the word is complete, just before it
 clears HIDDEN. 0 is always a safe answer: it means plain code, to be called.
@@ -79,69 +84,74 @@ A collision added to the file since has a new key and is reported.
 load, so startup does not pay for the lookups. `(redef-quiet)` is a one-shot
 skip of the next note, armed by `:e`, whose whole job is redefinition.
 
+## Data Words
+
+A constant, a variable or other `create`d word, a value, a deferred word and a
+word that `does>` has changed all have **the same code**. What makes them differ
+is two cells of data, the word's **record**:
+
+| Kind | First cell: what it pushes | Second cell: the code it goes on to |
+|---|---|---|
+| constant | the number | a return |
+| `create`, `variable` | the address of the body | a return |
+| value | its contents; `to` writes them | a return |
+| deferred word | the xt of its action; `is` and `defer!` write it | `execute` |
+| `does>` child | the address of the body | the code after `does>` |
+
+The stub pushes the first cell and jumps through the second. The address of the
+record is in the 8 bytes in front of the code, at xt-8.
+
+**x86-64** (20 bytes):
+```
+xt-8:      .quad record
+Offset 0:  mov  record(%rip), %rax      ; 7 bytes
+Offset 7:  sub  $8, %r15                ; 4
+Offset 11: mov  %rax, (%r15)            ; 3
+Offset 14: jmp  *record+8(%rip)         ; 6
+```
+
+**ARM64** (16 bytes):
+```
+xt-8:      .quad record
+Offset 0:  LDR X9, xt-8                 ; the address of the record
+Offset 4:  LDP X9, X10, [X9]            ; both cells
+Offset 8:  STR X9, [X19, #-8]!
+Offset 12: BR  X10
+```
+
+- **Nothing that changes is in the code.** `to`, `is` and `defer!` write the first
+  cell and `does>` the second.
+- **Whatever has an xt or a header finds the record** through xt-8: `>body`,
+  `to`, `is`, `defer!`, `defer@`, `action-of`, `does>`, `dis`, and the compiler.
+- **Nothing assumes where the record is.** `data_stub_close` decides, in one
+  place: at HERE, on a cell boundary, in the data region. The ARM64 stub gets
+  the address from its own code and so reaches a record at any distance; the
+  x86-64 one reaches 2 GB.
+- **An aligned cell** is written and read in one piece on both architectures, so a
+  thread that reads a value while another runs `to` gets the old one or the new.
+
+`data_stub_open` (after `build_header`) makes room for the address and the stub,
+and `data_stub_close` lays down both and the record, fills in CodeLen and the type
+code and clears HIDDEN. `data_record` says for any xt whether it is a data word's,
+by looking for the stub.
+
+A record takes 16 bytes of data. In the code region its address takes 8 and the stub 20
+or 16, and what follows starts on a multiple of 16.
+
 ## CREATE
 
 `CREATE ( "name" -- )`
 
-Parse a name, build a dictionary header, and compile code that pushes
-the **data field address** at runtime. Does not enter compile mode.
-
-### Compiled Code
-
-**x86-64** (18 bytes):
-```
-Offset 0:  CALL forth_lit    ; 5 bytes — push inline value
-Offset 5:  .quad data_addr   ; 8 bytes — the data field address
-Offset 13: RET               ; 1 byte
-Offset 14: NOP NOP NOP NOP   ; 4 bytes — reserved for DOES>
-```
-
-**ARM64** (24 bytes):
-```
-Offset 0:  STP X29, X30, [SP, #-16]!   ; 4 bytes — prolog
-Offset 4:  BL forth_lit                  ; 4 bytes — push inline value
-Offset 8:  .quad data_addr              ; 8 bytes — the data field address
-Offset 16: LDP X29, X30, [SP], #16     ; 4 bytes — epilog
-Offset 20: RET                          ; 4 bytes
-```
-
-After the code, HERE is aligned to 8 bytes, and the data field begins.
-The `data_addr` literal is initially compiled as a placeholder (0), then
-patched with the actual aligned address after alignment.
-
-### Data Field Alignment
-
-CREATE compiles its code with a placeholder literal, emits RET (and NOPs
-on x86), aligns HERE to a cell boundary, then patches the literal with
-the actual aligned address. This ensures the data field is always
-8-byte aligned regardless of name length.
+Parse a name, build a dictionary header, and make a data word that pushes the
+**data field address**. Does not enter compile mode. The data field starts right
+behind the record, at HERE, always on a cell boundary.
 
 ## CONSTANT
 
 `CONSTANT ( x "name" -- )`
 
-Pop a value from the stack, parse a name, build a dictionary header,
-and compile code that pushes the value at runtime.
-
-### Compiled Code
-
-**x86-64** (14 bytes):
-```
-Offset 0:  CALL forth_lit    ; 5 bytes
-Offset 5:  .quad value       ; 8 bytes — the constant value
-Offset 13: RET               ; 1 byte
-```
-
-**ARM64** (24 bytes):
-```
-Offset 0:  STP X29, X30, [SP, #-16]!   ; 4 bytes
-Offset 4:  BL forth_lit                  ; 4 bytes
-Offset 8:  .quad value                  ; 8 bytes
-Offset 16: LDP X29, X30, [SP], #16     ; 4 bytes
-Offset 20: RET                          ; 4 bytes
-```
-
-CONSTANT has no data field — the value is embedded directly in the code.
+Pop a value from the stack, parse a name, build a dictionary header, and make a
+data word that pushes the value. CONSTANT has no data field.
 
 ## VARIABLE
 
@@ -169,7 +179,7 @@ defining words to specify what the defined word does when executed.
 
 DOES> is IMMEDIATE, so it executes during compilation. It:
 
-1. Compiles `CALL/BL forth_does_runtime` — the runtime patching helper
+1. Compiles `CALL/BL forth_does_runtime` — the runtime helper below
 2. Compiles epilog+RET — ends the defining word's normal code path
 3. On ARM64: compiles a prolog (STP) for the does-body
 4. Returns — subsequent words compile into the does-body
@@ -182,19 +192,27 @@ DOES> is IMMEDIATE, so it executes during compilation. It:
 The `(does>)` runtime helper:
 
 1. Calculates the does-body address from its return address
-2. Finds the most recently CREATE'd word's code via `colon_code_len_addr`
-3. Patches the CREATE'd word's code: replaces RET with JMP/B to does-body
+2. Finds the record of LATEST, the most recently defined word
+3. Stores the does-body address in the record's second cell
 4. Sets the word's type code to `T_DOES`, so a reference compiled from then on
    pushes the data field address and calls the does-body
 5. Returns normally to the defining word's caller
 
-The type code is 0 while the patch is written, since a Ctrl-C can stop in the
-middle. A word of type 0 or `T_NONAME` keeps its code: `does>` after a colon
-definition overwrites the middle of that definition, and what is left is still
-plain code. Its `F2_CLEAN` flag goes, since the code after `does>` may do anything
-(see [Compiler.md](Compiler.md)). LATEST keeps its code too when it is
-not the word being patched, which a `marker` run between `create` and `does>`
-can bring about.
+No code is written. The stub is the same before and after, so an xt taken earlier
+and a call compiled earlier both reach the does-body, and a second `does>` just
+stores another address. The type code is 0 while this is being done, since a
+Ctrl-C can stop in the middle.
+
+It works on any data word, not only a `create`d one: on a constant the does-body
+finds the number, on a value its contents, on a deferred word the xt of its action.
+
+**On a colon definition** or a `:noname` there is no record, and `does>` is
+refused: `does>: the newest word is a colon definition`, and an abort. The word
+is left as it was. So nothing in the engine writes to the code of a finished
+word.
+
+After a `marker` that ran between `create` and `does>`, the word is gone and
+`does>` does nothing.
 
 ### Compiled Code for a Defining Word
 
@@ -224,43 +242,38 @@ LDP X29, X30, [SP], #16     ; does-body epilog
 B forth_fetch                 ; @, the last call, so ; compiles a jump
 ```
 
-### DOES> Patching
+### The Record, Before and After
 
-When `42 myconst answer` runs, `(does>)` patches `answer`'s code:
+When `42 myconst answer` runs, `create` makes the word and `(does>)` changes one
+cell. `dis` shows them after the code:
 
-**x86-64 — before patching:**
 ```
-Offset 13: C3 90 90 90 90    ; RET + 4 NOPs
-```
-
-**x86-64 — after patching:**
-```
-Offset 13: E9 xx xx xx xx    ; JMP does_body (5 bytes)
-```
-
-**ARM64 — before patching:**
-```
-Offset 20: D65F03C0          ; RET
-```
-
-**ARM64 — after patching:**
-```
-Offset 20: 14xxxxxx          ; B does_body
+> 42 myconst answer
+ ok
+> dis answer
+answer: 20 bytes at 0045C0F8 (dictionary)
+  45c0f8:  48 8b 05 79 06 3f 05     mov    0x53f0679(%rip),%rax        # 0x584c778
+  45c0ff:  49 83 ef 08              sub    $0x8,%r15
+  45c103:  49 89 07                 mov    %rax,(%r15)
+  45c106:  ff 25 74 06 3f 05        jmp    *0x53f0674(%rip)        # 0x584c780
+  584c778:  88 c7 84 05 00 00 00 00  \ pushes: its body
+  584c780:  e0 c0 45 00 00 00 00 00  \ then: does> of myconst
 ```
 
-### Execution Flow After Patching
+Without `does>` the last line is `\ then: return`.
+
+### Execution Flow
 
 When `answer`'s stub runs:
 
-1. `CALL forth_lit` pushes the data field address onto the stack
-2. `JMP/B does_body` transfers to the does-body (no return address pushed)
+1. The stub pushes the data field address onto the stack
+2. It jumps to the does-body (no return address pushed)
 3. The does-body executes `@` — fetching the value from the data field
 4. The RET of the does-body, or of the word it jumps to last, returns to
    `answer`'s caller
 
-The does-body is a standalone subroutine. On ARM64, the CREATE'd word's
-LDP (offset 16) restores X30 before the branch, so the does-body
-receives the correct return address and can save/restore it with its
+The does-body is a standalone subroutine. On ARM64, the stub leaves X30 alone, so
+the does-body receives the caller's return address and can save/restore it with its
 own prolog/epilog.
 
 A definition that uses `answer` pushes the data field address itself and calls
@@ -270,14 +283,13 @@ returns to the definition.
 ## Word Reference
 
 ### CREATE ( "name" -- )
-Parse name, build dictionary header, compile code that pushes the data
-field address at runtime. The data field starts immediately after the
-compiled code (aligned to 8 bytes).
+Parse name, build dictionary header, and make a word that pushes the data
+field address at runtime. The data field starts at HERE (aligned to 8 bytes).
 
 ### CONSTANT ( x "name" -- )
-Pop value, parse name, build dictionary header, compile code that pushes
-the value at runtime. No data field — value is embedded in the code, and in
-every definition that uses the word.
+Pop value, parse name, build dictionary header, and make a word that pushes
+the value at runtime. No data field — a definition that uses the word has the
+value in its own code.
 
 ### VARIABLE ( "name" -- )
 Defined in core.fs. Equivalent to `CREATE 1 CELLS ALLOT`. The word
@@ -285,20 +297,21 @@ pushes the address of one uninitialized cell.
 
 ### DOES> ( -- )
 Compile-time: end the defining word's code path, begin compiling the
-does-body. Runtime: patch the most recently CREATE'd word to jump to
-the does-body after pushing its data field address.
+does-body. Runtime: make the most recently CREATE'd word go on to the
+does-body after pushing its data field address.
 
 ### HERE ( -- addr )
-Push the current dictionary free-space pointer.
+Push the address where the next data goes, in the data region. Inside a definition
+too: its code is in another region.
 
 ### ALLOT ( n -- )
-Reserve n bytes of dictionary space. Bounds-checked in both directions.
+Reserve n bytes of data space. Bounds-checked in both directions.
 
 ### , ( x -- )
-Compile a cell (8 bytes) into dictionary space at HERE.
+Store a cell (8 bytes) in data space at HERE, and advance HERE.
 
 ### C, ( c -- )
-Compile a byte into dictionary space at HERE.
+Store a byte in data space at HERE, and advance HERE.
 
 ## Examples
 

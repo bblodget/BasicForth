@@ -774,15 +774,15 @@ itself:
 > : sq dup * ;
  ok
 > dis sq
-sq: 24 bytes at 0045E37C (dictionary)
-  45e37c:  49 8b 07          mov    (%r15),%rax  \ dup
-  45e37f:  49 83 ef 08       sub    $0x8,%r15
-  45e383:  49 89 07          mov    %rax,(%r15)
-  45e386:  49 8b 07          mov    (%r15),%rax  \ *
-  45e389:  49 83 c7 08       add    $0x8,%r15
-  45e38d:  49 f7 2f          imulq  (%r15)
-  45e390:  49 89 07          mov    %rax,(%r15)
-  45e393:  c3                ret
+sq: 24 bytes at 0045C0D0 (dictionary)
+  45c0d0:  49 8b 07          mov    (%r15),%rax  \ dup
+  45c0d3:  49 83 ef 08       sub    $0x8,%r15
+  45c0d7:  49 89 07          mov    %rax,(%r15)
+  45c0da:  49 8b 07          mov    (%r15),%rax  \ *
+  45c0dd:  49 83 c7 08       add    $0x8,%r15
+  45c0e1:  49 f7 2f          imulq  (%r15)
+  45c0e4:  49 89 07          mov    %rax,(%r15)
+  45c0e7:  c3                ret
  ok
 ```
 
@@ -791,14 +791,15 @@ one of your own, is called. If it comes last it is jumped to, and returns
 straight to whoever called the definition.
 
 Works on both architectures (objdump does the decoding). `dis` also knows
-the compiler's inline-data idioms — the 8 bytes after a `call lit`, a
+where the compiler keeps data in the code — the 8 bytes after a `call lit`, a
 string's length+characters after its runtime call — and prints those spans
 as data instead of letting the decoder chew them into garbage:
-`\ literal: 42`, `\ s" hi there"`, and `['] dup` reads as `\ xt: dup`.
+`\ s" hi there"`, and `['] dup` reads as `\ xt: dup`.
 A plain number needs none of that: it compiles to an immediate, so the
-value is legible in the instruction itself. The `call lit` form is left
-where the cell is storage — a `constant`, a `value`, a `create` body, a
-deferred word. A definition that uses one of those does not call it: the
+value is legible in the instruction itself. A `constant`, a `value`, a
+`create`d word and a deferred word keep their data behind their code, and
+`dis` shows it there: `\ pushes: 42`.
+A definition that uses one of those does not call it: the
 number or address is built in, and `dis` puts the word's name beside the
 address. See `docs/Disassembler.md`, or take the interactive lesson:
 `tutorial machine-code`.

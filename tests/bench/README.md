@@ -57,15 +57,17 @@ they are not kept in this repository. `DIR` holds `cd16sim.fs`,
 `check`, which prints the answer. The programs run with `DIR` as the
 current directory. With them the suite takes about 35 seconds.
 
-`cd16sim` needs about 300 KB of dictionary, which leaves about 80 KB free.
-
 ## The Loops
 
 The rows after the programs time one short loop body each, in ns per pass:
 constants, variables, values, `does>` words, deferred words, tail calls,
 literals and strings. They show which change had an effect; the programs
 show whether it matters. The `empty loop` row is the loop alone; every
-other row has it taken off. `tests/bench-locals.fs` covers locals.
+other row has it taken off. The rows with `execute`, and `dcon` to `ddfr`,
+time the code of a constant, a variable, a value, a `does>` word and a deferred
+word itself, reached by its xt and as the action of a deferred word. A
+definition that names the word does not run that code. `xnop @ execute` and
+`dfr` are the ways there alone. `tests/bench-locals.fs` covers locals.
 
 ## Baselines
 
@@ -82,9 +84,25 @@ figures side by side.
 see its own gain, and against the v0.24.0 files to see the whole of it.
 `noframe-pi400.json` is the Pi after the ARM64 change that followed step 7
 (a word with no call saves no return address); x86-64 has no such change.
+
+`step1-`, `step2-`, `step4-` and `step5-unaligned-laptop.json` were saved on
+2026-12-23 by building those commits again (`68d4cfb`, `533765f`, `b0bb5b3`
+and `b78ac84`, the last being step 5 before the x86-64 primitives were
+aligned), so that each step has a result of its own.
+`split1-laptop.json` and `split1-pi400.json` are the build after the first
+two steps of the split track, the same day, and the first with the
+`execute` rows. `split3-laptop.json` and `split3-pi400.json` are the build after the
+third, with the text of strings outside the code: there `s" abc" 2drop` compiles nothing, so that row measures an
+empty loop. `split4-laptop.json` and `split4-pi400.json` are the build after the fourth, with compiled code in a region
+of its own. `split5-laptop.json` and `split5-pi400.json` are the build after the fifth, with headers in one too.
+`gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
+1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
+them side by side.
+
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the
 machine being measured.
 
 `dictsize.fs` is not a timing. Included after a program, it prints how many
-bytes of the dictionary the headers, the code and the rest take.
+bytes are in use in each region: the headers, the data, the code and what lies
+between words in the code region, and the text of the strings.

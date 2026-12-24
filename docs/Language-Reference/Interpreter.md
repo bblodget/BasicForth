@@ -205,25 +205,26 @@ address of its data field.
     variable vv     ' vv >body vv = . \ -1  (the variable itself)
 
 **Only those.** A `create`d word stores a *pointer* to its data field, and
-`>body` follows it; every other kind of word keeps something else in that slot,
+`>body` gives you that; a value or a constant keeps its number in the same cell,
 and `>body` hands back whatever is there:
 
     99 value val    ' val >body .     \ 99   — the value, NOT an address
     42 constant kk  ' kk  >body .     \ 42   — likewise
-    : col 42 ;      ' col >body .     \ 42   — its first inline literal
 
 So the result *looks* like a number you could use, and `@` on it will fault.
+Any other word has no such cell, and gives a number that means nothing.
 The standard says as much: `>BODY` is defined for `CREATE`d words and leaves
 everything else undefined. (Gforth returns a real address in every case, which
 it can because its bodies sit at a fixed offset from the xt; ours don't, so the
-two disagree outside `create`.) If you want a value's cell, there isn't one to
-take the address of — read it by name and write it with `to`.
+two disagree outside `create`.) No word gives the address of a value's cell —
+read it by name and write it with `to`.
 
 ## unused ( -- u )
-The number of free bytes left in the dictionary — handy for keeping an eye on
-space (the whole dictionary is 512 KB; prefer `allocate` for big buffers).
+The number of free bytes left for data: what `allot`, `,`, `variable` and `create` take.
+There are 64 MB of it. Compiled code has another 64 MB, the names of words 16 MB and
+the text of compiled strings 4 MB, and none of those counts here.
 
-    unused .          \ e.g. 390000-ish
+    unused .          \ e.g. 67000000-ish
 
 ## environment? ( c-addr u -- false | i*x true )
 Query a system attribute by name (e.g. `/COUNTED-STRING`, `MAX-N`). Returns

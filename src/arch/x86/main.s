@@ -4,7 +4,7 @@
 #
 # Register convention (pure memory stack):
 #   R15 = DSP (data stack pointer, points to top item; equals sp0 when empty)
-#   R13 = HERE (next free byte in dictionary)
+#   R13 = code pointer (where the next code goes)
 #   R12 = LATEST (most recent dictionary entry)
 #   RSP = Return stack
 #
@@ -168,12 +168,12 @@ _start:
     lea locals_stack_top(%rip), %rax    # LP = lp0 (no frames)
     mov %rax, %fs:lp@tpoff
     mov %rax, %fs:lp0@tpoff
-    lea dict_space(%rip), %r13      # HERE
+    call regions_init
+    mov code_base(%rip), %r13       # where the next code goes
     lea dict_throw(%rip), %r12      # LATEST (head of the built-in dictionary chain)
 
     # Initialize saved state for error recovery
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    call dict_anchor_save
 
     call platform_init_guard_pages
     # Raw terminal mode is entered lazily on the first interactive input
@@ -385,9 +385,8 @@ repl_loop:
     mov %rsp, rp0(%rip)
     movq $0, %fs:handler@tpoff          # any CATCH frames died with the last line
 
-    # Save LATEST and HERE for guard page recovery
-    mov %r12, saved_latest(%rip)
-    mov %r13, saved_here(%rip)
+    # Note where the dictionary is, for guard page recovery
+    call dict_anchor_save
 
     # Session capture: discard any pending partial definition left over from a
     # prior line error or fault (the hook drops it only when STATE = interpret).
@@ -809,12 +808,29 @@ forth_version_str:
 
 # ---------- Error Handlers ----------
 # Stack underflow/overflow are caught by guard pages (SIGSEGV handler
-# in platform_linux.s). Only dict_full remains as an explicit handler.
+# in platform_linux.s). The regions of the dictionary have no guard page:
+# what would write past the end of one comes here instead.
 
+.global string_full
+string_full:
+    lea msg_string_full(%rip), %rsi
+    mov $msg_string_full_len, %rdx
+    jmp .Ldf_report
+.global code_full
+code_full:
+    lea msg_code_full(%rip), %rsi
+    mov $msg_code_full_len, %rdx
+    jmp .Ldf_report
+.global data_full
+data_full:
+    lea msg_data_full(%rip), %rsi
+    mov $msg_data_full_len, %rdx
+    jmp .Ldf_report
 .global dict_full
-dict_full:
+dict_full:                          # no room for a header
     lea msg_dict_full(%rip), %rsi
     mov $msg_dict_full_len, %rdx
+.Ldf_report:
     call platform_write
 
     # Reset return stack, data stack and locals stack
@@ -845,8 +861,7 @@ dict_full:
     jz repl_loop
 .Ldf_rollback:
     movq $0, state(%rip)
-    mov saved_latest(%rip), %r12
-    mov saved_here(%rip), %r13
+    call dict_anchor_restore
     call drop_partial_header            # the anchor may still point AT it
 
     jmp repl_loop
@@ -865,6 +880,12 @@ err_msg:    .ascii "? "
 .equ err_len, . - err_msg
 msg_dict_full:  .ascii "dictionary full\n"
 .equ msg_dict_full_len, . - msg_dict_full
+msg_data_full:  .ascii "data space full\n"
+.equ msg_data_full_len, . - msg_data_full
+msg_code_full:  .ascii "code space full\n"
+.equ msg_code_full_len, . - msg_code_full
+msg_string_full: .ascii "string space full\n"
+.equ msg_string_full_len, . - msg_string_full
 # Lines 2-3 of the interactive banner. Kept here rather than in the generated
 # version.inc because nothing in them varies with the build; version.inc stays
 # a single line so `basicforth -v` prints exactly one line for scripts.
@@ -1003,3 +1024,7 @@ derived_path:
     .space DERIVED_BUF_MAX
 derived_docs:
     .space DERIVED_BUF_MAX
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

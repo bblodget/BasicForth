@@ -93,11 +93,12 @@ extern void test_to_r_r_from(void);
 extern void test_to_r_r_fetch_r_from(void);
 
 /* Engine init (defined in test_helper) */
-extern void init_engine(int64_t here_val, int64_t latest_val);
+extern void init_engine(int64_t latest_val);
 
 /* Data stack and dictionary (defined in core.s) */
 extern char data_stack_top;
-extern char dict_space;
+extern int64_t code_base, code_limit;
+extern void regions_init(void);
 extern char dict_include;
 /* base and sp0 live in thread-local storage (see the TLS block in core.s), so
    they must be declared __thread here or the link fails on a TLS/non-TLS
@@ -1630,10 +1631,10 @@ static void test_find(void)
     static struct { void *link; uint8_t flags_len; void *code; } noname;
     noname.link = &dict_include;
     noname.code = (void *)forth_dup;
-    init_engine((int64_t)&dict_space, (int64_t)&noname);
+    init_engine((int64_t)&noname);
     test_find_not_found("FIND: empty, past a :noname header", "");
     test_find_ok("FIND: the words behind a :noname header", "swap", forth_swap, -1);
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 }
 
 /* --- PARSE-WORD tests --- */
@@ -1779,7 +1780,7 @@ static void test_evaluate_number(void)
     int64_t *dsp_in, *dsp_out;
     const char *src = "42";
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
     /* Push c-addr and u for "42" */
     dsp_in = setup_2((int64_t)src, (int64_t)strlen(src));
@@ -1799,7 +1800,7 @@ static void test_evaluate_expression(void)
     int64_t *dsp_in, *dsp_out;
     const char *src = "3 4 +";
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
     dsp_in = setup_2((int64_t)src, (int64_t)strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
@@ -1817,7 +1818,7 @@ static void test_evaluate_preserves_source(void)
     int64_t *dsp_in, *dsp_out;
     const char *src = "99";
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
     /* Set up outer source context */
     setup_source("outer context here");
@@ -2064,6 +2065,7 @@ static void test_catch_clean(void)
 
 extern void forth_defer_store(void);
 extern void forth_defer_fetch(void);
+extern void forth_to_body(void);
 extern char test_defer_word[], test_not_defer_word[];
 
 static void test_defer_store(void)
@@ -2075,17 +2077,17 @@ static void test_defer_store(void)
         { "zero",        0 },
     };
     int64_t *dsp_in, *dsp_out, *got;
-    char before[24], name[60];
+    char before[16], name[60];
 
     for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
-        memcpy(before, test_defer_word, 18);
+        memcpy(before, test_defer_word, sizeof before);
         dsp_in = setup_3(42, t[i].action, (int64_t)test_defer_word);
         call_primitive(forth_defer_store, dsp_in, &dsp_out);
         int ok = stack_depth(dsp_out) == 1 && dsp_out[0] == 42;
         dsp_in = setup_1((int64_t)test_defer_word);
         call_primitive(forth_defer_fetch, dsp_in, &got);
-        /* The call in front of the cell is as it was. */
-        ok = ok && got[0] == t[i].action && !memcmp(before, test_defer_word, 4);
+        /* The code is as it was. */
+        ok = ok && got[0] == t[i].action && !memcmp(before, test_defer_word, sizeof before);
         snprintf(name, sizeof name, "DEFER!: %s, read back by DEFER@", t[i].name);
         if (ok) pass(name);
         else    fail(name, "got=%ld", got[0]);
@@ -2096,12 +2098,26 @@ static void test_defer_store(void)
     call_primitive(forth_catch, dsp_in, &dsp_out);
     int64_t thrown = dsp_out[0];
     dsp_in = setup_1((int64_t)test_not_defer_word);
-    call_primitive(forth_defer_fetch, dsp_in, &got);
+    call_primitive(forth_to_body, dsp_in, &got);
     if (thrown != 0 && got[0] == 11)
         pass("DEFER!: another word is refused, and left alone");
     else
         fail("DEFER!: another word is refused, and left alone",
              "thrown=%ld cell=%ld", thrown, got[0]);
+
+    /* DEFER@ refuses the same word, and a deferred one it reads. */
+    dsp_in = setup_2((int64_t)test_not_defer_word, (int64_t)forth_defer_fetch);
+    call_primitive(forth_catch, dsp_in, &dsp_out);
+    thrown = dsp_out[0];
+    dsp_in = setup_2((int64_t)forth_dup, (int64_t)test_defer_word);
+    call_primitive(forth_defer_store, dsp_in, &dsp_out);
+    dsp_in = setup_2((int64_t)test_defer_word, (int64_t)forth_defer_fetch);
+    call_primitive(forth_catch, dsp_in, &dsp_out);
+    if (thrown == -1 && dsp_out[0] == 0 && dsp_out[1] == (int64_t)forth_dup)
+        pass("DEFER@: another word is refused");
+    else
+        fail("DEFER@: another word is refused",
+             "thrown=%ld then=%ld cell=%ld", thrown, dsp_out[0], dsp_out[1]);
 }
 
 static void test_catch_throw(void)
@@ -2164,7 +2180,7 @@ extern void forth_colon(void);
 extern void forth_semicolon(void);
 
 /*
- * Test forth_lit: compile a tiny code sequence in dict_space that
+ * Test forth_lit: compile a tiny code sequence in the code region that
  * calls forth_lit with inline value 42, then returns.
  * Execute it via call_primitive to verify the literal lands on stack.
  *
@@ -2184,10 +2200,10 @@ static void test_lit(void)
 {
     int64_t *dsp_in, *dsp_out;
 
-    /* Build a tiny function in dict_space that pushes literal 42 */
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    /* Build a tiny function in the code region that pushes literal 42 */
+    init_engine((int64_t)&dict_include);
 
-    uint8_t *code = (uint8_t *)&dict_space;
+    uint8_t *code = (uint8_t *)code_base;
 
 #if defined(__x86_64__)
     /* CALL forth_lit (E8 + rel32) */
@@ -2227,9 +2243,9 @@ static void test_lit_negative(void)
 {
     int64_t *dsp_in, *dsp_out;
 
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
 
-    uint8_t *code = (uint8_t *)&dict_space;
+    uint8_t *code = (uint8_t *)code_base;
 
 #if defined(__x86_64__)
     code[0] = 0xE8;
@@ -2263,7 +2279,7 @@ extern char dict_throw;         /* the newest built-in word: all of them */
 static int64_t eval_1(const char *src, int *depth)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     *depth = stack_depth(dsp_out);
@@ -2281,6 +2297,12 @@ static void test_type_codes(void)
         { "type code: create 5",      "create w (latest@) 9 + c@", 5 },
         { "type code: does> 6",
           ": mk create does> ; mk w (latest@) 9 + c@", 6 },
+        /* A header is in a region of its own. HERE is for data. */
+        { "header: a colon word's is 40 bytes",
+          "(header-here) : w 1 ; (header-here) swap -", 40 },
+        { "header: ...and it does not move HERE", "here : w 1 ; here swap -", 0 },
+        { "header: a created word's does not move HERE, its record does",
+          "here create w here swap -", 16 },
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         int depth;
@@ -2318,7 +2340,7 @@ static void test_semicolon_state_0(void)
         { "; ends a definition while STATE is 0",
           ": p postpone ; ; : w 42 [ p (latest@) 8 + c@ 64 and", 0 },
         { "; with nothing open compiles nothing",
-          ": p postpone ; ; create x p here x -", 0 },
+          ": p postpone ; ; create x (code-here) p (code-here) -", 0 },
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         int depth;
@@ -2329,7 +2351,8 @@ static void test_semicolon_state_0(void)
 }
 
 extern char compiler_state, compiler_state_end;
-extern int64_t colon_code_len_addr, colon_dsp, saved_latest, saved_here;
+extern int64_t colon_code_len_addr, colon_dsp;
+extern char dict_anchor, dict_open;
 extern int64_t do_depth, leave_count, locals_count;
 extern char locals_names, leave_stack;
 extern int64_t tail_end, tail_join, tail_unloops, tail_unclean, tail_by_hand;
@@ -2345,7 +2368,7 @@ static void test_compiler_state(void)
     uint8_t *cs = (uint8_t *)&compiler_state;
     size_t n = &compiler_state_end - &compiler_state, i;
     const void *parts[] = { &state, &colon_code_len_addr, &colon_dsp,
-        &saved_latest, &saved_here, &do_depth, &leave_count, &locals_count,
+        &dict_anchor, &dict_open, &do_depth, &leave_count, &locals_count,
         &locals_names, &leave_stack, &tail_end, &tail_join, &tail_unloops,
         &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites,
         &wait_count, &wait_direct, &wait_items };
@@ -2388,7 +2411,7 @@ static void test_compiler_state(void)
 static int last_way_out(const char *src)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     if (stack_depth(dsp_out) != 3) return '?';
@@ -2418,21 +2441,21 @@ static void test_tail_calls(void)
 {
     static const struct { const char *name, *src; int on; int want; } t[] = {
         { "tail call: a colon word is jumped to",
-          ": p 1 drop ; : t p ; ' t here ' p", 1, 'j' },
+          ": p 1 drop ; : t p ; ' t (code-here) ' p", 1, 'j' },
         { "tail call: a primitive is jumped to",
-          ": t depth ; ' t here ' depth", 1, 'j' },
+          ": t depth ; ' t (code-here) ' depth", 1, 'j' },
         { "tail call: recurse is jumped to",
-          ": t 1 drop recurse ; ' t here over", 1, 'j' },
+          ": t 1 drop recurse ; ' t (code-here) over", 1, 'j' },
         { "tail call: r> stays a call, when it is one",
-          ": t [ ' r> compile, ] ; ' t here ' r>", 1, 'c' },
+          ": t [ ' r> compile, ] ; ' t (code-here) ' r>", 1, 'c' },
         { "tail call: execute stays a call",
-          ": t execute ; ' t here ' execute", 1, 'c' },
+          ": t execute ; ' t (code-here) ' execute", 1, 'c' },
         { "tail call: a word that is not clean stays a call",
-          ": p r> drop ; : t p ; ' t here ' p", 1, 'c' },
+          ": p r> drop ; : t p ; ' t (code-here) ' p", 1, 'c' },
         { "tail call: a return a branch lands on stays",
-          ": p 1 drop ; : t if p then ; ' t here ' p", 1, 'c' },
+          ": p 1 drop ; : t if p then ; ' t (code-here) ' p", 1, 'c' },
         { "tail call: none with the switch off",
-          ": p 1 drop ; : t p ; ' t here ' p", 0, 'c' },
+          ": p 1 drop ; : t p ; ' t (code-here) ' p", 0, 'c' },
     };
     int64_t was = optimize;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
@@ -2455,11 +2478,13 @@ static void test_tail_calls(void)
 /* The code of `t` in hex, for a definition compiled by src, which leaves
  * ( addr xt-of-t end-of-t ). On ARM64 it is one word at a time, without the STP
  * it starts with. An instruction that holds addr has its offset replaced by "@",
- * so what matches is that it reaches addr and not where t happens to be. */
+ * so what matches is that it reaches addr and not where t happens to be. On ARM64
+ * two of them do: "PAGEn@", an ADRP of register n, and the one after it, which has
+ * the low 12 bits. */
 static void shape(const char *src, char *out, size_t room)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     *out = 0;
@@ -2476,22 +2501,30 @@ static void shape(const char *src, char *out, size_t room)
         } else n += snprintf(out + n, room - n, "%02X", *p);
     }
 #else
+    int paged = 0;                      /* was the last one its ADRP? */
     for (uint32_t *p = (uint32_t *)xt + 1; (int64_t)p < end && n + 12 < room; p++) {
         uint32_t w = *p;
         int64_t rel = (int64_t)((int32_t)(w << 8) >> 13);       /* bits 23:5 */
-        if ((w & 0x9F000000) == 0x10000000
-            && (int64_t)p + rel * 4 + (w >> 29 & 3) == addr)
-            n += snprintf(out + n, room - n, "ADR%u@ ", w & 31);
-        else if ((w & 0xBF000000) == 0x18000000 && (int64_t)p + rel * 4 == addr)
-            n += snprintf(out + n, room - n, "%s%u@ ", w >> 30 ? "LDR" : "LDRW", w & 31);
+        /* an ADD, or a load or a store, which counts in what it moves */
+        int low = (w & 0xFFC00000) == 0x91000000 ? 0
+                : (w & 0x3F000000) == 0x39000000 ? (int)(w >> 30) : -1;
+        if ((w & 0x9F000000) == 0x90000000
+            && ((int64_t)p >> 12) + rel * 4 + (w >> 29 & 3) == addr >> 12) {
+            n += snprintf(out + n, room - n, "PAGE%u@ ", w & 31);
+            paged = 1;
+            continue;
+        }
+        if (paged && low >= 0 && (int64_t)(w >> 10 & 0xFFF) << low == (addr & 0xFFF))
+            n += snprintf(out + n, room - n, "%08X@ ", w & ~(0xFFFu << 10));
         else n += snprintf(out + n, room - n, "%08X ", w);
+        paged = 0;
     }
 #endif
 }
 
 static void test_waiting_shapes(void)
 {
-#define T(code) "create v 0 , v : t " code " ; ' t here"
+#define T(code) "create v 0 , v : t " code " ; ' t (code-here)"
 #define TOP  "F9400269 "            /* LDR X9, [X19] */
 #define PUT  "F9000269 "            /* STR X9, [X19] */
 #define PUSH "F81F8E69 "            /* STR X9, [X19, #-8]! */
@@ -2525,23 +2558,23 @@ static void test_waiting_shapes(void)
         { "waiting: 5 <", T("5 <"),
           SHAPE("31C949833F050F9CC148F7D949890FC3", TOP "F100153F DA9FA3E9 " PUT OUT) },
         { "waiting: v @ is one load", T("v @"),
-          SHAPE("488B05@" PUSHX "C3", "LDR9@ " PUSH OUT) },
+          SHAPE("488B05@" PUSHX "C3", "PAGE10@ F9400149@ " PUSH OUT) },
         { "waiting: v c@", T("v c@"),
-          SHAPE("0FB605@" PUSHX "C3", "ADR10@ 39400149 " PUSH OUT) },
+          SHAPE("0FB605@" PUSHX "C3", "PAGE10@ 39400149@ " PUSH OUT) },
         { "waiting: v ! is one store", T("v !"),
-          SHAPE("498B0F48890D@" DROPX "C3", POP "ADR10@ F9000149 " OUT) },
+          SHAPE("498B0F48890D@" DROPX "C3", POP "PAGE10@ F9000149@ " OUT) },
         { "waiting: 5 v !", T("5 v !"),
-          SHAPE("48C705@05000000C3", "D28000A9 ADR10@ F9000149 " OUT) },
+          SHAPE("48C705@05000000C3", "D28000A9 PAGE10@ F9000149@ " OUT) },
         { "waiting: 1 v +!", T("1 v +!"),
-          SHAPE("488305@01C3", "ADR11@ F9400169 91000529 F9000169 " OUT) },
+          SHAPE("488305@01C3", "PAGE11@ 9100016B@ F9400169 91000529 F9000169 " OUT) },
         { "waiting: v alone is its address", T("v"),
-          SHAPE(NULL, "ADR9@ " PUSH OUT) },
+          SHAPE(NULL, "PAGE9@ 91000129@ " PUSH OUT) },
         { "copied: dup is its own instructions", T("dup"),
           SHAPE("498B07" PUSHX "C3", TOP PUSH OUT) },
         { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
           SHAPE("4983EF0849C70705000000" "4983EF0849C707FAFFFFFF" "488B05@" PUSHX
                 "498B07498B4F0849890F49894708C3",
-                "D28000A9 " PUSH "928000A9 " PUSH "LDR9@ " PUSH
+                "D28000A9 " PUSH "928000A9 " PUSH "PAGE10@ F9400149@ " PUSH
                 TOP "F940066A F900026A F9000669 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
           SHAPE("498B4710" PUSHX "C3", "F9400A69 " PUSH OUT) },
@@ -2569,7 +2602,7 @@ static void test_waiting_forgotten(void)
     int64_t was = optimize, *dsp_in, *dsp_out;
     optimize = -1;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
-        init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+        init_engine((int64_t)&dict_throw);
         dsp_in = setup_2((int64_t)t[i].src, strlen(t[i].src));
         call_primitive(forth_evaluate, dsp_in, &dsp_out);
         if (wait_count == 0 && wait_direct == 0) pass(t[i].name);
@@ -2589,7 +2622,7 @@ static void test_waiting_room(void)
     uint8_t *end = (uint8_t *)&compiler_state_end, keep[256];
     int ok = 1;
     optimize = -1;
-    init_engine((int64_t)&dict_space, (int64_t)&dict_throw);
+    init_engine((int64_t)&dict_throw);
     memcpy(keep, end, sizeof keep);
     memset(end, 0xA5, sizeof keep);
     dsp_in = setup_2((int64_t)src, strlen(src));
@@ -2781,7 +2814,7 @@ int main(void)
     test_cstore();
 
     section("Dictionary Lookup");
-    init_engine((int64_t)&dict_space, (int64_t)&dict_include);
+    init_engine((int64_t)&dict_include);
     test_find();
 
     section("Parse Word");
@@ -2813,11 +2846,9 @@ int main(void)
     test_throw_zero();
 
     section("Compiler");
-    /* Make dict_space executable for compiler tests */
-    {
-        uintptr_t page = (uintptr_t)&dict_space & ~0xFFF;
-        mprotect((void *)page, 65536 + 4096, PROT_READ | PROT_WRITE | PROT_EXEC);
-    }
+    /* The code region is executable in the real program. */
+    regions_init();
+    mprotect((void *)code_base, code_limit - code_base, PROT_READ | PROT_WRITE | PROT_EXEC);
     test_lit();
     test_lit_negative();
     test_type_codes();

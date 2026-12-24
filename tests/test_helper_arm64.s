@@ -7,7 +7,7 @@
 //
 // Pure memory stack model:
 //   X19 = DSP (points to top item, or sp0 when empty)
-//   X21 = HERE, X22 = LATEST
+//   X21 = code pointer, X22 = LATEST
 
 // call_primitive(fn, dsp_in, dsp_out_ptr)
 //   X0 = function pointer to call
@@ -25,7 +25,7 @@ call_primitive:
 
     // Set engine registers
     MOV X19, X1                 // DSP
-    // X21 (HERE) and X22 (LATEST) preserved from init_engine
+    // X21 (code pointer) and X22 (LATEST) preserved from init_engine
 
     // Call the primitive
     BLR X0
@@ -39,13 +39,16 @@ call_primitive:
     LDP X29, X30, [SP], #16
     RET
 
-// init_engine(here_val, latest_val)
-//   X0 = HERE value (X21)
-//   X1 = LATEST value (X22)
+// init_engine(latest_val): every region empty, and
+//   X0 = LATEST value (X22)
 .global init_engine
 init_engine:
-    MOV X21, X0
-    MOV X22, X1
+    STP X29, X30, [SP, #-16]!
+    MOV X22, X0
+    BL regions_init
+    ADRP X21, code_base
+    LDR X21, [X21, :lo12:code_base]
+    LDP X29, X30, [SP], #16
     RET
 
 // ---------- Platform stubs ----------
@@ -322,7 +325,7 @@ platform_cursor_on:
     RET
 
 // I-cache flush for compiled code (same as platform_linux.s).
-// Needed by compiler tests that execute code written to dict_space.
+// Needed by compiler tests that execute code written to the code region.
 // Reads CTR_EL0 to determine cache line sizes (varies by CPU).
 .global platform_flush_icache
 platform_flush_icache:
@@ -407,27 +410,31 @@ test_throw7:
     STR X9, [X19, #-CELL]!
     B forth_throw
 
-// Two words laid out as DEFER lays one out, in memory that can be written: a
-// call, the action's cell at +8, and at +20 a branch, which must go to
-// forth_execute. The second one's goes somewhere else.
+// Two words laid out as DEFER lays one out, in memory that can be written: the
+// address of the record, the stub, and the record: the action, and where the stub
+// goes on to, which must be forth_execute. The second one's goes somewhere else.
 .data
 .balign 8
+.quad test_defer_word_record
 .global test_defer_word
 test_defer_word:
-    BL forth_lit
-    NOP
+    LDR X9, test_defer_word-8
+    LDP X9, X10, [X9]
+    STR X9, [X19, #-CELL]!
+    BR X10
+test_defer_word_record:
     .quad 11
-    NOP
-    B forth_execute
-.balign 8
+    .quad forth_execute
+.quad test_not_defer_word_record
 .global test_not_defer_word
 test_not_defer_word:
-    BL forth_lit
-    NOP
+    LDR X9, test_not_defer_word-8
+    LDP X9, X10, [X9]
+    STR X9, [X19, #-CELL]!
+    BR X10
+test_not_defer_word_record:
     .quad 11
-    NOP
-    B forth_dup
-.balign 8
+    .quad forth_dup
 .text
 
 // test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —
@@ -446,7 +453,7 @@ test_throw_deep:
 .data
 .global error_flag
 error_flag:
-    .quad 0                     // 0=none, 1=underflow, 2=overflow, 3=dict_full
+    .quad 0                     // 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full, 6=data_full
 
 .text
 .global stack_underflow
@@ -467,6 +474,27 @@ stack_overflow:
 dict_full:
     ADR X9, error_flag
     MOV X10, #3
+    STR X10, [X9]
+    RET
+
+.global data_full
+data_full:
+    ADR X9, error_flag
+    MOV X10, #6
+    STR X10, [X9]
+    RET
+
+.global code_full
+code_full:
+    ADR X9, error_flag
+    MOV X10, #5
+    STR X10, [X9]
+    RET
+
+.global string_full
+string_full:
+    ADR X9, error_flag
+    MOV X10, #4
     STR X10, [X9]
     RET
 
@@ -510,3 +538,7 @@ script_running: .quad 0
 platform_break_report:
     RET
 
+
+// Nothing here needs an executable stack. The linker asks for one unless every
+// object file says so.
+.section .note.GNU-stack,"",%progbits

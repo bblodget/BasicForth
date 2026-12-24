@@ -291,8 +291,8 @@ variable (cmp-a2)  variable (cmp-u2)
 
 \ Interpreted S" and ." — STATE-smart redefinitions of the ASM primitives.
 \ The ASM versions (xts captured below) are compile-only: they parse the
-\ string and compile it inline. These wrappers delegate to them when
-\ compiling (identical compiled code, so SEE still recognizes strings) and
+\ string, copy it to the string space, and compile its address and length.
+\ These wrappers delegate to them when compiling and
 \ add interpretation semantics: S" returns the string in one of two
 \ alternating transient buffers (ANS 2012 — the string stays valid until
 \ the second-next interpreted S"), ." types it immediately.
@@ -317,15 +317,18 @@ variable (s"flip)
 : (s"parse) ( "ccc<quote>" -- c-addr u )
     (name-end?)  (next-ch) 32 =  and if  1 >in +!  then
     [char] " parse ;
-: s"    ( Compiling: append inline string. Interpreting: -- c-addr u )
-    state @ if (s"prim) execute else (s"parse) (s"copy) then ; immediate
-: ."    ( Compiling: append inline string + TYPE. Interpreting: type now )
+\ (waits) marks the newest word as one that sees to the compiler's waiting items
+\ itself (F2_WAITS in core.s): what it compiles is numbers, and they may wait.
+: (waits)  ( -- )  (latest@) 9 + dup c@ 128 or swap c! ;
+: s"    ( Compiling: the string's address and length. Interpreting: -- c-addr u )
+    state @ if (s"prim) execute else (s"parse) (s"copy) then ; immediate (waits)
+: ."    ( Compiling: the same, and TYPE. Interpreting: type now )
     state @ if (."prim) execute else (s"parse) type then ; immediate
 
 \ S\" is S" with escapes. The text is translated as it is parsed, since a \" in
 \ it does not end it, into a buffer of (esc-max) bytes at (esc-a). Interpreting,
-\ that is one of the two S" uses. Compiling, it is the free space a little way
-\ above HERE, and (string,) copies the text down into the definition.
+\ that is one of the two S" uses. Compiling, it is the free part of the string
+\ space, and (string,) takes the text from there.
 \ An unknown escape is an error, so a slip like \d is not taken for text.
 variable (esc-a)  variable (esc-u)  variable (esc-max)
 : (esc,)    ( char -- )  \ append a character to the translated text
@@ -358,31 +361,27 @@ variable (esc-a)  variable (esc-u)  variable (esc-max)
         dup 92 = if  drop (esc)  else  (esc,)  then
     repeat  34 =
     (esc-a) @ (esc-u) @  rot ;
-\ (str-room) answers with the free space the text of a compiled string is put
-\ together in: clear of HERE by more than the call and the length that go in
-\ front of it. The line it comes from has to fit, or ALLOT reports the
-\ dictionary full.
-: (str-room) ( -- c-addr )
-    source nip 64 +  dup unused > if  dup allot  then  drop
-    here 32 + ;
+\ (line-room) is where the text of a compiled string is put together, and how
+\ much fits: as much as the line it comes from, since no text is longer than that.
+: (line-room) ( -- c-addr u )  source nip dup (str-room) swap ;
 \ (closed) hands a string with no closing quote to the primitive, which finds
 \ itself at the end of the input and reports it.
 : (closed)  ( closed? -- )  0= if  (s"prim) execute  then ;
 : (s\",)    ( "ccc<quote>" -- )  (need-def)
-    (str-room) unused (s\"parse) (closed) (string,) ;
-: s\"       ( Compiling: append inline string. Interpreting: -- c-addr u )
-    state @ if  (s\",)  else  (s"buf) (s"max) (s\"parse) drop  then ; immediate
+    (line-room) (s\"parse) (closed) (string,) ;
+: s\"       ( Compiling: its address and length. Interpreting: -- c-addr u )
+    state @ if  (s\",)  else  (s"buf) (s"max) (s\"parse) drop  then ; immediate (waits)
 
-\ C" ( "ccc<quote>" -- )  Run time: ( -- c-addr )  A counted string. It is an
-\ inline string whose first byte is the count, less the length S" would give.
+\ C" ( "ccc<quote>" -- )  Run time: ( -- c-addr )  A counted string: the count
+\ and the text go to the string space as one text, and its address is compiled.
 \ Nothing here depends on STATE, so a postponed one compiles too.
 : c"        ( Compiling: "ccc<quote>" -- )  (need-def)
     (s"parse)                               ( c-addr u )
     2dup + source + <> (closed)             \ it stopped at a quote, not the end
     dup 255 > if  ." counted string too long" cr -2 throw  then
-    (str-room) >r
+    (line-room) drop >r
     dup r@ c!  tuck r@ 1+ swap move         ( u )
-    r> swap 1+ (string,)  postpone drop ; immediate
+    r> swap 1+ (str,)  postpone literal ; immediate (waits)
 (latest@) 8 +  dup c@ 32 or  swap c!        \ compile-only
 
 \ ABORT" ( flag "ccc" -- )  IMMEDIATE
@@ -669,20 +668,20 @@ create   (rl-ch) 1 allot                \ 1-byte scratch for each read
     swap free ;                       ( a2 ior )  \ release old; ior from FREE
 
 \ ===== Dictionary restore points: MARKER =====
-\ MARKER <name> defines <name> as a word that, when executed, restores HERE and
-\ LATEST to their values just before the marker — forgetting <name> and every
-\ definition made after it (and reclaiming the dictionary space). The modern
-\ replacement for FORGET; handy for an edit/compile/run loop.
+\ MARKER <name> defines <name> as a word that, when executed, puts the dictionary
+\ back to where it was just before the marker — forgetting <name> and every
+\ definition made after it, and reclaiming the space they and their strings took.
+\ The modern replacement for FORGET; handy for an edit/compile/run loop.
 \
-\ Like CONSTANT (create , does> @), but it snapshots HERE/LATEST *before* CREATE
-\ builds its own header, stores them in the body, and restores instead of
-\ fetching. Executing the marker sets the registers back via (restore-dict); its
-\ now-orphaned code sits above the new HERE and is overwritten by the next word.
+\ Its body is a dictionary record (core.s), taken *before* CREATE builds the
+\ marker's own header. Executing the marker hands that to (dict-restore); its own
+\ header, record and code are then above the pointers, and the next word overwrites
+\ them.
+create (mark-rec)  (dict-record) allot
 : marker ( "name" -- )
-    here (latest@)                    ( saved-here saved-latest )
-    create swap , ,                   \ body: [saved-here][saved-latest]
-  does> ( body -- )
-    dup @ swap cell+ @ (restore-dict) ;
+    (mark-rec) (dict-save)
+    create  (mark-rec) here  (dict-record) dup allot  move
+  does> ( body -- )  (dict-restore) ;
 
 \ ===== Session persistence (SAVE) =====
 \ Capture the source text of interactive definitions into a heap-backed log,
@@ -733,9 +732,12 @@ variable (ap-len)                       \ scratch: byte count for (buf-append)
 create (log)  3 cells allot             \ accumulated definitions (seed + session)
 create (pend) 3 cells allot             \ lines of the definition being entered
 variable (cap-latest)                   \ LATEST at the start of the pending group
-variable (cap-here)                     \ HERE likewise: a line that moved HERE
-                                        \ forward changed the dictionary, so it is
+variable (cap-used)                     \ (dict-used) likewise: a line that made it
+                                        \ grow changed the dictionary, so it is
                                         \ module state even if it defined no word
+\ A number that goes up by every byte laid down, whichever region it goes to. Only
+\ the difference between two of them means anything.
+: (dict-used) ( -- n )  here (code-here) + (header-here) + ;
 variable (skip-capture)                 \ one-shot: skip logging the next line (RELOAD)
 variable (ce-armed)  0 (ce-armed) !     \ a :e group is being typed: on completion,
 variable (ce-hook)   0 (ce-hook) !      \ run (ce-hook) — splice + reload (set near EOF)
@@ -835,15 +837,16 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
 \ log — or not — discard it.
 \
 \ Two things make a line worth keeping. LATEST moving *forward* means a word was
-\ defined, and that group is logged with SEE records. HERE moving forward means
+\ defined, and that group is logged with SEE records. (dict-used) growing means
 \ the line changed the dictionary without naming anything — rows of `,`/`c,`/`l,`
-\ filling a CREATE'd table, an ALLOT, an ALIGN — which is still module state a
-\ faithful replay needs, so it is logged too (no SEE record: it defines nothing).
+\ filling a CREATE'd table, an ALLOT, an ALIGN, the rest of a definition that an
+\ earlier line left inside `[` — which is still module state a faithful replay
+\ needs, so it is logged too (no SEE record: it defines nothing).
 \ Before that second test existed, `create tbl` logged and the rows that filled
 \ it did not, so SAVE wrote a bare CREATE and the data was silently gone.
 \
 \ Both tests are `u>`, so anything moving the pointers *backward* — a marker run,
-\ -session — is still not captured. Lines that move neither (transient actions:
+\ -session — is still not captured. Lines that move nothing (transient actions:
 \ printing, `sh`, `help`, the module verbs themselves) are still discarded, which
 \ is what keeps a saved file clean; KEEP is the deliberate override for those.
 \ RELOAD sets (skip-capture) so its own line is never logged either.
@@ -856,7 +859,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     state @ if  r> drop exit  then      \ still compiling → wait for more lines
     (skip-capture) @ if                 \ RELOAD etc.: discard, don't log
         false (skip-capture) !
-        here (cap-here) !
+        (dict-used) (cap-used) !
         (pend) (buf-reset)  r> (cap-latest) !  exit
     then
     r@ (cap-latest) @ u> if             \ LATEST moved forward → a word was defined
@@ -866,7 +869,7 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
                 execute
                 false (skip-capture) !   \ the hook's reload armed it for OUR line
                 (pend) (buf-reset)  r> drop
-                here (cap-here) !
+                (dict-used) (cap-used) !
                 (latest@) (cap-latest) !  exit
             then
         then
@@ -876,14 +879,14 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
         (cap-dirty)
     else
         (cap-assign) @                  \ a direct TO/IS, or KEEP, ran; or...
-        here (cap-here) @ u> or         \ ...the line filled/reserved dict space
+        (dict-used) (cap-used) @ u> or  \ ...the line laid something down
     if                                  \ (a CREATE'd table's data rows)
         (pend) (log) (buf-append-buf)    \ persist the line (no SEE record)
         (cap-dirty)
     then then                           \ otherwise discard (transient line)
     (pend) (buf-reset)                  \ clear pending
     r> drop                             \ done with the latest param
-    here (cap-here) !                   \ baselines = current HERE...
+    (dict-used) (cap-used) !            \ baselines = what is used now...
     (latest@) (cap-latest) ! ;          \ ...and LATEST
 
 \ (capture-reset): called at the top of the REPL loop with the current LATEST.
@@ -903,8 +906,8 @@ variable (cur-file-len)                 \ length of (cur-file), below; 0 = no fi
     state @ if  drop exit  then         \ mid-definition: keep pending AND a :e arm
     false (ce-armed) !                  \ a :e whose definition errored is disarmed
     (pend) cell+ @ if  (pend) (buf-reset)  then
-    here (cap-here) !                   \ resync both baselines (an errored line
-    (cap-latest) ! ;                    \ may have moved HERE before it failed)
+    (dict-used) (cap-used) !            \ resync both baselines (an errored line
+    (cap-latest) ! ;                    \ may have laid something down first)
 
 : (slurp-into-log) ( fileid -- )        \ append a whole file to the log
     >r
@@ -964,10 +967,9 @@ variable (sp-end)                        \ write pointer while building a buffer
 \
 \ ----- why this is HERE, and shaped like this -----
 \ `include core.fs` re-runs this entire file into the same dictionary, so
-\ anything permanent here is paid for TWICE. That used to leave about 3200
-\ bytes out of a 256 KB dictionary -- a 1.2% margin. The dictionary is 512 KB
-\ since 2026-08-20 and the margin is comfortable again, but the DOUBLING has
-\ not gone away. Three consequences, each learned by breaking that test:
+\ anything permanent here is paid for TWICE. The regions have room for that many
+\ times over (src/config.inc). When code and data shared 256 KB it left about
+\ 3200 bytes, and what is here still has the shape that asked for:
 \
 \   * The buffers are ALLOCATEd, not ALLOTted. 2816 bytes of ALLOT broke it
 \     outright. They must outlive this file anyway, since (forth-path!) and

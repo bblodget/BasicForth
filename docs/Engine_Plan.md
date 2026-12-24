@@ -3,9 +3,10 @@
 The order of work on the compiler and the engine: what each step is, what
 it needs, how to tell it worked, and what was measured to justify it. The
 optimizer path was reopened on 2026-12-21. Steps 1 to 7 are built; step 8 is
-not.
+decided and comes after the split track.
 
-The reading behind it is in `docs/Papers/`. The items themselves, with
+`docs/Optimizing_BasicForth.md` tells what each built step gained on the
+two machines, in order. The reading behind the plan is in `docs/Papers/`. The items themselves, with
 their detail, are in `docs/TODO.md` under "Performance / Optimizer"; this
 page gives their order and the reasons for it.
 
@@ -389,8 +390,7 @@ baselines saved after step 3 (`tests/bench/step3-*.json`):
 - **`recurse exit` is rewritten at `;`,** since only then is it known whether
   the definition is clean.
 - **More makes a word unclean than the study listed:** a branch between an
-  `unloop` and its `exit`, `exit` with a loop open, `i` after an `unloop`, and
-  `does>` run on a finished colon word.
+  `unloop` and its `exit`, `exit` with a loop open, and `i` after an `unloop`.
 - **Hand-laid code after an early `exit`** does not undo a jump that `exit`
   has already compiled. It does not need to: that jump depends on its callee
   only.
@@ -646,10 +646,26 @@ each build:
 
 ### 8. Measure again, then decide
 
-- **Top of stack in a register.** Worth more once the calls are gone, most
-  of all on the Pi. It changes nearly every primitive and has to answer
-  the empty-stack question that ended it in April 2026. Five words in a
-  scratch copy first, on both machines.
+- **Top of stack in a register: to be built, after the split track.**
+  *Decided 2026-12-23,* on both architectures, with stack underflow kept
+  exact. Measured first on nine kernels built by hand both ways (branch
+  `scratch/tos-experiment`, `scratch/tos/REPORT.md`). With the register
+  and the probe below, on the Pi 400: 0.56x to 0.65x on `fib`, `bubble`,
+  the sieve, `juggle` and `mix`, and 0.26x on `i 1+ 1+ 1+ 1+ drop`.
+  Without the probe on the laptop: about 0.9x on `fib`, `bubble` and the
+  sieve, and two kernels slower (1.08x and 1.19x).
+
+  It changes nearly every primitive, and `catch`, `throw`, `.s`, `pick`,
+  `execute`, the call into C and the thread trampoline. R14 and X20, which
+  the experiment used for the top, are scratch registers today.
+
+  **Underflow.** Today a word touches the slot of the deepest item it
+  needs, and the guard page past the base of the stack faults when the
+  item is not there. With the top in a register a word that leaves a
+  result does not touch that slot, and misses being one item short: `dup`
+  and `1+` on an empty stack, `+` and `over` with one item. Each such
+  word gets one load of that slot, its value unused (the probe), as
+  `drop` has today. The fault handler does not change.
 - **Inlining colon words.** Needs nested locals.
 - **The registerized `loop`** that was once to come first: an empty loop
   from 0.41 s to 0.36 s by estimate, so it waits for this measurement.
@@ -669,63 +685,358 @@ deferred words reached through a stub.
 
 1. **The cell's new home,** designed once for both: where a value's and a
    deferred word's cell live, how `>body`, `to`, `is` and `does>` find it.
-2. **Stubs that do not use `forth_lit`.** By hand on x86-64 they took 7.5
-   to 10.5 cycles against 29 to 64 today. On ARM64 a constant is three
-   instructions with no call.
+   *Built 2026-12-23, below.*
+2. **Stubs that do not use `forth_lit`.** *Built 2026-12-23, with step 1.*
 3. **`s"` text out of line,** compiled as two literals. Strings are never
    written, so a string area is the smallest first region.
+   *Built 2026-12-23, below.*
 4. **The split, with data staying put.** Code moves to its own region
    inside the binary's image; `here`, `,`, `allot` and `create` keep their
    meaning; only the compiler uses the second pointer. Every rollback
    saves and restores one record with room for three pointers.
+   *Built 2026-12-23, below.*
 5. **Headers to a region of their own.** The third pointer in that
    record comes into use; no rollback site changes again.
+   *Built 2026-12-23, below.*
 6. **Code read-only outside of compiling.** A merge of its own, so that a
    writer of finished code that was missed shows as a fault there.
+   *Deferred 2026-12-23 until a macOS port is planned, below.*
 
 **Its slot is after step 7** (*decided 2026-12-22*). Steps 6 and 7 add
 emitters, and the split changes the pointer every emitter writes through;
 converting them is mechanical.
 
+### Steps 1 and 2, Built
+
+*2026-12-23, both architectures.* `docs/Defining_Words.md`, "Data Words", has
+the layout. In short:
+
+- **One stub for every kind.** A constant, a variable, a value, a deferred word
+  and a `does>` child have the same code: push the first cell of a two-cell
+  record and jump through the second. The second is a bare return, `execute`,
+  or the code after a `does>`. 20 bytes on x86-64, 16 on ARM64.
+- **The address of the record is at xt-8,** written once, when the word is
+  made. `>body`, `to`, `is`, `defer!`, `defer@`, `does>`, `dis` and the compiler
+  all find the record there, and none of them knows where records are.
+- **`data_stub_close` is the one place that decides where a record goes.** It is
+  HERE now, and step 4 changes that line. The stubs keep their shape: ARM64's
+  loads the full address from beside its code, and x86-64's reaches 2 GB.
+- **`to`, `is`, `defer!` and `does>` write data.** A cell is aligned, so a worker
+  thread sees the old value or the new.
+
+**Nothing in the engine writes into finished code.** The last place was
+`(does>)` when the newest word is a colon definition or a `:noname`, which
+put a jump in the middle of that word. Decided 2026-12-23: that is an error,
+`does>: the newest word is a colon definition`. `defer@` likewise refuses a
+word that is not deferred, as `defer!` does.
+
+Two things matter to steps 4 and 6 all the same. `;` changes code
+already compiled in the word it is finishing (the frame that goes, a `recurse` that
+becomes a jump), as do `then` and its kin while a definition is open. And a program
+can write anywhere it has the address of, with `!` or `c!`.
+
+**Speed,** x86-64 laptop, ns less the empty loop, median of 3 runs before and after,
+with spreads of 0.1 to 0.7 inside a run and up to 1.5 in the old ones:
+
+| | before | after |
+|---|---|---|
+| an empty word, by `execute` | 1.6 | 1.3 |
+| a constant, by `execute` | 5.5 | 1.5 |
+| a variable | 5.5 | 1.5 |
+| a value | 5.4 | 1.5 |
+| a `does>` child | 5.9 | 1.5 |
+| a deferred word | 6.1 | 1.8 |
+| a constant, as the action of a deferred word | 5.1 | 0.6 |
+| a variable | 5.1 | 0.6 |
+| a value | 5.1 | 0.8 |
+| a `does>` child | 5.4 | 0.9 |
+| a deferred word | 6.1 | 0.9 |
+
+Compiled references do not run the stub, so the programs did not move by more than
+their spread. `mandel` measured 11.1 ms before and 12.2 after, but both builds
+go from 11.1 to 12.6 when the dictionary is shifted by 8 bytes at a time, so that is
+where its loop lies. **Startup is about 1 ms slower,** 16.8 to 17.9: the same number
+of instructions, 4.5% more cycles and 4% more cache misses, in `forth_find`, which
+walks headers that are further apart. Step 5 packs them together.
+
+**On the Pi 400,** ns less the empty loop, one run before and one after:
+
+| | before | after |
+|---|---|---|
+| a constant, by `execute` | 14.2 | 4.6 |
+| a variable | 14.3 | 4.5 |
+| a value | 14.3 | 4.4 |
+| a `does>` child | 15.9 | 5.1 |
+| a deferred word | 34.9 | 7.3 |
+| a constant, as the action of a deferred word | 11.0 | 0.9 |
+| a `does>` child | 13.0 | 3.1 |
+| a deferred word | 15.3 | 4.0 |
+
+The programs there are within 3% of the build before
+(`tests/bench/split1-pi400.json` against `noframe-pi400.json`), and start-up
+is 88 ms where it was 83.
+
+**Size,** measured as in the table further down: `core.fs` 180,904 bytes
+where it was 171,128, with the nine libraries 352,669, with `fcp` 306,717, and with
+`cd16sim` 495,069 of the 524,288 there are. A data word takes about 32 bytes more on
+x86-64. ARM64 has `core.fs` at 175,096 where it was 170,232.
+
+### Step 3, Built
+
+*2026-12-23, both architectures.* `docs/String_Words.md`, "The String Space",
+and `docs/Compiler.md`, "Dictionary Records", have the details. In short:
+
+- **The text of every compiled string is in a region of its own,** 128 KB of `.bss`
+  that is not executable. `s"`, `s\"`, `."` and `c"` compile numbers, by
+  the same path as a number that was typed. `abort"` is built on `s"`. There is no
+  runtime helper.
+- **They wait as operands.** `s" abc" nip` is the number 3, and `s" abc" 2drop`
+  is nothing.
+- **A text is its bytes and a zero byte.** The length is in the code. `dis` stops at
+  the zero.
+- **One routine says where the region is,** `strings_init`, at startup. It sets
+  `string_base`, `string_limit` and `string_here`, and nothing else has the
+  region's label.
+- **Every rollback goes through one record,** by `dict_save` and `dict_restore`: the
+  recovery anchor, the start of the open definition, the session mark and every
+  `marker`. It holds LATEST, HERE and the string pointer, and has two cells to
+  spare.
+- **A full region is an error,** `string space full`, handled as a full dictionary is.
+- **A fault in a definition of several lines drops all of it.** The fault
+  handler went back only to the start of the line and left the header hidden, so the next `:`
+  was refused once.
+
+**What steps 4 to 6 still have to change:**
+
+- *Step 4.* A code pointer goes in the record's fourth cell, and `dict_save` and
+  `dict_restore` are where it is saved and put back. `dict_open`'s HERE also says where the
+  code of the open definition starts, for ARM64's instruction cache, and `tail_reset`
+  and the waiting items compare addresses with HERE: those want the new pointer.
+- *Step 5.* The fifth cell, for headers, in the same two routines. A record is taken
+  by `build_header` before the header is laid down, which is what it needs.
+- *Step 6.* The string region can be read-only outside of compiling by the
+  same gate. `string_lay` is the one writer for `s"`, `."` and `c"`. `s\"` and
+  `c"` also build a text in the free part, at `(str-room)`, before it is laid.
+
+**Speed,** x86-64 laptop, `tests/bench/split3-laptop.json` against
+`split1-laptop.json`. No program moved by more than its spread, and start-up is
+18.0 ms in both. The row `s" abc" 2drop` went from 4.5 ns to nothing, since it
+compiles nothing now. A string that is used, `s" abc"` and a call to a word that
+drops the two, went from 5.2 ns to 0.6 less the empty loop, which is what two
+numbers cost, and with the optimizations off from 6.1 to 1.2.
+
+On the Pi 400 (`split3-pi400.json` against `split1-pi400.json`) every program is
+within 1% and start-up is 85 ms where it was 88. `s" abc" 2drop` went from 12.4 ns
+to nothing.
+
+**Size,** x86-64, in bytes. The strings are outside the total:
+
+| Loaded | Words | Headers | Code | The rest | Total | Strings |
+|---|---|---|---|---|---|---|
+| `core.fs` | 795 | 37,208 | 91,978 | 48,158 | 177,344 | 6,913 |
+| and nine libraries | 1,715 | 82,688 | 191,883 | 70,026 | 344,597 | 17,496 |
+| and `fcp` | 1,217 | 56,504 | 129,969 | 115,708 | 302,181 | 8,611 |
+| and `cd16sim` | 1,085 | 49,748 | 123,320 | 318,625 | 491,693 | 7,414 |
+
+`core.fs` was 180,904 bytes, so the dictionary has 3,560 more to spare. ARM64
+has `core.fs` at 170,608 where it was 175,096. The most measured is 13% of the 128 KB.
+
+### Step 4, Built
+
+*2026-12-23, both architectures.* `docs/Dictionary.md`, "The Regions", and
+`docs/Compiler.md`, "Where Code Goes", have the details. In short:
+
+- **Three regions side by side in `.bss`:** code 64 MB, strings 4 MB, data 64 MB, in that
+  order. The sizes are in `src/config.inc`, one `.equ` each for both architectures.
+  Headers are in the data region.
+- **R13 and X21 are the code pointer,** as every emitter had them. HERE is a cell,
+  `data_here`. `here` `,` `c,` `allot` and `create` work on data, inside a
+  definition too, so none of them stops a copy or a tail call. Code by hand is
+  `(code,)`, and `(code-here)` is the pointer.
+- **One table says where the regions are,** six cells that `regions_init`
+  (`src/arch/*/regions.s`, linked last) fills in at startup. No other file names a
+  region's label. `(regions)` gives the table to a test, which lowers a limit
+  instead of filling a region.
+- **`CHECK_CODE` and `CHECK_DATA`** ask for room before anything is written.
+  `code space full` is new, and `dictionary full` is for data.
+- **Only the code region is executable,** beside the program's own text. The object
+  files say that they need no executable stack, so the stack is not either.
+- **Nothing finds code by what is next to it.** `;`, the frame removal on ARM64 and
+  the judgment of a `does>` child read CodePtr.
+- **ARM64 reaches data with `ADRP`** and the offset of the load or store that follows,
+  or an `ADD`. A variable or a value is one instruction more than it was.
+  `dis` names the address at the second one.
+- **A definition over 1 MB is refused** by `;`, `definition too long`.
+- **Code starts on a multiple of 16.** In `core.fs` that takes 4.5 KB.
+- **Both Ctrl-C handlers ask the table** whether an address is in the code region, and
+  then whether it is in the program's own text.
+
+**What steps 5 and 6 still have to change:**
+
+- *Step 5.* `build_header` writes a header through HERE, in one stretch, and
+  `CHECK_DATA 128` is in front of it. That stretch wants a pointer of its own, the
+  record's fifth cell in `dict_save` and `dict_restore`, two more cells in the table,
+  and a size in `src/config.inc`. The region goes behind the strings or the data and
+  not in front of the code, for ARM64's `BL`. `dis` takes the end of the last body of a
+  `create`d word to be the next header, which stops being true.
+- *Step 6.* `code_base` to `code_limit` is what to protect, and `platform_init_guard_pages`
+  has the call. Writers into the region: the emitters, `copy_word`, the patches of forward branches,
+  `;` with its rewrites, `data_stub_open` and `data_stub_close` (the address in
+  front of the stub), and `(code,)`. A `marker` moves the pointer back and writes nothing.
+
+**Speed,** x86-64 laptop, two runs before and two after
+(`tests/bench/split4-laptop.json` is the first of those after):
+
+- **Start-up takes 11.4 ms where it took 17.8.** It runs the same number of
+  instructions, with 41% fewer cycles and 60% fewer misses in the first data cache
+  (10.3 million before, 4.1 after). Looking up a word walks the headers, and
+  they no longer have code between them.
+- **No program moved for a reason of its own.** `fib` measured 21.0 ms where it was 19.5,
+  and that is where its code lies: moved by 8 bytes at a time it takes 19.8 to 24.3
+  in the build before, and by 16 at a time 21.0 to 24.7 in this one. `siev`, `matrix`,
+  `bubble`, `mandel`, `cd16sim` and `fcp` are within their spread or a little under.
+- The rows of single words are within theirs. `here` is a call now and no row uses it.
+
+**On the Pi 400** (`tests/bench/split4-pi400.json`, against
+`split3-pi400.json`): start-up takes 56 ms where it took 85, and the seven
+programs are within 2%. A variable or a value takes one more instruction there:
+`var @ drop` reads 0.53 ns where it read 0.42 and `i var !` 1.22 where it read
+1.01, both inside their spread. The suites pass there with the switch on and off,
+with the two tests that qemu skips: data cannot be run, and the kernel's map shows
+the code region alone as executable.
+
+**Size,** x86-64, in bytes:
+
+| Loaded | Words | Headers | The rest | Data in all | Code | Between | Code in all | Strings |
+|---|---|---|---|---|---|---|---|---|
+| `core.fs` | 795 | 33,524 | 48,320 | 81,844 | 91,949 | 7,015 | 98,964 | 6,913 |
+| and nine libraries | 1,721 | 74,516 | 70,360 | 144,876 | 192,740 | 15,501 | 208,241 | 17,496 |
+| and `fcp` | 1,217 | 51,044 | 116,032 | 167,076 | 129,938 | 10,831 | 140,769 | 8,611 |
+| and `cd16sim` | 1,085 | 44,252 | 318,864 | 363,116 | 123,291 | 9,894 | 133,185 | 7,414 |
+
+"Between" is the cell in front of a data word's stub and what brings the next word to
+a multiple of 16. ARM64 has `core.fs` at the same 81,844 bytes of data and
+98,892 of code. Resident memory after startup is what it was, 1.3 MB: 132 MB of
+address space cost nothing until they are touched.
+
+### Step 5, Built
+
+*2026-12-23, both architectures.* `docs/Dictionary.md`, "The Regions", has the
+details. In short:
+
+- **Headers have a region of their own,** 16 MB, `HEADER_SPACE_SIZE` in `src/config.inc`,
+  between the strings and the data. It can be read and written and not run.
+- **`header_here` is where the next one goes,** a cell in memory, and
+  `(header-here)` in Forth. It is the fifth cell of the dictionary record, so no
+  rollback site changed. The region table has two more cells, `header_base` and
+  `header_limit`, behind the other six.
+- **A header is a whole number of cells and the next follows at once,**
+  `align8(10 + N) + 24` bytes for a name of N characters. The region holds nothing else, which
+  a test checks by walking all of them.
+- **HERE moves only for data.** `:` and `:noname` leave it alone, and do not align it
+  either. A constant moves it by 16 bytes, a variable by 24.
+- **`CHECK_HEADER` asks for the longest a header can be,** 72 bytes, before anything
+  is written. `dictionary full` is a full header region now, and a full data region
+  says `data space full`.
+- **The capture of a typed line counts every pointer.** Whether a line laid something
+  down is asked of the sum of HERE, the code pointer and the header pointer. With HERE alone, a
+  line that went on with a definition after `[` was left out of what `save` writes.
+- **`dis` takes a body to end at the next data word's record,** or at HERE.
+
+**What step 6 still has to change:**
+
+- What is written in step 4's note about the code region stands. Headers do not add to it.
+- *Headers stay writable.* After `build_header`, a header is written by `;` (the code length
+  and `F2_CLEAN`), `data_stub_close` and `(does>)` (the type code), `immediate` and its
+  kin, and `src_finalize` at the end of the line (the length of the source).
+
+**Speed,** x86-64 laptop, two runs before and two after
+(`tests/bench/split5-laptop.json` is the first of those after):
+
+- **Start-up takes 9.4 ms where it took 10.6.** It runs 0.3% more instructions in 7% fewer
+  cycles, with 42% fewer misses in the first data cache (4.1 million before, 2.4
+  after). Looking up a word walks the headers, and they no longer have data between them.
+- **No program moved for a reason of its own.** `fib`, `siev`, `matrix`, `bubble`, `cd16sim`
+  and `fcp` are within their spread. `mandel` measured 11.4 and 11.7 ms where it was 10.7
+  and 11.1; run 40 times over in one go it takes the same in both builds, 11.1 to 11.4 a
+  time, wherever its code is laid.
+- The rows of single words are within theirs.
+
+On the Pi 400 (`tests/bench/split5-pi400.json`) start-up takes 48.0 ms where it took
+56.3, and the seven programs are within 2% of step 4.
+
+**Size,** x86-64, in bytes, each region by itself:
+
+| Loaded | Words | Headers | Data | Code | Between | Code in all | Strings |
+|---|---|---|---|---|---|---|---|
+| `core.fs` | 796 | 36,752 | 45,144 | 91,985 | 7,027 | 99,012 | 6,913 |
+| and nine libraries | 1,722 | 81,448 | 63,488 | 192,812 | 15,525 | 208,337 | 17,496 |
+| and `fcp` | 1,218 | 55,960 | 111,168 | 129,974 | 10,843 | 140,817 | 8,611 |
+| and `cd16sim` | 1,086 | 48,640 | 314,524 | 123,327 | 9,906 | 133,233 | 7,414 |
+
+A header averages 46 bytes. Headers and data together are what they were, within 60
+bytes: the 4 bytes that a header is rounded up by are the ones that used to bring the
+next header or the record to a cell boundary. ARM64 has `core.fs` at the same bytes of headers and
+data, and 98,956 of code. Resident memory after startup is what it was, 1.3 MB, with
+16 MB more of address space.
+
+### Step 6, Deferred
+
+*Decided 2026-12-23.* Code stays readable, writable and executable on Linux
+until a macOS port is planned. What was found while planning it:
+
+- **Linux does not need it.** It allows memory that is writable and executable.
+  Read-only code there buys one thing: a store into code by a program faults
+  where today it changes the code. Since steps 4 and 5 an overrun in data runs
+  toward the end of the data region and away from the code.
+- **What the gate costs on Linux.** One open and close of the region with
+  `mprotect`, measured in a C program on a 64 MB region with 200 KB touched:
+  about 5 µs on the laptop and 8 µs on the Pi 400 for the two pages being
+  written, 8 µs and 14 µs for the whole region. Loading `core.fs` would make
+  about 1300 of them, 6 to 10 ms on the laptop where start-up takes 10, and 10
+  to 18 ms on the Pi where it takes 48. So the load of `core.fs` would keep the
+  region open, and a program's own file would pay per definition.
+- **A Mac needs the switch at another grain.** There a thread has the code
+  region either writable or executable, never both, and the switch is for the
+  one thread. BasicForth runs compiled words while a definition is open (the
+  control-flow words of `core.fs`, whatever is between `[` and `]`), so a gate
+  that stays open for a whole definition would fault. The switch has to go
+  around each write the compiler makes. It is reported to be cheap there, with
+  no `mprotect`; no figure from Apple was found.
+- **So a Linux gate built per definition would not prove the port,** and a
+  gate that misses an open ends the compiler with a fault.
+- **When it is taken up:** the writers into code are listed under "Step 4,
+  Built"; execute permission is never removed on Linux, since a worker thread
+  may be running in the region; a test mode on Linux that makes the region
+  writable or executable and never both would check the Mac's rule without a
+  Mac. Apple's manual page now recommends a call that takes a callback in
+  place of the plain switch; read it again then.
+
 ### What the code assumes today
 
-From a survey of both architectures, 2026-12-21.
+From a survey of both architectures, 2026-12-21, less what steps 1 to 5 changed.
 
 **Already in the split's favor:**
 
 - Every header holds a code pointer, and `find`, `'`, `(xt-of)`,
   `(nt>code)` and `(xt>nt)` all go through it. The built-in words already
-  have headers in `.data` and code in `.text`. "Code starts 20 bytes past
-  the header" is true only where a header is built.
-- `>body` reads the body's address from the stub's cell. No word computes
+  have headers in `.data` and code in `.text`.
+- `>body` reads the body's address from the word's record. No word computes
   a body from an xt and a constant.
 - `see`, `save` and `uses` read source text. `dis` is the only reader of
   compiled code.
 
 **What has to change:**
 
-- A value's cell and a deferred word's cell are inside the code stub and
-  are written at run time. A compiled `to` stores to that address from
-  inside a loop.
-- `does>` patches the code of a word that is already finished, at run
-  time, at a fixed offset in the stub: 13 on x86-64, 20 on ARM64.
-- Every rollback moves one HERE that covers header, code and body at once:
-  an aborted line, an unclosed definition in a file, a full dictionary,
-  the fault handler, Ctrl-C, `marker`, and the session mark. Each needs a
-  second saved pointer.
-- The code region has to stay inside the binary's image, in `.bss` as the
-  dictionary is. ARM64's `BL` reaches 128 MB and its conditional branches
-  1 MB, and both Ctrl-C handlers interrupt only code whose address lies
-  inside the image.
-- `mprotect` makes the whole dictionary readable, writable and executable,
-  and the fault handler knows only the stack guard pages.
+- The code region has to stay close to `.text`: ARM64's `BL` reaches 128 MB.
+- The code region is readable, writable and executable all the time, and the
+  fault handler knows only the stack guard pages.
 - A worker thread has no HERE of its own and may not compile. It does
-  write variables, and may run `to`, which writes into a stub today.
+  write variables, and may run `to` and `is`, which write data.
 - `core.fs` assumes new headers sit at higher addresses than old ones
-  (the directory grouping, the capture of a typed line).
-- `dis` calibrates its literal idiom from a constant's stub, and the
-  Machine-Code lesson promises `call lit` with the number inline. The unit
-  tests hand-assemble a `forth_lit` call into the dictionary.
+  (the directory grouping, the capture of a typed line). They do, inside
+  their region.
+- The unit tests hand-assemble a `forth_lit` call into the code region.
 
 **Questions the design has to answer:**
 
@@ -735,12 +1046,53 @@ From a survey of both architectures, 2026-12-21.
 - **Code is read-only in a later merge,** not from the first.
   *Decided 2026-12-22.* A Mac port needs it; the split lands with the
   code region still writable.
-- A register or a global for the code pointer? Only the compiler uses it,
-  but the fault, dictionary-full and break paths have to restore it.
+- **The compiler keeps the register, and HERE becomes a global.**
+  *Decided 2026-12-23,* in place of a global code pointer decided the
+  same day. On x86-64 about 330 lines write code through the register
+  and far fewer touch data, so this is the smaller edit. Only the REPL
+  thread compiles (`docs/Threading.md`), so the register is unused in a
+  worker, and a worker that reads `here` gets the true value where it
+  had a stale copy. The fault, dictionary-full and break paths restore
+  both. If workers ever compile, the pointers move into thread-local
+  storage, as `base` did.
+- **For step 4,** *decided 2026-12-23:*
+  - `c,` and `,` write data, inside a definition too. Code laid by hand
+    (`[ $C3 c, ]`) gets an internal word of its own, which `help` does
+    not list.
+  - The data region is not executable from this step on, so that code
+    laid in data by mistake faults at once.
+  - A full code region is an error like a full dictionary: `code space
+    full`. `unused` reports data space.
+  - The regions lie side by side in one block and one start-up routine
+    says where each is. The Ctrl-C test asks the regions if that is a
+    small change. The gate for writes into code waits for step 6.
+  - Strings keep a region of their own.
+  - A full data region keeps the message `dictionary full` until the
+    headers move in step 5.
+  - A program that jumps into data ends as any wild jump does, with the
+    process killed.
+  - A single definition of more than 1 MB of code is refused,
+    `definition too long`, on both architectures. ARM64 needs it, since
+    a conditional branch there reaches 1 MB; x86-64 does it so that a
+    program behaves the same on both.
+- **The sizes: code 64 MB, data 64 MB, strings 4 MB, and headers 16 MB
+  when they move.** *Decided 2026-12-23,* in place of 512 KB, 1 MB, 128 KB
+  and 256 KB. The regions are zero-filled memory that takes real pages
+  only where it is touched, so the size costs nothing until it is used.
+  What bounds it: an ARM64 `BL` from compiled code to a primitive reaches
+  128 MB, so the code region is at most about 64 MB and lies next to
+  `.text`; and the primitives reach their variables with a 1 MB
+  instruction, so the regions come after those variables. A test that
+  wants a full region lowers its limit and does not fill it.
+- **Threads and the split.** A worker may run `to` or `is`; since step 1
+  they write only data. Making
+  code read-only (step 6) may add and remove write permission but never
+  execute, since a worker can be running in the region while the REPL
+  compiles.
 - How is the dictionary divided? A region cannot borrow from another,
   so the 512 KB total grows if a region would be tight; it was never more
-  than a round number. *Decided 2026-12-22.* Measured 2026-12-23 with
-  `tests/bench/dictsize.fs`, x86-64, in bytes (ARM64 is within 4% on
+  than a round number. *Decided 2026-12-22.* Measured 2026-12-23, before steps
+  1 and 2, with `tests/bench/dictsize.fs`, x86-64, in bytes (ARM64 is within 4% on
   every figure):
 
 | Loaded | Words | Headers | Code | The rest | Total |
@@ -767,6 +1119,47 @@ From a survey of both architectures, 2026-12-21.
   span 1 MB** (step 3). With those sizes code and data together are
   larger than that, so each such place takes `ADRP` and a second
   instruction. *Decided 2026-12-23,* for the room to grow.
+
+### Relocation and macOS
+
+*Not decided. Noted 2026-12-23* so that the split does not make either
+harder. Nothing here is built, and no macOS build is planned by it. The
+points on macOS are from memory and are to be checked against Apple's
+documentation before anything relies on them.
+
+**What is fixed today:**
+
+- Both Makefiles link with `-no-pie`, so every address is the same on
+  every run. macOS on ARM64 takes only position-independent programs.
+- A word compiled from source may hold absolute addresses, which are
+  right for that run. A saved image or a standalone executable is where
+  that stops being true.
+- The regions are in the image's `.bss`. On macOS, memory for compiled code comes from `mmap` with
+  a flag for it, so the code region probably cannot be in the image, and
+  its distance to the primitives in `.text` would differ each run.
+
+**What the split can do now, at little cost:**
+
+- **Ask one place where a region is.** Its start and end come from one
+  routine or one pair of cells set at start-up, and not from a label used
+  throughout. The region table does this for each region.
+- **Keep the regions at fixed distances from each other,** in one block,
+  so that code reaches data the same way wherever the block is.
+- **Compile calls to primitives through one emitter,** so that it can
+  use another form if a `BL` cannot reach them.
+- **Write into code through one gate** (step 6): allow writing, write,
+  forbid writing, flush the instruction cache. The emitters and the
+  patchers (`;`, forward branches) go through it. On macOS the switch is
+  per thread; `mprotect` on Linux is for the whole process, so execute
+  permission is never removed there.
+- **The Ctrl-C test asks the regions,** not the image. It does since step 4.
+- **C functions are looked up again at every start,** which a standalone
+  executable needs too.
+
+**A fallback,** from SwiftForth (`docs/TODO.md`, the talk's item): keep
+the whole dictionary in a read/write block and copy each newly compiled
+word into a read/execute block beside it. One dictionary pointer, but
+code is stored twice and every code address has two forms.
 
 ## After These
 

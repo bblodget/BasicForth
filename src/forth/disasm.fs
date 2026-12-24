@@ -8,19 +8,21 @@
 \
 \   require disasm.fs
 \   dis dup        \ a primitive: code lives in the binary's .text
-\   dis half       \ a colon word: code lives in the dictionary
+\   dis half       \ a colon word: code lives in the code region
 \
 \ Two paths, because BasicForth code lives in two places:
 \  - dictionary words (header CodeLen != 0): the word is scanned for the
-\    compiler's two inline-data idioms (call lit + value:8, and the s"
-\    runtime + len:8 + chars), then decoded as alternating code spans
-\    (objdump -D -b binary over a temp file) and data spans printed as
-\    what they are (\ literal: 5, \ s" hi", \ xt: dup). An address that
-\    belongs to a dictionary word -- its code, a variable's body, the cell
-\    of a value or a deferred word -- is annotated with the word's name,
-\    and one further into a body with how far:
-\    the readable half no external tool can do alone. The idiom
-\    addresses are self-calibrated from :noname probes at load time. A
+\    compiler's inline-data idiom (call lit + value:8), then decoded as
+\    alternating code spans (objdump -D -b binary over a temp file) and
+\    data spans printed as what they are (\ literal: 5, \ xt: dup). An
+\    address that belongs to a dictionary word -- its code, a variable's
+\    body, the cell of a value or a deferred word -- is annotated with the
+\    word's name, one further into a body with how far, and the address of
+\    a string's text with the text (\ s" hi"):
+\    the readable half no external tool can do alone. A constant, a variable
+\    and their kin all have the same few instructions, so what tells them
+\    apart, the two cells of data they work on, is printed below. The idiom's
+\    address is self-calibrated from a :noname probe at load time. A
 \    primitive copied in place has its name on the first line of the copy.
 \  - primitives (CodeLen == 0): the code sits in the (unstripped,
 \    no-pie) binary itself; `objdump -d --start-address` finds it and
@@ -42,7 +44,7 @@ wants-cmd objdump         install binutils
 
 \ --- dictionary header navigation ---
 \ Entry layout (docs/Defining_Words.md):
-\ [Link:8][Flags+Len:1][Flags2:1][Name:N][align8][CodePtr:8][CodeLen:4][SrcMeta:8][code...]
+\ [Link:8][Flags+Len:1][Flags2:1][Name:N][align8][CodePtr:8][CodeLen:4][SrcMeta:8]
 : (nt>flags) ( nt -- flags ) 8 + c@ ;
 : (nt>name)  ( nt -- c-addr u ) dup 10 +  swap (nt>flags) 31 and ;
 : (nt>xtf)   ( nt -- a-addr )   \ address of the CodePtr field
@@ -91,16 +93,15 @@ variable (d0x-a)  variable (d0x-u)
     dup 4 rshift ?dup if recurse then  15 and (d-hexdig) emit ;
 : (d-h2.) ( b -- ) dup 4 rshift (d-hexdig) emit  15 and (d-hexdig) emit ;
 
-\ --- the compiler's inline-data idioms ---
-\ Compiled code embeds data in the instruction stream in exactly two
-\ shapes: CALL lit + value:8, and CALL s_quote_runtime + len:8 + chars
-\ (4-aligned on ARM64). A linear disassembler decodes that data as
+\ --- the compiler's inline-data idiom ---
+\ Compiled code embeds data in the instruction stream in exactly one
+\ shape: CALL lit + value:8. A linear disassembler decodes that data as
 \ garbage, so the dict path splits the word into code spans (objdump)
-\ and data spans (printed as what they are). The helper addresses are
-\ SELF-CALIBRATED at load time: we compile :noname probes and read the
-\ call targets back out of our own bytes — no reliance on internal
-\ names, and automatic recalibration if the core ever moves them.
-0 value (d-x86?)    0 value (d-lit)    0 value (d-sq)
+\ and data spans (printed as what they are). The address of LIT is
+\ SELF-CALIBRATED at load time: we compile a :noname probe and read the
+\ call target back out of our own bytes — no reliance on internal
+\ names, and automatic recalibration if the core ever moves it.
+0 value (d-x86?)    0 value (d-lit)
 : (sext32) ( u -- n ) dup $80000000 and if $100000000 - then ;
 : (sext26) ( u -- n ) dup $2000000 and if $4000000 - then ;
 : (d-rel@) ( addr x86-op arm-op -- target true | false )
@@ -118,11 +119,6 @@ variable (d0x-a)  variable (d0x-u)
 : (d-lit?) ( p -- f )       \ (calibration failure -> 0 -> never matches)
     (d-lit) 0= if drop false exit then
     (d-call@) if (d-lit) = else false then ;
-: (d-sq?)  ( p -- f )
-    (d-sq) 0= if drop false exit then
-    (d-call@) if (d-sq) = else false then ;
-: (d-sq-size) ( p -- u )    \ inline data size of the string idiom at p
-    (d-cs) + @  8 +  (d-x86?) 0= if 3 + -4 and then ;
 : (d-target1) ( xt -- addr | 0 )    \ first CALL/BL target in a probe word
     (d-x86?) 0= if 4 + then         \ ARM64 colon words open with STP
     (d-call@) 0= if 0 then ;
@@ -191,8 +187,10 @@ create (d-od) 64 allot     variable (d-od#)     \ which objdump to run
 \ word it was, so the dictionary is searched for the one that owns the address.
 \ A constant leaves only its number, which is shown as that.
 variable (d-xt)                             \ the listed word's code start
-: (nt>cell) ( nt -- a-addr )                \ the cell in a data word's stub
-    (nt>xt)  (d-x86?) if 5 else 8 then + ;
+\ A data word (docs/Defining_Words.md) has its record's address in the cell in
+\ front of its code. The record is two cells: what the word pushes, and the code
+\ it goes on to.
+: (nt>cell) ( nt -- a-addr )  (nt>xt) 8 - @ ;
 : (d-owns?) ( addr nt -- f )                \ its body, or a cell to/is write?
     dup (nt-type) case
         1 of (nt>cell) = endof              \ deferred word
@@ -205,8 +203,11 @@ variable (d-xt)                             \ the listed word's code start
     (latest@)
     begin dup while  2dup (d-owns?) if nip exit then  @  repeat nip ;
 \ The compiler works out `buf 16 +`, so what is compiled can be an address past
-\ the start of a body. A body ends where the next header starts.
+\ the start of a body. A body ends where the record of the next data word starts,
+\ or at HERE. The words in between that are not data words have nothing there.
 variable (d-newer)
+: (d-data-word?) ( nt -- f )
+    (nt-type)  dup 0<>  swap 3 <>  and ;    \ all types but plain and :noname
 : (d-near>nt) ( addr -- n nt | 0 )          \ whose body it is in, and how far
     here (d-newer) !  (latest@)
     begin dup while
@@ -214,7 +215,7 @@ variable (d-newer)
             2dup (nt>cell) @ (d-newer) @ within if
                 swap over (nt>cell) @ - swap exit then
         then
-        dup (d-newer) !  @
+        dup (d-data-word?) if dup (nt>cell) (d-newer) ! then  @
     repeat nip ;
 \ Only where the line holds data and not a place to go: objdump writes `$0x` or
 \ `# 0x` on x86-64, and a second operand, `, 0x`, on ARM64.
@@ -237,14 +238,65 @@ variable (d-newer)
 : (d-code-line?) ( a u -- f )               \ instruction/symbol lines start
     (d-lead-bl) dup 0= if 2drop false exit then   \ with a hex address
     drop c@ (hex-digit?) ;
-: (d-name.) ( addr -- )     \ "  \ name" for an address a word owns
-    dup (dis-xt>nt) ?dup if  nip ."   \ " (nt>name) type exit then
-    dup (d-sq) = if         \ the string runtime has no entry, but the
-        drop ."   \ (s" [char] " emit ." )" exit then  \ scanner knows it
-    dup (d-addr>nt) ?dup if  nip ."   \ " (nt>name) type exit then
-    dup (d-code>nt) ?dup if  nip ."   \ does> of " (nt>name) type exit then
-    (d-data?) 0= if drop exit then
+
+\ --- showing the text a string's address stands for ---
+\ The text of a string in a definition is in the string space, with a zero byte
+\ after it, and the code holds its address (docs/String_Words.md). C" compiles the
+\ address of the count, so a first byte that is just the length of what follows is
+\ taken for one.
+: (d-text?) ( addr -- f )  (strings) over + within ;
+: (d-zlen)  ( addr -- u )  dup begin dup c@ while 1+ repeat swap - ;
+: (d-counted?) ( addr -- f )  dup c@ dup 0<> rot 1+ (d-zlen) rot = and ;
+: (d-text.) ( a u -- )      \ string body, unprintables as dots, capped
+    dup 40 min 0 ?do
+        over i + c@ dup 32 < over 126 > or if drop [char] . then emit
+    loop
+    40 > if ." ..." then  drop ;
+: (d-string.) ( addr -- )
+    ."   \ " dup (d-counted?) if 1+ [char] c else [char] s then emit
+    [char] " emit space  dup (d-zlen) (d-text.)  [char] " emit ;
+\ On ARM64 the address of a string is a number, built by two instructions, 16 bits
+\ each, and it is known at the second. One is enough if the low half is 0.
+: (d-imm16) ( addr -- u )  l@ 5 rshift $FFFF and ;
+: (d-built) ( addr -- n | 0 )               \ what is complete in this line
+    (d-x86?) if drop 0 exit then
+    dup l@ $FFE00000 and case
+        $D2A00000 of (d-imm16) 16 lshift endof                       \ movz
+        $F2A00000 of dup (d-imm16) 16 lshift swap 4 - (d-imm16) or endof \ movk
+        >r drop 0 r>
+    endcase ;
+
+\ The address of a data word's cell or body is an ADRP, which gives the address of
+\ its page, and then the low 12 bits: in an ADD, or in the load or the store that
+\ goes there, counted in what that moves. The first line of the two has an address
+\ in it too, but of the page, and that belongs to nothing in particular.
+: (d-adrp?) ( addr -- f )
+    (d-x86?) if drop false else l@ $9F000000 and $90000000 = then ;
+: (d-page) ( addr -- a )                    \ what the ADRP there gives
+    dup l@ dup 29 rshift 3 and  swap 5 rshift $7FFFF and 2 lshift or    ( addr n )
+    dup $100000 and if $200000 - then  12 lshift  swap -4096 and + ;
+: (d-low) ( addr -- u true | false )        \ the low bits its instruction adds
+    l@ dup 10 rshift $FFF and swap                                      ( n w )
+    dup $FFC00000 and $91000000 = if drop true exit then                \ add
+    dup $3F000000 and $39000000 = if 30 rshift lshift true exit then    \ load, store
+    2drop false ;
+: (d-paged) ( addr -- a | 0 )               \ the address complete in this line
+    dup (d-xt) @ = if drop 0 exit then
+    dup 4 - (d-adrp?) 0= if drop 0 exit then
+    dup l@ 5 rshift  over 4 - l@  xor 31 and if drop 0 exit then \ another register
+    dup (d-low) if swap 4 - (d-page) + else drop 0 then ;
+
+: (d-owner.) ( addr -- addr f )     \ "  \ name" for an address a word owns
+    dup (dis-xt>nt) ?dup if  ."   \ " (nt>name) type true exit then
+    dup (d-addr>nt) ?dup if  ."   \ " (nt>name) type true exit then
+    dup (d-code>nt) ?dup if  ."   \ does> of " (nt>name) type true exit then
+    false ;
+: (d-place.) ( addr -- )            \ the same for one that is data
+    dup (d-text?) if (d-string.) exit then
     (d-near>nt) ?dup if  ."   \ " (nt>name) type ."  + " (d-n.) then ;
+: (d-name.) ( addr -- )
+    (d-owner.) if drop exit then
+    (d-data?) if (d-place.) else drop then ;
 : (d-annotate) ( a u -- )   \ print the line; name the address it holds
     2dup type
     (d-last-0x) if (d-hexnum) if (d-name.) then then cr ;
@@ -277,8 +329,12 @@ variable (d-best)
     repeat 2drop (d-best) @ ;
 : (d-line) ( a u -- )       \ one line of a dictionary word
     2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
-    dup (d-past) @ < if drop type cr exit then
-    dup (d-copy>nt) ?dup 0= if drop (d-annotate) exit then
+    dup (d-past) @ <  over (d-adrp?) or if drop type cr exit then
+    dup (d-paged) ?dup if
+        nip -rot type  (d-owner.) if drop else (d-place.) then cr exit then
+    dup (d-copy>nt) ?dup 0= if
+        (d-built) dup (d-text?) if -rot type (d-string.) cr exit then
+        drop (d-annotate) exit then
     tuck (nt>copy) + (d-past) !                                 ( a u nt )
     -rot type ."   \ " (nt>name) 2dup type
     s" r@" compare 0= if ."  or i" then cr ;    \ in a loop, the index is there
@@ -305,11 +361,6 @@ variable (d-best)
     2 spaces  over (d-h.) ." :" 9 emit
     dup 16 min 0 do  over i + c@ (d-h2.) space  loop
     dup 16 > if ." .. " then  2drop  9 emit ;
-: (d-text.) ( a u -- )      \ string body, unprintables as dots, capped
-    dup 40 min 0 ?do
-        over i + c@ dup 32 < over 126 > or if drop [char] . then emit
-    loop
-    40 > if ." ..." then  drop ;
 \ Postpone lays down a header, then a call to compile it. As the last thing in a
 \ definition that call is a jump, with the code that releases the locals before
 \ it, and on ARM64 the LDP: no more than 32 bytes, and no other literal.
@@ -325,10 +376,6 @@ variable (d-best)
     @ dup (dis-xt>nt) ?dup if nip ." \ xt: " (nt>name) type cr exit then
     ." \ literal: "
     dup -65536 65536 within if . else ." 0x" (d-h.) then cr ;
-: (d-sq-line) ( a u -- )    \ a = len:8 + chars(+pad), u = total size
-    2dup (d-data.)
-    drop  dup @ swap 8 + swap           ( c-addr len )
-    ." \ s" [char] " emit space  (d-text.)  [char] " emit cr ;
 variable (d-p)  variable (d-span)  variable (d-end)
 : (d-flush) ( end -- )      \ objdump the pending code span up to end
     (d-span) @ over 2dup < if (d-objdump) else 2drop then drop ;
@@ -339,15 +386,27 @@ variable (d-p)  variable (d-span)  variable (d-end)
             (d-p) @ (d-cs) +  dup (d-flush)         \ span includes the call
             dup (d-lit-line)
             8 +  dup (d-span) !  (d-p) !
-        else (d-p) @ (d-sq?) if
-            (d-p) @ (d-cs) +  dup (d-flush)
-            (d-p) @ (d-sq-size)  2dup (d-sq-line)
-            +  dup (d-span) !  (d-p) !
         else
             (d-step) (d-p) +!
-        then then
+        then
     repeat
     (d-end) @ (d-flush) ;
+\ The cells a data word works on. The first is what it pushes: a number, or the
+\ address of a body, or an xt. After it, where the word goes next.
+: (d-pushes.) ( record nt -- )
+    over @ rot 16 + over = if  2drop ." \ pushes: its body" exit  then     ( nt x )
+    swap (nt-type) 1 = if
+        ." \ action: " (dis-xt>nt) ?dup if (nt>name) type else ." no named word" then
+        exit then
+    ." \ pushes: " dup -65536 65536 within if . else ." 0x" (d-h.) then ;
+: (d-then.) ( addr nt -- )
+    over (dis-xt>nt) ?dup if  nip nip ." \ then: " (nt>name) type exit  then
+    over (d-code>nt) ?dup if  nip nip ." \ then: does> of " (nt>name) type exit  then
+    (nt-type) 6 = if ." \ then: 0x" (d-h.) else drop ." \ then: return" then ;
+: (d-record) ( nt -- )
+    dup (nt>cell)                                           ( nt record )
+    dup 8 (d-data.)  2dup swap (d-pushes.) cr
+    8 +  dup 8 (d-data.)  @ swap (d-then.) cr ;
 : (d-dict) ( xt len -- )
     over (d-xt) !  2dup + (d-lim) !  0 (d-past) !
     s" basicforth-dis" (sh-mktemp) 0= if
@@ -398,37 +457,22 @@ variable (d-in)                             \ inside our symbol's block?
     (d-probe) 0= if drop exit then
     dup (dis-xt>nt) dup 0= if 2drop ." dis: word has no dictionary entry" cr exit then
     (d-banner)
-    dup (nt>clen) ?dup if nip (d-dict) else drop (d-prim) then ;
+    dup (nt>clen) ?dup 0= if drop (d-prim) exit then    ( xt nt len )
+    swap >r (d-dict)  r> dup (d-data-word?) if (d-record) else drop then ;
 
 \ --- self-calibration (runs now, at load) ---
-\ Compile probes and read the compiler's own idiom addresses out of their
-\ first call instructions. If a read fails, its address stays 0 and the
-\ scanner simply never splits (stage-1 whole-range listings).
+\ Compile a probe and read the address of LIT out of its first call. If the
+\ read fails, the address stays 0 and the scanner simply never splits
+\ (stage-1 whole-range listings).
 \
-\ The LIT probe must be a CONSTANT, not `:noname 0 ;`. Since literals compile
-\ as immediates, a plain number pushes itself with no call and no inline data
-\ -- there is nothing to calibrate from and nothing to split. The call idiom
-\ survives only where the inline cell is STORAGE: a constant, a value, a
-\ CREATE body, a deferred word. Those still carry eight bytes of data that
-\ must not be disassembled as instructions, which is the whole job here.
-\ Probing the wrong shape leaves (d-lit) at 0 and prints a constant's value
-\ as three bogus instructions.
+\ The probe is `[']`: a number compiles as an immediate, with no call and no
+\ inline data, and the call idiom is left only where `dis` reads the cell back,
+\ to name the word whose xt or header it is. Probing the wrong shape leaves
+\ (d-lit) at 0 and prints those eight bytes as bogus instructions.
 \
-\ Both probes go through (d-target1), which steps over ARM64's STP prologue:
-\ a constant is built with compile_prolog there, so its body starts with the
-\ prologue and not with the call. On x86 there is no prologue and (d-target1)
-\ skips nothing, so one path serves both -- reading the xt directly worked on
-\ x86 and silently failed on ARM64, which is the kind of asymmetry only the
-\ second architecture ever shows you.
-\ Arch detection also has to come from the STRING probe now: the lit probe no
-\ longer begins with a call on either architecture.
-\ The calibration lives in a colon word because a file's top level runs at
-\ INTERPRET state, where `if` is compile-only: written inline it aborts the
-\ load at that line, silently leaving (d-lit) at 0 -- which looks exactly like
-\ a probe that legitimately found no call.
-0 constant (d-lit-probe)                    \ body: CALL lit + cell + RET
-: (d-calibrate) ( str-probe-xt -- )
+\ It goes through (d-target1), which steps over ARM64's STP. The arch comes
+\ from the probe's first byte: a call, on x86-64.
+: (d-calibrate) ( probe-xt -- )
     dup c@ $E8 = to (d-x86?)
-    (d-target1) to (d-sq)
-    ['] (d-lit-probe) (d-target1) to (d-lit) ;
-:noname s" x" 2drop ; (d-calibrate)
+    (d-target1) to (d-lit) ;
+:noname ['] dup drop ;  (d-calibrate)

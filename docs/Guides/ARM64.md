@@ -13,7 +13,7 @@ set itself see `docs/ARM64_Quick_Reference.md` in the source tree, and
 At a glance:
 
     X19    DSP      data stack pointer — the top item is [X19]
-    X21    HERE     next free byte of dictionary space
+    X21    CODE     where the next compiled code goes
     X22    LATEST   most recent dictionary entry
     SP     return stack — the hardware stack, used as Forth's
     X30    LR, the link register — written by every BL
@@ -35,8 +35,8 @@ The sections — each of these is `help <topic>`:
     arm64-frame     the stp/ldp prologue, and why x86 has no equivalent
     arm64-regs      the whole register file, and what each one is for
     arm64-stack     push, pop and top-of-stack as instruction shapes
-    arm64-literal   numbers, strings, and data embedded in the code
-    arm64-calls     calling a word, control flow, and `does>` patching
+    arm64-literal   numbers, strings, and a cell embedded in the code
+    arm64-calls     calling a word, control flow, and words that hold data
     arm64-abi       the C and syscall conventions, for FFI and platform code
     arm64-worked    a whole definition read end to end
     arm64-see-also  related pages
@@ -48,7 +48,7 @@ Four registers carry engine state, and they hold it across every call:
 | Register | Holds                       | Notes                              |
 |----------|-----------------------------|------------------------------------|
 | `X19`      | DSP, the data stack pointer | Points **at** the top item             |
-| `X21`      | HERE, dictionary free space | Where the next compiled byte lands |
+| `X21`      | The code pointer            | Where the next compiled byte lands |
 | `X22`      | LATEST, newest dict entry   | Head of the chain `find` walks       |
 | `SP`       | The return stack            | The machine stack, used as Forth's |
 
@@ -128,7 +128,7 @@ here rarely spill anything.
 | `X18`      | `W18`         | Platform register — **avoid**                        |
 | `X19`      | `W19`         | **Reserved: DSP**                                    |
 | `X20`      | `W20`         | Callee-saved scratch — holds `ctx` in workers      |
-| `X21`      | `W21`         | **Reserved: HERE**                                   |
+| `X21`      | `W21`         | **Reserved: the code pointer**                       |
 | `X22`      | `W22`         | **Reserved: LATEST**                                 |
 | `X23`–`X28`  | `W23`–`W28`     | Callee-saved scratch — save what you borrow      |
 | `X29`      | `W29`         | Frame pointer; spilled for SP alignment          |
@@ -213,27 +213,26 @@ instruction, with no call and no inline data:
 Two instructions, and `objdump` helpfully prints the decimal value in the
 margin. That is the common case and it needs no annotation.
 
-The older shape — a `bl lit` followed by an 8-byte cell — survives only
-where the cell is **storage** that something reads or patches later: a
-`constant`, a `value`, a `create` body, a deferred word, and `[']`. `dis`
-knows the shape and prints the cell as data rather than decoding it as
-instructions:
+`[']` and `postpone` compile another shape, a `bl lit` followed by an 8-byte
+cell, so that `dis` can read the cell and name the word it stands for. It prints
+the cell as data rather than decoding it as instructions:
 
-    bl  0x401958  \ lit
-    2a 00 00 00 00 00 00 00      \ literal: 42
+    bl  0x401d40  \ lit
+    98 0d 40 00 00 00 00 00      \ xt: dup
 
-Strings are the other embedded shape — a call to the string runtime, an
-8-byte length, then the characters, **padded to a 4-byte boundary** so the
-next instruction stays aligned:
+Strings are not in the code. Their text is in a place of its own, and what the
+code holds is two numbers, the address and the length. `dis` follows the
+address and shows the text beside it. From `: greet  s" hi" type cr ;`:
 
-    bl  0x4048d0  \ (s")
-    02 00 00 00 00 00 00 00 68 69 00 00   \ s" hi"
-    bl  0x4048a0  \ type
+    mov x9, #0xfee5            // #65253
+    movk x9, #0x4b, lsl #16    \ s" hi"
+    str x9, [x19, #-8]!
+    mov x9, #0x2               // #2
+    str x9, [x19, #-8]!
+    bl  0x4065f4               \ type
 
-Those two trailing zeros are the padding, not part of the string. ARM64
-instructions are always four bytes at a four-byte boundary, so unlike x86 a
-misaligned resume would not merely decode wrongly — it could not decode at
-all.
+An address needs more than the 16 bits one `mov` carries, so it takes a `mov`
+and a `movk`, which fills in the next 16.
 
 ## arm64-calls
 
@@ -254,14 +253,20 @@ definition, and `dis` puts its name beside the first of them:
 **A word that holds data is not called.** Its number or address is built in
 where it is used, and `dis` names the word the address belongs to:
 
-    adr x9, 0x461c68  \ hits   // variable, create: push the body's address
-    str x9, [x19, #-8]!
+    adrp x9, 0x4866000            // variable, create: push the body's address
+    add  x9, x9, #0xce0   \ hits
+    str  x9, [x19, #-8]!
 
-    ldr x9, 0x461c9c  \ lives  // value: load its cell
-    str x9, [x19, #-8]!
+    adrp x10, 0x4866000           // value: load its cell
+    ldr  x9, [x10, #3408] \ lives
+    str  x9, [x19, #-8]!
 
-    ldr x9, 0x461cdc  \ brain  // deferred word: call through its cell
-    blr x9
+    adrp x10, 0x4866000           // deferred word: call through its cell
+    ldr  x9, [x10, #3464] \ brain
+    blr  x9
+
+The data is too far from the code for one instruction to reach. `adrp` makes the
+address of the 4 KB page it is on, and the next instruction adds the place in the page.
 
 A constant is just its number, with no name to show. A word made with `does>`
 is its body's address and then a call to the code after `does>`, shown as
@@ -299,19 +304,22 @@ it is real but small, and an attempt to cache the pointer in X20 showed no
 improvement on a real workload and was discarded.
 
 **A `b` where you expect a `ret`** ends a definition whose last word is a call:
-it goes to that word, named beside it. In a `create`d word it means `does>`.
-`create` compiles a
-literal and a `ret`; attaching a `does>` overwrites that `ret` with a
-branch to the behavior:
+it goes to that word, named beside it.
 
-    bl   0x401958  \ lit
-    f0 c8 45 00 00 00 00 00      \ literal: 0x45c8f0
-    b    0x45c89c
+**A word that holds data has two cells behind its code.** A constant, a variable,
+a value, a deferred word and a `does>` word all have the same four instructions:
 
-No padding is involved, because a `B` and a `RET` are both exactly four
-bytes. (The x86 build has to reserve four `nop`s after its `ret` to make
-room for a five-byte `jmp` — see `help x86-calls`. Fixed-width instructions
-pay off here.)
+    ldr  x9, 0x46eca0          // the address of the cells, in front of the code
+    ldp  x9, x10, [x9]         // both of them
+    str  x9, [x19, #-8]!       // push the first
+    br   x10                   // go on to the second
+    2a 00 00 00 00 00 00 00      \ pushes: 42
+    b0 49 40 00 00 00 00 00      \ then: return
+
+For a constant the second is the address of a lone `ret`. Attach a `does>` and
+only that cell changes:
+
+    0c ee 46 00 00 00 00 00      \ then: does> of doubled
 
 ## arm64-abi
 
@@ -354,21 +362,21 @@ A whole definition, end to end:
     > : far-row 80 * + . ;
     > : t dup 3 * + far-row ;
     > dis t
-    t: 56 bytes at 0046D504 (dictionary)
-      46d504:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      46d508:  f9400269  ldr  x9, [x19]  \ dup
-      46d50c:  f81f8e69  str  x9, [x19, #-8]!
-      46d510:  f9400269  ldr  x9, [x19]
-      46d514:  d280006a  mov  x10, #0x3
-      46d518:  9b0a7d29  mul  x9, x9, x10
-      46d51c:  f9000269  str  x9, [x19]
-      46d520:  f8408669  ldr  x9, [x19], #8  \ +
-      46d524:  f940026a  ldr  x10, [x19]
-      46d528:  8b09014a  add  x10, x10, x9
-      46d52c:  f900026a  str  x10, [x19]
-      46d530:  97ffffdf  bl   0x46d4ac  \ far-row
-      46d534:  a8c17bfd  ldp  x29, x30, [sp], #16
-      46d538:  d65f03c0  ret
+    t: 56 bytes at 0046C090 (dictionary)
+      46c090:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      46c094:  f9400269  ldr  x9, [x19]  \ dup
+      46c098:  f81f8e69  str  x9, [x19, #-8]!
+      46c09c:  f9400269  ldr  x9, [x19]
+      46c0a0:  d280006a  mov  x10, #0x3
+      46c0a4:  9b0a7d29  mul  x9, x9, x10
+      46c0a8:  f9000269  str  x9, [x19]
+      46c0ac:  f8408669  ldr  x9, [x19], #8  \ +
+      46c0b0:  f940026a  ldr  x10, [x19]
+      46c0b4:  8b09014a  add  x10, x10, x9
+      46c0b8:  f900026a  str  x10, [x19]
+      46c0bc:  97ffffe9  bl   0x46c060  \ far-row
+      46c0c0:  a8c17bfd  ldp  x29, x30, [sp], #16
+      46c0c4:  d65f03c0  ret
 
 Line by line: save the link register; the two instructions of `dup`; the 3 and
 the `*` together, a multiply between a load and a store; the four instructions of
@@ -379,16 +387,16 @@ addresses climb by four all the way down, which is a useful sanity check
 that you are looking at code and not at data.
 
 The header line tells you which of the two worlds you are in.
-`(dictionary)` means the code lives in the RWX dictionary mapping, compiled
-at runtime. The other case is a primitive, which lives in the binary's
+`(dictionary)` means the word was compiled at run time, and its code lives in the
+code region. The other case is a primitive, which lives in the binary's
 `.text` and comes with a real symbol:
 
     > dis dup
-    dup: primitive at 00400B38 (in the binary)
-    0000000000400b38 <forth_dup>:
-      400b38:  f9400269  ldr  x9, [x19]
-      400b3c:  f81f8e69  str  x9, [x19, #-8]!
-      400b40:  d65f03c0  ret
+    dup: primitive at 00400DB0 (in the binary)
+    0000000000400db0 <forth_dup>:
+      400db0:  f9400269  ldr  x9, [x19]
+      400db4:  f81f8e69  str  x9, [x19, #-8]!
+      400db8:  d65f03c0  ret
 
 Read TOS, push it back. No prologue, because `dup` calls nothing. `dup` is
 three instructions.

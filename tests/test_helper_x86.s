@@ -7,7 +7,7 @@
 #
 # Pure memory stack model:
 #   R15 = DSP (points to top item, or sp0 when empty)
-#   R13 = HERE, R12 = LATEST
+#   R13 = code pointer, R12 = LATEST
 
 # call_primitive(fn, dsp_in, dsp_out_ptr)
 #   RDI = function pointer to call
@@ -27,7 +27,7 @@ call_primitive:
 
     # Set engine registers
     mov %rsi, %r15              # DSP
-    # R13 (HERE) and R12 (LATEST) preserved from init_engine
+    # R13 (code pointer) and R12 (LATEST) preserved from init_engine
 
     # Call the primitive
     call *%rdi
@@ -43,13 +43,13 @@ call_primitive:
     pop %rbx
     ret
 
-# init_engine(here_val, latest_val)
-#   RDI = HERE value (R13)
-#   RSI = LATEST value (R12)
+# init_engine(latest_val): every region empty, and
+#   RDI = LATEST value (R12)
 .global init_engine
 init_engine:
-    mov %rdi, %r13
-    mov %rsi, %r12
+    mov %rdi, %r12
+    call regions_init
+    mov code_base(%rip), %r13
     ret
 
 # ---------- Platform stubs ----------
@@ -378,24 +378,33 @@ test_throw7:
     movq $7, (%r15)
     jmp forth_throw
 
-# Two words laid out as DEFER lays one out, in memory that can be written: a
-# call, the action's cell at +5, and a jump, which must go to forth_execute.
-# The second one's goes somewhere else.
+# Two words laid out as DEFER lays one out, in memory that can be written: the
+# address of the record, the stub, and the record: the action, and where the stub
+# goes on to, which must be forth_execute. The second one's goes somewhere else.
 .data
+.balign 8
+.quad test_defer_word_record
 .global test_defer_word
 test_defer_word:
-    .byte 0xE8
-    .long forth_lit - . - 4
+    mov test_defer_word_record(%rip), %rax
+    sub $8, %r15
+    mov %rax, (%r15)
+    jmp *test_defer_word_record+8(%rip)
+.balign 8
+test_defer_word_record:
     .quad 11
-    .byte 0xE9
-    .long forth_execute - . - 4
+    .quad forth_execute
+.quad test_not_defer_word_record
 .global test_not_defer_word
 test_not_defer_word:
-    .byte 0xE8
-    .long forth_lit - . - 4
+    mov test_not_defer_word_record(%rip), %rax
+    sub $8, %r15
+    mov %rax, (%r15)
+    jmp *test_not_defer_word_record+8(%rip)
+.balign 8
+test_not_defer_word_record:
     .quad 11
-    .byte 0xE9
-    .long forth_dup - . - 4
+    .quad forth_dup
 .text
 
 # test_throw_deep: ( -- )  push two cells of garbage, then throw 9 —
@@ -412,11 +421,11 @@ test_throw_deep:
 
 # Error handler stubs for test harness.
 # Guard pages don't exist in the test binary, so stack_underflow/overflow
-# are stubs. dict_full is still used by CHECK_DICT.
+# are stubs. The _full ones are what CHECK_CODE and its kin go to.
 .data
 .global error_flag
 error_flag:
-    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full
+    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full, 6=data_full
 
 .text
 .global stack_underflow
@@ -432,6 +441,21 @@ stack_overflow:
 .global dict_full
 dict_full:
     movq $3, error_flag(%rip)
+    ret
+
+.global data_full
+data_full:
+    movq $6, error_flag(%rip)
+    ret
+
+.global code_full
+code_full:
+    movq $5, error_flag(%rip)
+    ret
+
+.global string_full
+string_full:
+    movq $4, error_flag(%rip)
     ret
 
 .global repl_loop
@@ -475,3 +499,7 @@ script_running: .quad 0
 platform_break_report:
     ret
 
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

@@ -23,9 +23,9 @@ create txt 256 allot   variable txt#
 : t+  ( c-addr u -- )  txt txt# @ + swap  dup txt# +!  cmove ;
 : hex$ ( u -- c-addr u )  base @ >r hex  0 <# #s #>  r> base ! ;
 : n+  ( n -- )  s"  $" t+  hex$ t+  s"  " t+ ;
-create mark-1 2 cells allot   create mark-2 2 cells allot
-: mark ( a -- )  here over !  (latest@) swap cell+ ! ;
-: rewind ( a -- )  dup @ swap cell+ @ (restore-dict) ;
+create mark-1 (dict-record) allot   create mark-2 (dict-record) allot
+: mark ( a -- )  (dict-save) ;
+: rewind ( a -- )  (dict-restore) ;
 : xt  ( -- xt )  txt txt# @ evaluate ;
 create op$ 32 allot   variable op#
 : op!  ( c-addr u -- )  dup op# !  op$ swap cmove ;
@@ -225,9 +225,9 @@ variable putter
 \ Is the code of `: t dup ;` the primitive's own? HEAD is the size of what comes
 \ before it, the prolog on ARM64, and TAIL of what comes after, the return.
 : t-empty ;
-here ' t-empty - constant empty#   empty# 1 <> 4 and constant head
+(code-here) ' t-empty - constant empty#   empty# 1 <> 4 and constant head
 : copied? ( c-addr u -- )  \ prints the word, and how many bytes were copied
-    begin-op  prim!  mark-1 mark  word{ }word  here over - empty# -   ( xt u )
+    begin-op  prim!  mark-1 mark  word{ }word  (code-here) over - empty# -   ( xt u )
     op$ op# @ type ." :" dup .
     >r head +  r@ plain @ r>  compare 0= if ." same" else ." DIFFERS" then cr
     mark-1 rewind ;

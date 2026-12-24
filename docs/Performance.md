@@ -52,27 +52,27 @@ come straight out of the compiled code.
     : b1 1000000000 0 do loop ;
     dis b1
 
-    b1: 62 bytes at 0044DE04 (dictionary)
-      44de04:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
-      44de08:  49 c7 07 00 ca 9a 3b  movq   $0x3b9aca00,(%r15)
-      44de0f:  49 83 ef 08           sub    $0x8,%r15        \ push the start
-      44de13:  49 c7 07 00 00 00 00  movq   $0x0,(%r15)
-      44de1a:  49 8b 07              mov    (%r15),%rax      \ DO: pop limit
-      44de1d:  49 8b 57 08           mov    0x8(%r15),%rdx   \     and index
-      44de21:  49 83 c7 10           add    $0x10,%r15
-      44de25:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
-      44de28:  0f 84 13 00 00 00     je     0x44de41
-      44de2e:  52                    push   %rdx             \ park them on the
-      44de2f:  50                    push   %rax             \  return stack
-      44de30:  58                    pop    %rax             \ LOOP: take them back
-      44de31:  5a                    pop    %rdx
-      44de32:  48 ff c0              inc    %rax             \ index+1
-      44de35:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
-      44de38:  74 07                 je     0x44de41
-      44de3a:  52                    push   %rdx
-      44de3b:  50                    push   %rax
-      44de3c:  e9 ef ff ff ff        jmp    0x44de30
-      44de41:  c3                    ret
+    b1: 62 bytes at 0045C0D0 (dictionary)
+      45c0d0:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
+      45c0d4:  49 c7 07 00 ca 9a 3b  movq   $0x3b9aca00,(%r15)
+      45c0db:  49 83 ef 08           sub    $0x8,%r15        \ push the start
+      45c0df:  49 c7 07 00 00 00 00  movq   $0x0,(%r15)
+      45c0e6:  49 8b 07              mov    (%r15),%rax      \ DO: pop limit
+      45c0e9:  49 8b 57 08           mov    0x8(%r15),%rdx   \     and index
+      45c0ed:  49 83 c7 10           add    $0x10,%r15
+      45c0f1:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
+      45c0f4:  0f 84 13 00 00 00     je     0x45c10d
+      45c0fa:  52                    push   %rdx             \ park them on the
+      45c0fb:  50                    push   %rax             \  return stack
+      45c0fc:  58                    pop    %rax             \ LOOP: take them back
+      45c0fd:  5a                    pop    %rdx
+      45c0fe:  48 ff c0              inc    %rax             \ index+1
+      45c101:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
+      45c104:  74 07                 je     0x45c10d
+      45c106:  52                    push   %rdx
+      45c107:  50                    push   %rax
+      45c108:  e9 ef ff ff ff        jmp    0x45c0fc
+      45c10d:  c3                    ret
 
 The two bounds are built straight into instructions and run once, at entry —
 no call, no inline data to fetch (before 2026-08-15 each was a `call lit`
@@ -171,12 +171,22 @@ same instructions with a different address in them:
 
 So choose between them by meaning and not by speed (`help defining-words`).
 
-**Called through its stub, the same variable costs far more.** That is what
-`execute` does, and what every reference does with `BASICFORTH_OPTIMIZE=0`: the
-`i v !` loop then takes 27 ns a pass. The stub pushes an address that sits
-beside it in memory, and the store lands next to code that is about to run
-again. An x86-64 processor takes that for code changing itself and empties its
-pipeline. A stub that is not called is not in the way.
+**Reached by its stub, a data word costs a little more than a call.** That is what
+`execute` does, and a deferred word with a data word for its action. Measured
+2026-12-23, same laptop, less the empty loop, where `nop` is an empty definition
+and `x` holds the xt:
+
+    nop, by execute          ( x @ execute )              1.3 ns
+    a constant, variable, value or does> child
+                             ( x @ execute drop )         1.5 ns
+    a deferred word          ( x @ execute )              1.8 ns
+
+**A store to a variable just after its stub has run can cost far more.** With
+`BASICFORTH_OPTIMIZE=0` every reference runs the stub. The `i v !` loop then takes
+2 ns a pass or 28, depending on where the variable lies: its body is behind its
+stub, and when the two share a 64-byte cache line, the store lands next to code
+that is about to run again. An x86-64 processor takes that for code changing itself
+and empties its pipeline. A stub that does not run is not in the way.
 
 ## `<=` as a primitive, versus spelling it `> 0=`
 
