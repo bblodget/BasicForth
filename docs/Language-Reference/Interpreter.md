@@ -220,9 +220,9 @@ two disagree outside `create`.) No word gives the address of a value's cell —
 read it by name and write it with `to`.
 
 ## unused ( -- u )
-The number of free bytes left for data: what `allot`, `,` and `create` take, and the
-name of every word you define. There are 64 MB of it. Compiled code has another
-64 MB and the text of compiled strings 4 MB, and neither counts here.
+The number of free bytes left for data: what `allot`, `,`, `variable` and `create` take.
+There are 64 MB of it. Compiled code has another 64 MB, the names of words 16 MB and
+the text of compiled strings 4 MB, and none of those counts here.
 
     unused .          \ e.g. 67000000-ish
 

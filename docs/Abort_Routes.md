@@ -147,7 +147,7 @@ resume at `repl_loop`, abandoning every nesting level at once — but they do
 |---|---|---|
 | `forth_quit` | `QUIT` | **preserved** |
 | `.Lthrow_uncaught` → `.Lthrow_reset` | `THROW`/`ABORT` with no handler | emptied |
-| `dict_full` (`main.s`) | Dictionary exhausted | emptied |
+| `code_full`, `dict_full`, `data_full`, `string_full` (`main.s`) | A region exhausted | emptied |
 | `sigsegv_handler` (`platform_linux.s`) | Guard-page hit on either stack | emptied |
 
 `QUIT` is the exception and reads like it is not: it sits beside the others in

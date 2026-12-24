@@ -362,21 +362,21 @@ A whole definition, end to end:
     > : far-row 80 * + . ;
     > : t dup 3 * + far-row ;
     > dis t
-    t: 56 bytes at 0046C030 (dictionary)
-      46c030:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      46c034:  f9400269  ldr  x9, [x19]  \ dup
-      46c038:  f81f8e69  str  x9, [x19, #-8]!
-      46c03c:  f9400269  ldr  x9, [x19]
-      46c040:  d280006a  mov  x10, #0x3
-      46c044:  9b0a7d29  mul  x9, x9, x10
-      46c048:  f9000269  str  x9, [x19]
-      46c04c:  f8408669  ldr  x9, [x19], #8  \ +
-      46c050:  f940026a  ldr  x10, [x19]
-      46c054:  8b09014a  add  x10, x10, x9
-      46c058:  f900026a  str  x10, [x19]
-      46c05c:  97ffffe9  bl   0x46c000  \ far-row
-      46c060:  a8c17bfd  ldp  x29, x30, [sp], #16
-      46c064:  d65f03c0  ret
+    t: 56 bytes at 0046C090 (dictionary)
+      46c090:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      46c094:  f9400269  ldr  x9, [x19]  \ dup
+      46c098:  f81f8e69  str  x9, [x19, #-8]!
+      46c09c:  f9400269  ldr  x9, [x19]
+      46c0a0:  d280006a  mov  x10, #0x3
+      46c0a4:  9b0a7d29  mul  x9, x9, x10
+      46c0a8:  f9000269  str  x9, [x19]
+      46c0ac:  f8408669  ldr  x9, [x19], #8  \ +
+      46c0b0:  f940026a  ldr  x10, [x19]
+      46c0b4:  8b09014a  add  x10, x10, x9
+      46c0b8:  f900026a  str  x10, [x19]
+      46c0bc:  97ffffe9  bl   0x46c060  \ far-row
+      46c0c0:  a8c17bfd  ldp  x29, x30, [sp], #16
+      46c0c4:  d65f03c0  ret
 
 Line by line: save the link register; the two instructions of `dup`; the 3 and
 the `*` together, a multiply between a load and a store; the four instructions of
@@ -392,11 +392,11 @@ code region. The other case is a primitive, which lives in the binary's
 `.text` and comes with a real symbol:
 
     > dis dup
-    dup: primitive at 00400DA8 (in the binary)
-    0000000000400da8 <forth_dup>:
-      400da8:  f9400269  ldr  x9, [x19]
-      400dac:  f81f8e69  str  x9, [x19, #-8]!
-      400db0:  d65f03c0  ret
+    dup: primitive at 00400DB0 (in the binary)
+    0000000000400db0 <forth_dup>:
+      400db0:  f9400269  ldr  x9, [x19]
+      400db4:  f81f8e69  str  x9, [x19, #-8]!
+      400db8:  d65f03c0  ret
 
 Read TOS, push it back. No prologue, because `dup` calls nothing. `dup` is
 three instructions.

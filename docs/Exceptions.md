@@ -59,7 +59,7 @@ Because a stale handler pointing into an abandoned return stack would be
 memory corruption, every path that abandons the return stack maintains it:
 
 - `repl_loop` zeroes `handler` at the top of every line (this also covers
-  the guard-page fault recovery and `dict_full`, which resume there);
+  the guard-page fault recovery, `dict_full` and its kin, which resume there);
   `quit` and the uncaught-throw reset zero it directly.
 - The compile-error longjmp (`.Lcf_abort`) unwinds only to the innermost
   `forth_interpret_line`, so it *walks the chain*, unlinking just the frames
@@ -83,8 +83,8 @@ command line, unless it has a `catch` armed.
 Stopping at *any* instruction is safe because of what each piece keeps true:
 
 - **The stacks** come from the `catch` frame, or are reset. Nothing the
-  interrupted code had in a register is used, except HERE and LATEST.
-- **HERE and LATEST** live in registers, so the engine must not borrow those
+  interrupted code had in a register is used, except the code pointer and LATEST.
+- **The code pointer and LATEST** live in registers, so the engine must not borrow those
   registers for anything else on the REPL thread. The one place that does
   (`platform_popen`) holds breaks off.
 - **A word being built is HIDDEN** until its last instruction clears the flag.

@@ -157,22 +157,22 @@ Copy `u` bytes from `addr1` to `addr2`, handling overlap correctly.
 
 ## Dictionary space
 
-The names of your words and `create`d data live here, growing upward from `here`.
+The contents of your variables and `create`d data live here, growing upward from `here`.
 Space taken with `allot`/`,` is permanent until a `marker` rolls it back — check
 what's left with `unused`. Prefer the heap (below) for big runtime buffers.
 
-The machine code of your definitions is in another place, 64 MB of its own, and so is
-the text of their strings. So `here` and `,` work the same inside a definition as
+The machine code of your definitions is in another place, 64 MB of its own, and so are
+the text of their strings and the names of your words. So `here` and `,` work the same inside a definition as
 outside it, and never touch its code. A place that runs out says so and drops the
-definition: `dictionary full` for data, `code space full`, `string space full`. One
-definition can have 1 MB of code, and more is refused with `definition too long`.
+definition: `data space full`, `code space full`, `string space full`, or
+`dictionary full` for names. One definition can have 1 MB of code, and more is refused with `definition too long`.
 
 Data cannot be run. A program that jumps to an address in it is ended by the
 system, as with any wild jump.
 
 ## here ( -- addr )
-The next free address for data. New definitions, `,`, and `allot` all
-advance it.
+The next free address for data. `,` and `allot` advance it, and so do `variable`,
+`constant` and the other words that make data. A colon definition does not.
 
     here 8 allot  here swap - .   \ 8
 

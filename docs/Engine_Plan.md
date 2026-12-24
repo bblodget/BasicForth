@@ -697,6 +697,7 @@ deferred words reached through a stub.
    *Built 2026-12-23, below.*
 5. **Headers to a region of their own.** The third pointer in that
    record comes into use; no rollback site changes again.
+   *Built 2026-12-23, below.*
 6. **Code read-only outside of compiling.** A merge of its own, so that a
    writer of finished code that was missed shows as a fault there.
 
@@ -917,9 +918,69 @@ a multiple of 16. ARM64 has `core.fs` at the same 81,844 bytes of data and
 98,892 of code. Resident memory after startup is what it was, 1.3 MB: 132 MB of
 address space cost nothing until they are touched.
 
+### Step 5, Built
+
+*2026-12-23, both architectures.* `docs/Dictionary.md`, "The Regions", has the
+details. In short:
+
+- **Headers have a region of their own,** 16 MB, `HEADER_SPACE_SIZE` in `src/config.inc`,
+  between the strings and the data. It can be read and written and not run.
+- **`header_here` is where the next one goes,** a cell in memory, and
+  `(header-here)` in Forth. It is the fifth cell of the dictionary record, so no
+  rollback site changed. The region table has two more cells, `header_base` and
+  `header_limit`, behind the other six.
+- **A header is a whole number of cells and the next follows at once,**
+  `align8(10 + N) + 24` bytes for a name of N characters. The region holds nothing else, which
+  a test checks by walking all of them.
+- **HERE moves only for data.** `:` and `:noname` leave it alone, and do not align it
+  either. A constant moves it by 16 bytes, a variable by 24.
+- **`CHECK_HEADER` asks for the longest a header can be,** 72 bytes, before anything
+  is written. `dictionary full` is a full header region now, and a full data region
+  says `data space full`.
+- **The capture of a typed line counts every pointer.** Whether a line laid something
+  down is asked of the sum of HERE, the code pointer and the header pointer. With HERE alone, a
+  line that went on with a definition after `[` was left out of what `save` writes.
+- **`dis` takes a body to end at the next data word's record,** or at HERE.
+
+**What step 6 still has to change:**
+
+- What is written in step 4's note about the code region stands. Headers do not add to it.
+- *Headers stay writable.* After `build_header`, a header is written by `;` (the code length
+  and `F2_CLEAN`), `data_stub_close` and `(does>)` (the type code), `immediate` and its
+  kin, and `src_finalize` at the end of the line (the length of the source).
+
+**Speed,** x86-64 laptop, two runs before and two after
+(`tests/bench/split5-laptop.json` is the first of those after):
+
+- **Start-up takes 9.4 ms where it took 10.6.** It runs 0.3% more instructions in 7% fewer
+  cycles, with 42% fewer misses in the first data cache (4.1 million before, 2.4
+  after). Looking up a word walks the headers, and they no longer have data between them.
+- **No program moved for a reason of its own.** `fib`, `siev`, `matrix`, `bubble`, `cd16sim`
+  and `fcp` are within their spread. `mandel` measured 11.4 and 11.7 ms where it was 10.7
+  and 11.1; run 40 times over in one go it takes the same in both builds, 11.1 to 11.4 a
+  time, wherever its code is laid.
+- The rows of single words are within theirs.
+
+These are from the laptop alone.
+
+**Size,** x86-64, in bytes, each region by itself:
+
+| Loaded | Words | Headers | Data | Code | Between | Code in all | Strings |
+|---|---|---|---|---|---|---|---|
+| `core.fs` | 796 | 36,752 | 45,144 | 91,985 | 7,027 | 99,012 | 6,913 |
+| and nine libraries | 1,722 | 81,448 | 63,488 | 192,812 | 15,525 | 208,337 | 17,496 |
+| and `fcp` | 1,218 | 55,960 | 111,168 | 129,974 | 10,843 | 140,817 | 8,611 |
+| and `cd16sim` | 1,086 | 48,640 | 314,524 | 123,327 | 9,906 | 133,233 | 7,414 |
+
+A header averages 46 bytes. Headers and data together are what they were, within 60
+bytes: the 4 bytes that a header is rounded up by are the ones that used to bring the
+next header or the record to a cell boundary. ARM64 has `core.fs` at the same bytes of headers and
+data, and 98,956 of code. Resident memory after startup is what it was, 1.3 MB, with
+16 MB more of address space.
+
 ### What the code assumes today
 
-From a survey of both architectures, 2026-12-21, less what steps 1 to 4 changed.
+From a survey of both architectures, 2026-12-21, less what steps 1 to 5 changed.
 
 **Already in the split's favor:**
 
@@ -933,18 +994,15 @@ From a survey of both architectures, 2026-12-21, less what steps 1 to 4 changed.
 
 **What has to change:**
 
-- HERE covers header and body at once. Every rollback goes through one
-  record, which has a cell for a header pointer; `dict_save` and `dict_restore`
-  have to fill it.
 - The code region has to stay close to `.text`: ARM64's `BL` reaches 128 MB.
 - The code region is readable, writable and executable all the time, and the
   fault handler knows only the stack guard pages.
 - A worker thread has no HERE of its own and may not compile. It does
   write variables, and may run `to` and `is`, which write data.
 - `core.fs` assumes new headers sit at higher addresses than old ones
-  (the directory grouping, the capture of a typed line).
-- `dis` takes a body to end where the next header starts. The unit tests
-  hand-assemble a `forth_lit` call into the code region.
+  (the directory grouping, the capture of a typed line). They do, inside
+  their region.
+- The unit tests hand-assemble a `forth_lit` call into the code region.
 
 **Questions the design has to answer:**
 
@@ -1050,7 +1108,7 @@ documentation before anything relies on them.
 
 - **Ask one place where a region is.** Its start and end come from one
   routine or one pair of cells set at start-up, and not from a label used
-  throughout. The region table does this for all three since step 4.
+  throughout. The region table does this for each region.
 - **Keep the regions at fixed distances from each other,** in one block,
   so that code reaches data the same way wherever the block is.
 - **Compile calls to primitives through one emitter,** so that it can

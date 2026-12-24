@@ -144,12 +144,12 @@ docs/Disassembler.md.
     : next-row 80 + cr ;
     : twice next-row dup next-row ;
     dis twice
-    \ twice: 20 bytes at 0045C080 (dictionary)
-    \   45c080:  e8 eb ff ff ff   call 0x45c070     \ next-row
-    \   45c085:  49 8b 07         mov  (%r15),%rax  \ dup
-    \   45c088:  49 83 ef 08      sub  $0x8,%r15
-    \   45c08c:  49 89 07         mov  %rax,(%r15)
-    \   45c08f:  e9 dc ff ff ff   jmp  0x45c070     \ next-row
+    \ twice: 20 bytes at 0045C0E0 (dictionary)
+    \   45c0e0:  e8 eb ff ff ff   call 0x45c0d0     \ next-row
+    \   45c0e5:  49 8b 07         mov  (%r15),%rax  \ dup
+    \   45c0e8:  49 83 ef 08      sub  $0x8,%r15
+    \   45c0ec:  49 89 07         mov  %rax,(%r15)
+    \   45c0ef:  e9 dc ff ff ff   jmp  0x45c0d0     \ next-row
 
 ## time ( "name" -- )
 The benchmarking front door: run `<name>` and print how long it took, as

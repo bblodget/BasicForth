@@ -157,7 +157,7 @@ which is the regression test in the integration suite.
 
 ## The v1 rule: workers run compiled words only
 
-One dictionary, one `HERE`, one `LATEST`, one `BASE`, one pair of `s"`
+One dictionary, one `HERE`, one place for the next header, one `LATEST`, one `BASE`, one pair of `s"`
 transient buffers, one capture log. None of it is thread-safe, and making
 it all thread-safe is a remodel, not a feature. So v1 draws a loud, honest
 line — the classic Forth answer:
@@ -167,8 +167,9 @@ line — the classic Forth answer:
 > `save`/`load`. They compute, they do I/O
 > on fds they own, and they talk to the main thread through channels.
 
-`HERE` is a cell in memory, so a worker that reads it gets the REPL's. The code
-pointer is a register that only the REPL thread has any use for.
+`HERE` is a cell in memory, so a worker that reads it gets the REPL's, and so is the
+place of the next header. The code pointer is a register that only the REPL thread has
+any use for. A worker that looks a word up reads headers, and never writes one.
 
 Documented as a rule, enforced by nothing (v1) — like `cmove`'s overlap
 direction, it's a sharp tool with a stated grip.

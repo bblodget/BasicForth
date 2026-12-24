@@ -14086,6 +14086,13 @@ rg "...and those of the libraries" "$(printf 'require %s.fs\n' disasm ffi fontco
 $rg_walk
 walk"  "-1 -1 0"
 
+# The tool that says how much of each region is in use adds the headers up too, and
+# stops if they do not come to what their region has.
+hw_check "regions: dictsize.fs measures them" \
+    "($(printf 'marker -m\n: x ;\n5 constant five\ninclude %s\n' "$REPO_ROOT/tests/bench/dictsize.fs" \
+        | BASICFORTH_PATH="$FORTH_LIB" timeout 20 $FORTH 2>&1 \
+        | sed -n 's/^[0-9]* words  [0-9]* headers  [0-9]* data  code: [0-9]* code  [0-9]* between  [0-9]* total  [0-9]* strings$/measured/p'))"  "(measured)"
+
 rg "a thread has the same HERE as the REPL" \
     'require threads.fs
 variable th  : w here th ! ; '\'' w thread drop join 2drop th @ here = . 1 , '\'' w thread drop join 2drop th @ here = .'  "-1 -1"
