@@ -1,45 +1,23 @@
 # Changelog
 
-## Unreleased
+## v0.26.0 — 2026-12-23
 
-Assembly changed on both architectures.
+**Code, headers, data and the text of strings each have a region of
+their own.** In v0.25.0 they lay one after another in a dictionary of
+512 KB. Start-up is faster, there is room for far larger programs, and
+only code can be run. Assembly changed on both architectures.
 
-### Changed: headers have a region of their own
+### Changed: code, headers, data and strings each have a region of their own
 
-A word's header (its name, its flags and where its code is) goes to a
-region of 16 MB for headers alone. The data region holds only what
-`here`, `,`, `c,`, `allot` and `create` work on. This is the fifth part
-of separating code from data.
+A word's machine code goes to a code region and its header (its name, its
+flags and where its code is) to a region for headers. The data region
+holds only what `here`, `,`, `c,`, `allot` and `create` work on, and the
+text of strings has a space of its own (below).
 
-    start-up        11 ms to 10    (laptop)    56 ms to 48    (Pi 400)
+    start-up        19 ms to 10    (laptop)    83 ms to 48    (Pi 400)
 
-Looking up a word walks the headers, and they no longer have data
-between them. Programs run as fast as before on both machines.
-
-What changes for a program:
-
-- **Defining a word no longer moves `here` by its header.** `:` and
-  `:noname` leave `here` alone, and do not align it. A constant, a
-  value, a deferred word or `create` moves it by 16 bytes, a variable
-  by 24. A program that measured a definition by the distance `here`
-  moved gets another number.
-- **`data space full`** is the error for a full data region.
-  `dictionary full` now means there is no room for another header.
-- **Headers cannot be run,** like data and strings.
-- **`dis`** takes a word's data to end where the next data word's
-  begins, since no header lies between them.
-
-### Changed: compiled code has a region of its own
-
-Code, data and the text of strings are in separate regions of memory. A
-word's machine code goes to the code region; what `here`, `,`, `c,`,
-`allot` and `create` work on goes to the data region. This is the fourth
-part of separating code from data.
-
-    start-up        17.8 ms to 11    (laptop)    85 ms to 56    (Pi 400)
-
-Looking up a word walks the headers, and they no longer have code
-between them. Programs run as fast as before on both machines.
+Looking up a word walks the headers, and they no longer have code and
+data between them. Programs run as fast as before on both machines.
 
 What changes for a program:
 
@@ -52,20 +30,28 @@ What changes for a program:
   byte of data, and the definition's code is not touched. A program that
   laid machine code this way has to change. The internal words
   `(code-here)` and `(code,)` are what the tests use for it.
-- **Data cannot be run.** Only the code region and the program's own
-  code are executable; the data region, the string space and the stacks
-  are not. A jump into data ends the program, as any wild jump does.
-- **Two new errors.** `code space full`, when the code region is
-  full. And `definition too long: name`, for a single definition with
-  more than 1 MB of code, on both architectures: an ARM64 conditional
-  branch reaches no further.
+- **Defining a word moves `here` only by its data.** `:` and `:noname`
+  leave `here` alone, and do not align it. A constant, a value, a
+  deferred word or `create` moves it by 16 bytes, a variable by 24. A
+  program that measured a definition by the distance `here` moved gets
+  another number.
+- **Only code can be run.** The code region and the program's own code
+  are executable; the data region, the headers, the string space and
+  the stacks are not. A jump into data ends the program, as any wild
+  jump does.
+- **New errors.** `code space full`, when the code region is full, and
+  `data space full`, when the data region is. `dictionary full` now
+  means there is no room for another header. And `definition too long:
+  name`, for a single definition with more than 1 MB of code, on both
+  architectures: an ARM64 conditional branch reaches no further.
 - **A word that uses `,`, `c,` or `allot` between `[` and `]`** can now
   end in a tail call, and be the target of one.
 - **ARM64:** code that uses a variable, a value or a deferred word is
   one instruction longer, since data is further away. The timings are
   within their spread.
-- **`dis`** shows a word's data at its address in the data region, and on
-  ARM64 names the address an `ADRP` pair builds.
+- **`dis`** shows a word's data at its address in the data region, takes
+  it to end where the next data word's begins, and on ARM64 names the
+  address an `ADRP` pair builds.
 - **`tutorial Machine-Code`:** the step "Data behind the code" is now
   "Data apart from the code".
 
@@ -75,8 +61,7 @@ The text of `s"`, `s\"`, `."`, `c"` and `abort"` is no longer in the code
 of the definition that uses it. It goes to a string space of its own, and
 the code holds two plain numbers, the address and the length. Nothing is
 called to fetch a string, and the numbers can be used directly by the next
-word: `s" abc" nip` compiles the number 3. This is the third part of
-separating code from data.
+word: `s" abc" nip` compiles the number 3.
 
     a string handed to a word        5.2 ns to 0.6    (laptop)
     s" abc" 2drop                    4.5 ns to none   12.4 ns to none
@@ -105,8 +90,7 @@ definition was still open. The fault now drops the whole definition.
 
 These words, and the children of a `does>` word, now share one short piece
 of code and keep what they push in two cells of data beside it. `to`, `is`,
-`defer!` and `does>` write those cells and no longer write into code. This
-is the first part of separating code from data.
+`defer!` and `does>` write those cells and no longer write into code.
 
 A definition that names such a word already compiled it in place, so
 programs run as fast as before. What gains is the word reached another
@@ -120,17 +104,15 @@ way: by `execute`, through a tick, or as the action of a deferred word.
 
 What changes for a program:
 
-- **Each such word takes about 32 bytes more.** `core.fs` takes 181 KB,
-  was 171 (on ARM64 175, was 170).
-- **Start-up is about 1 ms slower** on a laptop, and 88 ms on a Pi 400
-  where it was 83.
+- **Each such word takes about 32 bytes more.** `core.fs` takes 188 KB
+  over the four regions, was 171.
 - **`dis` of such a word** shows the shared code and then its two cells,
   as `\ pushes: 42` and `\ then: return`.
 - **`>body` of a colon word** gave the first number in its code. It gives
   a number that means nothing; the standard defines `>body` only for a
   word made with `create`.
-- **`tutorial Machine-Code`** has a new step, "Data behind the code", and
-  a `does>` example.
+- **`tutorial Machine-Code`** has a new step on where such a word keeps
+  its data, and a `does>` example.
 
 ### Changed: `does>` on a colon definition, and `defer@` on a word that is not deferred, are errors
 
