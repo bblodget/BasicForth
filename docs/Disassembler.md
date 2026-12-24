@@ -9,28 +9,28 @@ on-demand Linux dev module:
 > : sq dup * ;
  ok
 > dis sq
-sq: 24 bytes at 0045C070 (dictionary)
-  45c070:  49 8b 07          mov    (%r15),%rax  \ dup
-  45c073:  49 83 ef 08       sub    $0x8,%r15
-  45c077:  49 89 07          mov    %rax,(%r15)
-  45c07a:  49 8b 07          mov    (%r15),%rax  \ *
-  45c07d:  49 83 c7 08       add    $0x8,%r15
-  45c081:  49 f7 2f          imulq  (%r15)
-  45c084:  49 89 07          mov    %rax,(%r15)
-  45c087:  c3                ret
+sq: 24 bytes at 0045C0D0 (dictionary)
+  45c0d0:  49 8b 07          mov    (%r15),%rax  \ dup
+  45c0d3:  49 83 ef 08       sub    $0x8,%r15
+  45c0d7:  49 89 07          mov    %rax,(%r15)
+  45c0da:  49 8b 07          mov    (%r15),%rax  \ *
+  45c0dd:  49 83 c7 08       add    $0x8,%r15
+  45c0e1:  49 f7 2f          imulq  (%r15)
+  45c0e4:  49 89 07          mov    %rax,(%r15)
+  45c0e7:  c3                ret
 > : cube dup sq * ;
  ok
 > dis cube
-cube: 29 bytes at 0045C090 (dictionary)
-  45c090:  49 8b 07          mov    (%r15),%rax  \ dup
-  45c093:  49 83 ef 08       sub    $0x8,%r15
-  45c097:  49 89 07          mov    %rax,(%r15)
-  45c09a:  e8 d1 ff ff ff    call   0x45c070  \ sq
-  45c09f:  49 8b 07          mov    (%r15),%rax  \ *
-  45c0a2:  49 83 c7 08       add    $0x8,%r15
-  45c0a6:  49 f7 2f          imulq  (%r15)
-  45c0a9:  49 89 07          mov    %rax,(%r15)
-  45c0ac:  c3                ret
+cube: 29 bytes at 0045C0F0 (dictionary)
+  45c0f0:  49 8b 07          mov    (%r15),%rax  \ dup
+  45c0f3:  49 83 ef 08       sub    $0x8,%r15
+  45c0f7:  49 89 07          mov    %rax,(%r15)
+  45c0fa:  e8 d1 ff ff ff    call   0x45c0d0  \ sq
+  45c0ff:  49 8b 07          mov    (%r15),%rax  \ *
+  45c102:  49 83 c7 08       add    $0x8,%r15
+  45c106:  49 f7 2f          imulq  (%r15)
+  45c109:  49 89 07          mov    %rax,(%r15)
+  45c10c:  c3                ret
 > dis dup
 dup: primitive at 00401B00 (in the binary)
 0000000000401b00 <forth_dup>:
@@ -116,13 +116,13 @@ prints those after the code, as what they are:
 > 42 constant answer
  ok
 > dis answer
-answer: 20 bytes at 0045C0B8 (dictionary)
-  45c0b8:  48 8b 05 61 ac 3f 04     mov    0x43fac61(%rip),%rax        # 0x4856d20
-  45c0bf:  49 83 ef 08              sub    $0x8,%r15
-  45c0c3:  49 89 07                 mov    %rax,(%r15)
-  45c0c6:  ff 25 5c ac 3f 04        jmp    *0x43fac5c(%rip)        # 0x4856d28
-  4856d20:  2a 00 00 00 00 00 00 00  \ pushes: 42
-  4856d28:  d0 4e 40 00 00 00 00 00  \ then: return
+answer: 20 bytes at 0045C118 (dictionary)
+  45c118:  48 8b 05 59 06 3f 05     mov    0x53f0659(%rip),%rax        # 0x584c778
+  45c11f:  49 83 ef 08              sub    $0x8,%r15
+  45c123:  49 89 07                 mov    %rax,(%r15)
+  45c126:  ff 25 54 06 3f 05        jmp    *0x53f0654(%rip)        # 0x584c780
+  584c778:  2a 00 00 00 00 00 00 00  \ pushes: 42
+  584c780:  e0 4e 40 00 00 00 00 00  \ then: return
 ```
 
 | First cell | Shown as |
@@ -151,15 +151,15 @@ word that owns the address:
 > : t hits @ lives brain ;
  ok
 > dis t
-t: 35 bytes at 0045C140 (dictionary)
-  45c140:  48 8b 05 21 ac 3f 04   mov    0x43fac21(%rip),%rax        # 0x4856d68  \ hits
-  45c147:  49 83 ef 08            sub    $0x8,%r15
-  45c14b:  49 89 07               mov    %rax,(%r15)
-  45c14e:  48 8b 05 43 ac 3f 04   mov    0x43fac43(%rip),%rax        # 0x4856d98  \ lives
-  45c155:  49 83 ef 08            sub    $0x8,%r15
-  45c159:  49 89 07               mov    %rax,(%r15)
-  45c15c:  ff 15 6e ac 3f 04      call   *0x43fac6e(%rip)        # 0x4856dd0  \ brain
-  45c162:  c3                     ret
+t: 35 bytes at 0045C1A0 (dictionary)
+  45c1a0:  48 8b 05 f1 05 3f 05   mov    0x53f05f1(%rip),%rax        # 0x584c798  \ hits
+  45c1a7:  49 83 ef 08            sub    $0x8,%r15
+  45c1ab:  49 89 07               mov    %rax,(%r15)
+  45c1ae:  48 8b 05 eb 05 3f 05   mov    0x53f05eb(%rip),%rax        # 0x584c7a0  \ lives
+  45c1b5:  49 83 ef 08            sub    $0x8,%r15
+  45c1b9:  49 89 07               mov    %rax,(%r15)
+  45c1bc:  ff 15 ee 05 3f 05      call   *0x53f05ee(%rip)        # 0x584c7b0  \ brain
+  45c1c2:  c3                     ret
 ```
 
 | Address found | Shown as |
@@ -172,8 +172,9 @@ t: 35 bytes at 0045C140 (dictionary)
 
 A constant leaves only its number, so its name is not shown. A number that
 happens to equal one of these addresses is named as if it were one. The body of a
-word ends where the next header starts, so an address past the last byte that was
-allotted may still be named for it, if nothing has been defined since.
+word ends where the record of the next data word starts, or at `here` for the newest. So
+data laid down after a colon definition is named for the `create`d word in front of it,
+and the byte right behind a body may be the next word's cell, and is then named for that.
 
 **A primitive may leave neither a call nor a copy.** With a number or an address in front of
 it, it is compiled as the instructions that do its work (see "Waiting Items" in
@@ -185,17 +186,17 @@ docs/Compiler.md), and there is no name to show for it. What it works on is name
 > : t 4 + v @ 5 v ! buf 16 + c@ ;
  ok
 > dis t
-t: 44 bytes at 0045C1B0 (dictionary)
-  45c1b0:  49 83 07 04            addq   $0x4,(%r15)
-  45c1b4:  48 8b 05 85 ac 3f 04   mov    0x43fac85(%rip),%rax        # 0x4856e40  \ v
-  45c1bb:  49 83 ef 08            sub    $0x8,%r15
-  45c1bf:  49 89 07               mov    %rax,(%r15)
-  45c1c2:  48 c7 05 73 ac 3f 04   movq   $0x5,0x43fac73(%rip)        # 0x4856e40  \ v
-  45c1c9:  05 00 00 00
-  45c1cd:  0f b6 05 bc ac 3f 04   movzbl 0x43facbc(%rip),%eax        # 0x4856e90  \ buf + 16
-  45c1d4:  49 83 ef 08            sub    $0x8,%r15
-  45c1d8:  49 89 07               mov    %rax,(%r15)
-  45c1db:  c3                     ret
+t: 44 bytes at 0045C210 (dictionary)
+  45c210:  49 83 07 04            addq   $0x4,(%r15)
+  45c214:  48 8b 05 b5 05 3f 05   mov    0x53f05b5(%rip),%rax        # 0x584c7d0  \ v
+  45c21b:  49 83 ef 08            sub    $0x8,%r15
+  45c21f:  49 89 07               mov    %rax,(%r15)
+  45c222:  48 c7 05 a3 05 3f 05   movq   $0x5,0x53f05a3(%rip)        # 0x584c7d0  \ v
+  45c229:  05 00 00 00
+  45c22d:  0f b6 05 c4 05 3f 05   movzbl 0x53f05c4(%rip),%eax        # 0x584c7f8  \ buf + 16
+  45c234:  49 83 ef 08            sub    $0x8,%r15
+  45c238:  49 89 07               mov    %rax,(%r15)
+  45c23b:  c3                     ret
 ```
 
 **A comparison in front of `if`, `while` or `until` has no name either.** The two are a
@@ -206,16 +207,16 @@ taken when the answer is false:
 > : t 5 < if 1 else 2 then ;
  ok
 > dis t
-t: 42 bytes at 0045C1E0 (dictionary)
-  45c1e0:  49 83 3f 05           cmpq   $0x5,(%r15)
-  45c1e4:  4d 8d 7f 08           lea    0x8(%r15),%r15
-  45c1e8:  0f 8d 10 00 00 00     jge    0x45c1fe
-  45c1ee:  49 83 ef 08           sub    $0x8,%r15
-  45c1f2:  49 c7 07 01 00 00 00  movq   $0x1,(%r15)
-  45c1f9:  e9 0b 00 00 00        jmp    0x45c209
-  45c1fe:  49 83 ef 08           sub    $0x8,%r15
-  45c202:  49 c7 07 02 00 00 00  movq   $0x2,(%r15)
-  45c209:  c3                    ret
+t: 42 bytes at 0045C240 (dictionary)
+  45c240:  49 83 3f 05           cmpq   $0x5,(%r15)
+  45c244:  4d 8d 7f 08           lea    0x8(%r15),%r15
+  45c248:  0f 8d 10 00 00 00     jge    0x45c25e
+  45c24e:  49 83 ef 08           sub    $0x8,%r15
+  45c252:  49 c7 07 01 00 00 00  movq   $0x1,(%r15)
+  45c259:  e9 0b 00 00 00        jmp    0x45c269
+  45c25e:  49 83 ef 08           sub    $0x8,%r15
+  45c262:  49 c7 07 02 00 00 00  movq   $0x2,(%r15)
+  45c269:  c3                    ret
 ```
 
 ## Idiom-aware listings
@@ -260,12 +261,12 @@ number that is an address in the string space has the text beside it:
 > : hi ." hello" ;
  ok
 > dis hi
-hi: 27 bytes at 0045C210 (dictionary)
-  45c210:  49 83 ef 08           sub    $0x8,%r15
-  45c214:  49 c7 07 df 1e 44 04  movq   $0x4441edf,(%r15)  \ s" hello"
-  45c21b:  49 83 ef 08           sub    $0x8,%r15
-  45c21f:  49 c7 07 05 00 00 00  movq   $0x5,(%r15)
-  45c226:  e9 15 a8 fa ff        jmp    0x406a40  \ type
+hi: 27 bytes at 0045C270 (dictionary)
+  45c270:  49 83 ef 08           sub    $0x8,%r15
+  45c274:  49 c7 07 df 1e 44 04  movq   $0x4441edf,(%r15)  \ s" hello"
+  45c27b:  49 83 ef 08           sub    $0x8,%r15
+  45c27f:  49 c7 07 05 00 00 00  movq   $0x5,(%r15)
+  45c286:  e9 c5 a7 fa ff        jmp    0x406a50  \ type
 ```
 
 On ARM64 the address is built by a `mov` and a `movk`, and the text is beside

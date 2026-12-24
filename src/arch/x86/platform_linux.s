@@ -1348,7 +1348,7 @@ sigsegv_handler:
     call dict_anchor_restore            # R12 and R13 here, and what is in memory
     call drop_partial_header            # begun on an earlier line, it goes too
     mov %r12, GREGS_R12(%rbx)           # R12 = saved LATEST
-    mov %r13, GREGS_R13(%rbx)           # R13 = saved HERE
+    mov %r13, GREGS_R13(%rbx)           # R13 = saved code pointer
 
 .Lsig_done:
     # Return from signal handler — kernel restores modified ucontext

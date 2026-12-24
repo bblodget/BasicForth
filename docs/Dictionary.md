@@ -18,12 +18,12 @@ Offset    Size    Field
 10+N      pad     Padding     .balign 8 (zero bytes to next 8-byte boundary)
 aligned   8       CodePtr     Execution token — address of the code to run
 aligned+8 4       CodeLen     Length of code in bytes (0 for ASM primitives)
++12       8       source      File, length and offset of the definition's text
++20       4       unused
 ```
 
-The code of a colon word starts right behind this, at aligned+20. A constant, a
-variable, a value, a deferred word and any other data word has padding to the next
-8-byte boundary and then the address of its data in between, so its code starts
-at aligned+32. CodePtr is what says where. See "Data Words" in
+The next header starts right behind this, and the code is in a region of its own
+([below](#the-regions)). CodePtr is what says where. See "Data Words" in
 [Defining_Words.md](Defining_Words.md).
 
 ### Alignment
@@ -94,33 +94,46 @@ Two dedicated registers track dictionary state:
 | **code pointer** | X21 | R13 | Where the next machine code goes, in the code region |
 
 Both are callee-saved registers, preserved across C function calls. **HERE**, where
-the next header or data goes, is a cell in memory, `data_here`.
+the next data goes, is a cell in memory, `data_here`, and so is the place of the
+next header, `header_here`.
 
 ## The Regions
 
-What a program adds to the dictionary goes to three regions, by what it is. They
+What a program adds to the dictionary goes to four regions, by what it is. They
 lie side by side in `.bss`, in this order:
 
 | Region | Size | Holds | Next free byte | In `src/config.inc` |
 |---|---|---|---|---|
 | code | 64 MB | machine code, and in front of a data word's stub the address of its record | R13 / X21, `(code-here)` | `CODE_SPACE_SIZE` |
 | strings | 4 MB | the text of strings in definitions ([String_Words.md](String_Words.md)) | `string_here`, `(strings)` | `STRING_SPACE_SIZE` |
-| data | 64 MB | headers, the records of data words, and all that `,` `c,` `allot` and `create` lay down | `data_here`, `here` | `DATA_SPACE_SIZE` |
+| headers | 16 MB | the entry of every word, one behind the other | `header_here`, `(header-here)` | `HEADER_SPACE_SIZE` |
+| data | 64 MB | the records of data words, and all that `,` `c,` `allot` and `create` lay down | `data_here`, `here` | `DATA_SPACE_SIZE` |
 
 The regions are memory that is zero until it is written and takes real pages only
 where it is touched, so the sizes cost nothing until they are used. Only code can be
 executed (see "Where Code Goes" in [Compiler.md](Compiler.md)).
 
 A region cannot borrow from another. A full one is an error, `code space full`,
-`string space full` or `dictionary full` for data, and what was being defined is
-dropped. `unused` reports what is left for data. `core.fs` takes about 82 KB of data
-and 99 KB of code.
+`string space full`, `dictionary full` for headers or `data space full`, and what was
+being defined is dropped. `unused` reports what is left for data. `core.fs` takes about
+99 KB of code, 7 KB of strings, 37 KB of headers and 45 KB of data.
+
+**A header takes `align8(10 + N) + 24` bytes** for a name of N characters: 40 for one
+of up to 6, or for a `:noname`, and 72 for the longest, 31. Headers follow each other
+with nothing in between, so the region has no other bytes in it. A new header is always
+at a higher address than the ones before it.
+
+**HERE moves only for data.** A colon definition or a `:noname` leaves it where it is.
+From a cell boundary, `constant`, `value`, `defer` and `create` move it by 16 bytes, the
+word's record; `variable` by 24, the record and a cell; and `marker` by 56, the record and
+the [dictionary record](Compiler.md#dictionary-records) it goes back to.
 
 **One place says where the regions are.** `regions_init` in `src/arch/*/regions.s` runs
-at startup and fills in the **region table**, six cells in `core.s`:
+at startup and fills in the **region table**, eight cells in `core.s`:
 
 ```
 code_base  code_limit  string_base  string_limit  data_base  data_limit
+header_base  header_limit
 ```
 
 Whatever asks about a region reads the table, and no other file names a region's

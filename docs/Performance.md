@@ -52,27 +52,27 @@ come straight out of the compiled code.
     : b1 1000000000 0 do loop ;
     dis b1
 
-    b1: 62 bytes at 0045C070 (dictionary)
-      45c070:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
-      45c074:  49 c7 07 00 ca 9a 3b  movq   $0x3b9aca00,(%r15)
-      45c07b:  49 83 ef 08           sub    $0x8,%r15        \ push the start
-      45c07f:  49 c7 07 00 00 00 00  movq   $0x0,(%r15)
-      45c086:  49 8b 07              mov    (%r15),%rax      \ DO: pop limit
-      45c089:  49 8b 57 08           mov    0x8(%r15),%rdx   \     and index
-      45c08d:  49 83 c7 10           add    $0x10,%r15
-      45c091:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
-      45c094:  0f 84 13 00 00 00     je     0x45c0ad
-      45c09a:  52                    push   %rdx             \ park them on the
-      45c09b:  50                    push   %rax             \  return stack
-      45c09c:  58                    pop    %rax             \ LOOP: take them back
-      45c09d:  5a                    pop    %rdx
-      45c09e:  48 ff c0              inc    %rax             \ index+1
-      45c0a1:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
-      45c0a4:  74 07                 je     0x45c0ad
-      45c0a6:  52                    push   %rdx
-      45c0a7:  50                    push   %rax
-      45c0a8:  e9 ef ff ff ff        jmp    0x45c09c
-      45c0ad:  c3                    ret
+    b1: 62 bytes at 0045C0D0 (dictionary)
+      45c0d0:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
+      45c0d4:  49 c7 07 00 ca 9a 3b  movq   $0x3b9aca00,(%r15)
+      45c0db:  49 83 ef 08           sub    $0x8,%r15        \ push the start
+      45c0df:  49 c7 07 00 00 00 00  movq   $0x0,(%r15)
+      45c0e6:  49 8b 07              mov    (%r15),%rax      \ DO: pop limit
+      45c0e9:  49 8b 57 08           mov    0x8(%r15),%rdx   \     and index
+      45c0ed:  49 83 c7 10           add    $0x10,%r15
+      45c0f1:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
+      45c0f4:  0f 84 13 00 00 00     je     0x45c10d
+      45c0fa:  52                    push   %rdx             \ park them on the
+      45c0fb:  50                    push   %rax             \  return stack
+      45c0fc:  58                    pop    %rax             \ LOOP: take them back
+      45c0fd:  5a                    pop    %rdx
+      45c0fe:  48 ff c0              inc    %rax             \ index+1
+      45c101:  48 39 c2              cmp    %rax,%rdx        \ reached the limit?
+      45c104:  74 07                 je     0x45c10d
+      45c106:  52                    push   %rdx
+      45c107:  50                    push   %rax
+      45c108:  e9 ef ff ff ff        jmp    0x45c0fc
+      45c10d:  c3                    ret
 
 The two bounds are built straight into instructions and run once, at entry —
 no call, no inline data to fetch (before 2026-08-15 each was a `call lit`

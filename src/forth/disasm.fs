@@ -203,8 +203,11 @@ variable (d-xt)                             \ the listed word's code start
     (latest@)
     begin dup while  2dup (d-owns?) if nip exit then  @  repeat nip ;
 \ The compiler works out `buf 16 +`, so what is compiled can be an address past
-\ the start of a body. A body ends where the next header starts.
+\ the start of a body. A body ends where the record of the next data word starts,
+\ or at HERE. The words in between that are not data words have nothing there.
 variable (d-newer)
+: (d-data-word?) ( nt -- f )
+    (nt-type)  dup 0<>  swap 3 <>  and ;    \ all types but plain and :noname
 : (d-near>nt) ( addr -- n nt | 0 )          \ whose body it is in, and how far
     here (d-newer) !  (latest@)
     begin dup while
@@ -212,7 +215,7 @@ variable (d-newer)
             2dup (nt>cell) @ (d-newer) @ within if
                 swap over (nt>cell) @ - swap exit then
         then
-        dup (d-newer) !  @
+        dup (d-data-word?) if dup (nt>cell) (d-newer) ! then  @
     repeat nip ;
 \ Only where the line holds data and not a place to go: objdump writes `$0x` or
 \ `# 0x` on x86-64, and a second operand, `, 0x`, on ARM64.
@@ -388,8 +391,6 @@ variable (d-p)  variable (d-span)  variable (d-end)
         then
     repeat
     (d-end) @ (d-flush) ;
-: (d-data-word?) ( nt -- f )
-    (nt-type)  dup 0<>  swap 3 <>  and ;    \ all types but plain and :noname
 \ The cells a data word works on. The first is what it pushes: a number, or the
 \ address of a body, or an xt. After it, where the word goes next.
 : (d-pushes.) ( record nt -- )

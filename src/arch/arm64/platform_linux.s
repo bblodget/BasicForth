@@ -1517,7 +1517,7 @@ sigsegv_handler:
     BL dict_anchor_restore             // X21 and X22 here, and what is in memory
     BL drop_partial_header             // begun on an earlier line, it goes too
     STR X22, [X23, #UC_X22]            // X22 = saved LATEST
-    STR X21, [X23, #UC_X21]            // X21 = saved HERE
+    STR X21, [X23, #UC_X21]            // X21 = saved code pointer
 
 .Lsig_done:
     LDP X23, X24, [SP], #16
@@ -1905,7 +1905,7 @@ pipe_tab:     .space PIPE_MAX*16  // (fd, pid) pairs; pid == 0 → slot free
 // than matching an entry that begins with '=', which some systems do produce.
 //
 // A leaf: no BL, so no frame. X2-X6 are scratch (caller-saved), and X19/X21/X22
-// (DSP/HERE/LATEST) are untouched.
+// (DSP/code pointer/LATEST) are untouched.
 .global platform_getenv
 platform_getenv:
     CBZ X1, .Lgenv_none             // empty name: never a match
@@ -1961,7 +1961,7 @@ platform_getenv:
 // of entropy and 5 bytes of stack garbage would look like it worked.
 //
 // A leaf, but it needs 16 bytes of buffer, so it moves SP rather than keeping
-// a frame. X2/X8 are scratch; X19/X21/X22 (DSP/HERE/LATEST) are untouched.
+// a frame. X2/X8 are scratch; X19/X21/X22 (DSP/code pointer/LATEST) are untouched.
 .global platform_random
 platform_random:
     SUB SP, SP, #16

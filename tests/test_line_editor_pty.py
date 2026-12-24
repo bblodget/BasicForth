@@ -748,13 +748,17 @@ for name, line, quick, want in (
 t.close()
 
 # A definition that is stopped half way gives back the string space its strings
-# took, whoever drops it: the prompt, an uncaught break, or CATCH.
+# took, and its header and code, whoever drops it: the prompt, an uncaught break, or
+# CATCH.
 ctrl_c_file("part.fs", ": t  s\" lost lost\"\n  [ 21 2 * . spin ]\n")
 t = Session(); t.until(b"> ")
 for l in (b": old s\" older\" ;", b": kept 7500 31 + ;", b": spin  begin again ;",
           b": inc  s\" " + part.encode() + b"\" included ;",
           b": inc2  ['] inc catch . ;", b"variable n",
-          b": used  (strings) nip n @ - 7000 + . ;", b"(strings) nip n !"):
+          b"variable nh  variable nc  variable nd  variable nl",
+          b": used  (strings) nip n @ - (header-here) nh @ - + (code-here) nc @ - +",
+          b"  here nd @ - + (latest@) nl @ - + 7000 + . ;",
+          b"(strings) nip n !  (header-here) nh !  (code-here) nc !  here nd !  (latest@) nl !"):
     t.run(l)
 lost = (b": t  s\" lost lost\"", b"  .\" more\"")
 said = b"interrupted\r\n> "
@@ -767,7 +771,7 @@ for name, lines, typed, shown, after in (
     t.keys(typed)
     began = t.until(shown) and began
     stopped = t.stop(after)
-    report("a definition stopped %s gives its strings back" % name,
+    report("a definition stopped %s gives back all it took" % name,
            began and stopped and t.run(b"used", b"7000  ok") and t.alive(), t.last)
 report("...and the ones before it are whole",
        t.run(b": new2 s\" ne\" ; new2 type old type", b"neolder ok"), t.last)

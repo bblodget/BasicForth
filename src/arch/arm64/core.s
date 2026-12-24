@@ -176,6 +176,9 @@
 // Source-metadata: byte count of the trailing (SrcId,Len,Off) block, and the
 // SrcId sentinel for assembly primitives.
 .equ SRC_META_BYTES, 8
+// The most a header takes (build_header has the layout): the fixed part and a name
+// of F_LENMASK characters.
+.equ HEADER_MAX, ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
 .equ PRIM_SRCID,     0xFFFF
 
 // Source table: maps a source-id (>=1) to the absolute path of a file loaded by
@@ -188,8 +191,8 @@
 .equ ABS_PATH_MAX,   1024           // getcwd + path build buffer size
 
 
-// CHECK_CODE n, CHECK_DATA n: verify that n more bytes fit in the region, for code
-// or for data. Neither has a guard page.  Clobber X9, X10.
+// CHECK_CODE n, CHECK_DATA n, CHECK_HEADER n: verify that n more bytes fit in the
+// region, for code, for data or for headers. None has a guard page.  Clobber X9, X10.
 .macro CHECK_CODE n
     ADR X9, code_limit
     LDR X9, [X9]
@@ -201,6 +204,15 @@
     ADR X9, data_limit
     LDR X9, [X9]
     ADR X10, data_here
+    LDR X10, [X10]
+    ADD X10, X10, #\n
+    CMP X10, X9
+    B.HI data_full
+.endm
+.macro CHECK_HEADER n
+    ADR X9, header_limit
+    LDR X9, [X9]
+    ADR X10, header_here
     LDR X10, [X10]
     ADD X10, X10, #\n
     CMP X10, X9
@@ -3857,12 +3869,12 @@ forth_find_meta:
 // Where the dictionary is: everything a rollback has to put back, in one record.
 // A record is taken at `:`, at `;`, at every prompt, by MARKER and at the start of
 // the session. These two routines are the only code that knows what is in one, so
-// a region with a pointer of its own is added here and nowhere else. The last cell
-// is for the headers, when they have a region of their own.
+// a region with a pointer of its own is added here and nowhere else.
 .equ DR_LATEST,  0
 .equ DR_HERE,    8
 .equ DR_STRINGS, 16
 .equ DR_CODE,    24
+.equ DR_HEADERS, 32
 .equ DICT_RECORD, 5*CELL
 
 // dict_save — note in the record at X16 where the dictionary is.  Clobbers X17.
@@ -3885,6 +3897,9 @@ dict_save:
     ADR X17, data_here
     LDR X17, [X17]
     STR X17, [X16, #DR_HERE]
+    ADR X17, header_here
+    LDR X17, [X17]
+    STR X17, [X16, #DR_HEADERS]
     STR X21, [X16, #DR_CODE]
     STR X22, [X16, #DR_LATEST]
     RET
@@ -3903,24 +3918,28 @@ dict_restore:
     ADR X17, data_here
     LDR X10, [X16, #DR_HERE]
     STR X10, [X17]
+    ADR X17, header_here
+    LDR X10, [X16, #DR_HEADERS]
+    STR X10, [X17]
     LDR X21, [X16, #DR_CODE]
     LDR X22, [X16, #DR_LATEST]
     RET
 
 // ---------- build_header (internal helper) ----------
-// Parse the next word and create a dictionary header at HERE.
+// Parse the next word and create a dictionary header, in the header region.
 // Notes where the dictionary is for error recovery, updates LATEST to new entry.
 // Entry is marked HIDDEN — caller must clear it when done.
-// On return: HERE is behind the header, X21 = where its code goes, X22 = the new
+// On return: header_here is behind the header, X21 = where its code goes, X22 = the new
 // entry (LATEST).
 // Uses X23-X26 internally (caller must save if needed).
-// Returns: X0=0 on success, X0=1 on error (empty name or dict full).
+// Returns: X0=0 on success, X0=1 on error (empty name). A full region does not return.
 //
 // Dictionary entry layout:
 //   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
-//   [SrcId:2] [Len:2] [Off:4]
-// The header is data. The code is in the code region, and CodePtr says where. It
-// starts on a multiple of 16, so that where a word falls in a cache line depends on
+//   [SrcId:2] [Len:2] [Off:4] [4 bytes not used]
+// That is a whole number of cells, and the next header follows at once: the region
+// holds nothing else. HERE does not move. The code is in the code region, and
+// CodePtr says where. It starts on a multiple of 16, so that where a word falls in a cache line depends on
 // the words before it by whole steps only.
 build_header:
     STP X29, X30, [SP, #-16]!
@@ -4182,7 +4201,7 @@ build_header_anon:
     MOV X23, #0                    // no name bytes (copy loop is skipped)
 
 .Lbh_build:
-    CHECK_DATA 128                  // more than any header takes
+    CHECK_HEADER HEADER_MAX
 
     // Clamp name length
     CMP X24, #F_LENMASK
@@ -4190,11 +4209,9 @@ build_header_anon:
     MOV X24, #F_LENMASK
 .Lbh_len_ok:
 
-    // Align HERE to 8. X10 is HERE until all of the header is written.
-    ADR X10, data_here
+    // X10 is header_here until all of the header is written.
+    ADR X10, header_here
     LDR X10, [X10]
-    ADD X10, X10, #7
-    AND X10, X10, #~7
 
     // Write link pointer
     MOV X25, X10                    // X25 = new entry address
@@ -4248,8 +4265,8 @@ build_header_anon:
     ADR X9, cur_line_off
     LDR X9, [X9]
     STR W9, [X10, #4]            // Off:4
-    ADD X10, X10, #SRC_META_BYTES
-    ADR X9, data_here
+    ADD X10, X10, #SRC_META_BYTES+4 // past metadata, to a cell boundary
+    ADR X9, header_here
     STR X10, [X9]
 
     // Update LATEST
@@ -4264,10 +4281,9 @@ build_header_anon:
     LDP X29, X30, [SP], #16
     RET
 
-// A definition is still open: LATEST is hidden, and its code is being compiled
-// straight into the dictionary at the code pointer. A new header here would land in the
-// MIDDLE of that code -- the outer word would then execute a header as
-// instructions, and `;` would clear HIDDEN on the newcomer instead of on the
+// A definition is still open: LATEST is hidden, and its code is being compiled at
+// the code pointer. The code of a second word would land in the MIDDLE of that code,
+// and `;` would clear HIDDEN on the newcomer instead of on the
 // word being defined, stranding it hidden and unreachable forever.
 //
 // Refuse before touching dict_anchor and dict_open, or the recovery anchor moves
@@ -4313,7 +4329,7 @@ build_header_anon:
 
 // ---------- COLON (Forth-level) ----------
 // ( -- )
-// Parse the next word, create a dictionary header at HERE, and enter
+// Parse the next word, create a dictionary header, and enter
 // compile mode.  The new entry is marked HIDDEN until ; completes it.
 .global forth_colon
 forth_colon:
@@ -4441,7 +4457,7 @@ forth_semicolon:
     STR XZR, [X9]
 
     // A completed definition is a consistent recovery point: a later guard
-    // fault rolls the dictionary back to HERE, not to before this definition
+    // fault rolls the dictionary back to here, not to before this definition
     // (build_header's entry snapshot covers a fault DURING one).
     BL dict_anchor_save
 
@@ -4470,7 +4486,7 @@ forth_semicolon:
     STR X10, [X11]
 
     // Name the definition, copied OUT of the partial header -- .Lcf_abort drops
-    // that header and HERE moves back over it, so err_token must not point into
+    // that header and the next one goes over it, so err_token must not point into
     // reclaimed space. Two guards: F_HIDDEN, because only a header we opened is
     // ours to name, and a non-zero length, because :NONAME builds a real hidden
     // header too (type T_NONAME) with an EMPTY name -- without that test an
@@ -4579,7 +4595,7 @@ forth_tick:
 // ( -- ) Returns status in X0: 0=success, 1=error
 // Caller must set source_addr, source_len, to_in before calling.
 // On error: saves offending token in err_token_addr/err_token_len,
-//           resets STATE and restores LATEST/HERE if compiling.
+//           resets STATE and restores LATEST and the pointers if compiling.
 // On success: cleans up stack, returns 0.
 .global forth_interpret_line
 forth_interpret_line:
@@ -7629,7 +7645,7 @@ forth_dict_restore:
     BL dict_restore
     LDP X29, X30, [SP], #16
     // Re-anchor fault recovery: without this, a guard fault after a forget
-    // (-session/marker/reload) would restore the PRE-forget LATEST/HERE and
+    // (-session/marker/reload) would restore the PRE-forget LATEST and the pointers and
     // resurrect the forgotten words.
     B dict_anchor_save
 
@@ -7728,11 +7744,11 @@ forth_allot:
     ADR X11, data_base
     LDR X11, [X11]
     CMP X10, X11
-    B.LO dict_full
+    B.LO data_full
     ADR X11, data_limit
     LDR X11, [X11]
     CMP X10, X11
-    B.HI dict_full
+    B.HI data_full
     STR X10, [X12]
     RET
 
@@ -9554,11 +9570,19 @@ forth_code_comma:
     MOV X1, X21
     B platform_flush_icache
 
-// (regions) ( -- addr )  The region table, for tools and tests: six cells, the
-// start and the end of code, strings and data.
+// (regions) ( -- addr )  The region table, for tools and tests: eight cells, the
+// start and the end of code, strings, data and headers.
 .global forth_regions
 forth_regions:
     ADR X9, code_base
+    STR X9, [X19, #-CELL]!
+    RET
+
+// (header-here) ( -- addr )  Where the next header goes, for tools and tests.
+.global forth_header_here
+forth_header_here:
+    ADR X9, header_here
+    LDR X9, [X9]
     STR X9, [X19, #-CELL]!
     RET
 
@@ -10196,7 +10220,8 @@ DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
 DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
 DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
 DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_regions
+DEFWORD dict_header_here, "(header-here)", forth_header_here, dict_regions
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -10302,7 +10327,8 @@ guard_page_underflow:
 //                 forward, so an inner `;` leaves it inside the outer definition
 //                 until it is restored. dict_open is the snapshot.
 //   strings       string_here: the inner definition's text follows the outer's.
-//   data          data_here: so do its header, and its data if it is a data word.
+//   data          data_here: so does its data, if it is a data word.
+//   headers       header_here: so does its header.
 //   source spans  cur_source_id and cur_line_off say where the input is, not
 //                 what is open, and are stamped into the header as it is built.
 //                 src_finalize fills in Len at the end of the line, and stops
@@ -10312,7 +10338,7 @@ guard_page_underflow:
 //   an error      il_sp, the CATCH frames and err_pfx/err_token belong to the
 //                 line being interpreted. Every abort path resets this block
 //                 for one definition, the outermost.
-//   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+//   core.fs       the capture log's (pend), (cap-latest) and (cap-used) follow a
 //                 typed group of lines, however many definitions are in it.
 //   the frame     a definition's locals are released by code `;` and EXIT lay
 //                 down from locals_count; the inner one starts from 0.
@@ -10531,17 +10557,20 @@ session_hooks:                      // [0]=session-seed [1]=capture-line [2]=cap
 .global session_mark
 session_mark:                       // session restore point, a dictionary record.
     .space DICT_RECORD              //   LATEST 0 = unset
-.global string_here, data_here
+.global string_here, data_here, header_here
 string_here:                        // where the next compiled string goes
     .quad 0
-data_here:                          // HERE: where the next header or data goes.
+data_here:                          // HERE: where the next data goes.
     .quad 0                         //   Where the next code goes is X21
+header_here:                        // where the next header goes
+    .quad 0
 // The region table: where each region starts and where it ends. regions_init fills
 // it in, and what asks about a region asks here: no other file names one. They are
 // cells so that a test can set a lower limit instead of filling a region. No
 // rollback puts a limit back. (regions) says where the table is, and tests go by
 // the order.
 .global code_base, code_limit, string_base, string_limit, data_base, data_limit
+.global header_base, header_limit
 code_base:                          // machine code
     .quad 0
 code_limit:
@@ -10550,9 +10579,13 @@ string_base:                        // the text of strings in definitions
     .quad 0
 string_limit:
     .quad 0
-data_base:                          // HERE's region: headers and data
+data_base:                          // HERE's region: data
     .quad 0
 data_limit:
+    .quad 0
+header_base:                        // the headers of words
+    .quad 0
+header_limit:
     .quad 0
 .global rp0
 rp0:                                // Return stack pointer at repl_loop entry

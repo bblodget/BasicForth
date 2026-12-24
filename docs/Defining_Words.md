@@ -33,7 +33,7 @@ Every word in the dictionary has this layout:
 The `build_header` helper creates this structure. It is shared by `:`,
 CREATE, and CONSTANT — each calls `build_header` then compiles different code.
 
-The header is in the data region and the code in the code region
+The header is in the header region and the code in the code region
 ([Dictionary.md](Dictionary.md#the-regions)). The code of a colon word starts on a
 multiple of 16. That of a constant, a variable or another data word starts 8 bytes
 behind one, with the address of its record in between. Nothing works out where the
@@ -124,8 +124,7 @@ Offset 12: BR  X10
 - **Whatever has an xt or a header finds the record** through xt-8: `>body`,
   `to`, `is`, `defer!`, `defer@`, `action-of`, `does>`, `dis`, and the compiler.
 - **Nothing assumes where the record is.** `data_stub_close` decides, in one
-  place: at HERE, on a cell boundary, in the data region and right behind the
-  word's header. The ARM64 stub gets
+  place: at HERE, on a cell boundary, in the data region. The ARM64 stub gets
   the address from its own code and so reaches a record at any distance; the
   x86-64 one reaches 2 GB.
 - **An aligned cell** is written and read in one piece on both architectures, so a
@@ -252,13 +251,13 @@ cell. `dis` shows them after the code:
 > 42 myconst answer
  ok
 > dis answer
-answer: 20 bytes at 0045C098 (dictionary)
-  45c098:  48 8b 05 61 ac 3f 04     mov    0x43fac61(%rip),%rax        # 0x4856d00
-  45c09f:  49 83 ef 08              sub    $0x8,%r15
-  45c0a3:  49 89 07                 mov    %rax,(%r15)
-  45c0a6:  ff 25 5c ac 3f 04        jmp    *0x43fac5c(%rip)        # 0x4856d08
-  4856d00:  10 6d 85 04 00 00 00 00  \ pushes: its body
-  4856d08:  80 c0 45 00 00 00 00 00  \ then: does> of myconst
+answer: 20 bytes at 0045C0F8 (dictionary)
+  45c0f8:  48 8b 05 79 06 3f 05     mov    0x53f0679(%rip),%rax        # 0x584c778
+  45c0ff:  49 83 ef 08              sub    $0x8,%r15
+  45c103:  49 89 07                 mov    %rax,(%r15)
+  45c106:  ff 25 74 06 3f 05        jmp    *0x53f0674(%rip)        # 0x584c780
+  584c778:  88 c7 84 05 00 00 00 00  \ pushes: its body
+  584c780:  e0 c0 45 00 00 00 00 00  \ then: does> of myconst
 ```
 
 Without `does>` the last line is `\ then: return`.

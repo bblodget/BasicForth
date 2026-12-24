@@ -4,7 +4,7 @@
 //
 // Register convention (pure memory stack):
 //   X19 = DSP (data stack pointer, points to top item; equals sp0 when empty)
-//   X21 = HERE (next free byte in dictionary)
+//   X21 = code pointer (where the next code goes)
 //   X22 = LATEST (most recent dictionary entry)
 //   SP  = Return stack
 //
@@ -904,7 +904,7 @@ forth_version_str:
 
 // ---------- Error Handlers ----------
 // Stack underflow/overflow are caught by guard pages (SIGSEGV handler
-// in platform_linux.s). The regions for code, data and strings have no guard page:
+// in platform_linux.s). The regions of the dictionary have no guard page:
 // what would write past the end of one comes here instead.
 
 .global string_full
@@ -917,8 +917,13 @@ code_full:
     ADR X0, msg_code_full
     MOV X1, #msg_code_full_len
     B .Ldf_report
+.global data_full
+data_full:
+    ADR X0, msg_data_full
+    MOV X1, #msg_data_full_len
+    B .Ldf_report
 .global dict_full
-dict_full:
+dict_full:                          // no room for a header
     ADR X0, msg_dict_full
     MOV X1, #msg_dict_full_len
 .Ldf_report:
@@ -979,6 +984,8 @@ err_msg:    .ascii "? "
 .equ err_len, . - err_msg
 msg_dict_full:  .ascii "dictionary full\n"
 .equ msg_dict_full_len, . - msg_dict_full
+msg_data_full:  .ascii "data space full\n"
+.equ msg_data_full_len, . - msg_data_full
 msg_code_full:  .ascii "code space full\n"
 .equ msg_code_full_len, . - msg_code_full
 msg_string_full: .ascii "string space full\n"

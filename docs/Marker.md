@@ -30,7 +30,7 @@ cue that the word *removes* things.
 
 ## What gets forgotten
 
-Running the marker restores `HERE` (where the next data goes), the code pointer,
+Running the marker restores `HERE` (where the next data goes), the place of the next header, the code pointer,
 `LATEST` (the newest-word pointer) and the end of the string space to their values
 from just before the marker was created. So everything defined *after* the marker — words, `variable`s,
 `create`d data, the marker itself — is forgotten, and `HERE` returns to exactly

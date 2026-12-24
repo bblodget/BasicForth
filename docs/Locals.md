@@ -444,7 +444,7 @@ alongside the saved DSP; `forth_throw`'s *caught* path restores `lp` from it.
 |---|---|---|
 | `.Lthrow_reset` | `core.s` ~4885 | an **uncaught** throw — resets both stacks |
 | `forth_quit` | `core.s` ~4919 | `QUIT`, which resets the return stack by definition |
-| `dict_full` | `main.s` ~503 | dictionary exhausted, and `string_full` beside it |
+| `dict_full` | `main.s` ~503 | headers full, with `data_full`, `code_full` and `string_full` beside it |
 | `.Lcf_longjmp` | `core.s` ~3123 | the interpret-line error unwind |
 | `.Lsig_recover` | `platform_linux.s` ~534 | guard-page SIGSEGV — stack under/overflow |
 | recovery anchor | `core.s` ~2288, ~2469 | `colon_dsp`/`dict_anchor` restore |

@@ -774,15 +774,15 @@ itself:
 > : sq dup * ;
  ok
 > dis sq
-sq: 24 bytes at 0045C070 (dictionary)
-  45c070:  49 8b 07          mov    (%r15),%rax  \ dup
-  45c073:  49 83 ef 08       sub    $0x8,%r15
-  45c077:  49 89 07          mov    %rax,(%r15)
-  45c07a:  49 8b 07          mov    (%r15),%rax  \ *
-  45c07d:  49 83 c7 08       add    $0x8,%r15
-  45c081:  49 f7 2f          imulq  (%r15)
-  45c084:  49 89 07          mov    %rax,(%r15)
-  45c087:  c3                ret
+sq: 24 bytes at 0045C0D0 (dictionary)
+  45c0d0:  49 8b 07          mov    (%r15),%rax  \ dup
+  45c0d3:  49 83 ef 08       sub    $0x8,%r15
+  45c0d7:  49 89 07          mov    %rax,(%r15)
+  45c0da:  49 8b 07          mov    (%r15),%rax  \ *
+  45c0dd:  49 83 c7 08       add    $0x8,%r15
+  45c0e1:  49 f7 2f          imulq  (%r15)
+  45c0e4:  49 89 07          mov    %rax,(%r15)
+  45c0e7:  c3                ret
  ok
 ```
 

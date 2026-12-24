@@ -2297,6 +2297,12 @@ static void test_type_codes(void)
         { "type code: create 5",      "create w (latest@) 9 + c@", 5 },
         { "type code: does> 6",
           ": mk create does> ; mk w (latest@) 9 + c@", 6 },
+        /* A header is in a region of its own. HERE is for data. */
+        { "header: a colon word's is 40 bytes",
+          "(header-here) : w 1 ; (header-here) swap -", 40 },
+        { "header: ...and it does not move HERE", "here : w 1 ; here swap -", 0 },
+        { "header: a created word's does not move HERE, its record does",
+          "here create w here swap -", 16 },
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         int depth;

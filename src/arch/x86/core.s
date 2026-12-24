@@ -120,6 +120,9 @@
 # Source-metadata: byte count of the trailing (SrcId,Len,Off) block, and the
 # SrcId sentinel for assembly primitives.
 .equ SRC_META_BYTES, 8
+# The most a header takes (build_header has the layout): the fixed part and a name
+# of F_LENMASK characters.
+.equ HEADER_MAX, ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
 .equ PRIM_SRCID,     0xFFFF
 
 # Source table: maps a source-id (>=1) to the absolute path of a file loaded by
@@ -133,8 +136,8 @@
 .equ ABS_PATH_MAX,   1024           # getcwd + path build buffer size
 
 
-# CHECK_CODE n, CHECK_DATA n: verify that n more bytes fit in the region, for code
-# or for data. Neither has a guard page.  Clobber RCX, RDX.
+# CHECK_CODE n, CHECK_DATA n, CHECK_HEADER n: verify that n more bytes fit in the
+# region, for code, for data or for headers. None has a guard page.  Clobber RCX, RDX.
 .macro CHECK_CODE n
     mov code_limit(%rip), %rcx
     lea \n(%r13), %rdx
@@ -145,6 +148,12 @@
     mov data_here(%rip), %rdx
     add $\n, %rdx
     cmp data_limit(%rip), %rdx
+    ja data_full
+.endm
+.macro CHECK_HEADER n
+    mov header_here(%rip), %rdx
+    add $\n, %rdx
+    cmp header_limit(%rip), %rdx
     ja dict_full
 .endm
 
@@ -3588,12 +3597,12 @@ forth_find_meta:
 # Where the dictionary is: everything a rollback has to put back, in one record.
 # A record is taken at `:`, at `;`, at every prompt, by MARKER and at the start of
 # the session. These two routines are the only code that knows what is in one, so
-# a region with a pointer of its own is added here and nowhere else. The last cell
-# is for the headers, when they have a region of their own.
+# a region with a pointer of its own is added here and nowhere else.
 .equ DR_LATEST,  0
 .equ DR_HERE,    8
 .equ DR_STRINGS, 16
 .equ DR_CODE,    24
+.equ DR_HEADERS, 32
 .equ DICT_RECORD, 5*CELL
 
 # dict_save — note in the record at RDX where the dictionary is.  Clobbers RCX.
@@ -3612,6 +3621,8 @@ dict_save:
     mov %rcx, DR_STRINGS(%rdx)
     mov data_here(%rip), %rcx
     mov %rcx, DR_HERE(%rdx)
+    mov header_here(%rip), %rcx
+    mov %rcx, DR_HEADERS(%rdx)
     mov %r13, DR_CODE(%rdx)
     mov %r12, DR_LATEST(%rdx)
     ret
@@ -3628,24 +3639,27 @@ dict_restore:
     mov %rcx, string_here(%rip)
     mov DR_HERE(%rdx), %rcx
     mov %rcx, data_here(%rip)
+    mov DR_HEADERS(%rdx), %rcx
+    mov %rcx, header_here(%rip)
     mov DR_CODE(%rdx), %r13
     mov DR_LATEST(%rdx), %r12
     ret
 
 # ---------- build_header (internal helper) ----------
-# Parse the next word and create a dictionary header at HERE.
+# Parse the next word and create a dictionary header, in the header region.
 # Notes where the dictionary is for error recovery, updates LATEST to new entry.
 # Entry is marked HIDDEN — caller must clear it when done.
-# On return: HERE is behind the header, R13 = where its code goes, R12 = RBX = the
+# On return: header_here is behind the header, R13 = where its code goes, R12 = RBX = the
 # new entry (LATEST).
 # Uses RBX, RBP internally (caller must save if needed).
-# Returns: CF=0 on success, CF=1 on error (empty name or dict full).
+# Returns: CF=0 on success, CF=1 on error (empty name). A full region does not return.
 #
 # Dictionary entry layout:
 #   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
-#   [SrcId:2] [Len:2] [Off:4]
-# The header is data. The code is in the code region, and CodePtr says where. It
-# starts on a multiple of 16, so that where a word falls in a cache line depends on
+#   [SrcId:2] [Len:2] [Off:4] [4 bytes not used]
+# That is a whole number of cells, and the next header follows at once: the region
+# holds nothing else. HERE does not move. The code is in the code region, and
+# CodePtr says where. It starts on a multiple of 16, so that where a word falls in a cache line depends on
 # the words before it by whole steps only.
 build_header:
     testb $F_HIDDEN, 8(%r12)        # a definition is still open?
@@ -3889,7 +3903,7 @@ build_header_anon:
     xor %esi, %esi                  # no name bytes (copy loop is skipped)
 
 .Lbh_build:
-    CHECK_DATA 128                  # more than any header takes
+    CHECK_HEADER HEADER_MAX
 
     # Clamp name length to F_LENMASK (31) max
     cmp $F_LENMASK, %rcx
@@ -3897,11 +3911,8 @@ build_header_anon:
     mov $F_LENMASK, %rcx
 .Lbh_len_ok:
 
-    # Align HERE to 8 before starting new entry. RDI is HERE until all of it is
-    # written.
-    mov data_here(%rip), %rdi
-    add $7, %rdi
-    and $~7, %rdi
+    # RDI is header_here until all of the header is written.
+    mov header_here(%rip), %rdi
 
     # Write link pointer (8 bytes) — points to old LATEST
     mov %r12, (%rdi)
@@ -3960,8 +3971,8 @@ build_header_anon:
     movw $0, 2(%rdi)               # Len:2 (filled at finalize)
     mov cur_line_off(%rip), %rax
     mov %eax, 4(%rdi)             # Off:4
-    add $SRC_META_BYTES, %rdi       # past metadata
-    mov %rdi, data_here(%rip)
+    add $SRC_META_BYTES+4, %rdi     # past metadata, to a cell boundary
+    mov %rdi, header_here(%rip)
 
     # Update LATEST
     mov %rbx, %r12                  # LATEST = new entry (still HIDDEN)
@@ -3973,10 +3984,9 @@ build_header_anon:
     stc                             # error
     ret
 
-# A definition is still open: LATEST is hidden, and its code is being compiled
-# straight into the dictionary at the code pointer. A new header here would land in the
-# MIDDLE of that code -- the outer word would then execute a header as
-# instructions, and `;` would clear HIDDEN on the newcomer instead of on the
+# A definition is still open: LATEST is hidden, and its code is being compiled at
+# the code pointer. The code of a second word would land in the MIDDLE of that code,
+# and `;` would clear HIDDEN on the newcomer instead of on the
 # word being defined, stranding it hidden and unreachable forever.
 #
 # Refuse before touching dict_anchor and dict_open, or the recovery anchor moves
@@ -4014,7 +4024,7 @@ build_header_anon:
     # errors and leaves the dictionary alone -- but a definition is open by
     # definition here, so its header would stay LATEST and stay HIDDEN, and
     # this very guard would then refuse EVERY later definition: the session
-    # could never define another word. .Lcf_abort rolls LATEST/HERE back to
+    # could never define another word. .Lcf_abort rolls LATEST and the pointers back to
     # the anchor, which still points before the open definition precisely
     # because the guard refused before touching it.
     #
@@ -4027,7 +4037,7 @@ build_header_anon:
 
 # ---------- COLON (Forth-level) ----------
 # ( -- )
-# Parse the next word, create a dictionary header at HERE, and enter
+# Parse the next word, create a dictionary header, and enter
 # compile mode.  The new entry is marked HIDDEN until ; completes it.
 .balign 16
 .global forth_colon
@@ -4120,7 +4130,7 @@ forth_semicolon:
     # Return to interpret mode
     movq $0, state(%rip)
     # A completed definition is a consistent recovery point: a later guard
-    # fault rolls the dictionary back to HERE, not to before this definition
+    # fault rolls the dictionary back to here, not to before this definition
     # (build_header's entry snapshot covers a fault DURING one).
     jmp dict_anchor_save
 
@@ -4144,7 +4154,7 @@ forth_semicolon:
     mov %rdx, err_pfx_len(%rip)
 
     # Name the definition, copied OUT of the partial header -- .Lcf_abort drops
-    # that header and HERE moves back over it, so err_token must not point into
+    # that header and the next one goes over it, so err_token must not point into
     # reclaimed space. Two guards: F_HIDDEN, because only a header we opened is
     # ours to name, and a non-zero length, because :NONAME builds a real hidden
     # header too (type T_NONAME) with an EMPTY name -- without that test an
@@ -4248,7 +4258,7 @@ forth_tick:
 # ( -- ) Returns status in RAX: 0=success, 1=error
 # Caller must set source_addr, source_len, to_in before calling.
 # On error: saves offending token in err_token_addr/err_token_len,
-#           resets STATE and restores LATEST/HERE if compiling.
+#           resets STATE and restores LATEST and the pointers if compiling.
 # On success: cleans up stack, returns 0.
 .balign 16
 .global forth_interpret_line
@@ -7000,7 +7010,7 @@ forth_dict_restore:
     add $CELL, %r15
     call dict_restore
     # Re-anchor fault recovery: without this, a guard fault after a forget
-    # (-session/marker/reload) would restore the PRE-forget LATEST/HERE and
+    # (-session/marker/reload) would restore the PRE-forget LATEST and the pointers and
     # resurrect the forgotten words.
     jmp dict_anchor_save
 
@@ -7101,9 +7111,9 @@ forth_allot:
     # Bounds check: data_base <= HERE + n <= data_limit
     add data_here(%rip), %rax       # RAX = HERE + n
     cmp data_base(%rip), %rax
-    jb dict_full
+    jb data_full
     cmp data_limit(%rip), %rax
-    ja dict_full
+    ja data_full
     mov %rax, data_here(%rip)
     ret
 
@@ -8806,12 +8816,21 @@ forth_code_comma:
 .Lcode_comma_done:
     ret
 
-# (regions) ( -- addr )  The region table, for tools and tests: six cells, the
-# start and the end of code, strings and data.
+# (regions) ( -- addr )  The region table, for tools and tests: eight cells, the
+# start and the end of code, strings, data and headers.
 .balign 16
 .global forth_regions
 forth_regions:
     lea code_base(%rip), %rax
+    sub $CELL, %r15
+    mov %rax, (%r15)
+    ret
+
+# (header-here) ( -- addr )  Where the next header goes, for tools and tests.
+.balign 16
+.global forth_header_here
+forth_header_here:
+    mov header_here(%rip), %rax
     sub $CELL, %r15
     mov %rax, (%r15)
     ret
@@ -9409,7 +9428,8 @@ DEFWORD dict_compile_name,"(compile-name)",forth_compile_name,dict_optimize
 DEFWORD dict_code_here,   "(code-here)",  forth_code_here,   dict_compile_name
 DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
 DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
-DEFWORD dict_throw,       "throw",        forth_throw,       dict_regions
+DEFWORD dict_header_here, "(header-here)", forth_header_here, dict_regions
+DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -9518,7 +9538,8 @@ guard_page_underflow:
 #                 forward, so an inner `;` leaves it inside the outer definition
 #                 until it is restored. dict_open is the snapshot.
 #   strings       string_here: the inner definition's text follows the outer's.
-#   data          data_here: so do its header, and its data if it is a data word.
+#   data          data_here: so does its data, if it is a data word.
+#   headers       header_here: so does its header.
 #   source spans  cur_source_id and cur_line_off say where the input is, not
 #                 what is open, and are stamped into the header as it is built.
 #                 src_finalize fills in Len at the end of the line, and stops
@@ -9528,7 +9549,7 @@ guard_page_underflow:
 #   an error      il_rsp, the CATCH frames and err_pfx/err_token belong to the
 #                 line being interpreted. Every abort path resets this block
 #                 for one definition, the outermost.
-#   core.fs       the capture log's (pend), (cap-latest) and (cap-here) follow a
+#   core.fs       the capture log's (pend), (cap-latest) and (cap-used) follow a
 #                 typed group of lines, however many definitions are in it.
 #   the frame     a definition's locals are released by code `;` and EXIT lay
 #                 down from locals_count; the inner one starts from 0.
@@ -9743,17 +9764,20 @@ session_hooks:                      # [0]=session-boot [1]=capture-line [2]=capt
 .global session_mark
 session_mark:                       # session restore point, a dictionary record.
     .space DICT_RECORD              #   LATEST 0 = unset
-.global string_here, data_here
+.global string_here, data_here, header_here
 string_here:                        # where the next compiled string goes
     .quad 0
-data_here:                          # HERE: where the next header or data goes.
+data_here:                          # HERE: where the next data goes.
     .quad 0                         #   Where the next code goes is R13
+header_here:                        # where the next header goes
+    .quad 0
 # The region table: where each region starts and where it ends. regions_init fills
 # it in, and what asks about a region asks here: no other file names one. They are
 # cells so that a test can set a lower limit instead of filling a region. No
 # rollback puts a limit back. (regions) says where the table is, and tests go by
 # the order.
 .global code_base, code_limit, string_base, string_limit, data_base, data_limit
+.global header_base, header_limit
 code_base:                          # machine code
     .quad 0
 code_limit:
@@ -9762,9 +9786,13 @@ string_base:                        # the text of strings in definitions
     .quad 0
 string_limit:
     .quad 0
-data_base:                          # HERE's region: headers and data
+data_base:                          # HERE's region: data
     .quad 0
 data_limit:
+    .quad 0
+header_base:                        # the headers of words
+    .quad 0
+header_limit:
     .quad 0
 .global rp0
 rp0:                                # Return stack pointer at repl_loop entry

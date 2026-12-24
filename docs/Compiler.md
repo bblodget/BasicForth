@@ -309,7 +309,7 @@ stops it before it has written anything.
 - the calls the compiler lays down itself, such as the `over` and `=` of `of`.
 
 **At the end of a definition** a copy is not a call, so there is nothing to turn
-into a jump. HERE has moved past `tail_end`, and the definition ends in a return.
+into a jump. The code pointer has moved past `tail_end`, and the definition ends in a return.
 It leaves the definition [clean](#which-callees-are-safe) or not, as the call would.
 
 **No record is kept** of what was copied. `dis` finds the name by comparing the
@@ -370,7 +370,7 @@ still inside the dictionary, so `buf 16 +` is an address and `end buf -` a numbe
 anything that could tell the difference:** a call, a branch, a place where a branch
 lands, a local, a value or a deferred word, any immediate word, and the end of
 the line. The queue is empty whenever anything but the interpreter's own loop
-runs, so a program that looks at HERE, or lays down bytes, sees what it would
+runs, so a program that looks at the code pointer, or lays down code, sees what it would
 have seen without a queue.
 
 | Where | What it covers |
@@ -668,8 +668,8 @@ When `:` executes, it:
 1. Notes where the dictionary is, for error recovery (see
    [Dictionary Records](#dictionary-records))
 2. Parses the next word (the new word's name)
-3. Aligns HERE to 8 bytes, and the code pointer to 16
-4. Builds a dictionary header at HERE, in the data region:
+3. Aligns the code pointer to 16
+4. Builds a dictionary header at `header_here`, in the header region:
    - Link pointer (8 bytes) = current LATEST
    - Flags+len byte (1 byte) with F_HIDDEN set, and Flags2 (1 byte)
    - Name, lowercased (N bytes)
@@ -750,8 +750,8 @@ interpreter:
 
 1. Prints the error message (`? token`)
 2. Resets STATE to 0 (interpreting)
-3. Puts LATEST, HERE, the code pointer and the string pointer back to where they
-   were before `:` started building the header
+3. Puts LATEST, HERE, the header pointer, the code pointer and the string pointer back
+   to where they were before `:` started building the header
 
 This per-definition rollback ensures that:
 
@@ -780,7 +780,7 @@ them all. A record holds them, `DICT_RECORD` bytes:
 | `DR_HERE` | HERE, the end of the data region in use |
 | `DR_STRINGS` | the end of the string region in use |
 | `DR_CODE` | the code pointer, the end of the code region in use |
-| one more | not in use: for the headers, when they have a region of their own |
+| `DR_HEADERS` | the end of the header region in use |
 
 `dict_save` fills one in and `dict_restore` goes back to it. **They are the only
 code that knows what is in a record,** so another pointer means a change to those
@@ -805,8 +805,8 @@ and is dropped again.
 ## Where Code Goes
 
 Machine code has a region of its own, 64 MB (`CODE_SPACE_SIZE` in `src/config.inc`),
-apart from the text of strings and from data. [Dictionary.md](Dictionary.md#the-regions)
-describes all three. The register that every emitter writes through (R13 on x86-64, X21
+apart from the text of strings, from headers and from data. [Dictionary.md](Dictionary.md#the-regions)
+describes all four. The register that every emitter writes through (R13 on x86-64, X21
 on ARM64) is the **code pointer**. HERE is a cell in memory, `data_here`, and no
 emitter uses it.
 
@@ -822,7 +822,7 @@ emitter uses it.
   dropped.
 - **The code region is readable, writable and executable,** which
   `platform_init_guard_pages` asks of `mprotect` at startup. The data region, the
-  strings and the stack are not executable. A program that jumps into data ends as
+  headers, the strings and the stack are not executable. A program that jumps into data ends as
   any wild jump does, with a segmentation fault.
 - **Code starts on a multiple of 16.** What a word does to a loop's place in the
   cache lines is then a whole step or nothing.
@@ -893,7 +893,7 @@ The block is not everything. A nested definition also has to deal with:
 - **LATEST.** The open header is LATEST with `F_HIDDEN` set. `build_header`
   refuses to start a definition while one is open, `;` clears the flag on
   LATEST, and `drop_partial_header` unlinks one hidden header, not two.
-- **HERE.** The inner code lands in the middle of the outer code, which has to
+- **The code pointer.** The inner code lands in the middle of the outer code, which has to
   jump over it.
 - **The string pointer.** The inner definition's text follows the outer's, which is
   no trouble unless the outer one is given up and the inner one kept.
@@ -911,7 +911,7 @@ The block is not everything. A nested definition also has to deal with:
   the file began. `forth_included` keeps them in its own frame.
 - **An error.** Every abort path resets the block for one definition, the
   outermost.
-- **The capture log.** `(pend)`, `(cap-latest)` and `(cap-here)` in `core.fs`
+- **The capture log.** `(pend)`, `(cap-latest)` and `(cap-used)` in `core.fs`
   follow a typed group of lines, not a definition.
 - **The locals frame.** `;` and `exit` compile the code that releases it from
   `locals_count`, so the inner definition starts from 0.
@@ -930,7 +930,7 @@ internally:
 | `wait_flag`       | 5-24 bytes    | 4-32 bytes    | Compile a comparison that waits as its flag |
 | `compile_test`    | 14-23 bytes   | 8-28 bytes    | The branch of `if`, `while` and `until`, with a comparison if one waits |
 | `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operand built in |
-| `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at HERE       |
+| `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at the code pointer |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |
 | `tail_judge`      | nothing       | nothing       | Decide that for a word, from its header |
 | `compile_return`  | 1 byte, or 5 for the call's 5 | 8 bytes, or 8 for the call's 4 | The way out of a definition: a return, or a jump in place of the last call |
