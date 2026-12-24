@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Changed: on x86-64 a definition checks for a stack item once
+
+A word that touches no memory has a load in front of it that checks its
+items are there. On x86-64 the compiler now leaves that load out where
+the code before it, in the same definition, has already shown that they
+are: `1+ 1+ 1+` checks once. On the laptop, in ms:
+
+    fib     20.1 to 18.6     mandel   11.8 to 11.2     fcp   157 to 152
+    matrix  2.76 to 2.31     cd16sim  79.4 to 74.8
+
+The sieve and `bubble` are within 1% of what they were.
+
+- **A program computes what it did, and stack underflow is reported as
+  before:** by the word that found too few items, before it changed
+  anything. The compiler starts counting afresh in each definition,
+  after a call and wherever a branch lands.
+- **`dis` shows fewer instructions.** `help x86-stack` has an example.
+- **Compiled code is smaller.** `core.fs` takes 94,471 bytes of code
+  where it took 96,876.
+- **ARM64 is as it was,** and so is `BASICFORTH_OPTIMIZE=0` on both.
+
 ## v0.27.0 — 2026-12-24
 
 ### Changed: the top of the data stack is in a register
