@@ -186,7 +186,21 @@ carry no such limit and run in parallel freely.
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
       after the split track, on both architectures, with underflow kept
       exact by a probe load** (*decided 2026-12-23*; `docs/Engine_Plan.md`,
-      step 8). ARM64 first. Measured:
+      step 8). **ARM64 is DONE** (*2026-12-23*, `engine/tos-arm64`): the
+      top item is in X20. On the Pi 400 the seven programs take 0.39 to
+      0.67 of their step 5 times, and `i 1+ 1+ 1+ 1+ drop` went from
+      13.4 ns to 0.5. `make gates-all` and the Pi passed with the
+      optimizations on and off. `docs/Engine_Plan.md`, "Step 8 on
+      ARM64, Built". **x86-64 is next,** with R14; if a program comes
+      out slower on the laptop it is not merged before Brandon has
+      seen the numbers.
+  - Left out on ARM64, on purpose: a push right after a drop still
+    stores what the drop loaded, and `1+ 1+ 1+` probes three times.
+  - Tried on the Pi and not built: one load pair that does the probe
+    and the pop of a two-item word (`+` in two instructions where it
+    has three). The programs came within 4% either way, except
+    `cd16sim`, 27% slower. Branch `scratch/tos-ldp`, not merged.
+  - Measured before the build:
       Branch `scratch/tos-experiment` (not merged) has nine kernels
       built by hand both ways, a harness and `scratch/tos/REPORT.md`.
       With the register, on the Pi 400: 0.53x to 0.61x on `fib`,

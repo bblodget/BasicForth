@@ -94,10 +94,12 @@ step 1 was not timed there on three of the programs.
 | 6. Compare and branch | 228 | 508 | 32.5 | 408 | 168 | 652 | 1845 |
 | 7. Primitives copied | 181 | 450 | 32.4 | 395 | 163 | 675 | 1800 |
 | 8. No saved return address | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
-| Of v0.24.0 | 0.61 | 0.77 | 0.59 | 0.39 | 0.84 | 0.50 | 0.46 |
+| 13. Top of stack in a register | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
+| Of v0.24.0 | 0.38 | 0.53 | 0.36 | 0.24 | 0.33 | 0.32 | 0.20 |
 
-The laptop ended at 0.07 to 0.25 of its starting times and the Pi at 0.39
-to 0.84. Most of the difference is step 7.
+The laptop ended at 0.07 to 0.25 of its starting times and the Pi at 0.20
+to 0.53. Step 7 did most of it on the laptop and step 13 on the Pi; step
+13 is not built on x86-64 yet.
 
 ## The Techniques
 
@@ -423,6 +425,52 @@ lookup has to walk past.
   the lines that finished the definition were left out of what `save`
   writes. The test now adds up every pointer.
 
+### 13. The Top of the Stack in a Register (ARM64)
+
+Step 8 of the engine plan. On ARM64 the top item of the data stack is in
+the register X20, and X19 points to the second item. `1+` was a load, an
+add and a store; now it is an add, behind one load that checks an item is
+there. x86-64 is not changed yet.
+
+| Pi 400, in ms | Before | After | |
+|---|---|---|---|
+| fib | 180 | 111 | 0.62 |
+| siev | 461 | 308 | 0.67 |
+| matrix | 29.9 | 18.1 | 0.60 |
+| bubble | 412 | 249 | 0.60 |
+| mandel | 151 | 59 | 0.39 |
+| cd16sim | 636 | 411 | 0.65 |
+| fcp | 1734 | 756 | 0.44 |
+
+- **This is what step 7 did not give the Pi.** `i 1+ 1+ 1+ 1+ drop` took
+  13.4 ns over the empty loop with the primitives called and with them
+  copied. It takes 0.5 ns now. A store to the top of the stack followed
+  by a load of it cost the Pi about 3 ns each time, and the laptop
+  nearly nothing.
+- **Stack underflow is still exact.** The depth is `(sp0 - X19) / 8` as
+  before, and the first push onto an empty stack stores whatever X20
+  holds in a spare cell. A word that takes N items reads the cell that
+  can be read only if there are N, before it stores anything; a word
+  with no such read of its own has a load into the zero register, the
+  probe. 596 tests ask for an underflow, typed and compiled, and check
+  that memory is unchanged.
+- **The probe is cheap on the Pi.** The kernels written by hand had put
+  it at 2 to 10 points. `fib`, `bubble` and the sieve came out at 0.60 to
+  0.67 with it; the kernels had said 0.53 to 0.61.
+- **A pop got longer and most other things shorter.** `if` is three
+  instructions where it was two, and `v !` four where it was three. `+`
+  is three where it was four, `4 +` two where it was three, and `drop`
+  one. The compiled code of `core.fs` went from 91,004 bytes to 87,032.
+- **Where the stack is handed on, X20 goes with X19:** `catch` and
+  `throw`, an abandoned definition, a call into C, a worker's start.
+  `catch` needs no store of its own: popping the xt leaves the item
+  under it in the cell where `throw` looks for it.
+- **Not done:** a push right after a `drop` stores what the `drop` just
+  loaded, and `1+ 1+ 1+` probes three times.
+- **Tried and not built:** one load pair for the probe and the pop of a
+  two-item word. The programs came within 4% either way, except
+  `cd16sim`, 27% slower.
+
 ## Where Code Sits
 
 Several results on the laptop turned on where code or data landed in
@@ -459,7 +507,8 @@ The Pi showed none of these.
   `r@`, and any callee whose own body has no return-stack word. Each
   changed what a program printed (step 4).
 - **An earlier top-of-stack register,** removed in April 2026. It missed
-  some stack underflows, and its `depth` was wrong.
+  some stack underflows, and its `depth` was wrong. Step 13 keeps both
+  right.
 
 ## Still Open
 
@@ -498,33 +547,27 @@ result. Its runs spread by 9 to 34 ms.
 |---|---|---|---|---|---|---|---|
 | BasicForth v0.24.0 | 294 | 585 | 50.7 | 1030 | 178 | 1299 | 3824 |
 | BasicForth v0.25.0 | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
+| BasicForth after step 13 | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
   by 1.6 to 3.3 times: further behind than on the laptop.
-- `i 1+ 1+ 1+ 1+ drop` takes 13.3 ns in BasicForth there and 0.9 ns in
+- `i 1+ 1+ 1+ 1+ drop` takes 13.3 ns in v0.25.0 there and 0.9 ns in
   Gforth.
+- After step 13 BasicForth is ahead on `fib`, `mandel`, `cd16sim` and
+  `fcp`, and behind on the sieve, `bubble` and `matrix` by 1.3 to 2.0
+  times. `i 1+ 1+ 1+ 1+ drop` takes 0.5 ns.
 
 ## What Comes Next
 
-**The top of the stack in a register** (step 8 of the plan, decided
-2026-12-23, to be built after the split of code and data). Nine kernels
-were written by hand both ways first (`scratch/tos/REPORT.md` on the
-branch `scratch/tos-experiment`). With the register, and one extra load
-that keeps stack underflow exact:
-
-| | Pi 400 | Laptop |
-|---|---|---|
-| `i 1+ 1+ 1+ 1+ drop` | 0.26 | 0.55 without the load |
-| `fib` | 0.61 | 0.91 without the load |
-| `bubble` | 0.56 | 0.86 without the load |
-| the sieve | 0.63 | 0.89 without the load |
-
-Two small kernels were slower on the laptop with the register (1.08 and
-1.19). So the machines are expected to trade places: what step 7 gave
-the laptop, this gives the Pi. By those figures `fib` on the Pi would
-pass Gforth 1.0.2, and `bubble` and the sieve would close most of the
-distance.
+**The top of the stack in a register on x86-64,** the other half of step
+13, with R14. Nine kernels were written by hand both ways before either
+half was built (`scratch/tos/REPORT.md` on the branch
+`scratch/tos-experiment`). On the laptop they gave, without the load
+that keeps underflow exact: 0.55 on `i 1+ 1+ 1+ 1+ drop`, 0.91 on `fib`,
+0.86 on `bubble`, 0.89 on the sieve, and two small kernels slower (1.08
+and 1.19). For the Pi they gave 0.53 to 0.61 on the three programs, and
+the build came to 0.60 to 0.67.
 
 ## Doing It Again
 

@@ -691,6 +691,31 @@ has the layout and the rules. In short:
   plain `if` grew from 8 bytes to 12, and `v !` from 12 to 16. `+` went from 16 to
   12, `4 +` from 12 to 8, `drop` from 8 to 4, and an `i` stayed at 8.
 
+On the Pi 400 (`tests/bench/tos-pi400.json`, against
+`split5-pi400.json`), in ms:
+
+| | Before | After | |
+|---|---|---|---|
+| fib | 180.4 | 111.4 | 0.62x |
+| siev | 460.8 | 307.5 | 0.67x |
+| matrix | 29.9 | 18.1 | 0.60x |
+| bubble | 411.5 | 248.7 | 0.60x |
+| mandel | 150.9 | 59.3 | 0.39x |
+| cd16sim | 636.5 | 410.6 | 0.65x |
+| fcp | 1734 | 756 | 0.44x |
+
+`i 1+ 1+ 1+ 1+ drop` takes 0.5 ns over the empty loop where it took 13.4,
+and `i 4 + drop`, `i dup drop drop` and `pair 2@ 2drop` measure as the
+empty loop. The rows that call a data word through its stub (`dcon drop`,
+`dval drop`) take 0.4 ns more than before, and `ddfr` 1 ns more. Start-up
+is 45.9 ms, from 48.0. The kernels written by hand before the build had
+given 0.53x to 0.61x on `fib`, `bubble` and the sieve.
+
+**One load pair for the probe and the pop was tried and not built.**
+`LDP X9, XZR, [X19], #8` does both for a word that takes two items, so `+`
+is two instructions where it has three. On the Pi the programs came within
+4% either way, and `cd16sim` took 520 ms where it takes 411.
+
 Two things are left out, and this is where they would pay:
 
 - **A push right after a drop.** `drop 5` loads the new top and stores it again.
