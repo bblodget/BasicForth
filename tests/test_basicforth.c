@@ -40,6 +40,10 @@ extern void forth_two_store(void);
 extern void forth_two_fetch(void);
 extern void forth_cfetch(void);
 extern void forth_cstore(void);
+extern void forth_cmove(void);
+extern void forth_cmove_down(void);
+extern void forth_move(void);
+extern void forth_fill(void);
 extern void forth_emit(void);
 extern void forth_key(void);
 extern void forth_accept(void);
@@ -1514,6 +1518,89 @@ static void test_two_fetch(void)
              dsp_out[0], dsp_out[1], stack_depth(dsp_out));
 }
 
+/* What the words that copy mean, a byte at a time. */
+static void ref_cmove(uint8_t *a, uint8_t *b, int64_t u)
+{
+    for (int64_t i = 0; i < u; i++) ((volatile uint8_t *)b)[i] = a[i];
+}
+
+static void ref_cmove_down(uint8_t *a, uint8_t *b, int64_t u)
+{
+    while (u > 0) { u--; ((volatile uint8_t *)b)[u] = a[u]; }
+}
+
+static void ref_move(uint8_t *a, uint8_t *b, int64_t u)
+{
+    if (u > 0) memmove(b, a, u);
+}
+
+static const int64_t copy_lengths[] = {
+    INT64_MIN, -8, -1, 0, 1, 7, 8, 9, 15, 16, 17, 100, 300 };
+#define N_LENGTHS (sizeof copy_lengths / sizeof copy_lengths[0])
+
+/* Every length, with the destination from 110 bytes below the source to 110 above.
+ * The whole of the buffer is compared, and 77 is under the operands. */
+static void copy_case(const char *name, void (*fn)(void),
+                      void (*ref)(uint8_t *, uint8_t *, int64_t))
+{
+    uint8_t got[600], want[600];
+    int64_t *dsp_in, *dsp_out;
+    for (unsigned n = 0; n < N_LENGTHS; n++)
+        for (int off = -110; off <= 110; off++) {
+            int64_t u = copy_lengths[n];
+            for (int i = 0; i < 600; i++) got[i] = want[i] = (i * 167 + (i >> 3)) & 0xFF;
+            dsp_in = stack_top();
+            *(--dsp_in) = 77;
+            *(--dsp_in) = (int64_t)&got[150];
+            *(--dsp_in) = (int64_t)&got[150 + off];
+            *(--dsp_in) = u;
+            call_primitive(fn, dsp_in, &dsp_out);
+            ref(&want[150], &want[150 + off], u);
+            if (stack_depth(dsp_out) != 1 || dsp_out[0] != 77
+                || memcmp(got, want, sizeof got)) {
+                fail(name, "u=%ld, destination %d from the source, depth=%d",
+                     u, off, stack_depth(dsp_out));
+                return;
+            }
+        }
+    pass(name);
+}
+
+static void test_copies(void)
+{
+    copy_case("CMOVE is a byte at a time, going up", forth_cmove, ref_cmove);
+    copy_case("CMOVE> is a byte at a time, going down", forth_cmove_down, ref_cmove_down);
+    copy_case("MOVE copies what was there, at any overlap", forth_move, ref_move);
+}
+
+static void test_fill(void)
+{
+    static const int64_t chars[] = { 0, 65, 255, 0x1FF, -1, 0x1234567800 };
+    uint8_t got[600], want[600];
+    int64_t *dsp_in, *dsp_out;
+    for (unsigned n = 0; n < N_LENGTHS; n++)
+        for (unsigned c = 0; c < sizeof chars / sizeof chars[0]; c++)
+            for (int at = 150; at < 159; at++) {
+                int64_t u = copy_lengths[n];
+                memset(got, 0xA5, sizeof got);
+                memset(want, 0xA5, sizeof want);
+                dsp_in = stack_top();
+                *(--dsp_in) = 77;
+                *(--dsp_in) = (int64_t)&got[at];
+                *(--dsp_in) = u;
+                *(--dsp_in) = chars[c];
+                call_primitive(forth_fill, dsp_in, &dsp_out);
+                if (u > 0) memset(&want[at], chars[c] & 0xFF, u);
+                if (stack_depth(dsp_out) != 1 || dsp_out[0] != 77
+                    || memcmp(got, want, sizeof got)) {
+                    fail("FILL stores the low byte in u bytes", "u=%ld char=0x%lx at=%d",
+                         u, chars[c], at);
+                    return;
+                }
+            }
+    pass("FILL stores the low byte in u bytes");
+}
+
 static void test_cfetch(void)
 {
     unsigned char byte = 0xA5;
@@ -2273,13 +2360,13 @@ static void test_lit_negative(void)
              "[0]=%ld depth=%d", dsp_out[0], stack_depth(dsp_out));
 }
 
-extern char dict_throw;         /* the newest built-in word: all of them */
+extern char dict_fill;         /* the newest built-in word: all of them */
 
 /* Evaluate a line that leaves one number. */
 static int64_t eval_1(const char *src, int *depth)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_throw);
+    init_engine((int64_t)&dict_fill);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     *depth = stack_depth(dsp_out);
@@ -2411,7 +2498,7 @@ static void test_compiler_state(void)
 static int last_way_out(const char *src)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_throw);
+    init_engine((int64_t)&dict_fill);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     if (stack_depth(dsp_out) != 3) return '?';
@@ -2484,7 +2571,7 @@ static void test_tail_calls(void)
 static void shape(const char *src, char *out, size_t room)
 {
     int64_t *dsp_in, *dsp_out;
-    init_engine((int64_t)&dict_throw);
+    init_engine((int64_t)&dict_fill);
     dsp_in = setup_2((int64_t)src, strlen(src));
     call_primitive(forth_evaluate, dsp_in, &dsp_out);
     *out = 0;
@@ -2602,7 +2689,7 @@ static void test_waiting_forgotten(void)
     int64_t was = optimize, *dsp_in, *dsp_out;
     optimize = -1;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
-        init_engine((int64_t)&dict_throw);
+        init_engine((int64_t)&dict_fill);
         dsp_in = setup_2((int64_t)t[i].src, strlen(t[i].src));
         call_primitive(forth_evaluate, dsp_in, &dsp_out);
         if (wait_count == 0 && wait_direct == 0) pass(t[i].name);
@@ -2622,7 +2709,7 @@ static void test_waiting_room(void)
     uint8_t *end = (uint8_t *)&compiler_state_end, keep[256];
     int ok = 1;
     optimize = -1;
-    init_engine((int64_t)&dict_throw);
+    init_engine((int64_t)&dict_fill);
     memcpy(keep, end, sizeof keep);
     memset(end, 0xA5, sizeof keep);
     dsp_in = setup_2((int64_t)src, strlen(src));
@@ -2809,6 +2896,8 @@ int main(void)
     test_store();
     test_plus_store();
     test_two_store();
+    test_copies();
+    test_fill();
     test_two_fetch();
     test_cfetch();
     test_cstore();

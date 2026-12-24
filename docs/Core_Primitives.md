@@ -325,6 +325,42 @@ Negate the top of stack.
 
 One instruction on the register, after a probe for the item.
 
+### Copying Bytes
+
+`cmove`, `cmove>`, `move` and `fill` all start the same way: the three operands go to
+scratch registers, `DROPN 3` takes them off the stack and is the probe for them, and a
+count of zero or less, as a signed number, returns there.
+
+| Word | Goes | x86-64 | ARM64 |
+|---|---|---|---|
+| `cmove` | up | 8 bytes at a time, then the 0 to 7 that are left; from 256 bytes on, `rep movsb` | 8 bytes at a time, then the 0 to 7 that are left |
+| `cmove>` | down | 8 bytes at a time, then the 0 to 7 that are left | the same |
+| `move` | up, or down if `addr2` is one of the `u` bytes from `addr1` on | the loops of the other two | the same |
+| `fill` | up | `rep stosb` | 8 bytes at a time, then the 0 to 7 that are left |
+
+**`cmove` and `cmove>` give the result of one byte at a time.** With `c-addr2` one byte
+above `c-addr1`, `cmove` fills the region with the first byte. A loop that loads eight
+bytes before it stores any gives something else when the store lands on a byte that was
+loaded with it, which is when the destination is 1 to 7 bytes above the source for
+`cmove`, or below it for `cmove>`. Then the loop goes byte by byte.
+
+**`rep movsb` is for long copies.** On a Ryzen 9 8945HS it takes 3 to 16 ns to start,
+in which the loop copies a short string several times over, and from about 256 bytes
+on it is as fast or faster. `rep stosb` starts in under 2 ns, so `fill` has no loop.
+
+**`move` has no such case.** What it stores over has been loaded already, in the
+direction it takes.
+
+**The direction flag stays clear on x86-64.** Ctrl-C can end a primitive at any
+instruction, and what runs next expects the flag clear, so `cmove>` is a loop and not
+`std` and `rep movsb`.
+
+An access of 8 bytes may be at any address, which ordinary memory allows. For memory
+that a device answers, as `(mmap-dev)` can map it, use the word of the width the device
+wants (`c@`, `w@`, `l@`, `@` and their stores).
+
+`tests/copies.fs` compares all four with loops in Forth that copy one byte to a pass.
+
 ### I/O Wrappers
 
 These primitives bridge the data stack to the platform layer. They move
@@ -422,6 +458,10 @@ AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 | +!       | ( n a-addr -- )             | Add n to the cell at a-addr     |
 | 2!       | ( x1 x2 a-addr -- )         | x2 at a-addr, x1 in next cell   |
 | 2@       | ( a-addr -- x1 x2 )         | x2 from a-addr, x1 from next cell |
+| MOVE     | ( addr1 addr2 u -- )        | Copy u bytes, right at any overlap |
+| CMOVE    | ( c-addr1 c-addr2 u -- )    | Copy u bytes, lowest address first |
+| CMOVE>   | ( c-addr1 c-addr2 u -- )    | Copy u bytes, highest address first |
+| FILL     | ( c-addr u char -- )        | Store char in u bytes           |
 | HERE     | ( -- addr )                 | Push where the next data goes   |
 | ALLOT    | ( n -- )                    | Bounds-checked both directions  |
 | ,        | ( x -- )                    | Store cell at HERE, advance     |

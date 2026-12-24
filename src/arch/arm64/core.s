@@ -9893,6 +9893,111 @@ forth_unloop:
     STR W9, [X21], #4
     RET
 
+// ---------- CMOVE, CMOVE>, MOVE, FILL ----------
+
+// CMOVE ( c-addr1 c-addr2 u -- )
+// Copy u bytes, the lowest address first. The result is that of one byte at a time:
+// with c-addr2 just above c-addr1, the bytes between them repeat. Eight at a time
+// give the same unless c-addr2 is 1 to 7 bytes above: only then does a store change a
+// byte that was loaded with it. A u of zero or less copies nothing.
+.global forth_cmove
+forth_cmove:
+    MOV X9, X20                     // u
+    LDP X10, X11, [X19]             // c-addr2, c-addr1
+    DROPN 3
+    CMP X9, #0
+    B.LE 4f
+    SUB X12, X10, X11
+    CMP X12, #8                     // unsigned: c-addr2 below is far as well
+    B.LO 3f
+.Lcopy_up:                          // X9 = how many are left, more than none
+    SUBS X9, X9, #8
+    B.LT 2f
+1:  LDR X12, [X11], #8
+    STR X12, [X10], #8
+    SUBS X9, X9, #8
+    B.GE 1b
+2:  ADDS X9, X9, #8                 // 0 to 7 are left
+    B.EQ 4f
+3:  LDRB W12, [X11], #1
+    STRB W12, [X10], #1
+    SUBS X9, X9, #1
+    B.NE 3b
+4:  RET
+
+// CMOVE> ( c-addr1 c-addr2 u -- )
+// Copy u bytes, the highest address first, with the result of one byte at a time:
+// CMOVE the other way around, so here it is c-addr2 1 to 7 bytes below that needs it.
+.global forth_cmove_down
+forth_cmove_down:
+    MOV X9, X20                     // u
+    LDP X10, X11, [X19]             // c-addr2, c-addr1
+    DROPN 3
+    CMP X9, #0
+    B.LE 4f
+    SUB X12, X11, X10
+    ADD X10, X10, X9                // both one past the end
+    ADD X11, X11, X9
+    CMP X12, #8                     // unsigned: c-addr2 above is far as well
+    B.LO 3f
+.Lcopy_down:                        // X9 = how many are left, more than none
+    SUBS X9, X9, #8
+    B.LT 2f
+1:  LDR X12, [X11, #-8]!
+    STR X12, [X10, #-8]!
+    SUBS X9, X9, #8
+    B.GE 1b
+2:  ADDS X9, X9, #8                 // 0 to 7 are left
+    B.EQ 4f
+3:  LDRB W12, [X11, #-1]!
+    STRB W12, [X10, #-1]!
+    SUBS X9, X9, #1
+    B.NE 3b
+4:  RET
+
+// MOVE ( addr1 addr2 u -- )
+// Copy u bytes so that addr2 has what addr1 had, however the two overlap: from the
+// top down if addr2 is among the bytes to copy, and else from the bottom up. Eight at
+// a time are right at any distance, since each load comes before the store over it.
+.global forth_move
+forth_move:
+    MOV X9, X20                     // u
+    LDP X10, X11, [X19]             // addr2, addr1
+    DROPN 3
+    CMP X9, #0
+    B.LE 1f
+    SUB X12, X10, X11
+    CMP X12, X9                     // unsigned: addr2 below is far as well
+    B.HS .Lcopy_up
+    ADD X10, X10, X9                // both one past the end
+    ADD X11, X11, X9
+    B .Lcopy_down
+1:  RET
+
+// FILL ( c-addr u char -- )
+// Store the low byte of char in u bytes. A u of zero or less stores nothing.
+.global forth_fill
+forth_fill:
+    AND X12, X20, #0xFF             // char
+    LDP X9, X10, [X19]              // u, c-addr
+    DROPN 3
+    CMP X9, #0
+    B.LE 4f
+    ORR X12, X12, X12, LSL #8       // eight of it
+    ORR X12, X12, X12, LSL #16
+    ORR X12, X12, X12, LSL #32
+    SUBS X9, X9, #8
+    B.LT 2f
+1:  STR X12, [X10], #8
+    SUBS X9, X9, #8
+    B.GE 1b
+2:  ADDS X9, X9, #8                 // 0 to 7 are left
+    B.EQ 4f
+3:  STRB W12, [X10], #1
+    SUBS X9, X9, #1
+    B.NE 3b
+4:  RET
+
 // ---------- Static Dictionary ----------
 
 DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY
@@ -10152,6 +10257,10 @@ DEFWORD dict_code_comma,  "(code,)",      forth_code_comma,  dict_code_here
 DEFWORD dict_regions,     "(regions)",    forth_regions,     dict_code_comma
 DEFWORD dict_header_here, "(header-here)", forth_header_here, dict_regions
 DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
+DEFWORD dict_cmove,       "cmove",        forth_cmove,       dict_throw
+DEFWORD dict_cmove_down,  "cmove>",       forth_cmove_down,  dict_cmove
+DEFWORD dict_move,        "move",         forth_move,        dict_cmove_down
+DEFWORD dict_fill,        "fill",         forth_fill,        dict_move
 .global dict_include
 .global dict_hook_store
 .global dict_find_meta
@@ -10170,7 +10279,7 @@ DEFWORD dict_throw,       "throw",        forth_throw,       dict_header_here
 .global dict_otty
 .global dict_inc_opened
 .global dict_catch
-.global dict_throw
+.global dict_fill
 
 // ---------- Data Stack Memory ----------
 // Layout (grows downward):

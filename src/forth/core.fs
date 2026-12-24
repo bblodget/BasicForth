@@ -71,25 +71,6 @@
 \ Memory operations
 : CHAR+     1+ ;
 : CHARS     ;
-: FILL      ( c-addr u char -- )
-            -rot begin dup 0 > while
-                >r 2dup c! 1+ r> 1-
-            repeat drop 2drop ;
-: MOVE      ( addr1 addr2 u -- )
-            dup 0 > if
-                >r 2dup u< if
-                    \ src < dest (shift right): copy backward, high to low
-                    r> begin dup 0 > while
-                        1- >r
-                        over r@ + c@    ( src dest byte )
-                        over r@ + c!    ( src dest )
-                        r>
-                    repeat drop
-                else
-                    \ src >= dest (shift left): copy forward, low to high
-                    r> 0 do over i + c@ over i + c! loop
-                then 2drop
-            else drop 2drop then ;
 : ALIGN     here 7 + -8 and here - allot ;
 : ALIGNED   7 + -8 and ;
 
@@ -248,15 +229,6 @@
 \ so the loop's index is each address in turn. Not in the standard, but in
 \ common use under this name with this meaning.
 : BOUNDS    ( addr u -- addr+u addr ) over + swap ;
-: CMOVE     ( c-addr1 c-addr2 u -- )
-            dup 0 > if 0 do over i + c@ over i + c! loop 2drop
-            else drop 2drop then ;
-: CMOVE>    ( c-addr1 c-addr2 u -- )
-            dup 0 > if
-                begin dup 0 > while
-                    1- >r over r@ + c@ over r@ + c! r>
-                repeat drop 2drop
-            else drop 2drop then ;
 : -TRAILING ( c-addr u1 -- c-addr u2 )
             begin dup 0> while
                 2dup + 1- c@ 32 <> if exit then

@@ -170,7 +170,7 @@ _start:
     mov %rax, %fs:lp0@tpoff
     call regions_init
     mov code_base(%rip), %r13       # where the next code goes
-    lea dict_throw(%rip), %r12      # LATEST (head of the built-in dictionary chain)
+    lea dict_fill(%rip), %r12       # LATEST (head of the built-in dictionary chain)
 
     # Initialize saved state for error recovery
     call dict_anchor_save

@@ -131,8 +131,8 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | C!      | ( char c-addr -- )                            | asm   | (x)    | Store byte              |
 | 2@      | ( a-addr -- x1 x2 )                          | asm   | (x)    | x2 at a-addr, x1 after  |
 | 2!      | ( x1 x2 a-addr -- )                          | asm   | (x)    | x2 at a-addr, x1 after  |
-| FILL    | ( c-addr u char -- )                          | forth | (x)    | core.fs                 |
-| MOVE    | ( addr1 addr2 u -- )                          | forth | (x)    | core.fs, overlap-safe   |
+| FILL    | ( c-addr u char -- )                          | asm   | (x)    | Low byte of char        |
+| MOVE    | ( addr1 addr2 u -- )                          | asm   | (x)    | Overlap-safe            |
 | ALIGN   | ( -- )                                        | forth | (x)    | core.fs                 |
 | ALIGNED | ( addr -- a-addr )                            | forth | (x)    | core.fs                 |
 | ALLOT   | ( n -- )                                      | asm   | (x)    | Bounds-checked both directions |
@@ -311,8 +311,8 @@ commonly useful ones:
 | /STRING   | ( c-addr u n -- c-addr+n u-n ) | (x)    | core.fs                 |
 | BOUNDS    | ( addr u -- addr+u addr )     | (x)    | core.fs (common usage, not in the standard) |
 | BLANK     | ( c-addr u -- )                | (x)    | core.fs                 |
-| CMOVE     | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
-| CMOVE>    | ( c-addr1 c-addr2 u -- )       | (x)    | core.fs                 |
+| CMOVE     | ( c-addr1 c-addr2 u -- )       | (x)    | asm                     |
+| CMOVE>    | ( c-addr1 c-addr2 u -- )       | (x)    | asm                     |
 | COMPARE   | ( c-addr1 u1 c-addr2 u2 -- n ) | (x)    | core.fs                 |
 | SEARCH    | ( c-addr1 u1 c-addr2 u2 -- )  | ( )    | future                  |
 | SLITERAL  | ( c-addr u -- )                | ( )    | asm (IMMEDIATE)         |
