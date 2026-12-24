@@ -110,8 +110,8 @@ cell in memory (`data_here`), not a register.
 - TOS in X20, the second item at [X19]; depth is (sp0 - X19) / 8
 
 ### x86-64
-- R15=DSP, R13=code pointer, R12=LATEST, RSP=return stack
-- Pure memory stack: TOS at [R15], no TOS-in-register
+- R15=DSP, R14=top of the data stack, R13=code pointer, R12=LATEST, RSP=return stack
+- TOS in R14, the second item at [R15]; depth is (sp0 - R15) / 8
 
 ## Related Projects
 

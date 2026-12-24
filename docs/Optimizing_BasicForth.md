@@ -79,7 +79,8 @@ that commit again; the others were saved when the step merged.
 | ... primitives aligned | 73 | 101 | 11.0 | 68 | 28 | 176 | 370 |
 | 6. Compare and branch | 69 | 101 | 10.7 | 50 | 28 | 176 | 367 |
 | 7. Primitives copied | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
-| Of v0.24.0 | 0.21 | 0.25 | 0.12 | 0.07 | 0.14 | 0.14 | 0.11 |
+| 13. Top of stack in a register | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
+| Of v0.24.0 | 0.20 | 0.24 | 0.10 | 0.06 | 0.14 | 0.13 | 0.09 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs.
@@ -97,9 +98,9 @@ step 1 was not timed there on three of the programs.
 | 13. Top of stack in a register | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
 | Of v0.24.0 | 0.38 | 0.53 | 0.36 | 0.24 | 0.33 | 0.32 | 0.20 |
 
-The laptop ended at 0.07 to 0.25 of its starting times and the Pi at 0.20
-to 0.53. Step 7 did most of it on the laptop and step 13 on the Pi; step
-13 is not built on x86-64 yet.
+The laptop ended at 0.06 to 0.24 of its starting times and the Pi at 0.20
+to 0.53. Step 7 did most of it on the laptop and step 13 on the Pi. On
+the laptop step 13 made four programs faster and one slower.
 
 ## The Techniques
 
@@ -425,12 +426,12 @@ lookup has to walk past.
   the lines that finished the definition were left out of what `save`
   writes. The test now adds up every pointer.
 
-### 13. The Top of the Stack in a Register (ARM64)
+### 13. The Top of the Stack in a Register
 
 Step 8 of the engine plan. On ARM64 the top item of the data stack is in
 the register X20, and X19 points to the second item. `1+` was a load, an
 add and a store; now it is an add, behind one load that checks an item is
-there. x86-64 is not changed yet.
+there. On x86-64 the register is R14, and R15 points to the second item.
 
 | Pi 400, in ms | Before | After | |
 |---|---|---|---|
@@ -470,6 +471,36 @@ there. x86-64 is not changed yet.
 - **Tried and not built:** one load pair for the probe and the pop of a
   two-item word. The programs came within 4% either way, except
   `cd16sim`, 27% slower.
+
+x86-64 followed, built the same way. The two builds were run in turn,
+three times each; these are the medians. The scoreboard row is the saved
+baseline, `tests/bench/tos-laptop.json`.
+
+| Laptop, in ms | Before | After | |
+|---|---|---|---|
+| fib | 20.5 | 20.9 | 1.02 |
+| siev | 40.2 | 37.7 | 0.94 |
+| matrix | 3.26 | 2.74 | 0.84 |
+| bubble | 36.3 | 30.9 | 0.85 |
+| mandel | 11.1 | 11.8 | 1.06 |
+| cd16sim | 78.9 | 79.0 | 1.00 |
+| fcp | 194.6 | 159.3 | 0.82 |
+
+- **The laptop had little to gain where the Pi gained most.**
+  `i 1+ 1+ 1+ 1+ drop` is not faster there. Its processor hands a value
+  just stored to the next load of it without a wait, so `1+` took one
+  cycle in memory and takes one in the register.
+- **The probe is not cheap on the laptop.** `mandel` runs 10% more
+  instructions and takes 6% more cycles, wherever its code sits. A build
+  with no probes took 2% more cycles than the memory stack on `mandel`
+  and 5% fewer on `cd16sim`.
+- **The code grew by 5%,** from 91,985 bytes to 96,876 for `core.fs`.
+  `4 +` is 7 bytes where it was 4, and three of the 7 are the probe. x86-64
+  could add to the top item in memory in one instruction; ARM64 could
+  not.
+- **`mandel` was slower in every round, by 3 to 6%,** and the step was
+  merged with that known. `fib` and start-up moved by 1 to 3% with where
+  their code sits.
 
 ## Where Code Sits
 
@@ -526,6 +557,7 @@ Gforth's runs spread by 2 to 8 ms.
 |---|---|---|---|---|---|---|---|
 | BasicForth v0.24.0 | 104 | 158 | 27.7 | 531 | 82 | 618 | 1767 |
 | BasicForth v0.25.0 | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
+| BasicForth after step 13 | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -533,6 +565,8 @@ Gforth's runs spread by 2 to 8 ms.
   all seven.
 - Against 1.0.2, v0.25.0 is ahead on `fib` and `mandel` and behind on the
   other five, by 1.4 to 2.2 times.
+- After step 13 it is still ahead on those two and behind on the other
+  five, by 1.1 to 1.9 times.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -560,14 +594,19 @@ result. Its runs spread by 9 to 34 ms.
 
 ## What Comes Next
 
-**The top of the stack in a register on x86-64,** the other half of step
-13, with R14. Nine kernels were written by hand both ways before either
-half was built (`scratch/tos/REPORT.md` on the branch
-`scratch/tos-experiment`). On the laptop they gave, without the load
-that keeps underflow exact: 0.55 on `i 1+ 1+ 1+ 1+ drop`, 0.91 on `fib`,
-0.86 on `bubble`, 0.89 on the sieve, and two small kernels slower (1.08
-and 1.19). For the Pi they gave 0.53 to 0.61 on the three programs, and
-the build came to 0.60 to 0.67.
+**Fewer probes, and no store that the next word loads back,** the two
+things step 13 left out. `1+ 1+ 1+` probes three times where the first
+probe has shown the item is there, and a push right after a `drop`
+stores what the `drop` just loaded. It is not decided. The laptop is
+where it would show: the build with no probes is the one that had
+`cd16sim` 5% faster than the memory stack.
+
+Nine kernels were written by hand both ways before step 13 was built
+(`scratch/tos/REPORT.md` on the branch `scratch/tos-experiment`). For
+the laptop, without the probe, they gave 0.91 on `fib`, 0.86 on `bubble`
+and 0.89 on the sieve; the build, with it, came to 1.02, 0.85 and 0.94.
+For the Pi they gave 0.53 to 0.61 on the three, and the build came to
+0.60 to 0.67.
 
 ## Doing It Again
 
