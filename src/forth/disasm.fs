@@ -326,13 +326,26 @@ variable (d-best)
     dup l@ $F8408674 <> if drop false exit then                 \ ldr x20, [x19], #8
     dup 4 - l@ $FFFFFFE0 and $AA1403E0 =                        \ mov xN, x20
     swap 4 + l@ $FF000010 and $54000000 = or ;                  \ b.cond
-\ On x86-64 the copy has no probe where the compiler knew that the items were there.
-\ The header has how many bytes of one there are at the start, and at the end.
+\ The copy has no probe where the compiler knew that the items were there. The header
+\ has how many bytes of one there are at the start, and at the end.
 : (nt>probe) ( nt -- u1 u2 )
     (nt>xtf) 14 + w@  dup 8 rshift 15 and  swap 12 rshift ;
-\ Without its probe `dup` is what every push starts with, and `nip` is what every pop
-\ ends with. They are named if the next instruction does not write the top item, and
-\ if the one before does not load it. 5 and 2 are bytes: the push of a far address.
+\ Without its probe `dup` is what every push starts with, and on x86-64 `nip` is what
+\ every pop ends with. They are named if the next instruction does not write the top
+\ item, and if the one before does not load it. On ARM64 the address that it is loaded
+\ from may be made in x10 first. On x86-64 10 is bytes: the push of a far address.
+: (d-x10?) ( w -- f )                       \ does it only make a number in x10?
+    dup $1F and 10 <> if drop false exit then
+    dup $9F000000 and $90000000 =                               \ adrp
+    over $1F800000 and $12800000 = or                           \ movz, movn, movk
+    swap $FFC003E0 and $91000140 = or ;                         \ add x10, x10, #n
+: (d-pushes64?) ( addr -- f )               \ the same as (d-pushes?), on ARM64
+    begin dup l@ (d-x10?) while 4 + repeat  l@
+    dup $1F and 20 <> if drop false exit then
+    dup $9F000000 and $90000000 =                               \ adrp
+    over $1F800000 and $12800000 = or                           \ movz, movn
+    over $3FC00000 and $39400000 =                              \ a load, but `@` is
+    rot $3E0 and $280 <> and or ;                               \   one from [x20]
 : (d-pushes?) ( addr -- f )                 \ is what follows a push the rest of it?
     dup w@ $B848 = if 10 + then  l@
     dup $FFFF and  dup $BE41 =  swap $BE49 =  or                \ mov $n,%r14
@@ -344,6 +357,9 @@ variable (d-best)
     over $35B60F44 = or  over $30B60F44 = or                    \ c@
     over $35B70F44 = or  swap $30B70F44 = or ;                  \ w@
 : (d-part?) ( addr u -- f )
+    (d-x86?) 0= if                                              \ str x20, [x19, #-8]!
+        4 = if dup l@ $F81F8E74 = if 4 + (d-pushes64?) exit then then
+        drop false exit then
     over l@  over 4 = and $08C78349 = if
         drop 3 - l@ $FFFFFF and $378B4D = exit then
     dup 7 = if

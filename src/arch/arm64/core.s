@@ -113,6 +113,10 @@
 // longer than COPY_MAX bytes is called all the same.
 .equ COPY, 1
 .equ COPY_MAX, 24                   // 6 instructions
+// Where the probe of a primitive that is copied is: its NEED, which a copy leaves
+// out where the items are known to be there (depth_step). Without this it has no
+// probe: it reads the deepest item it needs.
+.equ P_FIRST, 1                     // the first instruction
 // THROW code for an interpreter error that has ALREADY been reported by the
 // word raising it -- EVALUATE prints "? token", INCLUDED prints "file:line: ?
 // token". It joins -1 and -2 in THROW's silent set, or the uncaught handler
@@ -152,6 +156,8 @@
     STR XZR, [X16]
     ADR X16, wait_count             // and wait_direct
     STP XZR, XZR, [X16]
+    ADR X16, depth_at
+    STR XZR, [X16]
 .endm
 
 // LAY tmpl: compile the instruction at tmpl. LAY2: the two there.  Clobber X9.
@@ -166,8 +172,11 @@
 
 // TAIL_FLOW: a branch is compiled here, or lands here. One that starts or ends
 // between an UNLOOP and its EXIT leaves the count of unloops unknown on one of
-// its paths, so the definition is not clean.  Changes X16, X17.
+// its paths, so the definition is not clean. Nor is it known how many items are on
+// the stack where a branch lands (depth_step).  Changes X16, X17.
 .macro TAIL_FLOW
+    ADR X16, depth_at
+    STR XZR, [X16]
     ADR X16, tail_unloops
     LDR X16, [X16]
     CBZ X16, 771f
@@ -179,6 +188,8 @@
 // TAIL_BY_HAND: the program is laying down code itself, which nothing here can
 // judge.  Changes X16, X17.
 .macro TAIL_BY_HAND
+    ADR X16, depth_at
+    STR XZR, [X16]
     LDRB W16, [X22, #8]
     TST W16, #F_HIDDEN
     B.EQ 772f
@@ -188,6 +199,22 @@
     ADR X17, tail_unclean
     STR X16, [X17]
 772:
+.endm
+
+// DEPTH need, net: what is laid down next needs so many items, and leaves so many
+// more (depth_step). Then `B.HS` is taken if they are known to be there.
+// DEPTH_MARK: that is laid down, and the count is good from here on.
+// They change X16 and X17, and DEPTH_MARK no flag.
+.macro DEPTH need, net
+    STP X29, X30, [SP, #-16]!
+    MOV X16, #\need
+    MOV X17, #\net
+    BL depth_step
+    LDP X29, X30, [SP], #16
+.endm
+.macro DEPTH_MARK
+    ADR X16, depth_at
+    STR X21, [X16]
 .endm
 
 // Source-metadata: byte count of the trailing (SrcId,Len,Off) block, and the
@@ -247,9 +274,14 @@
 //   inputs: with F2_PURE, how many stack items it takes
 //   copy:  COPY if a reference to it may be its own instructions and not a call.
 //          They end at a label, .L<label>_end, in front of the RET
-// A primitive has no source, so the last three go where a loaded word has its
-// source offset; what is kept for the third is how many bytes to copy.
-.macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0, copy=0
+//   need, net, probe: for one that is copied, how many items there have to be, how
+//          many more there are after it, and P_FIRST if it has a probe.
+//          tests/check_copied_primitives.py holds them against the code
+// A primitive has no source, so these go where a loaded word has its source offset
+// and length. What is kept for `copy` is how many bytes to copy; for the last three,
+// four bits each: need, net + 8, the bytes of a probe at the start, and 0, where
+// x86-64 has the bytes of one at the end.
+.macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0, copy=0, need=0, net=0, probe=0
 .section .data
 .balign 8
 \entry:
@@ -269,7 +301,13 @@
 \entry\()_srcid:
     .hword PRIM_SRCID               // SrcId:2 — assembly primitive (no captured source)
 \entry\()_len:
+    .if \copy == 0
     .hword 0                        // Len:2
+    .elseif \probe == P_FIRST
+    .hword \need | (\net + 8) << 4 | 4 << 8
+    .else
+    .hword \need | (\net + 8) << 4
+    .endif
 \entry\()_off:
     .byte \known, \inputs
     .if \copy
@@ -2134,6 +2172,8 @@ compile_call:
 // Clobbers X0-X2, X9-X17.
 .global compile_word
 compile_word:
+    ADR X9, depth_at                // the program may have a branch land here
+    STR XZR, [X9]
     STP X29, X30, [SP, #-16]!
     BL compile_ref
     LDP X29, X30, [SP], #16
@@ -2479,10 +2519,12 @@ compile_value_ref:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
     CHECK_CODE 24
+    DEPTH 0, 1
     LAY kt_save
     LDR X0, [X0, #-CELL]            // the cell
     LDR W1, kt_fetch
     BL lay_at
+    DEPTH_MARK
     LDP X29, X30, [SP], #16
     RET
 
@@ -2538,14 +2580,15 @@ ref_blr_tmpl:
 .equ WAIT_NUMBER,  0
 .equ WAIT_ADDRESS, 1                // points into the dictionary
 .equ WAIT_COMPARE, 2                // a comparison, with its K_ code in bits 8-15
-                                    //   and in 16-23 the bytes to copy (copy_word).
+                                    //   and in 16-47 what copy_word takes.
                                     //   The value is its known operand, and bit 0
                                     //   says if that is an address
 .equ WAIT_STACK,   4                // with WAIT_COMPARE: all its operands are on
                                     //   the stack, and the value is its xt
 .equ MAX_WAITING,  8
 
-// compile_number — a number the program gives: X0.  Clobbers X0, X1, X9-X11.
+// compile_number — a number the program gives: X0.
+// Clobbers X0, X1, X9-X11, X16, X17.
 compile_number:
     ADR X9, optimize
     LDR X9, [X9]
@@ -2554,7 +2597,7 @@ compile_number:
     // fall through
 
 // wait_push — X0 = value, X1 = type. If there is no room, the others are
-// written out first.  Clobbers X9-X11.
+// written out first.  Clobbers X9-X11, X16, X17.
 wait_push:
     STP X29, X30, [SP, #-16]!
     BL wait_flag
@@ -2577,7 +2620,7 @@ wait_append:
     RET
 
 // wait_flag — a comparison that waits is wanted as a flag after all: write it out.
-// Clobbers X9, X10, X11.
+// Clobbers X9-X11, X16, X17.
 wait_flag:
     ADR X9, wait_count
     LDR X9, [X9]
@@ -2597,7 +2640,7 @@ wait_settle:
     RET
 
 // wait_flush — write out everything that waits, oldest first.
-// Clobbers X9, X10, X11.
+// Clobbers X9-X11, X16, X17.
 .global wait_flush
 wait_flush:
     ADR X9, wait_count
@@ -2625,15 +2668,20 @@ wait_flush:
 // 5 instructions. A comparison leaves its flag: its own code or a call to it, if
 // its operands are on the stack, or else the instructions that hold the one that
 // is known.
-// Clobbers X0-X2, X9-X11.
+// Clobbers X0-X2, X9-X11, X16, X17.
 compile_item:
-    UBFX X2, X1, #16, #8            // bytes to copy
+    UBFX X2, X1, #16, #32           // what copy_word takes
     TBNZ X1, #2, copy_or_call       // WAIT_STACK
     TBNZ X1, #1, lay_flag           // WAIT_COMPARE
     CHECK_CODE 20
+    DEPTH 0, 1
     LAY kt_save                     // STR X20, [X19, #-8]!
     MOV X2, #20
-    B lay_value
+    STP X29, X30, [SP, #-16]!
+    BL lay_value
+    LDP X29, X30, [SP], #16
+    DEPTH_MARK
+    RET
 
 // An address takes two instructions. ADRP puts the address of its 4 KB page in a
 // register, anywhere within 4 GB of the code, and the next instruction adds the
@@ -2712,27 +2760,72 @@ lay_at:
 
 // ---------- copy_word (internal) ----------
 // Compile a reference to a primitive as a copy of the primitive: X0 = xt, X2 =
-// how many bytes of it there are before its RET, from its header, or 0 if it may
-// not be copied. The instructions come from the routine itself, so the two cannot
-// differ. `;` flushes the I-cache over them with the rest of the definition.
+// from its header, how many bytes of it there are before its RET, or 0 if it may
+// not be copied; and in bits 16-31 what it needs and leaves (DEFWORD). Its probe is
+// left out if the items are known to be there (depth_step). The instructions come
+// from the routine itself, so the two cannot differ. `;` flushes the I-cache over
+// them with the rest of the definition.
 // If it is not copied it is a call, and copy_word goes by X12 as compile_plain_ref
 // does. copy_or_call is for a comparison, and none of those is F2_CALLED.
-// Clobbers X0, X2, X9, X10.
+// Clobbers X0, X9, X10, X16, X17.
 copy_word:
-    SUB X9, X2, #1                  // 0 is over the limit too
+    AND X9, X2, #0xFF
+    SUB X9, X9, #1                  // 0 is over the limit too
     CMP X9, #COPY_MAX
     B.HS .Lcpr_call
     B .Lcw_copy
 copy_or_call:
-    SUB X9, X2, #1
+    AND X9, X2, #0xFF
+    SUB X9, X9, #1
     CMP X9, #COPY_MAX
     B.HS compile_call_tail
 .Lcw_copy:
     CHECK_CODE COPY_MAX
+    STP X29, X30, [SP, #-16]!
+    UBFX X16, X2, #16, #4           // need
+    UBFX X17, X2, #20, #4
+    SUB X17, X17, #8                // net
+    BL depth_step                   // nothing up to the B.LO changes its answer
+    LDP X29, X30, [SP], #16
+    AND X10, X2, #0xFF
+    B.LO 1f
+    UBFX X9, X2, #24, #4            // a probe at the start
+    ADD X0, X0, X9
+    SUB X10, X10, X9
 1:  LDR W9, [X0], #4
     STR W9, [X21], #4
-    SUBS X2, X2, #4
+    SUBS X10, X10, #4
     B.NE 1b
+    DEPTH_MARK
+    RET
+
+// ---------- depth_step (internal) ----------
+// How many items the code laid down so far is known to have on the stack. It could
+// not have come this far with fewer, so the next instructions need no probe for
+// them: `1+ 1+` probes once. depth_known is that number, and it holds only where the
+// code pointer is depth_at. Code from an emitter that knows nothing of this moves the
+// code pointer on, and that alone ends it: a call, a jump, a return. What ends it
+// with no code laid down has to say so, by clearing depth_at: a place a branch lands
+// (TAIL_FLOW), and anywhere a program's own code has run.
+//
+// An emitter calls this in front of what it lays down (DEPTH), and DEPTH_MARK after.
+// In: X16 = how many items that needs, X17 = how many more it leaves. It has to
+//     fault with fewer, by a probe or by a load it cannot do without.
+// Returns the flags of comparing what was known with X16: `B.LO` is taken if the
+// probe is needed.  Clobbers X16.
+depth_step:
+    STP X9, X10, [SP, #-16]!
+    ADR X9, depth_at
+    LDR X10, [X9]
+    CMP X10, X21
+    STR XZR, [X9]                   // until DEPTH_MARK
+    LDR X10, [X9, #-CELL]           // depth_known
+    CSEL X10, X10, XZR, EQ
+    CMP X10, X16
+    CSEL X16, X10, X16, HS          // it has them, or it has faulted
+    ADD X16, X16, X17
+    STR X16, [X9, #-CELL]
+    LDP X9, X10, [SP], #16
     RET
 
 // ---------- known_word (internal) ----------
@@ -2749,7 +2842,9 @@ known_word:
     BL meta_from_entry              // clobbers X11
     LDRB W13, [X10, #4]             // the K_ code
     LDRB W14, [X10, #5]             // how many inputs
-    LDRB W15, [X10, #6]             // bytes to copy; nothing below changes X15
+    LDRH W15, [X10, #6]
+    LDRH W9, [X10, #2]
+    ORR X15, X15, X9, LSL #16       // what copy_word takes; nothing below changes X15
     LDRB W9, [X1, #9]
     TST W9, #F2_PURE
     B.EQ 1f
@@ -2777,7 +2872,8 @@ known_word:
     ADD X9, X9, X13, LSL #4
     LDP X10, X26, [X9]              // X26 = what sets this word apart
     BR X10
-known_done:
+known_done:                         // the count of items holds for all they laid down
+    DEPTH_MARK
     ADD SP, SP, #16
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
@@ -3034,18 +3130,26 @@ lay_by_reg:
     STR W9, [X21], #4
     RET
 
-// The load is NEED 1.
+// lay_need — LDR XZR, [X19]: a stack underflow if it is empty          1 instruction
+// Nothing if it is known not to be.  Clobbers X9, X16, X17.
+lay_need:
+    DEPTH 1, 0
+    B.HS 1f
+    LAY kt_probe
+1:  DEPTH_MARK
+    RET
+
 //   LDR XZR, [X19] ; ADD X20, X20, #n                       2 to 6 instructions
 known_arith:
     BL known_take
-    LAY kt_probe
+    BL lay_need
     BL lay_arith
     B known_done
 
 //   LDR XZR, [X19] ; MOV X10, #n ; MUL X20, X20, X10                     3 to 6
 known_mul:
     BL known_take
-    LAY kt_probe
+    BL lay_need
     ADR X26, kt_mul
     BL lay_by_reg
     B known_done
@@ -3054,7 +3158,7 @@ known_mul:
 // X10.  LDR XZR, [X19] ; AND X20, X20, #n                              2 to 6
 known_logic:
     BL known_take
-    LAY kt_probe
+    BL lay_need
     CBNZ X24, 1f                    // an address
     CBZ X23, 1f
     CMN X23, #1                     // neither all zeros nor all ones has a form
@@ -3083,7 +3187,7 @@ known_logic:
 //   LDR XZR, [X19] ; LSL X20, X20, #n                                       2
 known_lshift:
     BL known_take
-    LAY kt_probe
+    BL lay_need
     AND X10, X23, #63
     NEG X9, X10
     AND X9, X9, #63                 // immr = -n mod 64
@@ -3097,7 +3201,7 @@ known_lshift:
     B known_done
 known_rshift:
     BL known_take
-    LAY kt_probe
+    BL lay_need
     AND X9, X23, #63                // immr = n
     MOV X10, #63                    // imms = 63
     B .Lkn_shift
@@ -3114,7 +3218,7 @@ compare_tmpl:
 
 // lay_flag — a comparison with the known operand X0, of type X1, as a flag.
 //   LDR XZR, [X19] ; CMP X20, #n ; CSETM X20, cc                       3 to 7
-// Clobbers X0-X2, X9-X11.
+// Clobbers X0-X2, X9-X11, X16, X17.
 lay_flag:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
@@ -3123,12 +3227,13 @@ lay_flag:
     MOV X23, X0
     AND X24, X1, #WAIT_ADDRESS
     BL known_room
-    LAY kt_probe
+    BL lay_need
     ADR X26, kt_cmp
     BL lay_arith
     MOV X1, X25
     BL compare_tmpl
     STR W9, [X21], #4
+    DEPTH_MARK
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -3137,6 +3242,7 @@ lay_flag:
 //   STR X20, [X19, #-8]! ; ADRP X10, address ; LDR X20, [X10, #low]    3 to 6
 known_fetch:
     BL known_take
+    DEPTH 0, 1
     LAY kt_save
     MOV X0, X23
     LDR W1, [X26]
@@ -3155,9 +3261,11 @@ known_store:
     LDR X9, [X9]
     CBNZ X9, 1f
     BL known_room
+    DEPTH 1, -1
     LAY2 kt_pop
     B 2f
 1:  BL known_take
+    DEPTH 0, 0
     MOV X0, X23
     MOV X1, X24
     MOV X2, #9
@@ -3181,6 +3289,7 @@ known_plus_store:
     LDR X9, [X9]
     CBNZ X9, 1f
     BL known_room
+    DEPTH 1, -1
     LAY2 kt_pop
     MOV X0, X25
     MOV X2, #11
@@ -3189,6 +3298,7 @@ known_plus_store:
     LAY kt_add10
     B 2f
 1:  BL known_take
+    DEPTH 0, 0
     MOV X0, X25
     MOV X2, #11
     BL lay_address
@@ -3210,10 +3320,14 @@ known_pick:
     CMP X10, #4095
     B.HI known_not
     BL known_take
+    ADD X16, X23, #1
+    MOV X17, #1
+    BL depth_step
+    B.HS 1f
     LDR W9, kt_probe
     ORR W9, W9, W23, LSL #10
     STR W9, [X21], #4
-    LAY kt_save
+1:  LAY kt_save
     LDR W9, kt_nth
     ORR W9, W9, W23, LSL #10
     STR W9, [X21], #4
@@ -3285,9 +3399,14 @@ compile_ret:
 .global compile_literal_imm
 compile_literal_imm:
     CHECK_CODE 20                   // worst case: the save + 4 moves
+    DEPTH 0, 1
     LAY kt_save
     MOV X2, #20
-    B lay_number
+    STP X29, X30, [SP, #-16]!
+    BL lay_number
+    LDP X29, X30, [SP], #16
+    DEPTH_MARK
+    RET
 
 // lay_number — the moves alone, into the register numbered X2. X0 = value.
 // Clobbers X9-X11.
@@ -3408,12 +3527,15 @@ compile_literal:
 .equ INSN_B,                 0x14000000
 
 // compile_0branch — emit forward conditional branch with placeholder.
+// The path that does not jump goes on with what is known of the stack.
 // Returns: X0 = address of the CBZ instruction (for patching).
 compile_0branch:
     CHECK_CODE 12
+    DEPTH 1, -1
     TAIL_FLOW
     LAY2 kt_pop
     LAY kt_cbz                     // CBZ X9, +0 (placeholder)
+    DEPTH_MARK
     SUB X0, X21, #4                // X0 = address of CBZ instruction
     RET
 
@@ -3436,7 +3558,6 @@ compile_test:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
-    TAIL_FLOW
     MOV X25, X1
     MOV X23, X0
     AND X24, X1, #WAIT_ADDRESS
@@ -3445,11 +3566,13 @@ compile_test:
     CMP X9, #K_ZEQ
     B.HS 2f
     TBZ X25, #2, 3f                 // WAIT_STACK
+    DEPTH 2, -2
     LAY2 kt_pop2
     LAY kt_cmpr
     B 5f
 2:  MOV X23, XZR                    // a zero test compares with 0
-3:  ORR X9, X23, X24
+3:  DEPTH 1, -1
+    ORR X9, X23, X24
     CBNZ X9, 4f                     // not the number 0
     UBFX X9, X25, #8, #8
     LDR W10, kt_cbnz
@@ -3470,9 +3593,11 @@ compile_test:
     ORR W10, W10, W9
     B 6f
 7:  LAY2 kt_pop
-6:  STR W10, [X21]
+6:  TAIL_FLOW
+    STR W10, [X21]
     MOV X0, X21
     ADD X21, X21, #4
+    DEPTH_MARK
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
@@ -4525,8 +4650,13 @@ forth_tick:
 // On error: saves offending token in err_token_addr/err_token_len,
 //           resets STATE and restores LATEST and the pointers if compiling.
 // On success: cleans up stack, returns 0.
+// interpret_more is the same for the next line of a file: nothing of the program's
+// has run since the last one, so what is known of the stack still holds.
 .global forth_interpret_line
 forth_interpret_line:
+    ADR X9, depth_at
+    STR XZR, [X9]
+interpret_more:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
@@ -4618,12 +4748,26 @@ forth_interpret_line:
     // branch. So what is waiting is written out first, and nothing waits while a
     // program's own code runs. The few with F2_WAITS see to it themselves, and
     // wait_direct tells them that it was the interpreter that ran them.
+    //
+    // Where a program's code has run, a branch of its own may land, so nothing is
+    // known of the stack there (depth_step). I and J are words of ours that only
+    // push, and those with F2_WAITS see to that too.
 .Lil_immediate:
     LDRB W9, [X1, #9]               // X1 = header, from forth_find
     TST W9, #F2_WAITS
     B.NE 1f
-    BL wait_flush
-    B .Lil_found_execute
+    BL wait_flush                   // keeps X1
+    ADRP X9, dict_i
+    ADD X9, X9, :lo12:dict_i
+    CMP X1, X9
+    B.EQ 2f
+    ADRP X9, dict_j
+    ADD X9, X9, :lo12:dict_j
+    CMP X1, X9
+    B.NE .Lil_found_execute
+2:  DROPN 1                         // drop flag
+    BL forth_execute
+    B .Lil_loop
 1:  ADR X9, wait_direct
     MOV X10, #1
     STR X10, [X9]
@@ -4645,6 +4789,8 @@ forth_interpret_line:
 .Lil_found_execute:
     DROPN 1                         // drop flag
     BL forth_execute                // pops xt and jumps
+    ADR X9, depth_at
+    STR XZR, [X9]
     B .Lil_loop
 
 .Lil_try_number:
@@ -4896,13 +5042,15 @@ count_line:
 // file_line_num still naming it).
 walk_lines:
     STP X29, X30, [SP, #-16]!
+    ADR X9, depth_at
+    STR XZR, [X9]
 .Lwl_loop:
     BL take_line
     CBZ X0, .Lwl_ret                // past the end: X0 = 0 = success
     ADR X9, source_len
     LDR X9, [X9]
     CBZ X9, .Lwl_next               // skip empty lines
-    BL forth_interpret_line
+    BL interpret_more
     CBNZ X0, .Lwl_ret
     ADR X9, walk_base
     LDR X9, [X9]
@@ -8271,6 +8419,7 @@ locals_lookup:
 // notice. The template is copied whole and one imm12 field patched.
 compile_local_fetch:
     CHECK_CODE LOCAL_FETCH_LEN
+    DEPTH 0, 1
     ADR X9, local_fetch_tmpl
     MOV X10, X21                    // code pointer
     MOV X11, #LOCAL_FETCH_LEN
@@ -8286,6 +8435,7 @@ compile_local_fetch:
     ORR W12, W12, W0, LSL #10
     STR W12, [X10]
     ADD X21, X21, #LOCAL_FETCH_LEN
+    DEPTH_MARK
     RET
 
 // compile_local_store — emit an OPEN-CODED write to local X0.
@@ -8293,6 +8443,7 @@ compile_local_fetch:
 // inside a loop is as hot as reading x.
 compile_local_store:
     CHECK_CODE LOCAL_STORE_LEN
+    DEPTH 1, -1
     ADR X9, local_store_tmpl
     MOV X10, X21                    // code pointer
     MOV X11, #LOCAL_STORE_LEN
@@ -8308,6 +8459,7 @@ compile_local_store:
     ORR W12, W12, W0, LSL #10
     STR W12, [X10]
     ADD X21, X21, #LOCAL_STORE_LEN
+    DEPTH_MARK
     RET
 
 // (lframe,) ( nargs ntotal -- )  Emit an OPEN-CODED frame build.
@@ -9807,7 +9959,9 @@ forth_i:
     MOV X10, #1
     STR X10, [X9]
 1:
+    DEPTH 0, 1
     LAY2 i_tmpl
+    DEPTH_MARK
     RET
 i_tmpl:
     SAVE_TOP
@@ -9828,7 +9982,9 @@ forth_j:
     MOV X10, #1
     STR X10, [X9]
 1:
+    DEPTH 0, 1
     LAY2 j_tmpl
+    DEPTH_MARK
     RET
 j_tmpl:
     SAVE_TOP
@@ -9895,20 +10051,20 @@ forth_unloop:
 
 // ---------- Static Dictionary ----------
 
-DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2, COPY
-DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2, COPY
-DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH, 0, COPY
-DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE, 0, COPY
-DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE, 0, COPY
-DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store, 0, 0, 0, 0, COPY
-DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store, 0, 0, 0, 0, COPY
-DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH, 0, COPY
-DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE, 0, COPY
+DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY, 1, 1, P_FIRST
+DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1, COPY, 1, -1
+DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2, COPY, 2, 0, P_FIRST
+DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2, COPY, 2, 1, P_FIRST
+DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH, 0, COPY, 1, 0, P_FIRST
+DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE, 0, COPY, 2, -2
+DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE, 0, COPY, 2, -2
+DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store, 0, 0, 0, 0, COPY, 3, -3
+DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store, 0, 0, 0, 0, COPY, 1, 1, P_FIRST
+DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH, 0, COPY, 1, 0, P_FIRST
+DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE, 0, COPY, 2, -2
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
 DEFWORD dict_key,     "key",     forth_key,     dict_emit
 DEFWORD dict_accept,  "accept",  forth_accept,  dict_key
@@ -9923,41 +10079,41 @@ DEFWORD dict_lit,        "lit",        forth_lit,        dict_bye, F_HIDDEN, F2_
 DEFWORD dict_colon,      ":",          forth_colon,      dict_lit
 DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
-DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2, COPY
+DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_divmod,     "/mod",       forth_divmod,      dict_mul
-DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2, COPY
-DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2, COPY
-DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2, COPY
-DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2, COPY
-DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2, COPY
-DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2, COPY
-DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, K_ZEQ, 1, COPY
-DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, K_ZNE, 1, COPY
-DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, K_ZLT, 1, COPY
-DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, K_ZGT, 1, COPY
-DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2, COPY
-DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2, COPY
-DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2, COPY
-DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY
+DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_abs,        "abs",        forth_abs,         dict_one_minus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_greater,    ">",          forth_greater,     dict_less, 0, F2_PURE, K_GT, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_le,         "<=",         forth_le,          dict_greater, 0, F2_PURE, K_LE, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_ge,         ">=",         forth_ge,          dict_le, 0, F2_PURE, K_GE, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_zero_equal, "0=",         forth_zero_equal,  dict_ge, 0, F2_PURE, K_ZEQ, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_zero_not_equal, "0<>",    forth_zero_not_equal, dict_zero_equal, 0, F2_PURE, K_ZNE, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_zero_less,  "0<",         forth_zero_less,   dict_zero_not_equal, 0, F2_PURE, K_ZLT, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2_PURE, K_ZGT, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
-DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3, COPY
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3, COPY, 3, 0, P_FIRST
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2, COPY, 2, -1
+DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2, COPY, 2, 1, P_FIRST
+DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2, COPY, 2, 2, P_FIRST
+DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY, 2, -2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
-DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
-DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
-DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
-DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
-DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
-DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY
+DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 1, -1
+DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 1
+DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 1
+DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 2, -2
+DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 2
+DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 2
 DEFWORD dict_tick,       "'",          forth_tick,        dict_two_r_fetch, F_IMMEDIATE
 DEFWORD dict_paren,      "(",          forth_paren,       dict_tick, F_IMMEDIATE, F2_WAITS
 DEFWORD dict_backslash,  "\\",         forth_backslash,   dict_paren, F_IMMEDIATE, F2_WAITS
@@ -9988,7 +10144,7 @@ DEFWORD dict_unloop,     "unloop",     forth_unloop,      dict_j,         F_IMME
 DEFWORD dict_leave,      "leave",      forth_leave,       dict_unloop,    F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_does,       "does>",      forth_does,        dict_leave,     F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_type,       "type",       forth_type,        dict_does
-DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK, 0, COPY
+DEFWORD dict_pick,       "pick",       forth_pick,        dict_type, 0, 0, K_PICK, 0, COPY, 1, 0, P_FIRST
 DEFWORD dict_roll,       "roll",       forth_roll,        dict_pick
 DEFWORD dict_s_quote,    "s\"",        forth_s_quote,     dict_roll,      F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_dot_quote,  ".\"",        forth_dot_quote,   dict_s_quote,   F_IMMEDIATE+F_COMPILE_ONLY
@@ -9996,9 +10152,9 @@ DEFWORD dict_string_comma, "(string,)", forth_string_comma, dict_dot_quote
 DEFWORD dict_str_comma,  "(str,)",     forth_str_comma,   dict_string_comma
 DEFWORD dict_str_room,   "(str-room)", forth_str_room,    dict_str_comma
 DEFWORD dict_strings,    "(strings)",  forth_strings,     dict_str_room
-DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_strings, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2, COPY
-DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2, COPY
+DEFWORD dict_s_to_d,     "s>d",        forth_s_to_d,      dict_strings, 0, F2_PURE, 0, 1, COPY, 1, 1, P_FIRST
+DEFWORD dict_um_star,    "um*",        forth_um_star,     dict_s_to_d, 0, F2_PURE, 0, 2, COPY, 2, 0, P_FIRST
+DEFWORD dict_m_star,     "m*",         forth_m_star,      dict_um_star, 0, F2_PURE, 0, 2, COPY, 2, 0, P_FIRST
 DEFWORD dict_um_divmod,  "um/mod",     forth_um_divmod,   dict_m_star
 DEFWORD dict_sm_rem,     "sm/rem",     forth_sm_rem,      dict_um_divmod
 DEFWORD dict_fm_mod,     "fm/mod",     forth_fm_mod,      dict_sm_rem
@@ -10006,12 +10162,12 @@ DEFWORD dict_base,       "base",       forth_base,        dict_fm_mod
 DEFWORD dict_seed,       "seed",       forth_seed,        dict_base
 DEFWORD dict_pad,        "pad",        forth_pad,         dict_seed
 DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
-DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2, COPY
-DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2, COPY
-DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1, COPY
-DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2, COPY
-DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2, COPY
-DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2, COPY
+DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_div, 0, F2_PURE, K_ULT, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_state,      "state",      forth_state,       dict_u_ge
 DEFWORD dict_redef_quiet, "(redef-quiet)", forth_redef_quiet, dict_state
 DEFWORD dict_lbracket,   "[",          forth_left_bracket, dict_redef_quiet, F_IMMEDIATE
@@ -10097,10 +10253,10 @@ DEFWORD dict_exec_q,      "(exec?)",      forth_exec_q,      dict_chdir
 DEFWORD dict_startup_dir, "(startup-dir)", forth_startup_dir, dict_exec_q
 DEFWORD dict_cwd,         "(cwd)",        forth_cwd,         dict_startup_dir
 DEFWORD dict_home_dir,    "(home-dir)",   forth_home_dir,    dict_cwd
-DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir, 0, 0, K_WFETCH, 0, COPY
-DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch, 0, 0, K_WSTORE, 0, COPY
-DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore, 0, 0, K_LFETCH, 0, COPY
-DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch, 0, 0, K_LSTORE, 0, COPY
+DEFWORD dict_wfetch,      "w@",           forth_wfetch,      dict_home_dir, 0, 0, K_WFETCH, 0, COPY, 1, 0, P_FIRST
+DEFWORD dict_wstore,      "w!",           forth_wstore,      dict_wfetch, 0, 0, K_WSTORE, 0, COPY, 2, -2
+DEFWORD dict_lfetch,      "l@",           forth_lfetch,      dict_wstore, 0, 0, K_LFETCH, 0, COPY, 1, 0, P_FIRST
+DEFWORD dict_lstore,      "l!",           forth_lstore,      dict_lfetch, 0, 0, K_LSTORE, 0, COPY, 2, -2
 DEFWORD dict_ioctl,       "(ioctl)",      forth_ioctl,       dict_lstore
 DEFWORD dict_mmap_dev,    "(mmap-dev)",   forth_mmap_dev,    dict_ioctl
 DEFWORD dict_tty,         "(tty?)",       forth_tty,         dict_mmap_dev
@@ -10341,6 +10497,12 @@ wait_count:                         // how many items
 .global wait_direct
 wait_direct:                        // true: the interpreter itself is running a
     .space 8                        //   word with F2_WAITS, so it may leave some
+.global depth_known
+depth_known:                        // how many items are known to be on the stack
+    .space 8                        //   (depth_step)...
+.global depth_at
+depth_at:                           // ...where the code pointer is this, and only
+    .space 8                        //   there. 0: nowhere
 .global wait_items
 wait_items:                         // each its value and its type, oldest first
     .space (MAX_WAITING + 2) * 16   //   two more: DUP and the like add some

@@ -9,8 +9,8 @@ Usage: probe_cases.py source <group>  > input for basicforth
        probe_cases.py groups
 
 A word that touches no memory reads the deepest item it needs, to fault if that is
-not there: its probe. On x86-64 the compiler leaves out a probe for an item that it
-knows to be there (docs/Compiler.md, "Probes Left Out"). So each phrase below is
+not there: its probe. The compiler leaves out a probe for an item that it knows
+to be there (docs/Compiler.md, "Probes Left Out"). So each phrase below is
 compiled behind some pushes of the definition's own, and run on a stack that holds
 nothing else:
 

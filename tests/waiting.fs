@@ -186,7 +186,7 @@ variable putter
 \ (docs/Compiler.md, "Primitives Copied in Place"). Each is compiled here alone, first, last
 \ and between two calls, and every one has to leave what the primitive itself
 \ leaves when it is reached by its xt. So does one behind words that show the compiler
-\ that the items are there, where the copy has no probe on x86-64 ("Probes Left Out"). That goes for the items further down too:
+\ that the items are there, where the copy has no probe ("Probes Left Out"). That goes for the items further down too:
 \ there are always four, so ROT and 2! have enough.
 5 cells constant /spots   create spots /spots allot   : call-me ;
 : spot  ( i -- )  >r xt r> cells spots + ! ;
