@@ -70,8 +70,7 @@ it. `:` cannot know that, and compiles the STP as always. `;` knows, and
   nop                                 nop
   ldr xzr, [x19]        \ dup         nop
   str x20, [x19, #-8]!                b   a1
-  ldr xzr, [x19, #8]    \ *
-  ldr x9, [x19], #8
+  ldr x9, [x19], #8     \ *
   mul x20, x9, x20
   nop
   ret
@@ -221,25 +220,24 @@ them.
 
 A reference to a short primitive compiles as the primitive's own instructions,
 without the return. `dup *` inside a definition is five instructions on x86-64
-and on ARM64, and no call:
+and four on ARM64, and no call:
 
 ```
 x86-64                               ARM64
   mov  (%r15),%rax                     ldr xzr, [x19]         \ dup
   sub  $8,%r15                         str x20, [x19,#-8]!
   mov  %r14,(%r15)
-  imul (%r15),%r14                     ldr xzr, [x19, #8]     \ *
-  add  $8,%r15                         ldr x9, [x19], #8
-                                       mul x20, x9, x20
+  imul (%r15),%r14                     ldr x9, [x19], #8      \ *
+  add  $8,%r15                         mul x20, x9, x20
 ```
 
 The bytes come from the primitive itself, in the running binary. There is no
 second version of it to keep in step, so a copy does what a call does, down to
 the item it reads first and the `stack underflow` that ends in.
 
-A push that follows a pop stays: nothing is taken out between two copies. On x86-64 a
-copy may be without its probe, where the items are known to be there
-([Probes Left Out](#probes-left-out)). On ARM64 each copy is whole.
+A push that follows a pop stays: nothing is taken out between two copies. A copy may be
+without its probe, where the items are known to be there
+([Probes Left Out](#probes-left-out)): the `*` above is.
 
 These are copied, 59 of them, the same on both architectures:
 
@@ -290,7 +288,7 @@ forth_dup:
 The assembler works out the distance from the first instruction to that label and
 `DEFWORD` keeps it in the header (see [Dictionary.md](Dictionary.md)). It is the
 number of bytes `copy_word` copies. In a primitive without the mark it is 0. What
-follows `COPY` is there on x86-64 only, and is for
+follows `COPY` is for
 [leaving out the probe](#probes-left-out).
 
 **A copy is the last resort.** A primitive is folded if all its operands are known,
@@ -325,7 +323,7 @@ recover both from wherever they happen, so nothing here is special to them.
 and fails the integration suite if a marked primitive could not be copied, if its
 label is not at its return, if it is over the limit, or if the architectures mark
 different words. It fails as well for a primitive that could be copied and is not
-marked, unless the script's own list gives a reason. For x86-64 it also works out what
+marked, unless the script's own list gives a reason. It also works out what
 each one needs on the stack, what it leaves and where its probe is, and compares that
 with the header.
 
@@ -333,15 +331,16 @@ with the header.
 
 A word that touches no memory reads the deepest item it needs, to fault if that is
 missing (see [Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)).
-`1+ 1+ 1+` would do that three times, and only the first can ever fault. On x86-64
-the compiler keeps a count of the items that are known to be on the stack, and leaves
-out a probe for one of them:
+`1+ 1+ 1+` would do that three times, and only the first can ever fault. The compiler
+keeps a count of the items that are known to be on the stack, and leaves out a probe for
+one of them:
 
 ```
-  mov  (%r15),%rax     \ 1+ 1+ 1+
-  add  $1,%r14
-  add  $1,%r14
-  add  $1,%r14
+x86-64                               ARM64
+  mov  (%r15),%rax                     ldr xzr, [x19]         \ 1+ 1+ 1+
+  add  $1,%r14                         add x20, x20, #1
+  add  $1,%r14                         add x20, x20, #1
+  add  $1,%r14                         add x20, x20, #1
 ```
 
 **The count** goes up and down as the code is laid down (`depth_step`). For an
@@ -381,11 +380,14 @@ after it (`DEPTH_MARK`). What ends the count without laying down code says so:
 [short forms](#one-known-operand), a comparison kept as its flag, `if` `while` `until`,
 a value, `i`, `j`, and a local read or written.
 
-**In a copied primitive** the probe is the first instruction or the last, so the copy
-starts later or ends sooner. The last three arguments of its `DEFWORD` are `need`, `net`
-and where the probe is:
+**In a copied primitive** the last three arguments of its `DEFWORD` are `need`, `net`
+and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 44 that
+have one, and the copy starts after it. The other 15 are those of the last row below, and
+`nip`, whose one instruction reads the second item and moves X19. On x86-64 the probe is
+the first instruction or the last, so the copy starts later or ends sooner, or it is
+among the others and stays:
 
-| | Words | |
+| x86-64 | Words | |
 |---|---|---|
 | `P_FIRST` | `dup` `swap` `over` `rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2/` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 26 |
 | `P_LAST` | `+` `*` `and` `or` `xor` `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` | 14 |
@@ -504,7 +506,7 @@ architectures. The value may be of either type.
 The top item is in a register, so a word that only changes it needs no memory. The
 probe is a load of the deepest cell the word needs, its value not used, there for the
 fault it ends in when the item is missing (see
-[Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)). On x86-64 it is
+[Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)). It is
 [left out](#probes-left-out) if the item is known to be there.
 
 With the value known as well, `5 v !` pops nothing: it is one instruction on

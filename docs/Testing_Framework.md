@@ -209,7 +209,7 @@ in the script gives a reason. The script needs the binutils of both architecture
 With one of the two it checks what it can and exits with status 3, and the suite
 prints a SKIP line. A CI runner has one, so that line is in `tests/ci-skips.txt`.
 
-On x86-64 the header also says how many items a primitive needs, how many more it
+The header also says how many items a primitive needs, how many more it
 leaves, and where the load is that only looks whether they are there. The script works
 all three out from the instructions and compares them.
 

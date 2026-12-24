@@ -87,7 +87,7 @@ That turns the listing into a readable decompile of the definition.
 Copied in Place"). The first instruction of the copy has the primitive's name
 beside it, and the rest of it follows with none, as `dup` and `*` do above. The
 compiler keeps no record of a copy: `dis` compares the bytes of the listing with
-every primitive that may be copied, with its probe and on x86-64 also without (see "Probes
+every primitive that may be copied, with its probe and without (see "Probes
 Left Out" there), and takes the longest that matches. Some things follow from that:
 
 - **Other code with the same bytes gets the name.** `1 +` compiles to what `1+` is,
@@ -98,9 +98,9 @@ Left Out" there), and takes the longest that matches. Some things follow from th
   x86-64 the `add` after it. After a `mov` of the top register (`x20`, `%r14`) to another
   one it is part of something else and has no name. The same goes for ARM64's in front of a
   conditional branch. On x86-64 an `if` moves `%r15` with `lea`, so its code is not a `drop`.
-- **On x86-64 `dup` without its probe is how every push starts,** and `nip` without its
-  is the end of every pop. A push that goes on to load `%r14` has no name, and neither has
-  that `add` right after the load of a pop.
+- **`dup` without its probe is how every push starts.** A push that goes on to load the
+  top register has no name. On x86-64 `nip` without its probe is the end of every pop, and
+  that `add` has none either, right after the load of a pop.
 
 **A definition may end in a jump, with no return.** A call in the last place is
 compiled as a jump to the word (see docs/Compiler.md, "Tail Calls"), and the
