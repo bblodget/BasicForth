@@ -961,7 +961,8 @@ details. In short:
   time, wherever its code is laid.
 - The rows of single words are within theirs.
 
-These are from the laptop alone.
+On the Pi 400 (`tests/bench/split5-pi400.json`) start-up takes 48.0 ms where it took
+56.3, and the seven programs are within 2% of step 4.
 
 **Size,** x86-64, in bytes, each region by itself:
 

@@ -135,15 +135,50 @@ carry no such limit and run in parallel freely.
       (the docs forbid it). The cost of `here` as a call was not
       measured: no benchmark row uses it.
 
-- [ ] **`[ENGINE]` The split track, step 5 next: headers to a region of
-      their own** (16 MB), then read-only code (step 6).
-      `docs/Engine_Plan.md`, "Step 4, Built", lists what each has to
-      change. To settle when step 5 is briefed: the points under
-      "Relocation and macOS" (regions at fixed distances, one emitter
-      for calls to primitives); the gate for writes into code is
-      step 6. **Go-ahead given 2026-12-23,** and the wording decided:
-      a full data region reports `data space full`, a full header
-      region `dictionary full`.
+- [x] **`[ENGINE]` The split track, step 5: headers in a region of
+      their own. DONE 2026-12-23.** 16 MB between the strings and the
+      data, read and written and not run; `header_here` and
+      `(header-here)`; the fifth cell of the dictionary record; two
+      more cells in the region table. A header is `align8(10 + N) + 24`
+      bytes and the next follows at once. `:` and `:noname` do not
+      move HERE. A full data region reports `data space full`, a full
+      header region `dictionary full` (*decided 2026-12-23*).
+      `make gates-all` and the Pi 400 passed with the switch on and
+      off. Start-up fell from 10.6 ms to about 10 on the laptop and
+      from 56 to 48 on the Pi; the programs did not move
+      (`docs/Engine_Plan.md`, "Step 5, Built").
+      **Fixed on the way:** since step 4, `save` left out the lines
+      that finish a definition begun with `: foo [` on a line of its
+      own. Whether a line laid something down is now asked of HERE,
+      the code pointer and the header pointer together.
+      **Chosen by the worker:** `CHECK_HEADER` always asks for the
+      longest header, 72 bytes, so the region reports full with up to
+      71 bytes left. `dis` ends a body at the next data word's record
+      or at HERE, so data laid after a colon word is named for the
+      `create`d word before it, and the address just past a buffer can
+      be named as the next value or deferred word.
+      **Seen and left:** when `create` succeeds and the rest of a
+      compound word runs out of data (`marker` with 24 to 55 bytes
+      left, `variable` from an odd HERE with 24 to 30), the created
+      word stays defined, as before. A line typed at the prompt that
+      fails part-way keeps what its first words laid down
+      (`1 , 2 , 3 ,` with room for two), as before.
+      **Surveyed for the relocation question:** every call to a
+      primitive is laid by `compile_call` or `compile_call_tail`,
+      except three: `compile_return` turns the last call into a jump
+      with `compile_branch_back`, a data word's stub jumps through the
+      second cell of its record, and `compile_defer_ref` calls through
+      the deferred word's cell. `disasm.fs`, ARM64 `tail_no_frame` and
+      the unit tests read the encoding. `compile_call` has no range
+      check on either architecture.
+
+- [ ] **`[ENGINE]` The split track, step 6 next: code read-only,
+      written through one gate.** Needs its own go-ahead.
+      `docs/Engine_Plan.md`, "Step 4, Built" and "Step 5, Built", list
+      what it has to change; headers stay writable. To settle when it
+      is briefed: the points under "Relocation and macOS" (regions at
+      fixed distances, one emitter for calls to primitives, the gate
+      for writes into code).
 
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
       after the split track, on both architectures, with underflow kept

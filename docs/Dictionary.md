@@ -241,7 +241,7 @@ See docs/Forth_Core_Words.md for the complete vocabulary with stack effects.
    - Compare name lengths (masked with 0x1F)
    - If lengths match, compare names character by character,
      converting both to lowercase (case-insensitive)
-3. On match: compute CodePtr offset as `align8(9 + name_len)` from entry
+3. On match: compute CodePtr offset as `align8(10 + name_len)` from entry
    start, load the execution token, and return it with the appropriate flag
    (checks both IMMEDIATE and COMPILE_ONLY bits to determine flag value)
 4. On miss: follow the link pointer to the previous entry
