@@ -72,7 +72,7 @@ movzbl %al, %eax            # RAX = 0x00000000000000FF (explicit zero-extend)
 
 ```
 %r15 = Data stack pointer (DSP)     — reserved, points to top item
-%r13 = HERE pointer                 — reserved, dictionary free space
+%r13 = code pointer                 — reserved, where the next code goes
 %r12 = LATEST pointer               — reserved, newest dictionary entry
 %rsp = Return stack                 — hardware stack
 ```

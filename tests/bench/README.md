@@ -95,7 +95,8 @@ aligned), so that each step has a result of its own.
 two steps of the split track, the same day, and the first with the
 `execute` rows. `split3-laptop.json` and `split3-pi400.json` are the build after the
 third, with the text of strings outside the code: there `s" abc" 2drop` compiles nothing, so that row measures an
-empty loop. `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
+empty loop. `split4-laptop.json` is the build after the fourth, with compiled code in a region
+of its own. `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.
 
@@ -104,5 +105,5 @@ baseline from one machine says nothing about another: save a new one on the
 machine being measured.
 
 `dictsize.fs` is not a timing. Included after a program, it prints how many
-bytes of the dictionary the headers, the code and the rest take, and how many
-the text of the strings takes in its own space.
+bytes are in use in each region: the headers and the rest in the data region, the
+code and what lies between words in the code region, and the text of the strings.

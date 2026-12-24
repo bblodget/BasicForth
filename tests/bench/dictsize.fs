@@ -9,31 +9,33 @@
 \
 \ Alone, `basicforth tests/bench/dictsize.fs` measures core.fs.
 \
-\ It walks the headers from the newest word down to the first one in the
-\ dictionary space and prints numbers of bytes: the headers (link, flags,
-\ name, code pointer, code length, source, and in front of the code of a
-\ constant, a variable and their kin 12 bytes for the address of their
-\ data), the code (each word's code length), the rest (bodies, buffers,
-\ cells, anything allotted) and their total, which is all that is in use
-\ there. The last number is the text of the strings compiled into
-\ definitions. That is in a space of its own and not in the total.
+\ It walks the headers from the newest word down to the first one that is not
+\ a primitive, and prints numbers of bytes. In the data region: the headers
+\ (link, flags, name, code pointer, code length, source), the rest (records,
+\ bodies, buffers, anything allotted) and their total, which is all that is
+\ in use there. In the code region: the code (each word's code length), what
+\ is between (the cell in front of the code of a constant, a variable and
+\ their kin, and what brings the next word to a multiple of 16) and their
+\ total, again all that is in use. The last number is the text of the strings
+\ compiled into definitions, in the string region.
 \ docs/Dictionary.md has the layout this reads; docs/Engine_Plan.md, under
 \ the split track, has what it measured.
 
-(strings) nip  here (latest@)        \ before anything here is defined
+(strings) nip  (code-here) (regions) @ -  here (latest@)  \ before anything here
 variable (dsz-hdr)  variable (dsz-code)  variable (dsz-rest)  variable (dsz-n)
 : (dsz-cp) ( nt -- a )  dup 8 + c@ 31 and 10 + 7 + -8 and + ;   \ its code pointer
-: (dsz-one) {: upper nt | cs len :}
-    nt (dsz-cp) @ to cs
-    nt (dsz-cp) 8 + l@ to len
-    cs nt - (dsz-hdr) +!   len (dsz-code) +!   upper cs len + - (dsz-rest) +!
-    1 (dsz-n) +! ;
+: (dsz-one) ( upper nt -- )
+    1 (dsz-n) +!
+    dup (dsz-cp) 8 + l@ (dsz-code) +!
+    dup (dsz-cp) 20 +                    ( upper nt end )    \ of its header
+    dup rot - (dsz-hdr) +!   - (dsz-rest) +! ;
 \ The primitives, which end the chain, have a code length of 0.
 : (dsz-walk) ( upper nt -- )
     begin  dup (dsz-cp) 8 + l@  while
         2dup (dsz-one)  nip dup @
     repeat 2drop ;
 (dsz-walk)
-(dsz-n) @ . ." words  "  (dsz-hdr) @ . ." headers  "  (dsz-code) @ . ." code  "
-(dsz-rest) @ . ." rest  "  (dsz-hdr) @ (dsz-code) @ + (dsz-rest) @ + . ." total  "
+(dsz-n) @ . ." words  data: "  (dsz-hdr) @ . ." headers  "
+(dsz-rest) @ . ." rest  "  (dsz-hdr) @ (dsz-rest) @ + . ." total  code: "
+(dsz-code) @ . ." code  "  dup (dsz-code) @ - . ." between  "  . ." total  "
 . ." strings" cr

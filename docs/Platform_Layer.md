@@ -871,7 +871,7 @@ see [FFI.md](FFI.md).
 
 ARM64 CPUs have **separate instruction and data caches** that are not
 automatically kept in sync. When BasicForth's compiler writes machine
-code to `dict_space` (a data write via `STR`), the new instructions land
+code to the code region (a data write via `STR`), the new instructions land
 in the D-cache but the I-cache may still hold stale data at those
 addresses. Attempting to execute the new code can fetch stale or zeroed
 instructions, causing intermittent **"Illegal instruction"** crashes.

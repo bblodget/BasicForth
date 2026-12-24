@@ -1,8 +1,8 @@
 # BasicForth — Compiler
 
 The compiler lets users define new words with `: NAME ... ;`.  In compile
-mode, the outer interpreter emits native machine code into dictionary space
-instead of executing words immediately.  This is the core of Forth's
+mode, the outer interpreter emits native machine code into the
+[code region](#where-code-goes) instead of executing words immediately.  This is the core of Forth's
 extensibility — every user-defined word becomes a first-class citizen,
 indistinguishable from built-in primitives.
 
@@ -174,22 +174,24 @@ as everything else does, by the address in front of the word's code.
 | Kind | Compiled code | x86-64 | ARM64 |
 |---|---|---|---|
 | constant | push its number, an immediate | 11 or 17 bytes | 8 to 20 bytes |
-| `create`, `variable` | push the body's address, an immediate | 11 | 8 |
-| value | load its cell, push that | 14 | 8 |
-| deferred word | call through its cell | 6 | 8 |
-| `does>` word | push the body's address, call the code after `does>` | 16 | 12 |
+| `create`, `variable` | push the body's address, an immediate | 11 | 12 |
+| value | load its cell, push that | 14 | 12 |
+| deferred word | call through its cell | 6 | 12 |
+| `does>` word | push the body's address, call the code after `does>` | 16 | 16 |
 
 ```
 x86-64                               ARM64
-  sub  $8,%r15                         adr x9, body           \ variable
-  movq $body,(%r15)                    str x9, [x19,#-8]!
+  sub  $8,%r15                         adrp x9, body's page   \ variable
+  movq $body,(%r15)                    add  x9, x9, #offset
+                                       str  x9, [x19,#-8]!
 
-  mov  cell(%rip),%rax                 ldr x9, cell           \ value
-  sub  $8,%r15                         str x9, [x19,#-8]!
-  mov  %rax,(%r15)
+  mov  cell(%rip),%rax                 adrp x10, cell's page  \ value
+  sub  $8,%r15                         ldr  x9, [x10,#offset]
+  mov  %rax,(%r15)                     str  x9, [x19,#-8]!
 
-  call *cell(%rip)                     ldr x9, cell           \ deferred word
-                                       blr x9
+  call *cell(%rip)                     adrp x10, cell's page  \ deferred word
+                                       ldr  x9, [x10,#offset]
+                                       blr  x9
 ```
 
 - **Read when compiled:** a constant's number, a body's address and the address
@@ -201,8 +203,11 @@ x86-64                               ARM64
   `compile,`, `>body`, `to` and `is` work on, and what runs at the prompt.
 - **No record is kept** of what was compiled in place. `dis` finds the name by
   looking the address up.
-- **ARM64 reach:** `ADR` and `LDR` of a label reach 1 MB. Both ends are in the
-  dictionary, and the assembly stops with an error if that ever grows past it.
+- **ARM64 reach:** the data is in another region than the code, up to 132 MB away,
+  and `ADR` and `LDR` of a label reach 1 MB. So `ADRP` gives the address of the
+  4 KB page the data is in, and the load or the store that follows has the rest in
+  its own offset, if that is a multiple of what it loads. If it is not, an `ADD`
+  comes between. An address that is itself what is pushed takes the `ADD` too.
 
 A reference to LATEST is always a call. `does>` can only change the word that is
 LATEST, so any older word is settled and safe to compile in place. Inside a
@@ -234,7 +239,7 @@ The bytes come from the primitive itself, in the running binary. There is no
 second version of it to keep in step, so a copy does what a call does, down to
 the item it reads first and the `stack underflow` that ends in.
 
-These are copied, 60 of them, the same on both architectures:
+These are copied, 59 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
@@ -243,7 +248,6 @@ These are copied, 60 of them, the same on both architectures:
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` |
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 | memory | `@` `!` `+!` `2@` `2!` `c@` `c!` `w@` `w!` `l@` `l!` |
-| dictionary | `here` |
 | return stack | `>r` `r>` `r@` `2>r` `2r>` `2r@` |
 
 **Which primitives can be.** One whose code means the same at another address and
@@ -293,7 +297,7 @@ call is copied, and what waits is written out in front of it.
 
 **The limit is `COPY_MAX`,** 24 bytes: six instructions on ARM64. All the words
 above fit in it on both architectures, so the same words are copied on both. It
-is also how much room `copy_word` asks for, so running out of dictionary space
+is also how much room `copy_word` asks for, so running out of code space
 stops it before it has written anything.
 
 **These stay calls:**
@@ -349,7 +353,7 @@ value and a type:
 | Type | From | Pushed as |
 |---|---|---|
 | `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant, the address and the length of a string | an immediate |
-| `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADR` on ARM64 |
+| `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADRP` and `ADD` on ARM64 |
 | `WAIT_COMPARE` | a comparison or a zero test | not pushed: compiled as the flag it leaves |
 
 The type of a comparison also holds its `K_` code, whether its known operand is an
@@ -433,13 +437,13 @@ x86-64                               ARM64
                                        add x9, x9, #4
                                        str x9, [x19]
 
-  mov  v(%rip),%rax                    ldr x9, v              \ v @
-  sub  $8,%r15                         str x9, [x19,#-8]!
-  mov  %rax,(%r15)
+  mov  v(%rip),%rax                    adrp x10, v's page     \ v @
+  sub  $8,%r15                         ldr  x9, [x10,#offset]
+  mov  %rax,(%r15)                     str  x9, [x19,#-8]!
 
-  movq $5,v(%rip)                      mov x9, #5             \ 5 v !
-                                       adr x10, v
-                                       str x9, [x10]
+  movq $5,v(%rip)                      mov  x9, #5            \ 5 v !
+                                       adrp x10, v's page
+                                       str  x9, [x10,#offset]
 ```
 
 - **The stack is touched as the primitive touches it.** A short form reads or
@@ -453,11 +457,12 @@ x86-64                               ARM64
   uses the opposite instruction. `and`, `or` and `xor` take a single run of
   ones, such as 255 or 4080 or -8. Anything else is built in X10.
 - **Addresses** are relative to the instruction when they are in reach: 2 GB on
-  x86-64, 1 MB on ARM64. A number may be used as an address, and an address the
+  x86-64, 4 GB on ARM64. A number may be used as an address, and an address the
   system gave, from `allocate`, is out of reach. Those are built in a register.
-  ARM64's `LDR` of a label also needs an aligned address, so `c@`, `w@` and an
-  unaligned `@` use `ADR`.
-- **It is not the last call.** `foo 4 +` ends in an add, HERE has moved past
+  On ARM64 that is an `ADRP`, and the load or the store has the rest of the address
+  in its offset, which counts in units of what it moves. An address that is no multiple of that
+  takes an `ADD` in between.
+- **It is not the last call.** `foo 4 +` ends in an add, the code pointer has moved past
   `tail_end`, and the definition ends in a return.
 
 A primitive's `DEFWORD` says all of this in three arguments: the flags, the `K_`
@@ -508,8 +513,8 @@ x86-64                               ARM64
   that `then`, `else` and `repeat` patch, `until` patches it at once, and
   `TAIL_FLOW` and `tail_join` see it as they see the branch on a plain flag.
 - **ARM64 reach:** `B.cond` and `CBNZ` reach 1 MB, as `CBZ` does. Both ends are in
-  the dictionary, which is smaller, and the assembly stops with an error if it is
-  ever made larger than that. `TBNZ`, which would test a sign in one instruction,
+  the same definition, and `;` refuses one with more code than that, on both
+  architectures: `definition too long`. `TBNZ`, which would test a sign in one instruction,
   reaches 32 KB and is not used.
 
 **Only one comparison waits, and by itself.** What was under it is written out
@@ -565,17 +570,17 @@ any, and compiles the jump.
 apply the same rules, so they convert the same returns.
 
 - **A call that may be a jump was the last thing compiled.** `compile_call_tail`
-  notes where such a call ends (`tail_end`), and the note counts only while HERE
-  is still there. A number, a value, a copied primitive or inline data after the
+  notes where such a call ends (`tail_end`), and the note counts only while the
+  code pointer is still there. A number, a value, a copied primitive or inline data after the
   call ends it. So
   does the return that follows `(does>)` in a defining word, which is not
   compiled this way.
 - **No branch lands on the return** (`tail_join`). In `if foo then ;` the path
   that skips `foo` needs the return, so it stays, and `foo` stays a call.
 - **The callee is safe to jump to** (`tail_judge`, below).
-- **No bytes were laid down by hand** in the definition so far (`tail_by_hand`).
-  `,` `c,` and `allot`, and what is built on them, set this while a definition is
-  open. Its own last bytes could be anything.
+- **No code was laid down by hand** in the definition so far (`tail_by_hand`).
+  `(code,)` sets this while a definition is open. The last bytes could be anything.
+  `,` `c,` and `allot` do not: they lay down data, which is not in the code.
 - **The switch is on.**
 
 ### Which Callees Are Safe
@@ -637,7 +642,7 @@ switch on.
   count would be different on different paths, so any such definition is not
   clean. `unloop unloop exit` out of two loops is clean.
 - `exit` with a loop still open.
-- **Bytes laid down by hand**, `[ $58 c, ]`: machine code that nothing here can
+- **Code laid down by hand**, `[ $58 1 (code,) ]`, which nothing here can
   judge. A return that an earlier `exit` had already converted stays a jump. That
   is safe, since what matters there is the callee.
 
@@ -663,14 +668,15 @@ When `:` executes, it:
 1. Notes where the dictionary is, for error recovery (see
    [Dictionary Records](#dictionary-records))
 2. Parses the next word (the new word's name)
-3. Aligns HERE to 8 bytes
-4. Builds a dictionary header at HERE:
+3. Aligns HERE to 8 bytes, and the code pointer to 16
+4. Builds a dictionary header at HERE, in the data region:
    - Link pointer (8 bytes) = current LATEST
-   - Flags+len byte (1 byte) with F_HIDDEN set
+   - Flags+len byte (1 byte) with F_HIDDEN set, and Flags2 (1 byte)
    - Name, lowercased (N bytes)
    - Alignment padding to 8 bytes
-   - Code pointer (8 bytes) = address where code will start
+   - Code pointer (8 bytes) = where the code will start, in the code region
    - Code length placeholder (4 bytes, filled by `;`)
+   - Where the source is (8 bytes)
 5. On ARM64: compiles the prolog (`STP X29, X30, [SP, #-16]!`)
 6. Updates LATEST to the new entry
 7. Sets STATE = compiling
@@ -689,7 +695,8 @@ When `;` executes (it runs even in compile mode because it is IMMEDIATE):
 3. Sets F2_CLEAN if nothing in the definition ruled it out, and turns any
    `recurse exit` in it into a jump. On ARM64, if the definition is clean and
    no call is left in it, the STP and each LDP become NOPs
-4. Calculates code length = HERE - code start
+4. Calculates code length = code pointer - code start, and refuses a definition
+   with more than 1 MB (`MAX_DEFINITION`)
 5. Writes code length to the placeholder reserved by `:`
 6. Clears F_HIDDEN on the new entry (makes it findable)
 7. Sets STATE = 0 (back to interpreting)
@@ -743,12 +750,13 @@ interpreter:
 
 1. Prints the error message (`? token`)
 2. Resets STATE to 0 (interpreting)
-3. Puts LATEST, HERE and the string pointer back to where they were before `:`
-   started building the header
+3. Puts LATEST, HERE, the code pointer and the string pointer back to where they
+   were before `:` started building the header
 
 This per-definition rollback ensures that:
 
-- The partial definition is fully discarded, with the text of its strings
+- The partial definition is fully discarded, with the text of its strings and any
+  data it laid down
 - Earlier completed definitions on the same line are preserved
 - The user returns to a clean interpret-mode prompt
 
@@ -769,9 +777,10 @@ them all. A record holds them, `DICT_RECORD` bytes:
 | Cell | |
 |---|---|
 | `DR_LATEST` | the newest header |
-| `DR_HERE` | the end of the dictionary space in use |
-| `DR_STRINGS` | the end of the string space in use |
-| two more | not in use: for the code and the headers, when they have regions of their own |
+| `DR_HERE` | HERE, the end of the data region in use |
+| `DR_STRINGS` | the end of the string region in use |
+| `DR_CODE` | the code pointer, the end of the code region in use |
+| one more | not in use: for the headers, when they have a region of their own |
 
 `dict_save` fills one in and `dict_restore` goes back to it. **They are the only
 code that knows what is in a record,** so another pointer means a change to those
@@ -793,20 +802,38 @@ route that abandons a definition, and gives back all it took.
 instructions, and until LATEST has moved the definition is still seen to be open
 and is dropped again.
 
-## RWX Segments
+## Where Code Goes
 
-Compiled code lives in `dict_space` (`.bss`), which is normally not
-executable.  The linker flag `ld -N` (OMAGIC) creates a binary where all
-segments are RWX, allowing execution of compiled code.
+Machine code has a region of its own, 64 MB (`CODE_SPACE_SIZE` in `src/config.inc`),
+apart from the text of strings and from data. [Dictionary.md](Dictionary.md#the-regions)
+describes all three. The register that every emitter writes through (R13 on x86-64, X21
+on ARM64) is the **code pointer**. HERE is a cell in memory, `data_here`, and no
+emitter uses it.
 
-A future improvement is to use `mprotect` at startup to add PROT_EXEC to
-only the dict_space pages, leaving the rest of the binary properly
-protected.  See BareMetalForth Lesson 37 for background on memory
-protection and JIT compilation.
+- **`here` `,` `c,` `allot` and `create` mean data,** inside a definition too. In
+  `: t [ 5 , ] ... ;` the 5 goes to the data region, and the code of `t` is the
+  same as without it.
+- **`(code-here) ( -- a )`** is the code pointer, and **`(code,) ( x u -- )`** lays
+  the low `u` bytes of `x`, the lowest first, as code, for a definition with
+  machine code in it by hand. `u` is 0 to 8 and is not checked. `help` lists
+  neither.
+- **Every emitter begins with `CHECK_CODE n`.** If `n` more bytes would not fit it
+  goes to `code_full`: the message is `code space full`, and the definition is
+  dropped.
+- **The code region is readable, writable and executable,** which
+  `platform_init_guard_pages` asks of `mprotect` at startup. The data region, the
+  strings and the stack are not executable. A program that jumps into data ends as
+  any wild jump does, with a segmentation fault.
+- **Code starts on a multiple of 16.** What a word does to a loop's place in the
+  cache lines is then a whole step or nothing.
+- **ARM64 reach:** a `BL` from the last byte of the region to the first of `.text` has to
+  span less than 128 MB. The region is placed right behind the program's own
+  variables for that, and the assembly stops with an error if it is made larger
+  than 64 MB.
 
 ## I-Cache Flush (ARM64)
 
-On ARM64, writing code to `dict_space` updates the data cache but not
+On ARM64, writing code to the code region updates the data cache but not
 the instruction cache.  Without an explicit flush, the CPU may execute
 stale or zeroed instructions, causing intermittent "Illegal instruction"
 crashes on real hardware (QEMU and x86-64 are unaffected).
@@ -845,7 +872,7 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `tail_join`          | where a branch last landed                       |
 | `tail_unloops`       | `unloop`s since the last way out                 |
 | `tail_unclean`       | true once something has ruled out `F2_CLEAN`     |
-| `tail_by_hand`       | true once bytes have been laid down by hand      |
+| `tail_by_hand`       | true once code has been laid down by hand        |
 | `tail_self_count`, `tail_self_sites` | each `recurse exit` in the definition, at most 16 (`MAX_SELF_EXITS`) |
 | `wait_count`, `wait_items` | what is waiting to be compiled: at most 8 (`MAX_WAITING`), each a value and a type |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |

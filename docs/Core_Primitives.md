@@ -80,7 +80,7 @@ part of normal memory access, with no extra instructions in the normal case.
 | Register | ARM64 | x86-64 | Notes                                        |
 |----------|-------|--------|----------------------------------------------|
 | DSP      | X19   | R15    | Data stack pointer (top item)                |
-| HERE     | X21   | R13    | Dictionary free-space pointer                |
+| code pointer | X21 | R13  | Where the next machine code goes             |
 | LATEST   | X22   | R12    | Most recent dictionary entry                 |
 | RSP      | SP    | RSP    | Return stack (hardware stack)                |
 
@@ -359,7 +359,7 @@ AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 | +!       | ( n a-addr -- )             | Add n to the cell at a-addr     |
 | 2!       | ( x1 x2 a-addr -- )         | x2 at a-addr, x1 in next cell   |
 | 2@       | ( a-addr -- x1 x2 )         | x2 from a-addr, x1 from next cell |
-| HERE     | ( -- addr )                 | Push HERE register              |
+| HERE     | ( -- addr )                 | Push where the next data goes   |
 | ALLOT    | ( n -- )                    | Bounds-checked both directions  |
 | ,        | ( x -- )                    | Store cell at HERE, advance     |
 | C,       | ( char -- )                 | Store byte at HERE, advance     |
@@ -383,7 +383,7 @@ AND, OR, XOR, INVERT, =, <>, <, >, <=, >=, 0=, 0<>, 0<, 0>, U<, U<=, U>=
 | SOURCE-ID | ( -- n )        | Input source: 0=keyboard, -1=EVALUATE |
 | PAD       | ( -- c-addr )   | Scratch buffer address             |
 | HLD       | ( -- a-addr )   | Pictured output pointer variable   |
-| UNUSED    | ( -- u )        | Free bytes in dictionary space     |
+| UNUSED    | ( -- u )        | Free bytes in the data region      |
 
 ### Interpreter and Compiler
 

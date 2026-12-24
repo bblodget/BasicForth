@@ -7,7 +7,7 @@
 #
 # Pure memory stack model:
 #   R15 = DSP (points to top item, or sp0 when empty)
-#   R13 = HERE, R12 = LATEST
+#   R13 = code pointer, R12 = LATEST
 
 # call_primitive(fn, dsp_in, dsp_out_ptr)
 #   RDI = function pointer to call
@@ -27,7 +27,7 @@ call_primitive:
 
     # Set engine registers
     mov %rsi, %r15              # DSP
-    # R13 (HERE) and R12 (LATEST) preserved from init_engine
+    # R13 (code pointer) and R12 (LATEST) preserved from init_engine
 
     # Call the primitive
     call *%rdi
@@ -43,13 +43,13 @@ call_primitive:
     pop %rbx
     ret
 
-# init_engine(here_val, latest_val)
-#   RDI = HERE value (R13)
-#   RSI = LATEST value (R12)
+# init_engine(latest_val): every region empty, and
+#   RDI = LATEST value (R12)
 .global init_engine
 init_engine:
-    mov %rdi, %r13
-    mov %rsi, %r12
+    mov %rdi, %r12
+    call regions_init
+    mov code_base(%rip), %r13
     ret
 
 # ---------- Platform stubs ----------
@@ -421,11 +421,11 @@ test_throw_deep:
 
 # Error handler stubs for test harness.
 # Guard pages don't exist in the test binary, so stack_underflow/overflow
-# are stubs. dict_full is still used by CHECK_DICT.
+# are stubs. dict_full is still used by CHECK_CODE and CHECK_DATA.
 .data
 .global error_flag
 error_flag:
-    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full
+    .quad 0                     # 0=none, 1=underflow, 2=overflow, 3=dict_full, 4=string_full, 5=code_full
 
 .text
 .global stack_underflow
@@ -441,6 +441,11 @@ stack_overflow:
 .global dict_full
 dict_full:
     movq $3, error_flag(%rip)
+    ret
+
+.global code_full
+code_full:
+    movq $5, error_flag(%rip)
     ret
 
 .global string_full
@@ -489,3 +494,7 @@ script_running: .quad 0
 platform_break_report:
     ret
 
+
+# Nothing here needs an executable stack. The linker asks for one unless every
+# object file says so.
+.section .note.GNU-stack,"",@progbits

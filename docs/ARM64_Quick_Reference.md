@@ -94,7 +94,7 @@ Writing to a W register zeroes the upper 32 bits of the corresponding X register
 
 ```
 X19 = Data stack pointer (DSP)     — reserved, points to top item
-X21 = HERE pointer                 — reserved, dictionary free space
+X21 = code pointer                 — reserved, where the next code goes
 X22 = LATEST pointer               — reserved, newest dictionary entry
 SP  = Return stack                 — hardware stack
 X30 = Link register                — written by every BL; a definition that
@@ -424,18 +424,17 @@ address in a single instruction anyway (instructions are only 32 bits wide).
 string constants and nearby data. For larger ranges, use `ADRP` + `ADD`
 (page-relative, +/- 4GB):
 
-    ADRP X9, dict_space_end            // the 4 KB page it lives in
-    ADD  X9, X9, :lo12:dict_space_end  // + its offset within that page
+    ADRP X9, data_space            // the 4 KB page it lives in
+    ADD  X9, X9, :lo12:data_space  // + its offset within that page
 
 `ADRP` spends the same 21 bits counting 4 KB pages instead of bytes, which is
 where the 4096x reach comes from — but it lands on the page *base*, so the
 `ADD` is not optional.
 
 **Use `ADRP` for anything whose distance you do not control.** `ADR` is a trap
-for symbols past a large `.space`: raising `DICT_SPACE_SIZE` from 256 KB to
-512 KB in August 2026 put `dict_space_end` more than 1 MB from the code
-checking against it, and the *linker* refused with `relocation truncated to
-fit: R_AARCH64_ADR_PREL_LO21`. Nothing on x86 noticed — `lea sym(%rip)` has a
+for symbols past a large `.space`. `data_space` has the 64 MB of the code region in
+front of it, and an `ADR` of it makes the *linker* refuse, with `relocation truncated
+to fit: R_AARCH64_ADR_PREL_LO21`. x86 has no such trouble — `lea sym(%rip)` has a
 32-bit displacement, so it reaches +/- 2GB in one instruction, and x86 can
 afford that because its instructions are variable-length.
 

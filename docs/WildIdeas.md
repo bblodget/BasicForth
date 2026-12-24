@@ -181,14 +181,12 @@ now implemented — see Phase 4 in TODO.md. That covers dynamic *data*: session
 buffers for `SAVE`/persistence, help text, and text-processing scratch.
 
 What's still a wild idea is the harder, separate piece: *growing the dictionary
-itself* when it runs out of space (today it's one fixed `DICT_SPACE_SIZE` arena,
-512 KB total / ~384 KB free after core.fs). Unlike the data heap, dictionary
-space must be
-**executable** (compiled words run from it), so this needs a `PROT_EXEC`
-mapping — or `mprotect` to add exec, see Future/Hardening in TODO.md — plus a
-movable or chained `HERE` and guard-page handling. Could be a second mmap region
-that `HERE` spills into, or a relocation of the whole arena. Needs more
-discussion before it's firmed up.
+itself* when it runs out of space. Its three regions have fixed sizes: 64 MB for code, 64 MB for
+data, 4 MB for the text of strings ([Dictionary.md](Dictionary.md#the-regions)). Real
+memory is used only where they are touched, so making them larger is cheap, with one
+limit: ARM64 code has to be able to reach the primitives with a `BL`, 128 MB at most,
+so the code region cannot be larger than it is. Past that it would take a second
+region with a code pointer that spills into it, and another form of call.
 
 ## Perl-style Text-Processing Library
 

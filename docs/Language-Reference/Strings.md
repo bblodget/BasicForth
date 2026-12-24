@@ -51,7 +51,7 @@ Inside a definition: compile a string and, at run time, push its address and
 length. At the prompt: push the string via a transient buffer — valid until
 the second-next interpreted `s"` (two can be live at once; max 256 chars).
 A compiled string stays where it is for as long as the word exists. All of them
-together have 128 KB, apart from the dictionary; past that a definition is
+together have 4 MB, apart from code and data; past that a definition is
 refused with `string space full`. Treat the text as read-only.
 
     : msg  s" abc" type ;

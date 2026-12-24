@@ -9,7 +9,8 @@ CC      = gcc
 VERSION := $(shell git -C $(CURDIR)/../../.. describe --tags --dirty 2>/dev/null || echo "unknown")
 
 BIN     = basicforth
-SRCS    = main.s core.s platform_linux.s
+# regions.s goes last: see there.
+SRCS    = main.s core.s platform_linux.s regions.s
 OBJS    = $(SRCS:.s=.o)
 
 TEST_DIR = ../../../tests
@@ -39,6 +40,7 @@ main.o: main.s version.inc ../../config.inc
 # Shared tunables: a size change must force a rebuild, or the guard pages and
 # the stack they fence would be assembled from different numbers.
 core.o: core.s ../../config.inc
+regions.o: regions.s ../../config.inc
 
 %.o: %.s
 	$(AS) -o $@ $<
@@ -54,9 +56,9 @@ all: $(BIN) $(TEST_BIN)
 
 test: $(TEST_BIN)
 
-$(TEST_BIN): core.o $(TEST_DIR)/test_basicforth.c $(TEST_DIR)/test_helper_x86.s
+$(TEST_BIN): core.o regions.o $(TEST_DIR)/test_basicforth.c $(TEST_DIR)/test_helper_x86.s
 	$(CC) -o $(TEST_BIN) $(TEST_DIR)/test_basicforth.c \
-		$(TEST_DIR)/test_helper_x86.s core.o
+		$(TEST_DIR)/test_helper_x86.s core.o regions.o
 
 FORTH_DIR = ../../forth
 

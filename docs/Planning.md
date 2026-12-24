@@ -183,7 +183,7 @@ docs/
 | X16-X18  | Platform / linker     | Avoid                             |
 | X19      | Callee-saved          | Data stack pointer (DSP)          |
 | X20      | Callee-saved          | Scratch (available)               |
-| X21      | Callee-saved          | HERE pointer                      |
+| X21      | Callee-saved          | Code pointer                      |
 | X22      | Callee-saved          | LATEST pointer                    |
 | X23-X28  | Callee-saved          | Engine state (STATE, BASE, etc.)  |
 | X29      | Frame pointer         | Available                         |
@@ -199,7 +199,7 @@ docs/
 | RCX, R11 | Clobbered by syscall  | Scratch                           |
 | R10      | 4th syscall arg       | Scratch                           |
 | R12      | Callee-saved          | LATEST pointer                    |
-| R13      | Callee-saved          | HERE pointer                      |
+| R13      | Callee-saved          | Code pointer                      |
 | R14      | Callee-saved          | Scratch (available)               |
 | R15      | Callee-saved          | Data stack pointer (DSP)          |
 | RSP      | Stack pointer         | Return stack                      |

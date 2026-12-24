@@ -91,27 +91,51 @@ Two dedicated registers track dictionary state:
 | Register     | ARM64 | x86-64 | Purpose                            |
 |--------------|-------|--------|------------------------------------|
 | **LATEST**   | X22   | R12    | Points to most recent dictionary entry |
-| **HERE**     | X21   | R13    | Points to next free byte in dictionary space |
+| **code pointer** | X21 | R13 | Where the next machine code goes, in the code region |
 
-Both are callee-saved registers, preserved across C function calls.
+Both are callee-saved registers, preserved across C function calls. **HERE**, where
+the next header or data goes, is a cell in memory, `data_here`.
 
-## Dictionary Space
+## The Regions
 
-A **512 KB** block of zeroed memory (`dict_space`) is allocated in `.bss` for
-user-defined words. HERE starts at the beginning of this space and advances
-as new definitions are compiled. The size is `DICT_SPACE_SIZE`, one `.equ` per
-architecture; being in `.bss` it costs address space rather than binary size.
+What a program adds to the dictionary goes to three regions, by what it is. They
+lie side by side in `.bss`, in this order:
 
-`core.fs` itself takes about 173 KB of that, leaving roughly 339 KB for your
-own definitions — `unused` reports it. It was 64 KB originally, 256 KB from
-June 2026, and 512 KB from 2026-08-20, when `include core.fs` — which loads a
-second complete copy into the same arena — came within 54 bytes of failing.
+| Region | Size | Holds | Next free byte | In `src/config.inc` |
+|---|---|---|---|---|
+| code | 64 MB | machine code, and in front of a data word's stub the address of its record | R13 / X21, `(code-here)` | `CODE_SPACE_SIZE` |
+| strings | 4 MB | the text of strings in definitions ([String_Words.md](String_Words.md)) | `string_here`, `(strings)` | `STRING_SPACE_SIZE` |
+| data | 64 MB | headers, the records of data words, and all that `,` `c,` `allot` and `create` lay down | `data_here`, `here` | `DATA_SPACE_SIZE` |
 
-The text of the strings compiled into definitions is not in it. That has a region
-of its own, the 128 KB string space: see [String_Words.md](String_Words.md).
+The regions are memory that is zero until it is written and takes real pages only
+where it is touched, so the sizes cost nothing until they are used. Only code can be
+executed (see "Where Code Goes" in [Compiler.md](Compiler.md)).
 
-Static (built-in) primitives live in `.data` and are not in the dictionary
-space — they are assembled at build time and linked into the binary.
+A region cannot borrow from another. A full one is an error, `code space full`,
+`string space full` or `dictionary full` for data, and what was being defined is
+dropped. `unused` reports what is left for data. `core.fs` takes about 82 KB of data
+and 99 KB of code.
+
+**One place says where the regions are.** `regions_init` in `src/arch/*/regions.s` runs
+at startup and fills in the **region table**, six cells in `core.s`:
+
+```
+code_base  code_limit  string_base  string_limit  data_base  data_limit
+```
+
+Whatever asks about a region reads the table, and no other file names a region's
+label. `(regions) ( -- a )` gives its address, so a test can lower a limit instead of
+filling 64 MB:
+
+```
+> here 100 + (regions) 40 + !  unused .
+100  ok
+```
+
+`regions.o` is linked last, so the regions come after the program's own variables. The
+primitives reach those with instructions that span 1 MB on ARM64.
+
+Static (built-in) primitives live in `.data` and are not in the regions — they are assembled at build time and linked into the binary.
 
 ## DEFWORD Macro
 
@@ -229,7 +253,7 @@ The `10` accounts for the 8-byte link field plus the two 1-byte flag fields.
 
 An execution token (xt) is the address stored in the CodePtr field. For
 assembly primitives, it points directly to the code in `.text`. For future
-compiled words, it will point to inline STC code in the dictionary space.
+compiled words, it will point to inline STC code in the code region.
 
 To execute an xt: load it into a register and call it (`call *%rax` on
 x86-64, `BLR X9` on ARM64).

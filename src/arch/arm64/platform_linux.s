@@ -1062,11 +1062,14 @@ platform_init_guard_pages:
     SVC #0
     CBNZ X0, .Lguard_fail
 
-    // mprotect(dict_space, dict_space_end - dict_space, RWX)
-    // STC compiles machine code into the dictionary; the dynamically-linked
-    // binary maps .bss read-write only (unlike the old `ld -N` RWX segment).
-    ADR X0, dict_space
-    ADR X1, dict_space_end
+    // mprotect(code_base, code_limit - code_base, RWX)
+    // The compiler writes machine code into the code region, which is .bss and so
+    // readable and writable only. The other regions stay as they are: what is in
+    // them is not code, and a jump there faults.
+    ADRP X0, code_base
+    LDR X0, [X0, :lo12:code_base]
+    ADRP X1, code_limit
+    LDR X1, [X1, :lo12:code_limit]
     SUB X1, X1, X0
     MOV X2, #7                     // PROT_READ|PROT_WRITE|PROT_EXEC
     MOV X8, #SYS_mprotect
@@ -1124,7 +1127,7 @@ platform_init_guard_pages:
 // Four places cannot be stopped where they stand:
 //   - a child process has the terminal: the key was meant for the child.
 //   - the REPL is reading a line: the line is dropped, nothing is thrown.
-//   - C code (anything outside this program's own image), or a stretch that
+//   - C code (anything but this program's own and what it compiled), or a stretch that
 //     set break_hold: noted in break_pending, answered at break_check.
 //   - another thread took the signal: passed on to the REPL thread.
 
@@ -1217,15 +1220,24 @@ sigint_handler:
     ADR X11, break_hold
     LDR X11, [X11]
     CBNZ X11, .Lint_defer
-    LDR X11, [X23, #UC_PC]          // in our own image (the dictionary is in
-    ADRP X12, __executable_start    //   .bss, so it counts) or in C?
+    LDR X11, [X23, #UC_PC]          // in Forth, or in C? Forth is what the
+    ADRP X12, code_base             //   compiler wrote...
+    LDR X12, [X12, :lo12:code_base]
+    CMP X11, X12
+    B.LO 1f
+    ADRP X12, code_limit
+    LDR X12, [X12, :lo12:code_limit]
+    CMP X11, X12
+    B.LO .Lint_forth
+1:  ADRP X12, __executable_start    // ...and our own program
     ADD X12, X12, :lo12:__executable_start
     CMP X11, X12
     B.LO .Lint_defer
-    ADRP X12, _end
-    ADD X12, X12, :lo12:_end
+    ADRP X12, _etext
+    ADD X12, X12, :lo12:_etext
     CMP X11, X12
     B.HS .Lint_defer
+.Lint_forth:
 
     STR X24, [X9]                   // break_last = now
     CMP X10, #BREAK_QUICK_MS
@@ -2758,3 +2770,7 @@ ansi_cursor_on:
     .byte 0x1b
     .ascii "[?25h"
 .equ ansi_cursor_on_len, . - ansi_cursor_on
+
+// Nothing here needs an executable stack. The linker asks for one unless every
+// object file says so.
+.section .note.GNU-stack,"",%progbits
