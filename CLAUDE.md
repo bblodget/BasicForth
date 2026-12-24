@@ -102,12 +102,15 @@ we build and test on, not the language.
 
 ## Register Allocation
 
+The code pointer is where the next compiled code goes. HERE, for data, is a
+cell in memory (`data_here`), not a register.
+
 ### ARM64
-- X19=DSP, X21=HERE, X22=LATEST, SP=return stack
+- X19=DSP, X21=code pointer, X22=LATEST, SP=return stack
 - Pure memory stack: TOS at [X19], no TOS-in-register
 
 ### x86-64
-- R15=DSP, R13=HERE, R12=LATEST, RSP=return stack
+- R15=DSP, R13=code pointer, R12=LATEST, RSP=return stack
 - Pure memory stack: TOS at [R15], no TOS-in-register
 
 ## Related Projects
