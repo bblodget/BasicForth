@@ -857,6 +857,22 @@ did. What is different:
 The 3,272 bytes are the 818 probes. `dup *` is four instructions, from five, and
 `1+ 1+ 1+` is four, from six.
 
+**It merged after `move`, `cmove`, `cmove>` and `fill` became primitives.** Before that it
+made `cd16sim` 8% slower on the Pi, through three probes in the byte loop of `move`, then a
+colon word. On top of the primitives, the two builds in turn, three times each:
+
+| Pi 400, in ms | Before | After | |
+|---|---|---|---|
+| fib | 111.4 | 103.6 | 0.93 |
+| siev | 227.9 | 221.3 | 0.97 |
+| matrix | 18.4 | 15.9 | 0.86 |
+| bubble | 251.7 | 236.6 | 0.94 |
+| mandel | 59.0 | 58.1 | 0.99 |
+| cd16sim | 203.6 | 200.4 | 0.98 |
+| fcp | 759.4 | 746.1 | 0.98 |
+
+`docs/Optimizing_BasicForth.md`, steps 14 and 15, has how the three probes were found.
+
 ## The Split Track
 
 Splitting code from data, and the stub change with it. One track, because

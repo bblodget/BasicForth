@@ -81,10 +81,12 @@ that commit again; the others were saved when the step merged.
 | 7. Primitives copied | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
 | 13. Top of stack in a register | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
 | 14. Probes left out | 18.6 | 36 | 2.3 | 29 | 10.8 | 72 | 150 |
-| Of v0.24.0 | 0.18 | 0.23 | 0.08 | 0.05 | 0.13 | 0.12 | 0.09 |
+| 15. Copying words as primitives | 18.7 | 27 | 2.1 | 30 | 10.7 | 45 | 154 |
+| Of v0.24.0 | 0.18 | 0.17 | 0.07 | 0.06 | 0.13 | 0.07 | 0.09 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
-step 1 was not timed there on three of the programs.
+step 1 was not timed there on three of the programs. Step 15 went in
+before step 14 there, so its row is first.
 
 | After | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
@@ -97,12 +99,15 @@ step 1 was not timed there on three of the programs.
 | 7. Primitives copied | 181 | 450 | 32.4 | 395 | 163 | 675 | 1800 |
 | 8. No saved return address | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
 | 13. Top of stack in a register | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
-| Of v0.24.0 | 0.38 | 0.53 | 0.36 | 0.24 | 0.33 | 0.32 | 0.20 |
+| 15. Copying words as primitives | 111 | 228 | 18.4 | 252 | 59 | 204 | 759 |
+| 14. Probes left out | 104 | 221 | 15.9 | 237 | 58 | 200 | 746 |
+| Of v0.24.0 | 0.35 | 0.38 | 0.31 | 0.23 | 0.33 | 0.15 | 0.20 |
 
-The laptop ended at 0.05 to 0.23 of its starting times and the Pi at 0.20
-to 0.53. Step 7 did most of it on the laptop and step 13 on the Pi. On
+The laptop ended at 0.06 to 0.18 of its starting times and the Pi at 0.15
+to 0.38. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
-took that one back to where it was. Step 14 is not built on the Pi.
+took that one back to where it was. Step 15 is the two programs that
+copy and fill, on both machines.
 
 ## The Techniques
 
@@ -545,7 +550,7 @@ The Pi showed none of these.
 
 ### 14. Probes Left Out
 
-Step 9 of the engine plan, on x86-64. Step 13 gave every word that
+Step 9 of the engine plan, on x86-64 first. Step 13 gave every word that
 touches no memory a probe, a load that faults if its items are not
 there, and `1+ 1+ 1+` had three of them where only the first can fault.
 The compiler now keeps a count of the items that the code laid down so
@@ -597,15 +602,97 @@ these are the medians, and the scoreboard row is the saved baseline,
   to leave out, 805 of 1,693. But on the Cortex-A72 an instruction in a
   probe's place costs as much as the probe: with `nop` there `cd16sim`
   and `mandel` were 9% and 12% slower, and with a load from another
-  address they were level. What the Pi gains is not known until it is
-  built there.
+  address they were level. So ARM64 was built to find out.
 - **Left:** 57 probes inside `-`, `min` and `max`, where the probe sits
   among the other instructions; 51 that would go if the count were kept
   where both ways to a `then` have the item; and in `fcp` 218 around
   immediate words that call `evaluate`.
 
+**On ARM64 it was built the same day, and held.** Every probe of a
+copied primitive is its first instruction there, so all of them can go,
+those of `-`, `min` and `max` too: 818 of the 1,693 in `core.fs`. Six
+programs were 1% to 15% faster on the Pi and `cd16sim` was 8% slower,
+412.6 ms to 445.0, in every round.
+
+- **Three probes did it.** The `nop` tool could turn off any chosen
+  probes of the old build, so the 913 that the compiler would leave out
+  were halved until the slowdown stayed with one half. All of it was in
+  `core.fs` and none in the program's own code; then in 100 probes, in
+  12, and in 4 that sit in one loop.
+- **The loop is the one in `move`,** a colon word then:
+  `over i + c@ over i + c!`, a byte to a pass. A profile had 37% of the
+  time of `cd16sim` in it. Without three of its probes the program was
+  8% slower, and without any two of them it was not.
+- **Why is not known.** Alone, `move` was 3% slower without them, where
+  a loop that adds bytes up was 16% faster.
+- **The loop was replaced, not the rule.** Step 15 made `move` a
+  primitive, and step 14 on top of it has no program slower:
+
+| Pi 400, in ms | Before step 15 | Step 15 | Step 14 on top | |
+|---|---|---|---|---|
+| fib | 109.3 | 111.4 | 103.6 | 0.93 |
+| siev | 309.6 | 227.9 | 221.3 | 0.97 |
+| matrix | 18.5 | 18.4 | 15.9 | 0.86 |
+| bubble | 248.6 | 251.7 | 236.6 | 0.94 |
+| mandel | 60.0 | 59.0 | 58.1 | 0.99 |
+| cd16sim | 409.9 | 203.6 | 200.4 | 0.98 |
+| fcp | 756.6 | 759.4 | 746.1 | 0.98 |
+
+The three builds were run in turn, three times each; these are the
+medians, and the last column is step 14 against step 15. The baselines
+are `tests/bench/copy-pi400.json` and `probes-pi400.json`.
+
+### 15. Copying Words as Primitives
+
+`move`, `cmove`, `cmove>` and `fill` were colon words in `core.fs` that
+handled a byte in each pass of a loop. They are assembly now, on both
+architectures, 8 bytes at a time and then the 0 to 7 left over. It was
+not in the plan: step 14 on the Pi found it.
+
+| ns a byte | Laptop, before | After | Pi 400, before | After |
+|---|---|---|---|---|
+| `move`, 4,096 bytes | 2.3 | 0.02 | 13.4 | 0.15 |
+| `cmove`, 4,096 bytes | 1.8 | 0.02 | 10.7 | 0.14 |
+| `fill`, 4,096 bytes | 1.1 | 0.008 | 10.1 | 0.15 |
+| `move`, 16 bytes | 2.6 | 0.10 | 14.7 | 0.73 |
+| `fill`, 16 bytes | 1.6 | 0.16 | 10.0 | 1.28 |
+
+| Laptop, in ms | Before | After | |
+|---|---|---|---|
+| fib | 18.7 | 18.5 | 0.99 |
+| siev | 36.5 | 26.5 | 0.73 |
+| matrix | 2.38 | 2.17 | 0.91 |
+| bubble | 29.7 | 29.5 | 0.99 |
+| mandel | 11.3 | 11.1 | 0.98 |
+| cd16sim | 74.1 | 44.8 | 0.60 |
+| fcp | 153.1 | 153.3 | 1.00 |
+
+The Pi is in the table above: `cd16sim` at 0.50 and the sieve at 0.74.
+
+- **Two of the seven programs copy or fill.** `cd16sim` copies its
+  registers with `move` at every clock, and the sieve sets its 8,190
+  flags with `fill`. `matrix` is 9% faster on the laptop and level on
+  the Pi; the other four did not change beyond their spread.
+- **`cmove` and `cmove>` still mean one byte at a time.** `cmove` to one
+  byte above repeats the first byte through the region, and programs
+  use that. Eight bytes at a time give the same result unless the
+  destination is 1 to 7 bytes away on the side where the copy repeats,
+  and only then does the loop go byte by byte.
+- **x86-64 has `rep movsb` from 256 bytes on, and for `fill`
+  `rep stosb`.** `rep movsb` takes 3 to 16 ns to start, in which the
+  loop copies a short string several times over.
+- **No `std` on x86-64.** Ctrl-C can end a primitive at any instruction
+  and what runs next expects the direction flag clear, so copying
+  downward is a loop.
+- **Checked against the old words.** `tests/copies.fs` runs each of the
+  four against a byte loop in Forth: 1,369 pairs of length and distance
+  for each that copies and 1,998 cases for `fill`, the whole buffer
+  compared each time. A primitive broken on purpose, six ways, failed.
+
 ## Still Open
 
+- **Three probes in a byte loop helped the Pi** (step 14). A loop of that
+  shape in a program may be a few percent slower there without them.
 - **`cd16sim` is 3% slower on the Pi after step 7.** Not explained.
 - **Still called, and short:** `cells`, `cell+` and `u>` are colon words.
   `and if` still makes a flag and tests it.
@@ -622,6 +709,7 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth v0.25.0 | 21.6 | 40 | 3.3 | 37 | 11.4 | 84 | 193 |
 | BasicForth after step 13 | 21.0 | 37 | 2.7 | 32 | 11.6 | 80 | 157 |
 | BasicForth after step 14 | 18.6 | 36 | 2.3 | 29 | 10.8 | 72 | 150 |
+| BasicForth after step 15 | 18.7 | 27 | 2.1 | 30 | 10.7 | 45 | 154 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -633,6 +721,8 @@ Gforth's runs spread by 2 to 8 ms.
   five, by 1.1 to 1.9 times.
 - After step 14 the five are behind by 1.1 to 1.8 times; `fcp` is 6%
   behind.
+- After step 15 `cd16sim` is ahead as well, 45 ms to 55. The sieve,
+  `matrix`, `bubble` and `fcp` are behind by 1.1 to 1.4 times.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -648,6 +738,7 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth v0.24.0 | 294 | 585 | 50.7 | 1030 | 178 | 1299 | 3824 |
 | BasicForth v0.25.0 | 180 | 451 | 30.1 | 403 | 150 | 654 | 1762 |
 | BasicForth after step 13 | 111 | 308 | 18.1 | 249 | 59 | 411 | 756 |
+| BasicForth after steps 14 and 15 | 104 | 221 | 15.9 | 237 | 58 | 200 | 746 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
@@ -657,12 +748,15 @@ result. Its runs spread by 9 to 34 ms.
 - After step 13 BasicForth is ahead on `fib`, `mandel`, `cd16sim` and
   `fcp`, and behind on the sieve, `bubble` and `matrix` by 1.3 to 2.0
   times. `i 1+ 1+ 1+ 1+ drop` takes 0.5 ns.
+- After steps 14 and 15 it is ahead on the same four, `cd16sim` by 3.2
+  times, and behind on the sieve, `bubble` and `matrix` by 1.1 to 1.7
+  times.
 
 ## What Comes Next
 
-**Step 14 on ARM64.** The count of probes is the same there, and the
-timing with `nop` could not say what leaving them out gives the Pi. The
-build will.
+**Other words that loop over bytes in Forth.** `compare` and
+`-trailing` are colon words that go a byte at a time. Step 15 came from
+a profile of one program, and the other six have not been profiled.
 
 **A push right after a `drop`** stores what the `drop` just loaded. It
 is in `core.fs` 119 times and in `fcp` 29 times, and would be a rule of

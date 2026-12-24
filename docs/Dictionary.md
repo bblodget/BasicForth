@@ -116,7 +116,7 @@ executed (see "Where Code Goes" in [Compiler.md](Compiler.md)).
 A region cannot borrow from another. A full one is an error, `code space full`,
 `string space full`, `dictionary full` for headers or `data space full`, and what was
 being defined is dropped. `unused` reports what is left for data. `core.fs` takes about
-101 KB of code on x86-64 and 94 KB on ARM64, 7 KB of strings, 37 KB of headers and 45 KB of data.
+101 KB of code on x86-64 and 91 KB on ARM64, 7 KB of strings, 37 KB of headers and 45 KB of data.
 
 **A header takes `align8(10 + N) + 24` bytes** for a name of N characters: 40 for one
 of up to 6, or for a `:noname`, and 72 for the longest, 31. Headers follow each other
