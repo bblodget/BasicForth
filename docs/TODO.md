@@ -172,13 +172,16 @@ carry no such limit and run in parallel freely.
       the unit tests read the encoding. `compile_call` has no range
       check on either architecture.
 
-- [ ] **`[ENGINE]` The split track, step 6 next: code read-only,
-      written through one gate.** Needs its own go-ahead.
-      `docs/Engine_Plan.md`, "Step 4, Built" and "Step 5, Built", list
-      what it has to change; headers stay writable. To settle when it
-      is briefed: the points under "Relocation and macOS" (regions at
-      fixed distances, one emitter for calls to primitives, the gate
-      for writes into code).
+- [ ] **`[ENGINE]` The split track, step 6: code read-only, written
+      through one gate. Deferred until a macOS port is planned**
+      (*decided 2026-12-23*; `docs/Engine_Plan.md`, "Step 6,
+      Deferred"). Linux does not need it, and a Mac needs the switch
+      around each write and not around a definition, so a Linux
+      version built now would not prove the port. Measured for when
+      it is taken up: one open and close of the region with
+      `mprotect` takes about 6 µs on the laptop and 10 µs on the
+      Pi 400. `docs/Engine_Plan.md`, "Step 4, Built" and "Step 5,
+      Built", list the writers into code; headers stay writable.
 
 - [ ] **`[ENGINE]` Step 8: top of the stack in a register. To be built
       after the split track, on both architectures, with underflow kept
