@@ -26,7 +26,7 @@ bridge functions to get/set engine registers (DSP, HERE, LATEST) from C.
 ```
 tests/
   test_basicforth.c       Shared C test harness (both architectures)
-  test_helper_x86.s       get/set DSP (R15) for x86-64
+  test_helper_x86.s       get/set DSP (R15) for x86-64, and the top item (R14)
   test_helper_arm64.s     get/set DSP (X19) for ARM64, and the top item (X20)
 ```
 

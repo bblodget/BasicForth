@@ -172,21 +172,21 @@ as everything else does, by the address in front of the word's code.
 
 | Kind | Compiled code | x86-64 | ARM64 |
 |---|---|---|---|
-| constant | push its number, an immediate | 11 or 17 bytes | 8 to 20 bytes |
-| `create`, `variable` | push the body's address, an immediate | 11 | 12 |
+| constant | push its number, an immediate | 13, 14 or 17 bytes | 8 to 20 bytes |
+| `create`, `variable` | push the body's address, an immediate | 13 | 12 |
 | value | load its cell, push that | 14 | 12 |
 | deferred word | call through its cell | 6 | 12 |
-| `does>` word | push the body's address, call the code after `does>` | 16 | 16 |
+| `does>` word | push the body's address, call the code after `does>` | 18 | 16 |
 
 ```
 x86-64                               ARM64
   sub  $8,%r15                         str  x20, [x19,#-8]!   \ variable
-  movq $body,(%r15)                    adrp x20, body's page
-                                       add  x20, x20, #offset
+  mov  %r14,(%r15)                     adrp x20, body's page
+  mov  $body,%r14d                     add  x20, x20, #offset
 
-  mov  cell(%rip),%rax                 str  x20, [x19,#-8]!   \ value
-  sub  $8,%r15                         adrp x10, cell's page
-  mov  %rax,(%r15)                     ldr  x20, [x10,#offset]
+  sub  $8,%r15                         str  x20, [x19,#-8]!   \ value
+  mov  %r14,(%r15)                     adrp x10, cell's page
+  mov  cell(%rip),%r14                 ldr  x20, [x10,#offset]
 
   call *cell(%rip)                     adrp x10, cell's page  \ deferred word
                                        ldr  x9, [x10,#offset]
@@ -220,25 +220,24 @@ them.
 ### Primitives Copied in Place
 
 A reference to a short primitive compiles as the primitive's own instructions,
-without the return. `dup *` inside a definition is seven instructions on x86-64
+without the return. `dup *` inside a definition is six instructions on x86-64
 and five on ARM64, and no call:
 
 ```
 x86-64                               ARM64
   mov  (%r15),%rax                     ldr xzr, [x19]         \ dup
   sub  $8,%r15                         str x20, [x19,#-8]!
-  mov  %rax,(%r15)
-  mov  (%r15),%rax                     ldr xzr, [x19, #8]     \ *
+  mov  %r14,(%r15)
+  imul (%r15),%r14                     ldr xzr, [x19, #8]     \ *
   add  $8,%r15                         ldr x9, [x19], #8
-  imulq (%r15)                         mul x20, x9, x20
-  mov  %rax,(%r15)
+  mov  (%r15),%rax                     mul x20, x9, x20
 ```
 
 The bytes come from the primitive itself, in the running binary. There is no
 second version of it to keep in step, so a copy does what a call does, down to
 the item it reads first and the `stack underflow` that ends in.
 
-Each copy is whole. Nothing is taken out between two of them, such as a push of X20
+Each copy is whole. Nothing is taken out between two of them, such as a push
 that follows a pop, or a second probe of the same cell.
 
 These are copied, 59 of them, the same on both architectures:
@@ -265,11 +264,10 @@ for a definition, written by hand and laid down behind the routine:
 
 ```
 forth_to_r:                          .Lforth_to_r_form:
-    pop  %rax                            mov  (%r15), %rax
-    mov  (%r15), %rcx                    add  $CELL, %r15
-    add  $CELL, %r15                     push %rax
-    push %rcx                        .Lforth_to_r_form_end:
-    push %rax                            ret
+    pop  %rax                            push %r14
+    push %r14                            DROPN 1
+    push %rax                        .Lforth_to_r_form_end:
+    DROPN 1                              ret
     ret
 ```
 
@@ -421,31 +419,31 @@ architectures. The value may be of either type.
 
 | Words | x86-64 | ARM64 |
 |---|---|---|
-| `+` `-` `and` `or` `xor` | one instruction on `(%r15)` | a probe, and one instruction on X20 |
-| `*` | `imul`, and a store | a probe, `MOV` and `MUL` |
-| `lshift` `rshift` | one shift, the count modulo 64 | a probe, and one shift |
-| `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=`, when the flag is kept | compare, `setcc`, `neg`, store | a probe, `CMP` and `CSETM` |
-| `@` `c@` `w@` `l@` | a load, and a push | a push, address, load |
+| `+` `-` `and` `or` `xor` | a probe, and one instruction on R14 | a probe, and one instruction on X20 |
+| `*` | a probe, and `imul` | a probe, `MOV` and `MUL` |
+| `lshift` `rshift` | a probe, and one shift, the count modulo 64 | a probe, and one shift |
+| `=` `<>` `<` `>` `<=` `>=` `u<` `u<=` `u>=`, when the flag is kept | a probe, compare, `setcc`, `neg` | a probe, `CMP` and `CSETM` |
+| `@` `c@` `w@` `l@` | a push, and a load | a push, address, load |
 | `!` `c!` `w!` `l!` | pop, store | pop, address, store |
 | `+!` | pop, one add to memory | pop, address, load, add, store |
-| `pick`, up to 4095 | a load, and a push | a probe, a push, and a load |
+| `pick`, up to 4095 | a probe, a push, and a load | a probe, a push, and a load |
 
-The top item is in X20 on ARM64, so a word that only changes it touches no memory. The
-probe is a load of the deepest cell the word needs, into XZR, there for the fault it
-ends in when the item is missing (see
-[Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register-arm64)).
+The top item is in a register, so a word that only changes it needs no memory. The
+probe is a load of the deepest cell the word needs, its value not used, there for the
+fault it ends in when the item is missing (see
+[Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)).
 
 With the value known as well, `5 v !` pops nothing: it is one instruction on
 x86-64. `9 to b` compiles as `9 v !` does.
 
 ```
 x86-64                               ARM64
-  addq $4,(%r15)                       ldr xzr, [x19]         \ 4 +
-                                       add x20, x20, #4
+  mov  (%r15),%rax                     ldr xzr, [x19]         \ 4 +
+  add  $4,%r14                         add x20, x20, #4
 
-  mov  v(%rip),%rax                    str  x20, [x19,#-8]!   \ v @
-  sub  $8,%r15                         adrp x10, v's page
-  mov  %rax,(%r15)                     ldr  x20, [x10,#offset]
+  sub  $8,%r15                         str  x20, [x19,#-8]!   \ v @
+  mov  %r14,(%r15)                     adrp x10, v's page
+  mov  v(%rip),%r14                    ldr  x20, [x10,#offset]
 
   movq $5,v(%rip)                      mov  x9, #5            \ 5 v !
                                        adrp x10, v's page
@@ -487,29 +485,32 @@ two as one: a compare, and a jump taken when the comparison is false.
 
 ```
 x86-64                               ARM64
-  cmpq $5,(%r15)                       cmp x20, #5            \ 5 < if
-  lea  8(%r15),%r15                    ldr x20, [x19], #8
+  cmp  $5,%r14                         cmp x20, #5            \ 5 < if
+  mov  (%r15),%r14                     ldr x20, [x19], #8
+  lea  8(%r15),%r15                    b.ge ...
+  jge  ...
+
+  cmp  %r14,(%r15)                     mov x10, x20           \ < if
+  mov  8(%r15),%r14                    ldp x9, x20, [x19], #16
+  lea  16(%r15),%r15                   cmp x9, x10
   jge  ...                             b.ge ...
 
-  mov  (%r15),%rax                     mov x10, x20           \ < if
-  add  $16,%r15                        ldp x9, x20, [x19], #16
-  cmp  %rax,-8(%r15)                   cmp x9, x10
-  jge  ...                             b.ge ...
-
-  cmpq $0,(%r15)                       mov x9, x20            \ 0= if
-  lea  8(%r15),%r15                    ldr x20, [x19], #8
-  jne  ...                             cbnz x9, ...
+  test %r14,%r14                       mov x9, x20            \ 0= if
+  mov  (%r15),%r14                     ldr x20, [x19], #8
+  lea  8(%r15),%r15                    cbnz x9, ...
+  jne  ...
 ```
 
 | In front of the branch | x86-64 | ARM64 |
 |---|---|---|
-| a comparison, one operand known | 14, 17 or 23 bytes | 12 to 28 |
-| `0=` `0<>`, and `0 =` `0 <>` | 14 | 12 |
-| `0<` `0>` | 14 | 12 |
+| a comparison, one operand known | 17, 20 or 26 bytes | 12 to 28 |
+| `0=` `0<>`, and `0 =` `0 <>` | 16 | 12 |
+| `0<` `0>` | 16 | 12 |
 | a comparison of two stack items | 17 | 16 |
 | any other flag | 16 | 12 |
 
-- **A zero test is a comparison with a known 0**, and compiles as one.
+- **A zero test is a comparison with a known 0**, and compiles as one. On x86-64 the
+  compare with 0 is a `test`.
 - **Known operands** take the immediates and registers given above.
 - **On x86-64 the stack pointer moves by `lea`** after the compare, since `add`
   would change the flags. ARM64's loads move it.
@@ -929,19 +930,19 @@ internally:
 
 | Helper            | x86-64        | ARM64         | Purpose                    |
 |-------------------|---------------|---------------|----------------------------|
-| `compile_word`    | 5-17 bytes    | 4-20 bytes    | Compile a reference to a word, by its type |
+| `compile_word`    | 5-18 bytes    | 4-20 bytes    | Compile a reference to a word, by its type |
 | `compile_ref`     | the same      | the same      | The same, and may leave a number, an address or a comparison waiting |
 | `wait_push`       | nothing       | nothing       | Add a number or an address to what waits |
 | `wait_flush`      | each item's   | each item's   | Compile everything that waits |
-| `wait_flag`       | 5-24 bytes    | 8-28 bytes    | Compile a comparison that waits as its flag |
-| `compile_test`    | 14-23 bytes   | 12-28 bytes   | The branch of `if`, `while` and `until`, with a comparison if one waits |
+| `wait_flag`       | 7-27 bytes    | 8-28 bytes    | Compile a comparison that waits as its flag |
+| `compile_test`    | 16-26 bytes   | 12-28 bytes   | The branch of `if`, `while` and `until`, with a comparison if one waits |
 | `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operand built in |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at the code pointer |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |
 | `tail_judge`      | nothing       | nothing       | Decide that for a word, from its header |
 | `compile_return`  | 1 byte, or 5 for the call's 5 | 8 bytes, or 8 for the call's 4 | The way out of a definition: a return, or a jump in place of the last call |
 | `compile_ret`     | 1 byte        | 8 bytes       | Emit RET or LDP+RET epilog |
-| `compile_literal_imm` | 11/17 bytes | 8-20 bytes | Build a value into an immediate — no call |
+| `compile_literal_imm` | 13/14/17 bytes | 8-20 bytes | Build a value into an immediate — no call |
 | `compile_literal` | 13 bytes      | 12 bytes      | Emit CALL LIT + 8-byte value, a cell that `dis` reads back |
 | `data_stub_open`  | 8 + 20 bytes  | 8 + 16 bytes  | After a header: room for the record's address and the stub of a data word |
 | `data_stub_close` | 16 bytes      | 16 bytes      | Lay down the stub and the record, and finish the header |

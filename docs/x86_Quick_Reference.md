@@ -71,19 +71,16 @@ movzbl %al, %eax            # RAX = 0x00000000000000FF (explicit zero-extend)
 ### BasicForth Register Allocation
 
 ```
-%r15 = Data stack pointer (DSP)     — reserved, points to top item
+%r15 = Data stack pointer (DSP)     — reserved, points to second item
+%r14 = Top of the data stack        — reserved, the item itself
 %r13 = code pointer                 — reserved, where the next code goes
 %r12 = LATEST pointer               — reserved, newest dictionary entry
 %rsp = Return stack                 — hardware stack
 ```
 
-Those four are the engine state and are held across every call. Everything
-else is scratch — including `%r14`, which is callee-saved but **not**
-reserved. It was freed when TOS-in-register was dropped and has since gone
-back into ordinary scratch use (`forth_interpret_line` and the line scanner
-both borrow it), saved and restored by whoever takes it, exactly like
-`%rbx` and `%rbp`. Seeing `%r14` in a listing says nothing about engine
-state; seeing `%r15` says everything.
+Those five are the engine state and are held across every call. Everything
+else is scratch. `%rbx` and `%rbp` are callee-saved, and a routine that takes one
+saves it first and restores it.
 
 ### System V AMD64 ABI Conventions
 
@@ -95,8 +92,8 @@ state; seeing `%r15` says everything.
 | **Callee-saved (must preserve)**   | %rbx, %rbp, %r12-%r15              |
 | **Stack pointer**                  | %rsp (must be 16-byte aligned before `call`) |
 
-BasicForth uses callee-saved registers for engine state (DSP, HERE,
-LATEST), so C library functions won't clobber them.
+BasicForth uses callee-saved registers for engine state (DSP, the top item, the
+code pointer, LATEST), so C library functions won't clobber them.
 
 ## Common Instructions
 

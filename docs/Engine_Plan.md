@@ -666,7 +666,8 @@ each build:
   and `1+` on an empty stack, `+` and `over` with one item. Each such
   word gets one load of that slot, its value unused (the probe), as
   `drop` has today. The fault handler does not change.
-  ARM64 has it: [below](#step-8-on-arm64-built).
+  Both have it: [ARM64](#step-8-on-arm64-built) and
+  [x86-64](#step-8-on-x86-64-built).
 - **Inlining colon words.** Needs nested locals.
 - **The registerized `loop`** that was once to come first: an empty loop
   from 0.41 s to 0.36 s by estimate, so it waits for this measurement.
@@ -674,7 +675,7 @@ each build:
 #### Step 8 on ARM64, Built
 
 *2026-12-23.* The top item of the data stack is in X20 on ARM64, and X19 points
-to the second one. x86-64 is as it was. [Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register-arm64)
+to the second one. [Core_Primitives.md](Core_Primitives.md#the-top-item-is-in-a-register)
 has the layout and the rules. In short:
 
 - **The depth is counted as before,** `(sp0 - X19) / 8`. The first push onto an
@@ -724,6 +725,58 @@ Two things are left out, and this is where they would pay:
 - **Repeated probes.** `1+ 1+ 1+` reads the same cell three times, and so does any
   run of words that each need no more items than the first one had shown to be
   there: `dup *` needs one of its two.
+
+#### Step 8 on x86-64, Built
+
+*2026-12-23.* The top item of the data stack is in R14 on x86-64, and R15 points to
+the second one. The layout, the rules and the two things left out are those of ARM64.
+What is different:
+
+- **The probe is a load into RAX,** or into another register that is free. x86-64 has
+  no register that throws a value away.
+- **An operand can come from memory,** so `+` is an `add` from `(%r15)`, the `add` that
+  moves R15, and the probe after it: 10 bytes, as before. `-`, `min` and `max` need the
+  item in a register and have five instructions or more.
+- **A pop changes the flags,** since it ends in an `add`. The branch after a comparison
+  has a `lea` there.
+- **The macros are `DPUSH` and `DPOP`.** The assembler takes a macro named `PUSH` for the
+  instruction as well.
+- **What changed size.** In the compiled code of `core.fs`, 91,985 bytes became 96,876,
+  5% more. A push of a number went from 11 bytes to 13, `4 +` from 4 to 7, `v !` from
+  14 to 17 and `5 < if` from 14 to 17. `*` went from 13 to 11, and `drop`, `+`, `i` and
+  a plain `if` stayed at 7, 10, 11 and 16.
+
+On the laptop (`tests/bench/tos-laptop.json`, against `split5-laptop.json`), in ms:
+
+| | Before | After | |
+|---|---|---|---|
+| fib | 20.6 | 21.0 | 1.02x |
+| siev | 39.6 | 37.3 | 0.94x |
+| matrix | 3.19 | 2.66 | 0.83x |
+| bubble | 35.1 | 32.1 | 0.91x |
+| mandel | 11.4 | 11.6 | 1.02x |
+| cd16sim | 78.1 | 79.5 | 1.02x |
+| fcp | 191.8 | 157.5 | 0.82x |
+
+Start-up is 10.9 ms, from 9.5. That row moves with the evening: with the two builds run
+in turn, eight times each, the medians are 10.5 and 11.2 ms, `mandel` is 1.04x, `cd16sim`
+1.02x and `fib` 1.01x. What those four are, from the cycle counters:
+
+- **`mandel` and `cd16sim` are slower by the probes.** They take 6% and 1.3% more cycles
+  wherever their code lies, for 10% and 8% more instructions. The same build without the
+  probes takes 2% more cycles than before on `mandel` and 5% fewer on `cd16sim`.
+- **`fib` is the place of its code.** Moved by steps of 16 bytes it takes 8% fewer cycles
+  to 1% more than before.
+- **Start-up runs the same number of instructions,** to 0.1%, and mispredicts more
+  branches. With the primitives moved by steps of 16 bytes the old build takes 46 to 54
+  million cycles and the new one 47 to 51.
+
+The rows for one short loop are the same within their spread, but for `pair 2@ 2drop`,
+0.45 ns from 0.62, and `tail3`, which runs the same instructions as before and goes from 0.9 to
+1.2 ns or back with the place of its code, in both builds. `i 1+ 1+ 1+ 1+ drop` is not
+faster. In a longer run of them `1+` took one cycle in memory and takes one in the
+register: the processor (a Ryzen 9 8945HS) hands a value just stored to the next load of
+it without a wait, so there was little to gain where the Pi gained most.
 
 ## The Split Track
 

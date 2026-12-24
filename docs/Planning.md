@@ -200,7 +200,7 @@ docs/
 | R10      | 4th syscall arg       | Scratch                           |
 | R12      | Callee-saved          | LATEST pointer                    |
 | R13      | Callee-saved          | Code pointer                      |
-| R14      | Callee-saved          | Scratch (available)               |
+| R14      | Callee-saved          | The top item of the data stack    |
 | R15      | Callee-saved          | Data stack pointer (DSP)          |
 | RSP      | Stack pointer         | Return stack                      |
 
