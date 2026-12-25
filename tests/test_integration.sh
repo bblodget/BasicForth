@@ -13614,18 +13614,18 @@ li at-index 1369    '~ cells + if 1 else 2 then' '~ 4 + = if 1 else 2 then' '~ 2
 li at-index 1369    '1 2 3 4 5 6 7 ~ cells + + + + + + +' '1 2 3 4 5 6 7 8 ~ 1+ + + + + + + + +' '1 2 3 4 5 6 7 ~ 1+ 8 + cells + + + + + + +' '1 2 3 4 5 6 mem ~ cells + 9 - + + + + + +'
 li at-index 1369    '~ 4 + to u u' '~ cells mem + w ! w @' '0 w ! ~ cells w +! w @' '3 0 do ~ cells mem + loop' '~ 4 + 3 0 do ~ 1+ + loop' '~ 1+ 2 0 do j 1+ + loop'
 # Each word that takes it, at each kind of address: a scale and what is known of the
-# base, 24 bytes of memory around it, and any value.
+# base, and any value. The index is -2 to 0, and all 16 bytes of a `2!` are inside MEM.
 li_words=('@' 'c@' 'w@' 'l@' '2@' '!' 'c!' 'w!' 'l!' '2!' '+!')
 li_all=()
-for li_at in 'mem 16 + ~ cells +' '~ cells middle +' '~ 2* mem 16 + +' '~ 2* 2* middle 1+ +' '~ mem + 17 +' 'middle ~ +' \
-             '~ 1- cells mem + 24 +' '~ 2* mem + 17 +'; do
+for li_at in 'mem 16 + ~ cells +' '~ cells middle +' '~ 2* mem 16 + +' '~ 2* 2* middle 1- +' '~ mem + 15 +' 'middle ~ +' \
+             '~ 1- cells mem + 24 +' '~ 2* mem + 15 +'; do
     for w in "${li_words[@]}"; do li_all+=("$li_at $w"); done
     li_all+=("5 $li_at !" "0 $li_at !" "0 $li_at l!" "5000000000 $li_at !" "5 $li_at c!" "-1 $li_at w!" "~ $li_at !" "~ 1- cells $li_at !"
              "~ 5000000000 + $li_at !" "~ $li_at c!" "5 $li_at +!" "5000 $li_at +!" "5000000000 $li_at +!" "~ 2* $li_at +!" "3 $li_at 2!" "$li_at @ ~ $li_at !" "~ $li_at c@ +")
 done
 li at-slot 222 "${li_all[@]}"
 li_all=()
-for li_at in 'buf 16 + ~ cells +' '~ 2* buf + 16 +' '~ buf + 17 +' '~ 2* 2* buf 16 + +'; do
+for li_at in 'buf 16 + ~ cells +' '~ 2* buf + 16 +' '~ buf + 15 +' '~ 2* 2* buf 16 + +'; do
     for w in "${li_words[@]}"; do li_all+=("$li_at $w"); done
     li_all+=("5 $li_at !" "5000000000 $li_at !" "~ $li_at !" "~ 5000000000 + $li_at !" "~ 5000000000 + $li_at c!" "5 $li_at +!" "~ 5000000000 + $li_at +!" "3 $li_at 2!")
 done
