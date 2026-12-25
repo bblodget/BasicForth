@@ -2477,7 +2477,7 @@ extern char locals_names, leave_stack;
 extern int64_t tail_end, tail_join, tail_unloops, tail_unclean, tail_by_hand;
 extern int64_t tail_self_count, tail_self_sites;
 extern int64_t wait_count, wait_direct, wait_items;
-extern int64_t body_count, body_at, body_kinds, body_items;
+extern int64_t body_kind, body_count, body_at, body_kinds, body_items;
 extern int64_t optimize;
 extern void compiler_state_save(void *buf);
 extern void compiler_state_restore(const void *buf);
@@ -2492,7 +2492,7 @@ static void test_compiler_state(void)
         &locals_names, &leave_stack, &tail_end, &tail_join, &tail_unloops,
         &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites,
         &wait_count, &wait_direct, &wait_items,
-        &body_count, &body_at, &body_kinds, &body_items };
+        &body_kind, &body_count, &body_at, &body_kinds, &body_items };
     int ok = n > 0 && n % 8 == 0 && n + 16 <= sizeof buf;
 
     for (i = 0; i < sizeof parts / sizeof parts[0]; i++)

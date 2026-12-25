@@ -9015,7 +9015,8 @@ dis greet" | sed '/^> /d')
     # An address compiled in place has the word's name looked up for it. The
     # calls these replace were named too, so this holds in both modes.
     dis_kinds="$dis_pre
-42 constant kk variable vv 5 value uu defer dd : mk create , does> @ ; 6 mk ww"
+42 constant kk variable vv 5 value uu defer dd : mk create , does> [ ] @ ; 6 mk ww
+: mki create , does> @ ; 6 mki wi : arr create cells allot does> swap cells + ; 3 arr wj"
     dis_in() { run_forth "$dis_kinds
 : t $1 ;
 dis t" | sed '/^> /d'; }
@@ -9036,7 +9037,7 @@ dis t" | sed '/^> /d'; }
     else dis_exp='\ vv \ uu \ dd \ ww \ does> of mk \ big + 4096'; fi
     hw_check "dis names an address once, and not its page" \
         "$(run_forth "$dis_pre
-create big 9000 allot  variable vv 5 value uu defer dd : mk create , does> @ ; 6 mk ww
+create big 9000 allot  variable vv 5 value uu defer dd : mk create , does> [ ] @ ; 6 mk ww
 : t vv @ uu dd ww big $([ "$OPT_MODE" = "off" ] || echo '4096 + ') ;
 dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' ')"  "$dis_exp "
     dis_buf="create buf 40 allot create nx 1 , : t"
@@ -9067,6 +9068,8 @@ dis t" | sed '/^> /d' | grep -c 'buf + ')"  "0"
     if [ "$OPT_MODE" = "off" ]; then dis_exp="4 0"; else dis_exp="0 1"; fi
     hw_check "dis: calls to a data word's stub, and a constant's number"  "$dis_calls $dis_num"  "$dis_exp"
     [ "$OPT_MODE" = "off" ] || hw_check "dis names the code after does>"  "$(dis_in ww)"  '\ does> of mk'
+    [ "$OPT_MODE" = "off" ] || hw_check "dis names a does> child that is compiled in place, and not what it is of" \
+        "$(dis_in "wi 1 wj @" | grep -o '[\] .*' | tr '\n' ' ')"  '\ wi \ wj + 8 '
     hw_check "dis leaves small numbers and branches unnamed" \
         "$(dis_in "if 5 else 8 then" | grep -c '[\] ')"  "0"
     hw_check "dis names what postpone holds" \
@@ -12222,7 +12225,7 @@ variable sum 0 sum !
 # --- compiled in place ---
 # How many bytes a definition holding one reference takes, plus 100: the only
 # sign, without a disassembler, that the reference is not a call to the word.
-cp_kinds=': patch does> ; 5 constant k  create c 3 ,  6 value u  defer d  create w 4 , patch
+cp_kinds=': patch does> [ ] ; 5 constant k  create c 3 ,  6 value u  defer d  create w 4 , patch
 : sz (code-here) swap - 100 + . ;'
 cp_sizes=': t1 k ; '\'' t1 sz  : t2 c ; '\'' t2 sz  : t3 u ; '\'' t3 sz  : t4 d ; '\'' t4 sz  : t5 w ; '\'' t5 sz'
 case "$OPT_MODE $(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
@@ -12973,6 +12976,8 @@ tj_dm=': u2 r ; : mk2 create does> drop p ; : u3 r ; : mk3 create does> r> 2drop
 tj_two "a does> child last"                'x1'                1  "$tj_dm mk2 x1"
 tj_two "...of a word that is not clean"    'x1'                0  "$tj_dm mk3 x1"
 tj_two "...with words defined after it"    'x1'                1  "$tj_dm mk2 x1 mk3 x2 : u5 r ; : mk4 create does> r> 2drop ;"
+tj_two "...a child that is called"         'x1'                1  "$tj_dm : mk5 create does> [ ] drop p ; mk5 x1"
+tj_two "...the same, with words defined after it"  'x1'        1  "$tj_dm : mk5 create does> [ ] drop p ; : u6 r ; mk5 x1 mk3 x2 : u5 r ;"
 tj_two "...and the same, not clean"        'x2'                0  "$tj_dm mk2 x1 mk3 x2 : u5 p ; : mk4 create does> drop p ;"
 
 # The newest word may still be patched by does>, which can only be reached with no
@@ -13005,6 +13010,11 @@ tb "r@"                                ': t 1 r@ drop ;'                    n
 tb "a call to a word that is not"      ': t p r p ;'                        n
 tb "a deferred word"                   ': t d ;'                            n
 tb "a does> child"                     ': mk create does> drop p ; : u r ; mk x : u2 r ; : t x ;'  y
+tb "a does> child that is called"      ': mk create does> [ ] drop p ; : u r ; mk x : u2 r ; : t x ;'  y
+tb "a does> child whose code is clean, behind something that is not"  ': mk >r r> create does> drop p ; mk x : t x ;'  y
+tb "...and that is called"             ': mk >r r> create does> [ ] drop p ; mk x : t x ;'  n
+tb "a word that is not clean in front of its does>"  ': t >r r> create does> drop p ;'  n
+tb "...and one that is not behind it"  ': t create does> r> drop ;'  n
 tb "a does> child of a word that is not" ': mk create does> r> 2drop ; : u p ; mk x : u2 p ; : t x ;'  n
 tb "execute"                           ": t ['] p execute ;"                n
 tb "compile,"                          ": t [ ' p compile, ] ;"             n
@@ -13864,6 +13874,7 @@ wun "after endof"                ': t case 1 of 5 5 5 endof 1+ + endcase ; 2 t'
 wun "after a call"               ': dr [ ] drop ; : t 5 dr 1+ ; t'
 wun "after a call of a deferred word" "defer d ' drop is d : t 5 d 1+ ; t"
 wun "after a does> word"         ': mk create 5 , does> 2drop ; mk x : t 5 x 1+ ; t'
+wun "after a does> word that is called"  ': mk create 5 , does> [ ] 2drop ; mk x : t 5 x 1+ ; t'
 wun "after recurse"              ': t 5 swap if drop 0 recurse 1+ then drop ; 1 t'
 wun "after exit"                 ': t if 5 exit then 1+ ; 0 t'
 wun "in the next definition"     ': t 5 5 ; : t2 1+ ; t2'
@@ -14127,6 +14138,221 @@ marker m : s 1 2 3 ; m marker m : s [ ] 5 ; : t s ; ' t len! ' s calls 100 + . t
 wx "called: after a definition was given up" "$wsh_pre
 : bad dup nosuchword
 : s dup * ; : t s ; ' t len! ' s calls 100 + . : s if then ; : t s ; ' t len! ' s calls 100 + ."  "? nosuchword 100 101"
+
+# =========================================================================
+section "The Code After does>: Results"
+# =========================================================================
+# What a defining word has after its does> is compiled in place of a call in a reference
+# to a child, if it is as short as a short word (docs/Compiler.md, "The Code After
+# does>"). All of this has to come out the same with the optimizations off.
+wda_mk=': mask ( n <name> -- )  create ,  does> @ and ;  : w: create -1 , does> ;
+: arr create cells allot does> swap cells + ;  $FF mask &lo  w: w1  10 arr a
+'
+wda() { wx "does>: $1" "$wda_mk$2" "$3"; }
+wda "a child, by itself and in definitions" \
+    ': t &lo ; : t2 $1234 &lo 1+ ; : t3 dup &lo swap 1+ &lo + ; $1FF &lo . $1234 t . t2 . $1FF t3 .'  "255 52 53 255"
+wda "a child that is its address"  ': t w1 @ ; : t2 5 w1 ! w1 @ ; t . t2 . : t3 w1 ; t3 w1 - .'  "-1 5 0"
+wda "a child with an index, known and not" \
+    ': fill! 10 0 do i dup * i a ! loop ; fill! : t 3 a @ ; : t2 a @ ; : t3 0 10 0 do i a @ + loop ; t . 4 t2 . t3 .'  "9 16 285"
+wda "used in an if, a while and an until" \
+    ': t &lo if 1 else 2 then ; $100 t . $101 t . : t2 begin dup &lo while 1- repeat ; $105 t2 .
+: t3 begin 1+ dup &lo 0= until ; $105 t3 .'  "2 1 256 512"
+wda "used in loops"  ': t 0 1000 0 do i &lo + 250 +loop ; : t2 0 2 0 do 300 298 do i &lo j + + loop loop ; t . t2 .'  "732 172"
+wda "last, in front of exit, and recursed around" \
+    ': t dup if &lo exit then 1- &lo ; $301 t . 0 t . : t2 dup 0= if exit then 1- recurse 1+ &lo ; 300 t2 .'  "1 255 44"
+wda "used with locals"  ': t {: x y :} x &lo y &lo + to x x &lo ; $1F0 $120 t .'  "16"
+wda "used in a short word, and that in another"  ': s &lo 1+ ; : s2 s s ; : t s2 1+ ; $1FF t . $1FF s2 .'  "2 1"
+wda "in a :noname, a macro, and evaluate" \
+    ':noname &lo ; $1FE swap execute . : m postpone &lo ; immediate : t m ; $1FD t . $1FC s" &lo" evaluate .' \
+    "254 253 252"
+wda "in the code after another does>" \
+    ': low create , does> @ &lo ; $1234 low x : t x ; x . t .'  "52 52"
+wda "a child of a :noname"  '5 :noname create , does> @ + ; execute x : t x ; 1 x . 2 t .'  "6 7"
+wda "a child of a constant, small and large" \
+    ': up does> 1+ ; 5 constant k up : t k ; k . t . $123456789ABCDEF constant k2 up : t2 k2 k2 + ; t2 . : t3 k 6 = if 1 else 2 then ; t3 .
+: neg does> negate ; 0 constant z neg : t4 z if 1 else 2 then ; t4 . : t5 7 k * ; t5 .'  "6 6 163971058432973792 1 2 42"
+wda "a child of a value, and of a deferred word" \
+    ": up does> 1+ ; 5 value u 9 to u up : t u ; u . t . : run does> execute ; defer d ' 1+ is d run : t2 d ; 5 t2 ."  "10 10 6"
+wda "2constant and marker"  '3 4 2constant p : t p p * - ; t . . marker m : t2 1 m 2 ; t2 . . : t2 5 ; t2 .
+m'  "-8 3 2 1 5 ? m"
+wx "does>: the second of two changes the newest word" \
+    ': both create , does> @ . does> @ 200 + ; 5 both x x x . : t x ; t .'  "5 205 205"
+wx "does>: a child changed later has its new code from then on" \
+    ': p1 does> @ 1+ ; : p2 does> @ 2 + ; : p3 does> [ ] @ 3 + ; create x 5 , p1 x . p2 x . p3 x . p1 : t x ; t . '"' x execute ."  "6 7 8 6 6"
+wx "does>: what is compiled keeps the code the child had" \
+    ': p1 does> @ 1+ ; : p2 does> @ 2 + ; create x 5 , p1 : t x ; create y 5 , p1 p2 : u x y ; t . u . .'  "6 7 6"
+wx "does>: a redefined word changes nothing in a list" \
+    ': a 1+ ; : mk create , does> @ a ; : a 10 + ; 5 mk x : t x ; t . : mk create , does> @ 100 + ; 5 mk y : t2 x y ; t2 . .'  "6 105 6"
+wx "does>: the body is read when the code runs" \
+    ": mk create , does> @ ; 5 mk x : t x ; t . 6 ' x >body ! t . x ."  "5 6 6"
+wda "the child itself is as it was" \
+    "' &lo execute 1+ . : t ['] &lo execute ; \$1FF t . ' &lo >body @ . : c ['] &lo catch ; \$1FE c . . : e [ ' &lo compile, ] ; \$1FD e ."  "stack underflow"
+wda "...by its xt" \
+    "\$1FF ' &lo execute . : t ['] &lo execute ; \$1FF t . ' &lo >body @ . : c ['] &lo catch ; \$1FE c . . : e [ ' &lo compile, ] ; \$1FD e ."  "255 255 255 0 254 253"
+wx "does>: to and is refuse one" "$wda_mk"'5 to &lo
+: t 5 to &lo ;
+'"' dup is &lo"  "&lo: not a value or deferred word &lo: not a value or deferred word &lo: not a deferred word"
+wda "made immediate, it runs while compiling" \
+    ': sev create , does> @ ; 7 sev x immediate : t [ x ] literal ; t . : p postpone x ; p .'  "7 7"
+wda "compile-only, it is refused at the prompt and compiles" \
+    '(latest@) drop 7 mask c (latest@) 8 + dup c@ 32 or swap c!  : t c ; 15 t .
+15 c'  "7 compile only: c"
+wda "after a marker, an error and -session the lists are right" \
+    'marker m : mk create does> 1 ; mk x m : mk create does> drop 2 ; mk x : t x ; t . : mk create does> drop 3 nosuchword
+: mk create does> drop 4 ; mk x : t x ; t . -session
+: mk create does> drop 6 ; mk x : t x ; t .'  "2 ? nosuchword 4 6"
+wx "does>: a definition given up behind its does> leaves nothing for the next" \
+    ': mk create does> >r nosuchword
+: s 5 ; : t s ; t . : mk create , does> @ ; 6 mk x : t x ; t .'  "? nosuchword 5 6"
+wx "does>: a header region with no room for the list" \
+    ': note (header-here) 72 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 create , does> @ 1+ ;
+(regions) 56 + @ (header-here) - . (regions) 56 + !
+5 a23456789b23456789c23456789d234 x : t x ; t .'  "0 6"
+wda_dir="$(mktemp -d)"
+BASICFORTH_SESSION=1 wx "does>: saved and loaded" ": mk create , does> @ + ; 5 mk x : s x 1+ ; : t s ;
+see x
+save $wda_dir/m.fs
+new
+load $wda_dir/m.fs
+5 t . 6 x ."  "$(BASICFORTH_SESSION=1 run_forth ": mk create , does> [ ] @ + ; 5 mk x : s x 1+ ; : t s ;
+see x
+save $wda_dir/m2.fs
+new
+load $wda_dir/m2.fs
+5 t . 6 x ." | sed '/^> /d; s/^> //; s/ *ok$//; s/m2\.fs/m.fs/g; s/\[ \] //' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
+rm -rf "$wda_dir"
+wda "a thread that runs one"  "require threads.fs
+variable r : w \$1FF &lo r ! ; ' w thread drop join 2drop r @ ."  "255"
+
+# A child that leaves its caller has to find the caller there.
+wx "does>: code that returns past its caller" \
+    ': mk create does> drop r> drop ; mk c : a 65 emit c ; : b a 66 emit ; : t b 67 emit ; t
+: q r> drop ; : mk create does> drop q 68 emit ; mk c : a 65 emit c 69 emit ; : t a 67 emit ; t'  "ABC AEC"
+wx "does>: code that calls a deferred word that does" \
+    ": q r> drop ; defer d ' q is d : mk create does> drop d 68 emit ; mk c : a 65 emit c 69 emit ; : t a 67 emit ; t"  "AEC"
+
+# With too few items it is the same error, and before anything is changed.
+wda_un() { wun "$1" "$wda_mk$2"; }
+wda_un "a does> child, with no items"         ': t &lo ; t'
+wda_un "...with an index that is missing"     ': t a ; t'
+wda_un "...behind a word that takes one"      ': t drop &lo ; 5 t'
+wda_un "...behind a child that leaves one"    ': t w1 drop &lo ; t'
+wda_un "...in a short word"                   ': s &lo ; : t s ; t'
+wx "does>: a stack underflow before memory is changed" \
+    ': mk create , does> ! ; 7 mk x : t x ; t
+'"' x >body @ . : mk2 create , does> 5 over +! +! ; 7 mk2 y : t2 y ; ' y >body @ .
+: mk3 create , 1 , does> 2! ; 7 mk3 z : t3 z ; 9 t3
+' z >body 2@ . ."  "stack underflow 7 7 stack underflow 7 1"
+
+# =========================================================================
+section "The Code After does>: What Gets Compiled"
+# =========================================================================
+# As for short words. x is the child, and what is counted in the code of t are the calls
+# of the code after its does>, jumps to it, and calls of x itself.
+wdc_pre="$wsh_pre
+"': kids ( xt -- n )  dup calls  swap 8 - @ 8 + @ calls + ;'
+wdc() {  # <name> <how many calls> <definition of x> <definition of t>
+    wx "$1" "$wdc_pre
+$3
+$4 ' t len! ' x kids 100 + ."  "$((100 + $2))"
+}
+wdc_in() { wdc "in place: a child, $1" 0 "$2" "${3:-: t x ;}"; }
+wdc_no() { wdc "called: a child, $1"   1 "$2" "${3:-: t x ;}"; }
+# The same code as typed out: x is made a created word for a moment, and the second
+# definition goes where the first one was, since the address of x is as far away then.
+wdc_same() {  # <name> <definition of x> <body with x> <the same, typed out>
+    wx "the same code as typed out: a child, $1" "$wdc_pre
+create was (dict-record) allot  create code 512 allot  variable clen  variable nx
+$2
+(latest@) nx !  : kind nx @ 9 + c! ;  was (dict-save)
+: t $3 ; ' t (code-here) over - dup clen ! code swap move  was (dict-restore)
+5 kind : t $4 ; 6 kind ' t (code-here) over - code clen @ compare 100 + ."  "100"
+}
+wdc_m='$FF mask x'; wdc_ma=": mask create , does> @ and ; $wdc_m"
+wdc_ar=': arr create cells allot does> swap cells + ; 9 arr x'
+wdc_same "@ and"                "$wdc_ma"  'x'             'x @ and'
+wdc_same "and a number"         "$wdc_ma"  '$1234 x'       '$1234 x @ and'
+wdc_same "twice"                "$wdc_ma"  'x x'           'x @ and x @ and'
+wdc_same "in an if"             "$wdc_ma"  'x if 1 else 2 then'  'x @ and if 1 else 2 then'
+wdc_same "in a loop"            "$wdc_ma"  '9 0 do i x drop loop'  '9 0 do i x @ and drop loop'
+wdc_same "with locals"          "$wdc_ma"  '{: b :} b x'   '{: b :} b x @ and'
+wdc_same "with a known index"   "$wdc_ar"  '3 x @'         '3 x swap cells + @'
+wdc_same "with an index"        "$wdc_ar"  'x !'           'x swap cells + !'
+wdc_same "with nothing to it"   ': w: create , does> ; 5 w: x'  'x @'  'x @'
+wdc_same "that compares"        ': is? create , does> @ = ; 5 is? x'  'x if 1 then'  'x @ = if 1 then'
+wdc_same "of short words"       ': sq dup * ; : mk create , does> @ sq + ; 5 mk x'  'x'  'x @ dup * +'
+wdc_same "in the code of another"  "$wdc_ma"  '[ ] x x'    '[ ] x @ and x @ and'
+wdc_same "2constant"            '3 4 2constant x'          'x'  'x dup @ swap cell+ @'
+
+wdc_in "@ and"                  "$wdc_ma"
+wdc_in "nothing"                ': w: create , does> ; 5 w: x'
+wdc_in "that calls"             ': mk create does> drop big ; mk x'
+wdc_in "with comments"          ': mk create does> ( a ) drop \ gone
+; mk x'
+wdc_in "last, in front of exit, in an if"  "$wdc_ma"  ': t if x exit then x ;'
+wdc_in "by postpone"            "$wdc_ma"  ': m postpone x ; immediate : t m m ;'
+wdc_in "all of it defined with the switch off"  "0 (optimize) ! $wdc_ma true (optimize) !"
+wdc_in "of a :noname"           '5 :noname create , does> @ + ; execute x'
+wdc_in "of a does> laid down by a word of the program's"  ': d2 postpone does> ; immediate : mk create d2 drop ; mk x'
+wdc_in "where what is not clean is before the does>"  ': mk >r r> create execute does> drop ; 0 '"' ,"' mk x'
+wdc_in "where control flow is before the does>"  ': mk create 5 0 do i , loop s" a" 2drop does> @ ; mk x'
+wdc_in "of a constant"          ': up does> 1+ ; 5 constant x up'
+wdc_in "changed from long to short"  ': p1 does> [ ] @ ; : p2 does> @ ; create x 5 , p1 p2'
+wdc_no "with the switch off"    "$wdc_ma 0 (optimize) !"
+# The limit is INLINE_MAX, for the items without the address.
+wdc_in "8 items"                ': mk create 1 , does> @ 1+ 2 + 3 + 4 + ; mk x'
+wdc_no "9 items"                ': mk create 1 , does> @ 1+ 2 + 3 + 4 + dup ; mk x'
+wdc_in "8 items, some from a short word"  ': r 1+ 1+ ; : mk create 1 , does> @ r r r dup ; mk x'
+wdc_no "9 items, some from a short word"  ': r 1+ 1+ ; : mk create 1 , does> @ r r r r ; mk x'
+wdc_in "many items before the does>"  ': mk create 1 , 2 , 3 , 4 , 5 , 6 , does> @ ; mk x'
+
+# Each thing that rules the code out.
+wdc_no "if"                     ': mk create does> if then ; mk x'
+wdc_no "a loop"                 ': mk create does> begin until ; mk x'
+wdc_no "exit"                   ': mk create does> exit ; mk x'
+wdc_no "recurse"                ': mk create does> recurse ; mk x'
+wdc_no ">r and r>"              ': mk create does> >r r> ; mk x'
+wdc_no "r@"                     ': mk create does> r@ ; mk x'
+wdc_no "unloop"                 ': mk create does> unloop ; mk x'
+wdc_no "a string"               ': mk create does> s" ab" ; mk x'
+wdc_no "[']"                    ": mk create does> ['] dup ; mk x"
+wdc_no "to"                     ': mk create does> to u ; mk x'
+wdc_no "postpone"               ': mk create does> postpone dup ; mk x'
+wdc_no "[ and ]"                ': mk create does> [ ] @ ; mk x'
+wdc_no "literal"                ': mk create does> [ 5 ] literal ; mk x'
+wdc_no "code laid by hand"      ': mk create does> [ 0 0 (code,) ] @ ; mk x'
+wdc_no "an immediate word of the program's"  ': m ; immediate : mk create does> @ m ; mk x'
+wdc_no "execute"                ': mk create does> execute ; mk x'
+wdc_no "a deferred word"        ': mk create does> d ; mk x'
+wdc_no "a word that is not clean"  ': r r> drop ; : mk create does> r ; mk x'
+wdc_no "code from a word that lays down the does>"  ': d2 postpone does> postpone dup ; immediate : mk create d2 @ ; mk x'
+wdc_no "the first of two does>"  ': mk create does> @ does> @ ; mk x'
+wdc_no "the second of two does>"  ': mk create does> drop does> @ ; mk x x'
+wdc_no "changed from short to long"  ': p1 does> [ ] @ ; : p2 does> @ ; create x 5 , p2 p1'
+wdc_no "made immediate, and postponed"  "$wdc_ma immediate"  ': t postpone x ;'
+wdc_no "by compile,"            "$wdc_ma"  ": t [ ' x compile, ] ;"
+wdc_no "the newest word"        "$wdc_ma"  "(code-here) -1 state ! x [ xt ! (code-here) xt @ - len !  : ends ;  : t ; : len! drop ;"
+wx "called: the defining word, however short the code after its does>" "$wdc_pre
+: mk create , does> @ ; : t mk ; ' t len! ' mk calls 100 + ."  "101"
+
+# What a short word gets of a child: its address and what its does> is made of, each an
+# item. A child that is called is one item.
+wds() {  # <name> <calls of s> <calls of x> <definitions of x and s>
+    wx "a child in a short word: $1" "$wdc_pre
+$4 : t s ; ' t len! ' s calls 100 + . ' x kids 100 + ."  "$((100 + $2)) $((100 + $3))"
+}
+wds "its items join the list"              0 0  "$wdc_ma : s x 1+ ;"
+wds "8 items, four at a time"              0 0  ': mk create , does> @ + 1+ ; 5 mk x : s x x ;'
+wds "9 items"                              1 0  ': mk create , does> @ + 1+ ; 5 mk x : s x x 1+ ;'
+wds "9 items, the last of them an address"  1 0  ': w: create does> ; w: x : s 1 2 3 4 5 6 7 8 x ;'
+wds "8 addresses"                          0 0  ': w: create does> ; w: x : s x x x x x x x x ;'
+wds "one that is called is one item"       0 8  ': mk create , does> [ ] @ ; 5 mk x : s x x x x x x x x ;'
+wds "...and nine of it are too many"       1 0  ': mk create , does> [ ] @ ; 5 mk x : s x x x x x x x x x ;'
+wds "through two short words"              0 0  "$wdc_ma : s1 x ; : s s1 1+ ;"
+wx "a child in a short word: numbers in both stay in their places" \
+    ': mk create , does> @ 3 + * 4 + ; 5 mk x : s 7 x 9 + ; : t s ; : t2 1 s 2 ; s . t . t2 . . .'  "69 69 2 69 1"
+wx "a child in the code after another does>" "$wdc_pre
+$wdc_ma : mk create , does> @ x 1+ ; \$1234 mk y : t y ; ' t len! ' x kids 100 + . ' y kids 100 + . t ."  "100 100 53"
 
 # =========================================================================
 section "ARM64: No Saved Return Address Without A Call"
@@ -14453,14 +14679,14 @@ rg "the code and the data of a word of each kind" \
 # Every word there is, from the newest down: its header is in the header region, its
 # record and body in the data region and its code in the code region. Each header
 # starts where the one before it ends, so the region holds nothing but headers, and
-# behind that of a short word what the word is made of. The
+# behind that of a short word what the word is made of, or the code after its does>. The
 # code region holds nothing but code.
 # What is between two words is what brings the second to a multiple of 16, and a
 # data word has the cell with its record's address in front of its code.
 rg_walk='variable bad  variable upper  variable hupper
 \ A short word has what it is made of behind the header (docs/Dictionary.md).
-: hbody ( nt -- u )  dup 9 + c@ 15 and if drop 0 exit then
-    dup 8 + c@ 31 and 10 + 7 + -8 and + 20 + l@  dup 256 and if 255 and 8 * else drop 0 then ;
+: hbody ( nt -- u )
+    dup 8 + c@ 31 and 10 + 7 + -8 and + 20 + l@  dup 768 and if 255 and 8 * else drop 0 then ;
 : hsize ( nt -- u )  dup hbody swap  8 + c@ 31 and 10 + 7 + -8 and 24 + + ;
 : no ( f nt -- )  swap if drop else 1 bad +! ." bad: " dup 10 + swap 8 + c@ 31 and type space then ;
 : one ( nt -- )

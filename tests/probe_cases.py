@@ -177,6 +177,12 @@ def shorts():
     return found
 
 
+def children():
+    """The same behind a does>. The address that a child begins with is one item more."""
+    return [("does-" + name, text, max(needs - 1, 0), net + 1)
+            for name, text, needs, net in shorts()]
+
+
 def phrases():
     """group -> [(phrase, end, needs, net)]"""
     found = {"stack-1": [], "stack-2": []}
@@ -194,6 +200,10 @@ def phrases():
     found["short-words"] = [(name, "", needs, net) for name, _, needs, net in shorts()]
     found["short-words"] += [(name + " if", "then", needs, net - 1)
                              for name, text, needs, net in shorts() if text in ("=", "0<>", "5 <>")]
+    found["does-children"] = [(name, "", needs, net) for name, _, needs, net in children()]
+    # The address of a child is no other item's, so <> is true, and = would not be.
+    found["does-children"] += [(name + " if", "then", needs, net - 1)
+                               for name, text, needs, net in children() if text in ("<>", "0<>", "5 <>")]
     return found
 
 
@@ -230,9 +240,12 @@ def cases(group):
 def source(group):
     print("create room 64 allot  room 32 + constant mid  variable item  mid item !")
     print("variable v  0 value u  variable xt  100 allocate drop constant far")
-    if group == "short-words":
+    if group in ("short-words", "does-children"):
         for name, text, _, _ in shorts():
             print(": %s %s ;" % (name, text))
+    if group == "does-children":
+        for name, text, _, _ in children():
+            print(": mk create 4 cells allot does> %s ;  mk %s" % (text, name))
     print("create anchor (dict-record) allot  : clear begin depth while drop repeat ;")
     print("anchor (dict-save)")
     for n, (caller, text, _) in enumerate(cases(group)):
