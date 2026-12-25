@@ -85,8 +85,9 @@ that commit again; the others were saved when the step merged.
 | 16. Short words in place | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
 | 18. Short colon words in place | 20.4 | 26 | 2.0 | 30 | 8.8 | 29 | 123 |
 | 19. A short `does>` in place | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
-| 20. The loop index in registers | 20.8 | 22 | 2.0 | 28 | 8.3 | 15.8 | 120 |
-| Of v0.24.0 | 0.20 | 0.14 | 0.07 | 0.05 | 0.10 | 0.03 | 0.07 |
+| 20. The loop index in registers | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
+| 21. `i` used where it is | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
+| Of v0.24.0 | 0.23 | 0.08 | 0.06 | 0.03 | 0.10 | 0.02 | 0.07 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -109,16 +110,17 @@ before step 14 there, so its row is first.
 | 18. Short colon words in place | 106 | 222 | 15.2 | 232 | 42 | 134 | 644 |
 | 19. A short `does>` in place | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
 | 20. The loop index in registers | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
-| Of v0.24.0 | 0.35 | 0.33 | 0.29 | 0.22 | 0.22 | 0.06 | 0.16 |
+| 21. `i` used where it is | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
+| Of v0.24.0 | 0.35 | 0.19 | 0.29 | 0.18 | 0.23 | 0.07 | 0.16 |
 
-The laptop ended at 0.03 to 0.20 of its starting times and the Pi at 0.06
+The laptop ended at 0.02 to 0.23 of its starting times and the Pi at 0.07
 to 0.35. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
 copy and fill, on both machines, and step 16 the two real programs.
 Step 18 is `mandel` and `cd16sim`; `fib` on the laptop is 2 ms slower
 after it with the same instructions at another address. Step 19 is
-`cd16sim` alone, and step 20 the sieve.
+`cd16sim` alone, and steps 20 and 21 the sieve and `bubble`.
 
 ## The Techniques
 
@@ -929,9 +931,9 @@ this step is the first: it puts the pair where the second can use it.
 
 | | startup | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|---|
-| Laptop, before | 10.8 | 21.2 | 26.9 | 2.10 | 29.4 | 9.0 | 14.7 | 122.8 |
-| Laptop, after | 11.0 | 20.8 | 22.5 | 2.03 | 28.1 | 8.3 | 15.8 | 119.6 |
-| | | 0.98 | 0.84 | 0.97 | 0.95 | 0.93 | 1.08 | 0.97 |
+| Laptop, before | 10.7 | 20.7 | 26.8 | 2.01 | 29.9 | 8.7 | 15.0 | 122.3 |
+| Laptop, after | 10.8 | 20.8 | 22.8 | 1.87 | 26.8 | 8.7 | 15.2 | 120.9 |
+| | | 1.01 | 0.85 | 0.93 | 0.90 | 1.00 | 1.01 | 0.99 |
 | Pi, before | 47.4 | 101.5 | 221.8 | 15.3 | 236.2 | 42.0 | 83.0 | 640.8 |
 | Pi, after | 47.1 | 101.6 | 191.5 | 14.7 | 229.9 | 39.9 | 81.9 | 623.8 |
 | | | 1.00 | 0.86 | 0.96 | 0.97 | 0.95 | 0.99 | 0.97 |
@@ -940,20 +942,63 @@ Medians in ms, from three runs of each build in turn.
 
 - **The empty loop** went from 0.41 ns a pass to 0.20 on the laptop and
   from 3.97 to 1.12 on the Pi, as the kernels had it.
-- **The sieve came to 0.84 and 0.86,** where the kernel of its inner
+- **The sieve came to 0.85 and 0.86,** where the kernel of its inner
   loop gave 0.83 and 0.94.
-- **`cd16sim` on the laptop** was 0.99 and 1.01 of itself in two other
-  sets, taken while the machine was busy.
 - **The loop rows of the bench went up,** by as much as 3 ns on the Pi.
   Each has the time of the empty loop taken off, and that is now 2.85 ns
   less.
 - **A `+loop` also ended at the point 2^63 away from the limit** in the
   old test for crossing. It ends only at the limit now.
 
+### 21. The Index Used Where It Is
+
+`i @` pushed the index and then loaded through what it had pushed. The
+compiler already lets a number or a variable's address wait for the next
+word, so that `v @` is one load. The index of the loop became a third
+kind of waiting item: not known when compiling, but known to be in two
+registers.
+
+- **A word with a short form takes it from there.** `i @` is a push of
+  the old top and `mov (%rbx,%rbp),%r14`, or `ldr x20, [x27, x28]`.
+  `0 i c!` is one store. `i +` adds the sum of the two to the top. The
+  loads and stores, `+ - * and or xor`, and the comparisons have it.
+- **Nothing is folded with it,** since it is no number: `i 4 +` is a
+  push and one add.
+- **It is written out, as the push it was, before anything that could
+  tell:** a call, a branch, `do`, `loop`, `leave`, the end of a line.
+- **`+loop` takes a number that waits** as its step. `cell +loop` is an
+  add of 8 to one register and the branch.
+- **`2@` and `2!` got a short form** for a known address, for `i 2@` in
+  `bubble`, and `pair 2@` has it too.
+
+| | startup | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|---|
+| Laptop, before | 10.8 | 20.8 | 22.8 | 1.87 | 26.8 | 8.7 | 15.2 | 120.9 |
+| Laptop, after | 11.0 | 24.1 | 12.4 | 1.73 | 18.3 | 8.6 | 15.2 | 115.5 |
+| | | 1.16 | 0.54 | 0.92 | 0.68 | 0.99 | 1.01 | 0.96 |
+| Pi, before | 49.2 | 103.8 | 192.5 | 14.5 | 228.0 | 39.3 | 81.9 | 625.0 |
+| Pi, after | 49.6 | 104.2 | 113.4 | 14.5 | 185.5 | 40.5 | 86.2 | 593.9 |
+| | | 1.00 | 0.59 | 1.00 | 0.81 | 1.03 | 1.05 | 0.95 |
+
+Medians in ms, from three runs of each build in turn.
+
+- **The kernels had said** 0.40 for the sieve's inner loop on the
+  laptop and 0.43 on the Pi, and 0.68 and 0.42 for `bubble`'s. The
+  programs came to 0.54 and 0.59, and 0.68 and 0.81. `bubble`'s kernel
+  never swapped, and the program swaps.
+- **Steps 20 and 21 together:** the sieve at 0.46 of its time on the
+  laptop and 0.51 on the Pi, `bubble` at 0.61 and 0.79.
+- **`fib` is slower on the laptop and has not changed.** `core.fs`
+  compiles to 336 bytes less, so `fib` has the same instructions at
+  another address, and "Where Code Sits" measured it between 19.7 and
+  25.2 ms by address alone.
+- **`cd16sim` is 5% slower on the Pi,** in all three runs. It uses `i`
+  three times. Not explained.
+
 ## Still Open
 
-- **`i` goes onto the data stack and off again,** and so does the step
-  of `cell +loop`.
+- **`i cells`, `i 1+`, `i 2*` and `i` in front of a number** still push
+  it. `j` does not wait.
 - **A short word with `[char]`, a string or a local in it is still
   called,** and so is a child of a defining word with two `does>`.
 - **Start-up on the Pi is 2 ms slower after step 18.**
@@ -979,7 +1024,8 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 16 | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
 | BasicForth after step 18 | 20.4 | 26 | 2.0 | 30 | 8.8 | 29 | 123 |
 | BasicForth after step 19 | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
-| BasicForth after step 20 | 20.8 | 22 | 2.0 | 28 | 8.3 | 15.8 | 120 |
+| BasicForth after step 20 | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
+| BasicForth after step 21 | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -998,8 +1044,10 @@ Gforth's runs spread by 2 to 8 ms.
 - After step 18 `cd16sim` is at 29 ms to Gforth's 55 and `mandel` at 8.8
   to 24.2. The three behind are as they were.
 - After step 19 `cd16sim` is at 14.6 ms to Gforth's 55.
-- After step 20 the sieve is at 22 ms to Gforth's 20, and `bubble` at 28
+- After step 20 the sieve is at 23 ms to Gforth's 20, and `bubble` at 27
   to 23.
+- After step 21 the sieve is ahead, 12.4 ms to 20, and so is `bubble`,
+  18 to 23. `matrix` is the one behind, 1.7 ms to 1.5.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -1020,6 +1068,7 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth after step 18 | 106 | 222 | 15.2 | 232 | 42 | 134 | 644 |
 | BasicForth after step 19 | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
 | BasicForth after step 20 | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
+| BasicForth after step 21 | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
@@ -1038,13 +1087,13 @@ result. Its runs spread by 9 to 34 ms.
 - After step 19 `cd16sim` is ahead by 7.6 times.
 - After step 20 the sieve is ahead as well, 192 ms to 201. `bubble` and
   `matrix` are behind by 1.2 and 1.6 times.
+- After step 21 the sieve is ahead by 1.8 times and `bubble` is level,
+  185 ms to 188. `matrix` is behind by 1.6 times.
 
 ## What Comes Next
 
-**`i` used in place.** With the index in registers, `i @`, `0 i c!` and
-`i 2@` can take it from there as they take a number or a variable's
-address, and `cell +loop` can add a known 8. The kernels of step 20 put
-the two inner loops at 0.33 to 0.65 of their time with that.
+**`matrix`,** the one program behind Gforth on both machines. Its inner
+loop has not been looked at on its own.
 
 **More stack items in registers.** `fib` is calls and the others are
 loops whose bodies push and pop.
