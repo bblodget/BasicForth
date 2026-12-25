@@ -116,6 +116,16 @@
 .equ COPY, 1
 .equ COPY_FORM, 2
 .equ COPY_MAX, 24
+# What `;` leaves in the last four bytes of the header of a colon word that is short
+# enough to be compiled in place of a call (body_keep): in bits 0-7 how many items it is
+# made of, BODY_KEPT, and from bit BODY_NUMBERS on a bit for each item, the first the
+# lowest, which is set if it is a number. The items follow the header, a cell each: the
+# number, or the header of a word. Without BODY_KEPT the word is always called.
+.equ BODY_KEPT, 0x100
+.equ BODY_NUMBERS, 16
+.if INLINE_MAX > 32 - BODY_NUMBERS
+.error "INLINE_MAX: there is no room in the header for so many"
+.endif
 # Where the probe of a primitive that is copied is: its NEED, which a copy leaves
 # out where the items are known to be there (depth_step). With none of these it has
 # no probe: it reads the deepest item it needs.
@@ -2322,11 +2332,18 @@ compile_table:
 .text
 
 # A call, and one that may end the definition as a jump if RSI says so.  5 bytes
-# A primitive may not need the call (known_word).
+# A primitive may not need the call (known_word), nor does a short colon word: what it
+# is made of is compiled here instead, item by item, as if it had been typed. One that
+# became immediate after its `;` is called.
 compile_plain_ref:
     cmp code_base(%rip), %rax
     jb known_word
-    call wait_flush
+    testb $F_IMMEDIATE, 8(%rdx)
+    jnz 1f
+    call body_of
+    test $BODY_KEPT, %edi
+    jnz body_replay
+1:  call wait_flush
 .Lcpr_call:
     test %rsi, %rsi
     jz compile_call
@@ -2396,6 +2413,149 @@ tail_judge:
 .Ltj_done:
     ret
 
+# ---------- Short words ----------
+# While a definition is open, the outer interpreter notes each number and each reference
+# to a word that it compiles (body_number, body_ref). If that is all there is in the
+# definition, and there are no more than INLINE_MAX, `;` keeps the list behind the
+# header (body_keep), and a reference to the word compiles the list again in place of
+# a call (body_replay). A short word in the definition gives the list its own items and
+# not itself, so a list never leads to another, and the limit counts what is really
+# laid down.
+#
+# Nothing has to say that it does not belong in a list. body_count is -1 except in a
+# definition that `:` began, and becomes -1 for good when a local is read, when an
+# immediate word runs other than a comment or `;`, and when the code pointer is not
+# where the last item left it (body_at): then something else has laid down code.
+
+# body_of — RDX = the header of a colon word, kept. EDI = what `;` left at the end of it
+# (BODY_KEPT), RCX = where its CodePtr is.
+body_of:
+    movzbl 8(%rdx), %ecx
+    and $F_LENMASK, %ecx
+    lea 17(%rdx,%rcx), %rcx
+    and $~7, %rcx                   # its CodePtr, as in meta_from_entry
+    mov 12+SRC_META_BYTES(%rcx), %edi
+    ret
+
+# body_replay — RCX and EDI from body_of. Compile the items of a short word.
+body_replay:
+    push %rbx
+    push %rbp
+    movzbl %dil, %eax
+    lea 12+SRC_META_BYTES+4(%rcx), %rbx     # the first item
+    lea (%rbx,%rax,CELL), %rax
+    push %rax                               # the end of the last
+    mov %edi, %ebp
+    shr $BODY_NUMBERS, %ebp
+1:  cmp (%rsp), %rbx
+    je 3f
+    mov (%rbx), %rax
+    add $CELL, %rbx
+    shr $1, %ebp
+    jc 2f
+    mov %rax, %rdx
+    call body_of
+    mov (%rcx), %rax                # its xt
+    call compile_ref
+    jmp 1b
+2:  call compile_number
+    jmp 1b
+3:  pop %rax
+    pop %rbp
+    pop %rbx
+    ret
+
+# body_number — RAX = a number that is about to be compiled.
+# body_ref — RDX = the header of a word to which a reference is, RAX = its xt.
+# Both keep RAX and RDX.  Clobber RCX, RSI, RDI, R8.
+body_number:
+    mov body_count(%rip), %rcx
+    test %rcx, %rcx
+    js 9f
+    cmp %r13, body_at(%rip)
+    jne body_none
+    cmp $INLINE_MAX, %rcx
+    jae body_none
+    bts %rcx, body_kinds(%rip)
+    mov %rax, %rdi
+    jmp body_append
+body_ref:
+    mov body_count(%rip), %rcx
+    test %rcx, %rcx
+    js 9f
+    cmp %r13, body_at(%rip)
+    jne body_none
+    cmp code_base(%rip), %rax
+    jb 1f
+    testb $F2_TYPE_MASK, 9(%rdx)
+    jnz 1f                          # a data word
+    call body_of
+    test $BODY_KEPT, %edi
+    jnz 2f
+    mov body_count(%rip), %rcx
+1:  cmp $INLINE_MAX, %rcx
+    jae body_none
+    mov %rdx, %rdi
+body_append:                        # RDI = the item, RCX = body_count
+    lea body_items(%rip), %rsi
+    mov %rdi, (%rsi,%rcx,CELL)
+    inc %rcx
+    mov %rcx, body_count(%rip)
+9:  ret
+2:  lea 12+SRC_META_BYTES+4(%rcx), %rsi     # a short word: take over its items
+    mov %edi, %r8d
+    shr $BODY_NUMBERS, %r8d
+    mov body_count(%rip), %rcx
+    shl %cl, %r8
+    movzbl %dil, %edi
+    add %rcx, %rdi                  # how many that makes
+    cmp $INLINE_MAX, %rdi
+    ja body_none
+    or %r8, body_kinds(%rip)
+    lea body_items(%rip), %r8
+    mov %rdi, body_count(%rip)
+3:  cmp %rdi, %rcx
+    jae 9b
+    push (%rsi)
+    pop (%r8,%rcx,CELL)
+    add $CELL, %rsi
+    inc %rcx
+    jmp 3b
+body_none:
+    movq $-1, body_count(%rip)
+    ret
+
+# body_flush — wait_flush, where what waits is of the items noted.
+# Changes no register but the flags.
+body_flush:
+    cmp %r13, body_at(%rip)
+    jne wait_flush
+    call wait_flush
+    mov %r13, body_at(%rip)
+    ret
+
+# body_keep — at `;`, in a definition that is clean and complete: put its list behind
+# its header. If the region has no room for that the word is called, as any other.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
+body_keep:
+    mov body_count(%rip), %rcx
+    test %rcx, %rcx
+    js 1f
+    mov colon_code_len_addr(%rip), %rdi
+    add $4+SRC_META_BYTES+4, %rdi   # the end of the header
+    lea (%rdi,%rcx,CELL), %rdx
+    cmp header_limit(%rip), %rdx
+    ja 1f
+    mov body_kinds(%rip), %rax
+    shl $BODY_NUMBERS, %eax
+    lea BODY_KEPT(%rax,%rcx), %eax
+    mov %eax, -4(%rdi)
+    lea body_items(%rip), %rsi
+    cld
+    rep movsq
+    mov %rdx, header_here(%rip)
+1:  ret
+
 # ---------- tail_reset (internal) ----------
 # Forget the open definition: `:` and `:noname` start from this, `;` and every
 # abort path leave it. DO nesting is in it because UNLOOP is counted against it.
@@ -2409,6 +2569,7 @@ tail_reset:
     movq $0, tail_unclean(%rip)
     movq $0, tail_by_hand(%rip)
     movq $0, tail_self_count(%rip)
+    movq $-1, body_count(%rip)
     movq $0, wait_count(%rip)
     movq $0, wait_direct(%rip)
     movq $0, depth_at(%rip)
@@ -3753,7 +3914,8 @@ dict_restore:
 #
 # Dictionary entry layout:
 #   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
-#   [SrcId:2] [Len:2] [Off:4] [4 bytes not used]
+#   [SrcId:2] [Len:2] [Off:4] [Body:4]
+# and behind that, for a short colon word, what it is made of (body_keep).
 # That is a whole number of cells, and the next header follows at once: the region
 # holds nothing else. HERE does not move. The code is in the code region, and
 # CodePtr says where. It starts on a multiple of 16, so that where a word falls in a cache line depends on
@@ -4063,6 +4225,7 @@ build_header_anon:
     movw $0, 2(%rdi)               # Len:2 (filled at finalize)
     mov cur_line_off(%rip), %rax
     mov %eax, 4(%rdi)             # Off:4
+    movl $0, SRC_META_BYTES(%rdi)   # not a short word, until `;` says so (body_keep)
     add $SRC_META_BYTES+4, %rdi     # past metadata, to a cell boundary
     mov %rdi, header_here(%rip)
 
@@ -4140,6 +4303,9 @@ forth_colon:
     jc .Lcolon_done                 # error → bail
 
     call tail_reset
+    movq $0, body_count(%rip)       # nothing in it so far (body_ref)
+    movq $0, body_kinds(%rip)
+    mov %r13, body_at(%rip)
     # Save data stack depth for control-flow balance check in ;
     mov %r15, colon_dsp(%rip)
 
@@ -4174,6 +4340,10 @@ forth_semicolon:
     cmp %rax, %r15
     jne .Lsemi_unbalanced
 
+    cmp %r13, body_at(%rip)         # is there anything in it that was not noted?
+    je 1f
+    call body_none
+1:
     # Compile the return, which releases the frame first, then forget the names:
     # the list is per-definition, and a leftover would silently rename words in
     # the next one.
@@ -4199,6 +4369,7 @@ forth_semicolon:
     testb $F_HIDDEN, 8(%r12)        # LATEST is the word being ended, unless
     jz .Lsemi_unclean               #   STATE was set by hand with none open
     orb $F2_CLEAN, 9(%r12)
+    call body_keep
     cmpq $0, optimize(%rip)
     je .Lsemi_unclean
     call tail_self_exits
@@ -4402,6 +4573,7 @@ interpret_more:
     cmp $-1, %rax
     je .Lil_not_local
     DROPN 2                         # drop c-addr u
+    call body_none
     call wait_flush                 # keeps RAX
     call compile_local_fetch
     jmp .Lil_loop
@@ -4431,7 +4603,9 @@ interpret_more:
     # header forth_find left there.
     DROPN 1                         # drop flag
     DPOP %rax                       # RAX = xt
+    call body_ref
     call compile_ref
+    mov %r13, body_at(%rip)
     jmp .Lil_loop
 
     # An immediate word can do anything: lay down code, compile a
@@ -4442,10 +4616,17 @@ interpret_more:
     # Where a program's code has run, a branch of its own may land, so nothing is
     # known of the stack there (depth_step). I and J are words of ours that only
     # push, and those with F2_WAITS see to that too.
+    #
+    # It also ends the list of what the definition is made of (body_none), but for a
+    # comment, which adds nothing, and `;`, which wants the list.
 .Lil_immediate:
     testb $F2_WAITS, 9(%rdx)        # RDX = header, from forth_find
     jnz 1f
-    call wait_flush
+    call body_flush
+    lea dict_semicolon(%rip), %rcx
+    cmp %rcx, %rdx
+    je .Lil_found_execute
+    call body_none
     lea dict_i(%rip), %rcx
     cmp %rcx, %rdx
     je 2f
@@ -4455,7 +4636,14 @@ interpret_more:
 2:  DROPN 1                         # drop flag
     call forth_execute
     jmp .Lil_loop
-1:  movq $1, wait_direct(%rip)
+1:  lea dict_paren(%rip), %rcx
+    cmp %rcx, %rdx
+    je 3f
+    lea dict_backslash(%rip), %rcx
+    cmp %rcx, %rdx
+    je 3f
+    call body_none
+3:  movq $1, wait_direct(%rip)
     DROPN 1                         # drop flag
     call forth_execute
     movq $0, wait_direct(%rip)
@@ -4494,7 +4682,9 @@ interpret_more:
 
     # Compiling — compile literal
     DPOP %rax                       # RAX = number
+    call body_number
     call compile_number             # push the number; nothing reads it back
+    mov %r13, body_at(%rip)
     jmp .Lil_loop
 
 .Lil_not_found:
@@ -4556,7 +4746,7 @@ interpret_more:
     ret
 
 .Lil_done:
-    call wait_flush                 # what runs between lines may look at the code pointer
+    call body_flush                 # what runs between lines may look at the code pointer
     # End of line — drop 0 0 from PARSE-WORD
     DROPN 2
     xor %eax, %eax                  # return 0 = success
@@ -9757,6 +9947,19 @@ wait_direct:                        # true: the interpreter itself is running a
 .global wait_items
 wait_items:                         # each its value and its type, oldest first
     .space (MAX_WAITING + 2) * 16   #   two more: DUP and the like add some
+# What the definition is made of so far, for `;` to keep if it is short (body_ref).
+.global body_count
+body_count:                         # how many items, or -1: it is not to be kept
+    .space 8
+.global body_at
+body_at:                            # the code pointer behind the last of them
+    .space 8
+.global body_kinds
+body_kinds:                         # bit n set: item n is a number, not a header
+    .space 8
+.global body_items
+body_items:
+    .space INLINE_MAX * CELL
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state

@@ -8963,7 +8963,7 @@ dis two" | grep -F '\ ')
     # A primitive copied in place is no call: its first instruction has its name,
     # once, and the others have none. With the switch off they are calls, and named.
     dis_names() { run_forth "$dis_pre
-variable v : q ; : t $1 ;
+variable v : q [ ] ; : t $1 ;
 dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
     hw_check "dis names each primitive that was copied" \
         "$(dis_names "dup swap over nip q rot 2drop @ * + 1+ = drop v")"  \
@@ -12623,8 +12623,13 @@ section "Tail Calls: What a Program Can See"
 # Each word named p and a letter prints that letter: a letter missing is a word
 # that was returned past.
 tc_p=': pa 65 emit ; : pb 66 emit ; : pc 67 emit ; : pd 68 emit ; : pe 69 emit ; : pf 70 emit ; : [[ 91 emit ; : ]] 93 emit cr ;'
+# A word this short is compiled in place, and then there is nothing to jump to. One
+# with `[ ]` in it is always called, so each case is run as it is and again with that
+# at the end of every definition.
 tc() { assert_result "$1" "$tc_p
-$2"  "$3"; }
+$2"  "$3"
+    assert_result "$1 (every word called)" "$(sed 's/ ;/ [ ] ;/g' <<< "$tc_p
+$2")"  "$3"; }
 # The size of an empty definition says which architecture this is.
 case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     101*) tc_arch=x86 ;;
@@ -12897,9 +12902,10 @@ section "Tail Calls: What Gets Compiled"
 # themselves, so these hold in both modes, and the answers are the same on both
 # architectures. The words p and r are clean and not clean. (A comparison in front
 # of an if would change the size as well, and so would a primitive that is copied
-# in place, so there are none here: iv, du, mi and dr are words that call them.)
-tj_pre=': p 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
-: iv invert ; : du dup ; : mi 1- ; : dr drop ;
+# in place, so there are none here: iv, du, mi and dr are words that call them. The
+# `[ ]` in each keeps it from being compiled in place itself.)
+tj_pre=': p [ ] 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
+: iv [ ] invert ; : du [ ] dup ; : mi [ ] 1- ; : dr [ ] drop ;
 : mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
 : u1 ; (code-here) '\'' u1 - 1 = [if] 1 [else] 4 [then] constant unit'
 tj() {  # <name> <body> <ways out that are jumps> [<lines to run first>]
@@ -12973,7 +12979,7 @@ tj_two "...and the same, not clean"        'x2'                0  "$tj_dm mk2 x1
 # definition open: the first of these calls it, the second calls it once it is
 # not the newest any more. The marker makes it the newest again after another.
 assert_result "no jump to a word that does> may still patch" "$tj_pre
-true (optimize) ! : t0 1 drop ;  marker gone : t1 ; gone
+true (optimize) ! : t0 [ ] 1 drop ;  marker gone : t1 ; gone
 (code-here) -1 state ! t0 exit [ (code-here) swap - : t1 ;
 (code-here) -1 state ! t0 exit [ (code-here) swap - - unit / 100 + ."  "101"
 
@@ -13799,7 +13805,7 @@ wx "with the switch off, a call each"  "$wz_pre
 : t1 dup ; (code-here) ' t1 - e# - constant call#  : t2 dup rot + here ; (code-here) ' t2 - e# - call# 4 * - 100 + . call# 100 + ."  \
     "100 $([ $wk_arch = arm64 ] && echo 104 || echo 105)"
 wx "the newest word is called, whatever it is"  "$wz_pre
-(code-here) -1 state ! t0 [ (code-here) swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
+: newest dup ; (code-here) -1 state ! newest [ (code-here) swap - 100 + ."  "$([ $wk_arch = arm64 ] && echo 104 || echo 105)"
 
 # --- the marks ---
 # Which primitives may be copied, from their machine code, and whether both
@@ -13855,7 +13861,7 @@ wun "after of, by a program"     ': o postpone of ; immediate : t case 1 o endof
 wun "after of that does not match" ': t case 1 of 5 5 5 endof 1+ drop 1+ endcase ; 2 t'
 wun "of after an arm"            ': t case 1 of 5 5 5 endof of endof endcase ; 2 t'
 wun "after endof"                ': t case 1 of 5 5 5 endof 1+ + endcase ; 2 t'
-wun "after a call"               ': dr drop ; : t 5 dr 1+ ; t'
+wun "after a call"               ': dr [ ] drop ; : t 5 dr 1+ ; t'
 wun "after a call of a deferred word" "defer d ' drop is d : t 5 d 1+ ; t"
 wun "after a does> word"         ': mk create 5 , does> 2drop ; mk x : t 5 x 1+ ; t'
 wun "after recurse"              ': t 5 swap if drop 0 recurse 1+ then drop ; 1 t'
@@ -13900,6 +13906,226 @@ include $wkn_dir/lines.fs"  "$([ $wk_arch = arm64 ] && echo 112 || echo 114)"
 rm -rf "$wkn_dir"
 
 # =========================================================================
+section "Short Words: Results"
+# =========================================================================
+# A colon word made of at most INLINE_MAX numbers and words is compiled in place of a
+# call (docs/Compiler.md, "Short Words Compiled in Place"). All of this has to come out
+# the same with the optimizations off.
+wx "short: a word, by itself and in others" \
+    ': sq dup * ; : t 3 sq ; : t2 sq 1+ ; : t3 dup sq swap sq + ; 5 sq . t . 6 t2 . 7 t3 .'  "25 9 37 98"
+wx "short: made of short words" \
+    ': descale 12 rshift ; : fx* * descale ; : t fx* 1+ ; : t2 8192 fx* fx* ; 4096 8192 t . 4096 12288 t2 .'  "8193 24576"
+wx "short: of each kind of word" \
+    '7 constant k variable v 9 v ! 5 value u : mk create , does> @ ; 11 mk w create c 13 ,
+: a k v @ + ; : b u w + ; : d c @ v ; : t a . b . d @ . . ; t 6 to u 10 v ! t'  "16 16 9 13 17 17 10 13"
+wx "short: used in an if" \
+    ': small? 5 < ; : sq dup * ; : t dup small? if sq else sq sq then ; 3 t . 5 t .'  "9 625"
+wx "short: used as the test of while and until" \
+    ': more? dup 0> ; : end? dup 5 = ; : t begin more? while 1- repeat ; : t2 begin 1+ end? until ; 9 t . 1 t2 .'  "0 5"
+wx "short: used in loops" \
+    ': sq dup * ; : +sq sq + ; : t 0 10 0 do i +sq loop ; : t2 0 4 0 ?do 3 0 do i j * sq + loop loop ; t . t2 .'  "285 70"
+wx "short: used with locals" \
+    ': sq dup * ; : t {: a b :} a sq b sq + to a a 1+ ; 3 4 t . : t2 {: a :} a 0= if 7 exit then a sq ; 0 t2 . 5 t2 .'  "26 7 25"
+wx "short: a local with its name comes first" \
+    ': sq dup * ; : t {: sq :} sq sq + ; 5 t .'  "note: local sq shadows an existing word 10"
+wx "short: used in front of exit, and last" \
+    ': sq dup * ; : nop ; : t dup if sq exit then drop 9 nop ; 4 t . 0 t . : t2 if nop then nop ; 1 t2 depth 100 + .'  "16 9 100"
+wx "short: with a call in it, in the middle and last" \
+    ': big [ ] 100 + ; : s 1+ big ; : t s 1 + ; : t2 s ; : t3 if s exit then s s ; 5 t . 5 t2 . 5 1 t3 . 5 0 t3 .'  "107 106 106 207"
+wx "short: on several lines, with comments" \
+    ': sq ( n -- n )  \ squared
+  dup   ( n n )
+  * ;
+: t 9 sq ; t .'  "81"
+wx "short: in a :noname, a does> body and a macro" \
+    ': sq dup * ; :noname sq 1+ ; 4 swap execute . : mk create , does> @ sq ; 5 mk w w . : m postpone sq ; immediate : t m ; 6 t .
+: mm m m ; 3 mm .'  "17 25 36 81"
+wx "short: with a number of every width" \
+    ': a 5000000000 ; : b -7 a ; : c $8000000000000000 b ; : t c . . . ; t'  "5000000000 -7 -9223372036854775808"
+wx "short: through a pile of them" \
+    ': a 1+ ; : b a a ; : c b b ; : d c c ; : e d d ; : f e e ; 0 f . : t f f ; 0 t .'  "32 64"
+
+# What the list holds is the words that were found when it was made.
+wx "short: a word redefined later changes nothing that is compiled" \
+    ': a 1 + ; : b a 10 * ; : t b ; : a 2 + ; : t2 b ; : b 5 ; 3 t . 3 t2 . : t3 b a ; t3 .'  "40 40 7"
+wx "short: and so does a constant or a variable redefined" \
+    '4 constant k : a k * ; 5 constant k : t a ; 3 t .  variable v 7 v ! : b v @ ; variable v 8 v ! : t2 b ; t2 .'  "12 7"
+wx "short: a value and a variable in it are read when the code runs" \
+    '1 value u variable v : a u v @ + ; : t a ; 2 v ! t . 10 to u t . 20 v ! t .'  "3 12 30"
+wx "short: the word itself is as it was" \
+    ": sq dup * ; : t sq ; 5 ' sq execute . : r ['] sq execute ; 6 r . : c ['] sq catch ; 7 c . . : e [ ' sq compile, ] ; 8 e . s\" sq\" evaluate"  "25 36 0 49 64 stack underflow"
+wx "short: >body refuses it and is as before" ': sq dup * ;
+'\'' sq >body drop 100 .
+defer d '\'' sq is d 9 d .
+to sq'  "$(run_forth ': sq [ ] dup * ;
+'\'' sq >body drop 100 .
+defer d '\'' sq is d 9 d .
+to sq' | sed '/^> /d; s/^> //; s/ *ok$//' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
+BASICFORTH_SESSION=1 wx "short: see shows its text" \
+    ': sq dup * ; : t sq ;
+see sq'  ": sq dup * ; : t sq ;"
+wx "short: made immediate, it runs while compiling" \
+    ': five 5 100 + . ; immediate : t five 7 ; t .  : six 6 ; immediate : t2 [ six ] literal ; t2 .
+: p postpone six ; p .'  "105 7 6 6"
+wx "short: compile-only, it is refused at the prompt and compiles" \
+    ': sq dup * ; (latest@) 8 + dup c@ 32 or swap c!  : t sq ; 5 t .
+5 sq'  "25 compile only: sq"
+wx "short: after a marker the lists are gone, and the next ones are right" \
+    ': a 1 ; (header-here) marker m : a 2 ; : b a 3 ; : t b + ; t . m (header-here) = . : b a 4 ; : t b + ; t .
+m : c a 9 ; : t c ; t . .'  "5 -1 5 ? m"
+wx "short: the same through -session" \
+    ': a 1 2 + ; : t a ; t . -session
+: a 3 4 + ; : t a ; t .'  "3 7"
+wx "short: a header region with no room for the list" \
+    ': note (header-here) 72 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 1 2 + 3 + ; (regions) 56 + !
+: t a23456789b23456789c23456789d234 4 + ; t .'  "10"
+wsm_dir="$(mktemp -d)"
+BASICFORTH_SESSION=1 wx "short: saved and loaded" ": sq dup * ; : fx sq 1+ ; : t fx ;
+save $wsm_dir/m.fs
+new
+load $wsm_dir/m.fs
+5 t . 6 fx ."  "$(BASICFORTH_SESSION=1 run_forth ": sq [ ] dup * ; : fx [ ] sq 1+ ; : t fx ;
+save $wsm_dir/m2.fs
+new
+load $wsm_dir/m2.fs
+5 t . 6 fx ." | sed '/^> /d; s/^> //; s/ *ok$//' | sed 's/m2\.fs/m.fs/g' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
+hw_check "short: the saved text says it as it was typed" \
+    "$(grep -c '^: sq dup \* ; : fx sq 1+ ; : t fx ;$' "$wsm_dir/m.fs" 2>/dev/null)"  "1"
+rm -rf "$wsm_dir"
+
+# A word that leaves its caller has to find the caller there: no word that is compiled
+# in place may stand between them, and none that calls such a word is.
+wx "short: a word that returns past its caller" \
+    ': c r> drop ; : a 65 emit c ; : b a 66 emit ; : t b 67 emit ; : u t 68 emit ; u'  "ABCD"
+wx "short: a deferred word, and execute, that return past the caller" \
+    ": c r> drop ; defer d ' c is d : a 65 emit d ; : b a 66 emit ; b : a2 65 emit execute ; : b2 ['] c a2 66 emit ; b2 10 emit"  "ABAB"
+# With too few items it is the same error, and before anything is changed.
+wun "a short word, with no items"          ': sq dup * ; : t sq ; t'
+wun "...with one of two"                   ': add2 + 2 + ; : t add2 ; 5 t'
+wun "...of short words"                    ': a 1+ ; : b a a ; : t b ; t'
+wun "...behind a short word that takes one"  ': one drop ; : t one 1+ ; 5 t'
+wun "...behind a short word that leaves one" ': one 5 ; : t one drop 1+ ; t'
+wx "short: a stack underflow before memory is changed" \
+    'variable v 7 v ! : put v ! ; : t put ; t
+: inc 1 v +! + ; : t2 5 inc ; v @ . : store2 v 2! ; : t3 store2 ; 9 t3
+v @ .'  "stack underflow 7 stack underflow 7"
+wx "short: an error inside one, caught"  \
+    ': th 105 throw ; : t 1 th 2 ; '\'' t catch .'  "105"
+wx "short: a Forth word with an old name in a list is safe from a new definition of it" \
+    ': a dup ; : t a + ; : dup drop 9 ; : u a + ; 4 t . 4 u .'  "8 8"
+
+# =========================================================================
+section "Short Words: What Gets Compiled"
+# =========================================================================
+# With the switch on, whatever mode this runs in. `the same code` compares a definition
+# that uses the word with one in which what it is made of was typed, byte for byte.
+# The others count the calls of s, and jumps to it, in the code of t.
+if [ $wk_arch = arm64 ]; then   # BL and B, and the 26 bits of either
+    wsh_tgt='dup l@ dup $7C000000 and $14000000 <> if 2drop 0 exit then
+    $3FFFFFF and dup $2000000 and if $4000000 - then 4 * +'; wsh_step=4
+else                            # CALL and JMP, and 32 bits from the end of either
+    wsh_tgt='dup c@ dup $E8 <> swap $E9 <> and if drop 0 exit then
+    5 + dup 4 - l@ dup $80000000 and if $100000000 - then +'; wsh_step=1
+fi
+wsh_pre=": tgt ( a -- target | 0 )  $wsh_tgt ;
+"'variable xt  variable len
+: len! ( xt -- )  dup xt ! (code-here) swap - len ! ;
+: calls ( xt -- n )  0 len @ 0 ?do over xt @ i + tgt = if 1+ then '$wsh_step' +loop nip ;
+variable v  5 value u  defer d  7 constant k  : big [ ] 1 drop ;  true (optimize) !'
+wsh_calls() {  # <name> <how many calls> <definition of s> <definition of t>
+    wx "$1" "$wsh_pre
+$3
+$4 ' t len! ' s calls 100 + ."  "$((100 + $2))"
+}
+wsh_in() { wsh_calls "in place: $1" 0 "$2" "${3:-: t s ;}"; }
+wsh_no() { wsh_calls "called: $1"   1 "$2" "${3:-: t s ;}"; }
+wsh_same() {  # <name> <definition of s> <body with s> <the same, typed out>
+    wx "the same code as typed out: $1" "$wsh_pre
+$2
+: t1 $3 ; ' t1 (code-here) over - : t2 $4 ; ' t2 (code-here) over - compare 100 + ."  "100"
+}
+wsh_same "dup *"                ': s dup * ;'          's s'            'dup * dup *'
+wsh_same "a number before it"   ': s dup * ;'          '3 s'            '9'
+wsh_same "an operand before it" ': s + ;'              '4 s'            '4 +'
+wsh_same "a comparison last"    ': s 5 < ;'            's if 1 else 2 then'  '5 < if 1 else 2 then'
+wsh_same "a number last"        ': s 5 ;'              's +'            '5 +'
+wsh_same "in a loop"            ': s dup * + ;'        '9 0 do i s loop' '9 0 do i dup * + loop'
+wsh_same "with locals"          ': s dup * ;'          '{: a :} a s'    '{: a :} a dup *'
+wsh_same "nested"               ': r 12 rshift ; : s * r ;'  's 1+'     '* 12 rshift 1+'
+wsh_same "nested twice"         ': q 1+ ; : r q q ; : s r r ;'  's'     '1+ 1+ 1+ 1+'
+wsh_same "an empty word"        ': s ;'                'dup s *'        'dup *'
+
+wsh_in "one word"               ': s dup ;'
+wsh_in "a word that calls"      ': s big big ;'
+wsh_in "a constant, a variable, a value"  ': s k v @ u + + ;'
+wsh_in "a does> child in it"    ': mk create , does> @ ; 5 mk w : s w ;'
+wsh_in "comments in it"         ': s ( a ) dup ( b ) * ;'
+wsh_in "defined on several lines"  ': s dup
+* \ so
+;'
+wsh_in "last, in front of exit, in an if"  ': s dup * ;'  ': t if s exit then s ;'
+wsh_in "by postpone"            ': s dup * ;'  ': m postpone s ; immediate : t m m ;'
+wsh_in "defined with the switch off"  '0 (optimize) ! : s dup * ; true (optimize) !'
+wsh_in "defined by a word of the program's"  ': def : ; def s dup * ;'
+wsh_no "with the switch off"    ': s dup * ; 0 (optimize) !'
+# The limit is INLINE_MAX in src/config.inc.
+wsh_in "8 items"                ': s 1 + 2 + 3 + 4 + ;'
+wsh_no "9 items"                ': s 1 + 2 + 3 + 4 + dup ;'
+wsh_in "8 numbers"              ': s 1 2 3 4 5 6 7 8 ;'
+wsh_no "9 numbers"              ': s 1 2 3 4 5 6 7 8 9 ;'
+wsh_in "8 items, two of them from a short word"  ': r 1 + ; : s r r r r ;'
+wsh_no "9 items, two at a time from a short word"  ': r 1 + ; : s dup r r r r ;'
+wsh_no "10, five at a time"     ': r 1 + 2 + dup ; : s r r ;'
+wsh_in "a longer word counts as one"  ': r 1 + 2 + 3 + 4 + dup ; : s r r r r r r r r ;'
+wsh_no "...and nine of it are too many"  ': r 1 + 2 + 3 + 4 + dup ; : s r r r r r r r r r ;'
+
+# Each thing that rules a word out.
+wsh_no "if"                     ': s if then ;'
+wsh_no "begin and until"        ': s begin until ;'
+wsh_no "do and loop"            ': s 1 0 do loop ;'
+wsh_no "case"                   ': s case endcase ;'
+wsh_no "exit"                   ': s dup exit ;'
+wsh_no "recurse"                ': s 1- recurse ;'
+wsh_no ">r and r>"              ': s >r 1+ r> ;'
+wsh_no "r@"                     ': s r@ drop ;'
+wsh_no "2>r and 2r>"            ': s 2>r 2r> ;'
+wsh_no "i"                      ': s i drop ;'
+wsh_no "unloop"                 ': s unloop ;'
+wsh_no "a local"                ': s {: a :} a ;'
+wsh_no "a local that is not used"  ': s {: a :} 5 ;'
+wsh_no 's"'                     ': s s" ab" ;'
+wsh_no '."'                     ': s ." ab" ;'
+wsh_no 'abort"'                 ': s abort" ab" ;'
+wsh_no "[char]"                 ': s [char] A ;'
+wsh_no "[']"                    ": s ['] dup ;"
+wsh_no "to"                     ': s to u ;'
+wsh_no "is"                     ': s is d ;'
+wsh_no "postpone"               ': s postpone dup ;'
+wsh_no "[ and ]"                ': s dup [ ] * ;'
+wsh_no "literal"                ': s [ 5 ] literal ;'
+wsh_no "does>"                  ': s create does> ;'
+wsh_no "code laid by hand"      ': s [ 0 0 (code,) ] dup ;'
+wsh_no "compile,"               ": s [ ' dup compile, ] ;"
+wsh_no "an immediate word of the program's"  ': m ; immediate : s dup m ;'
+wsh_no "execute"                ': s execute ;'
+wsh_no "a deferred word in it"  ': s d ;'
+wsh_no "a word that is not clean in it"  ': r r> drop ; : s r ;'
+wsh_no "a word that calls such a word"   ': r r> drop ; : q r ; : s q ;'
+wsh_no "code from a word that defines it" ': def : postpone dup ; def s * ;'
+wsh_no "all of it from such a word"  ': def : postpone dup postpone ; ; def s'
+wsh_no "a number from such a word"   ': def : 5 postpone literal ; def s 1+ ;'
+wsh_no "made immediate later, and postponed" ': s dup * ; immediate'  ': t postpone s ;'
+wsh_no "by compile,"            ': s dup * ;'  ": t [ ' s compile, ] ;"
+wsh_no "the newest word"        ': s dup * ;'  "(code-here) -1 state ! s [ xt ! (code-here) xt @ - len !  : ends ;  : t ; : len! drop ;"
+wx "called: a deferred word, whatever its action" "$wsh_pre
+: s dup * ; defer e ' s is e : t e ; ' t len! ' s calls 100 + . 5 t . ' 1+ is e 5 t ."  "100 25 6"
+wx "called: a :noname, by its xt" "$wsh_pre
+:noname dup * ; constant x : t [ x compile, ] ; ' t len! x calls 100 + ."  "101"
+wx "called: after a definition was given up" "$wsh_pre
+: bad dup nosuchword
+: s dup * ; : t s ; ' t len! ' s calls 100 + . : s if then ; : t s ; ' t len! ' s calls 100 + ."  "? nosuchword 100 101"
+
+# =========================================================================
 section "ARM64: No Saved Return Address Without A Call"
 # =========================================================================
 # On ARM64 a definition opens by saving X29 and X30 and loads them again at
@@ -13907,7 +14133,7 @@ section "ARM64: No Saved Return Address Without A Call"
 # STP and each LDP are NOPs (tail_no_frame). `fr` says which a definition got,
 # and how many LDP X29, X30 are still in it. The definitions set the switch
 # themselves, so these hold in both modes. x86-64 has no such pair.
-nf_pre=': p 1 drop ; hex
+nf_pre=': p [ ] 1 drop ; hex
 : fr ( xt end -- )  over l@ dup A9BF7BFD = if drop ." frame " else
     D503201F = if ." none " else ." other " then then
     0 -rot swap do i l@ A8C17BFD = if 1+ then 4 +loop . ; decimal'
@@ -13944,9 +14170,9 @@ nf "a word that is not clean, called" ': r r> drop ; : t r ;'      frame 1
 assert_result "no frame: none with the switch off" "$nf_pre
 0 (optimize) ! : t dup * ; ' t (code-here) fr"  "frame 1"
 assert_result "no frame: called from a word with a frame, in a loop" "$nf_pre
-true (optimize) ! : sq dup * ; : t 0 100 0 do i sq + loop ; t ."  "328350"
+true (optimize) ! : sq [ ] dup * ; : t 0 100 0 do i sq + loop ; t ."  "328350"
 assert_result "no frame: a throw through one" "$nf_pre
-true (optimize) ! : th 1 throw ; : t dup 0= if drop th then ;
+true (optimize) ! : th [ ] 1 throw ; : t [ ] dup 0= if drop th then ;
 : u ['] t catch ; 0 u . 5 u . ."  "1 0 5"
 else
     # Not a skip: there is nothing on x86-64 to test, on any machine.
@@ -14223,12 +14449,16 @@ rg "the code and the data of a word of each kind" \
 
 # Every word there is, from the newest down: its header is in the header region, its
 # record and body in the data region and its code in the code region. Each header
-# starts where the one before it ends, so the region holds nothing but headers. The
+# starts where the one before it ends, so the region holds nothing but headers, and
+# behind that of a short word what the word is made of. The
 # code region holds nothing but code.
 # What is between two words is what brings the second to a multiple of 16, and a
 # data word has the cell with its record's address in front of its code.
 rg_walk='variable bad  variable upper  variable hupper
-: hsize ( nt -- u )  8 + c@ 31 and 10 + 7 + -8 and 24 + ;
+\ A short word has what it is made of behind the header (docs/Dictionary.md).
+: hbody ( nt -- u )  dup 9 + c@ 15 and if drop 0 exit then
+    dup 8 + c@ 31 and 10 + 7 + -8 and + 20 + l@  dup 256 and if 255 and 8 * else drop 0 then ;
+: hsize ( nt -- u )  dup hbody swap  8 + c@ 31 and 10 + 7 + -8 and 24 + + ;
 : no ( f nt -- )  swap if drop else 1 bad +! ." bad: " dup 10 + swap 8 + c@ 31 and type space then ;
 : one ( nt -- )
     dup in-head? over no  dup dup hsize + hupper @ = over no  dup hupper !
@@ -14273,7 +14503,7 @@ rg "...and so does the end of a session" \
 # are marked: none of them may change. Then the pointers have to be where they
 # were, and the next definition has to work.
 rf_pre="$rg_pre
-"'variable end  code> @ end !  variable dend  data> @ dend !  variable hend  head> @ hend !
+"'variable v1  variable end  code> @ end !  variable dend  data> @ dend !  variable hend  head> @ hend !
 variable ch  variable dh  variable hh  variable lt
 : note ( -- )  (code-here) ch !  here dh !  (header-here) hh !  (latest@) lt ! ;
 : far> ( a -- )  64 $5A fill ;  : far? ( a -- f )  true swap 64 bounds do i c@ $5A = and loop ;
@@ -14285,7 +14515,7 @@ variable ch  variable dh  variable hh  variable lt
     (code-here) ch @ = here dh @ = and (header-here) hh @ = and (latest@) lt @ = and +
     end @ code> ! dend @ data> ! hend @ head> ! . ;
 : mk create , ;
-: foo 1 drop ;  variable v  5 value u  defer d'
+: foo [ ] 1 drop ;  : short rot v1 @ foo + ;  variable v  5 value u  defer d'
 rf() {  # <name> <start of a definition> <what is repeated> <how the limit is set> <message> <first place> [<places>]
     local src="$rf_pre
 : many 60 0 do s\" $3\" evaluate loop ; immediate" i out
@@ -14299,6 +14529,7 @@ ok? : t2 dup * ; 3 t2 200 + ."; done
 rf "copies"             ': t'         'rot'                     cset  "code space full"  130
 rf "numbers"            ': t'         '$123456789ABCD emit'     cset  "code space full"  130
 rf "calls"              ': t'         'foo'                     cset  "code space full"  130
+rf "a short word"       ': t'         'short'                   cset  "code space full"  130
 rf "variables"          ': t'         'v @ emit 1 v +!'         cset  "code space full"  130
 rf "values"             ': t'         'u to u d'                cset  "code space full"  130
 rf "branches"           ': t'         'if else then'            cset  "code space full"  130

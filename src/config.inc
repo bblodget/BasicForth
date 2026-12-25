@@ -90,6 +90,11 @@
                                    same one, so that both take the same
                                    programs. */
 
+.equ INLINE_MAX,        8       /* A colon word made of no more than this many
+                                   numbers and words is compiled in place of
+                                   a call to it. 16 is the most that can be
+                                   kept (BODY_NUMBERS in core.s). */
+
 /* The REPL's stacks are reserved in .bss by core.s; a worker's are carved from
  * the single allocate block in threads.fs. Different mechanisms, same numbers:
  * threads.fs repeats none of them, reading each back through the
