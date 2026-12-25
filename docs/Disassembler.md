@@ -98,9 +98,13 @@ Left Out" there), and takes the longest that matches. Some things follow from th
   `i` adds the two registers of the loop, `j` the two cells on top of the return stack, and
   `r@` copies the first of those. The code of `do`, `loop`, `leave` and `unloop` has no name.
 - **A word that takes `i` from its registers itself** (see "The Index of a Loop" there) is
-  named on the line that has the two registers, if that says which word it is: `\ i @`,
-  `\ i c!`, `\ i 2@`. If it adds them up in a scratch register for the next instruction to
-  use, the line says `\ i`, and the instruction after it what is done.
+  named on the line of its load or store: `\ i @`, `\ i c!`, `\ i 2@`. If the index has a
+  scale and an offset, the line shows them, as they could be typed: `\ i cells arr + @`,
+  `\ i 4 - c!`. The offset is always last, whichever way round it was in the source, and
+  a scale of 2 or 4 is shown as `2*` or `2* 2*`. An offset further into a body is `arr + 8 +`.
+- **A line that adds the index up in a scratch register** for an instruction further on says
+  what is in the register: `\ i`, `\ i cells`, `\ i cells arr +`. What is then done with it
+  has no name, such as the `add` of `i +`, unless it is a load or a store.
 - **Every pop has a `drop` in it:** the load that makes the second item the top, and on
   x86-64 the `add` after it. After a `mov` of the top register (`x20`, `%r14`) to another
   one it is part of something else and has no name. The same goes for ARM64's in front of a
@@ -116,16 +120,39 @@ last two are `8 +loop`:
 > : total ( addr u -- n )  cells over + 0 -rot swap do i @ + 8 +loop ;
  ok
 > dis total
-total: 158 bytes at 00461100 (dictionary)
+total: 141 bytes at 004632F0 (dictionary)
   ...
-  46117c:  49 83 ef 08           sub    $0x8,%r15
-  461180:  4d 89 37              mov    %r14,(%r15)
-  461183:  4c 8b 34 2b           mov    (%rbx,%rbp,1),%r14  \ i @
-  461187:  4d 03 37              add    (%r15),%r14  \ +
-  46118a:  49 83 c7 08           add    $0x8,%r15
-  46118e:  49 8b 07              mov    (%r15),%rax
-  461191:  48 83 c3 08           add    $0x8,%rbx
-  461195:  0f 81 e1 ff ff ff     jno    0x46117c
+  46335b:  49 83 ef 08            sub    $0x8,%r15
+  46335f:  4d 89 37               mov    %r14,(%r15)
+  463362:  4c 8b 34 2b            mov    (%rbx,%rbp,1),%r14  \ i @
+  463366:  4d 03 37               add    (%r15),%r14  \ +
+  463369:  49 83 c7 08            add    $0x8,%r15
+  46336d:  49 8b 07               mov    (%r15),%rax
+  463370:  48 83 c3 08            add    $0x8,%rbx
+  463374:  0f 81 e1 ff ff ff      jno    0x46335b
+  ...
+```
+
+With an array the load has its address as well, and the index is added up first:
+
+```
+> create arr 100 cells allot
+ ok
+> : sum ( -- n )  0 100 0 do arr i cells + @ + loop ;
+ ok
+> dis sum
+sum: 120 bytes at 00463310 (dictionary)
+  ...
+  46335e:  49 83 ef 08              sub    $0x8,%r15
+  463362:  4d 89 37                 mov    %r14,(%r15)
+  463365:  48 8d 04 2b              lea    (%rbx,%rbp,1),%rax  \ i
+  463369:  4c 8b 34 c5 d0 ca 84     mov    0x584cad0(,%rax,8),%r14  \ i cells arr + @
+  463370:  05
+  463371:  4d 03 37                 add    (%r15),%r14  \ +
+  463374:  49 83 c7 08              add    $0x8,%r15
+  463378:  49 8b 07                 mov    (%r15),%rax
+  46337b:  48 83 c3 01              add    $0x1,%rbx
+  46337f:  0f 81 d9 ff ff ff        jno    0x46335e
   ...
 ```
 

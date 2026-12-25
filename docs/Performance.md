@@ -284,8 +284,8 @@ the time.
   next word that works on the top item looks again whether it is there.
 - **A colon word with control flow, a local or a string in it is always called,** however
   short it is.
-- **`i` is pushed on the data stack like any other item,** also when the word after it
-  takes it right off again.
+- **`i` is pushed on the data stack like any other item** in front of a word that does not take it
+  from its registers, such as `drop`, also when that word takes it right off again.
 
 These are open items in docs/TODO.md ("Performance / Optimizer"), and
 docs/Engine_Plan.md gives their order.

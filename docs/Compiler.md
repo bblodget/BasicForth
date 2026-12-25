@@ -242,11 +242,11 @@ A push that follows a pop stays: nothing is taken out between two copies. A copy
 without its probe, where the items are known to be there
 ([Probes Left Out](#probes-left-out)): the `*` above is.
 
-These are copied, 63 of them, the same on both architectures:
+These are copied, 64 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
-| stack | `dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` `pick` |
+| stack | `dup` `drop` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `2drop` `pick` |
 | arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` |
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
@@ -358,7 +358,7 @@ without. The probe is left out if `known` was no less than `need` already.
 |---|---|
 | the start of a definition, a call, `exit`, `then`, `else`, `begin`, `do`, `loop` and all else a branch lands on | 0 |
 | `dup` there | 2, with a probe |
-| `5`, `v @`, a value, `i`, `i @`, a local | one more |
+| `5`, `v @`, a value, `i`, `i cells`, `i @`, a local | one more |
 | `+` | at least 1 |
 | `if`, `while`, `until`, where they do not jump | one less, or two less with a comparison of two items |
 | `of`, where it does not jump | two less |
@@ -385,7 +385,7 @@ after it (`DEPTH_MARK`). What ends the count without laying down code says so:
 a value, `i`, `j`, and a local read or written.
 
 **In a copied primitive** the last three arguments of its `DEFWORD` are `need`, `net`
-and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 48 that
+and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 49 that
 have one, and the copy starts after it. The other 15 are those of the last row below, and
 `nip`, whose one instruction reads the second item and moves X19. On x86-64 the probe is
 the first instruction or the last, so the copy starts later or ends sooner, or it is
@@ -393,7 +393,7 @@ among the others and stays:
 
 | x86-64 | Words | |
 |---|---|---|
-| `P_FIRST` | `dup` `swap` `over` `rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 29 |
+| `P_FIRST` | `dup` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 30 |
 | `P_LAST` | `+` `*` `and` `or` `xor` `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` | 15 |
 | `P_KEPT` | `-` `min` `max` `lshift` `rshift`: it is among the others, and stays | 5 |
 | none | `drop` `2drop` `!` `c!` `w!` `l!` `+!` `2!` and the six on the return stack, whose own loads do it or which take nothing | 14 |
@@ -555,7 +555,8 @@ loop](#the-index-of-a-loop). Four things can come of that:
 - **A comparison and its branch.** `5 < if` compiles one compare and one jump, and
   no flag.
 - **The index taken from its registers.** `i @` compiles one load, with no push of `i`,
-  and `8 +loop` one add.
+  and `8 +loop` one add. `i cells` and `arr i cells +` compile nothing, and the load or
+  store after them has it all in its address.
 
 If the next word can use none of it, what waits is compiled as it would have been
 at once.
@@ -568,12 +569,14 @@ value and a type:
 | `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant, the address and the length of a string | an immediate |
 | `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADRP` and `ADD` on ARM64 |
 | `WAIT_COMPARE` | a comparison or a zero test | not pushed: compiled as the flag it leaves |
-| `WAIT_INDEX` | `i` | the sum of the two registers of the innermost loop |
+| `WAIT_INDEX` | `i`, and `i` with a [scale and an offset](#a-scale-and-an-offset) | the sum of the two registers of the innermost loop, times the scale, plus the offset |
 
-The value of a `WAIT_INDEX` is 0.
+The value of a `WAIT_INDEX` is its offset. Its type has the scale in bits 4 and 5, as a
+power of 2, and bit 0 set if the offset is an address. For a plain `i` all of that is 0.
 
-The type of a comparison also holds its `K_` code, whether its known operand is an
-address or the index, and `WAIT_STACK` if it has none. The value is the operand. With
+The type of a comparison also holds its `K_` code, the type of its known operand, a
+number, an address or an index, and `WAIT_STACK` if it has none. The value is that of the
+operand. With
 `WAIT_STACK` the value is the word's xt, and the type holds what the header says about
 copying it, for the case that no branch takes it.
 
@@ -618,11 +621,12 @@ A primitive marked `F2_PURE` (Flags2 bit 6) depends on nothing but its inputs an
 cannot trap. When all its inputs are waiting, `known_fold` puts them on the data
 stack, **calls the primitive**, and queues what it leaves. The compiler has no
 arithmetic of its own, so the answer cannot differ from what the call gives. The index of a
-loop waits and is not known, so nothing is folded with one.
+loop waits and is not known, so nothing is folded with one. What `cells` or `4 +` does to an
+index that waits is a change of [its scale or its offset](#a-scale-and-an-offset).
 
 | Group | Words |
 |---|---|
-| stack | `dup` `?dup` `drop` `swap` `over` `rot` `nip` `tuck` `2dup` `2drop` |
+| stack | `dup` `?dup` `drop` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `2drop` |
 | arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` `popcount` |
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
@@ -784,7 +788,7 @@ x86-64                               ARM64
   add  %rax,%r14                       add  x20, x20, x10
 ```
 
-| Words | What they do with it |
+| Words | What they do with a plain `i` |
 |---|---|
 | `@` `c@` `w@` `l@` `!` `c!` `w!` `l!` | the two registers are the address, in the one load or store |
 | `2@` `2!` `+!` | on x86-64 the same. ARM64 adds them up in a register first: `LDP` and `STP` take no address of two registers, and the load and the store of `+!` share it |
@@ -794,10 +798,9 @@ x86-64                               ARM64
 
 Any other word has it written out, as the push of the sum. That goes for `lshift`, `rshift`
 and `pick`, whose short forms hold a number, and for a word of one operand such as
-`1+` or `cells`, which then works on the top item.
+`negate` or `dup`, which then works on the top item.
 
-- **It is not known.** `known_fold` leaves alone what has an index among its operands, so
-  `i 4 +` is a push of `i` and one add, as `i 4 cells +` is, where the 32 was folded.
+- **It is not known.** `known_fold` leaves alone what has an index among its operands.
 - **It is the index of the loop that is running there.** Everything that changes the two
   registers, `do` `loop` `+loop` `leave` and `unloop`, has it written out first, and so have
   a call, a branch and the end of the line, by [the rule for them
@@ -805,6 +808,78 @@ and `pick`, whose short forms hold a number, and for a word of one operand such 
 - **The stack is touched as before,** so `i !` with nothing under it ends in `stack
   underflow` and stores nothing.
 - **When a program runs it,** by `postpone i`, its code is laid down at once.
+
+#### A Scale and an Offset
+
+An index that waits is `i * scale + offset`. The scale is 1, 2, 4 or 8, and the offset a
+number or an address. These words change the two and compile nothing:
+
+| Words | What they change |
+|---|---|
+| `cells`, `2*` | the scale and the offset, times 8 or 2 |
+| `1+` `1-` `cell+`, and `char+`, which is a [short word](#short-words-compiled-in-place) | the offset |
+| `4 +` `4 -` `arr +` | the offset |
+| `+` with the index on top, and a number or an address waiting under it: `arr i cells +`, `4 i +` | the offset |
+
+So `i 1+ cells` is `i * 8 + 8`, and `arr i cells +` and `i cells arr +` are the same item. The
+offset wraps around as the addition would. The item is written out, and the word compiled as
+usual, when
+
+- the scale would be more than 8: `i cells cells`;
+- `cells` or `2*` meets an offset that is an address;
+- `-` has an address on top, `i arr -`, or the index: `arr i -`;
+- both items are indexes: `i i +`.
+
+Each of the words that take a plain `i` takes such an item too:
+
+```
+x86-64                               ARM64
+  lea  (%rbx,%rbp),%rax                mov  x9, #7            \ 7 arr i cells + !
+  movq $7,arr(,%rax,8)                 add  x11, x27, x28
+                                       adrp x10, arr's page
+                                       add  x10, x10, #offset
+                                       str  x9, [x10,x11,lsl #3]
+
+  sub  $8,%r15                         str  x20, [x19,#-8]!   \ i 4 + @
+  mov  %r14,(%r15)                     add  x10, x27, x28
+  mov  4(%rbx,%rbp),%r14               ldur x20, [x10,#4]
+
+  lea  (%rbx,%rbp),%rax                add  x10, x27, x28     \ i cells 8 + +
+  lea  8(,%rax,8),%rax                 lsl  x10, x10, #3      \ the probe left out
+  add  %rax,%r14                       add  x10, x10, #8
+                                       add  x20, x20, x10
+```
+
+**On x86-64** `lay_reach` makes a memory operand of it, and a `lea` with the same operand
+gives the sum where that is what is wanted:
+
+| Item | First | Operand |
+|---|---|---|
+| a scale of 1 | nothing | `offset(%rbx,%rbp)` |
+| another scale | `lea (%rbx,%rbp),%rax` | `offset(,%rax,scale)` |
+| an offset wider than 32 bits, signed | `mov $offset,%rax`, `lea (%rax,%rbx,scale),%rax` | `(%rax,%rbp,scale)` |
+
+An address in the dictionary fits in 32 bits. RCX takes the place of RAX in `2@`, which
+has a use for RAX between its two loads, and for an index that is the value of a store.
+
+**On ARM64** a load or a store (`lay_at_item`) is the first of these that will do:
+
+| Item | Instructions, with the load or store last |
+|---|---|
+| a plain `i` | `[x27,x28]` |
+| an offset that a load or store can hold: 0 to 4095 times the size of what it moves, or -256 to 255 bytes | `ADD x10,x27,x28`, `LSL` for a scale, `[x10,#offset]` |
+| a scale of 1, and an offset that an `ADD` or `SUB` can hold | the sum in X10, `[x10]` |
+| a scale of 1, or of the size that is moved | `ADD x11,x27,x28`, the offset in X10, `[x10,x11,lsl #n]` |
+| any other | the sum in X10, `[x10]` |
+
+The sum (`lay_sum`) is an `ADD` of the two registers, an `LSL` for a scale and an `ADD` or `SUB`
+of the offset. If the offset is an address or does not fit, it is built in the register
+first, and X27 and X28 are added to it, each shifted by the scale. `2@`, `2!` and `+!` always
+have the sum in a register.
+
+**Written out,** the item is a push of the top and that sum, made in the top register.
+
+#### The Step of a Loop
 
 **`+loop` takes a number that waits as its step,** and adds it to the register itself:
 
@@ -824,7 +899,9 @@ leads to.
 A new kind of item needs a type and a case in `compile_item`, which `wait_flush`
 calls to write each item out. `known_word` has to see that `known_fold` gets none, unless it
 is a number or an address. Every `known_` routine gets the type along with the value, and
-uses it or declines, which has everything written out. `wait_flag` keeps a comparison from
+uses it or declines, which has everything written out. One that changes the item and lays
+down nothing leaves by `known_kept`, which does not touch the count of
+[known items](#probes-left-out). `wait_flag` keeps a comparison from
 all of them.
 
 ## Tail Calls
