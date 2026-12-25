@@ -482,6 +482,12 @@ carry no such limit and run in parallel freely.
       `0= if` (18). `fcp` is mostly `and if`, which is why step 6 moved
       it little. `u>` in front of `if` is done (2026-12-24).
 
+- [ ] **`[ENGINE]` `-rot` as a primitive.** It is `rot rot` in
+      `core.fs`, so it is compiled in place as two `rot`s: ten
+      instructions on x86-64 and seven on ARM64 (seen 2026-12-25 in
+      `: k 0 -rot do i @ + 8 +loop ;`). One primitive would move the
+      three items once.
+
 - [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
       DONE 2026-12-22.** A number, a constant or a variable's address
       waits for the next word: `1024 4 *` is one number, `4 +` one add,
