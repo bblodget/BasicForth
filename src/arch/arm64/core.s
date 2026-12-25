@@ -113,6 +113,11 @@
 .equ K_PICK, 32
 .equ K_TWO_FETCH, 33
 .equ K_TWO_STORE, 34
+.equ K_ONE_PLUS, 35                 // these change an index that waits, and have
+.equ K_ONE_MINUS, 36                //   nothing for anything else
+.equ K_CELL_PLUS, 37
+.equ K_CELLS, 38
+.equ K_TWO_STAR, 39
 // The last argument of DEFWORD: the primitive is straight-line code that means the
 // same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 // longer than COPY_MAX bytes is called all the same.
@@ -394,6 +399,16 @@ forth_rot:
     STP X20, X9, [X19]         // second = c, third = b
     MOV X20, X10               // top = a
 .Lforth_rot_end:
+    RET
+
+// -ROT ( a b c -- c a b )
+.global forth_minus_rot
+forth_minus_rot:
+    NEED 3
+    LDP X9, X10, [X19]         // X9 = b, X10 = a
+    STP X10, X20, [X19]        // second = a, third = c
+    MOV X20, X9                // top = b
+.Lforth_minus_rot_end:
     RET
 
 // NIP ( a b -- b )
@@ -2894,7 +2909,9 @@ ref_blr_tmpl:
 //
 // So does the index of the innermost loop (forth_i), which is in two registers, X27
 // and X28 (see DO). A word that has a use for it takes it from there: `i @` is one load
-// and `i +` adds. It is not known when compiling, so nothing is folded with it.
+// and `i +` adds. It is not known when compiling, so nothing is folded with it. But the
+// item has a scale and an offset, and what only changes those compiles nothing: `arr i
+// cells +` is still one item (known_add, known_step, known_scale).
 //
 // An item is a value and a type, and the type is one of these:
 .equ WAIT_NUMBER,  0
@@ -2905,8 +2922,12 @@ ref_blr_tmpl:
                                     //   says if that is an address
 .equ WAIT_STACK,   4                // with WAIT_COMPARE: all its operands are on
                                     //   the stack, and the value is its xt
-.equ WAIT_INDEX,   8                // the index of the loop. The value is 0. With
+.equ WAIT_INDEX,   8                // the index of the loop, times a scale, and an
+                                    //   offset. The value is the offset, and bit 0
+                                    //   says if that is an address. With
                                     //   WAIT_COMPARE it is the operand
+.equ WAIT_SCALE_AT, 4               // bits 4-5: the scale, as a power of 2
+.equ WAIT_SCALE,   0x30
 .equ WAIT_INDEX_BIT, 3
 .equ MAX_WAITING,  8
 
@@ -2988,15 +3009,15 @@ wait_flush:
     RET
 
 // compile_item — X0 = value, X1 = type. A number or an address is pushed, by 2 to
-// 5 instructions, and the index of the loop by 2. A comparison leaves its flag: its own code or a call to it, if
-// its operands are on the stack, or else the instructions that hold the one that
-// is known.
+// 5 instructions, and an index as the sum it stands for, by 2 to 7. A comparison leaves
+// its flag: its own code or a call to it, if its operands are on the stack, or else the
+// instructions that hold the one that is known.
 // Clobbers X0-X2, X9-X11, X16, X17.
 compile_item:
     UBFX X2, X1, #16, #32           // what copy_word takes
     TBNZ X1, #2, copy_or_call       // WAIT_STACK
     TBNZ X1, #1, lay_flag           // WAIT_COMPARE
-    CHECK_CODE 20
+    CHECK_CODE 28
     DEPTH 0, 1
     LAY kt_save                     // STR X20, [X19, #-8]!
     MOV X2, #20
@@ -3012,7 +3033,7 @@ compile_item:
 // worked out for itself may be anywhere, and is then built like a number.
 //
 // lay_value — put X0, of type X1, in the register numbered X2. An address is an
-// ADRP and an ADD, a number moves, 1 to 4 of them, and the index of the loop an ADD.
+// ADRP and an ADD, a number moves, 1 to 4 of them, and an index the sum (lay_sum).
 // Clobbers X0, X9-X11.
 lay_value:
     CBZ X1, lay_number
@@ -3021,12 +3042,77 @@ lay_value:
 // lay_where — the same for what is used as an address: a number counts as one.
 lay_where:
     TBZ X1, #WAIT_INDEX_BIT, lay_address
+    // fall through
+
+// lay_sum — the same for an index: X0 is the offset. 1 to 6 instructions, and they use no
+// other register.
+//   ADD X10, X27, X28 ; LSL X10, X10, #3 ; ADD X10, X10, #offset
+// each as needed, or if the offset is an address or does not fit an ADD:
+//   the offset in X10 ; ADD X10, X10, X27, LSL #3 ; ADD X10, X10, X28, LSL #3
+lay_sum:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    UBFX X24, X1, #WAIT_SCALE_AT, #2
+    ORR X23, X2, X2, LSL #5         // Rd and Rn
+    TBNZ X1, #0, 1f                 // WAIT_ADDRESS
+    MOV X9, X0
+    BL lay_imm12
+    B.NE 1f
+    STP X9, X10, [SP, #-16]!
+    BL lay_index
+    LDP X9, X10, [SP], #16
+    CBZ X0, 2f
+    ADR X11, lay_add_tmpl
+    LDR W11, [X11, X10]
+    ORR W11, W11, W9
+    ORR W11, W11, W23
+    STR W11, [X21], #4
+    B 2f
+1:  BL lay_offset
+    LDR W9, lay_add27_tmpl
+    ORR W9, W9, W23
+    ORR W9, W9, W24, LSL #10
+    LDR W10, lay_add28_tmpl
+    ORR W10, W10, W23
+    ORR W10, W10, W24, LSL #10
+    STP W9, W10, [X21], #8
+2:  LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+lay_add_tmpl:
+    ADD X0, X0, #0
+    SUB X0, X0, #0
+lay_add27_tmpl:
+    ADD X0, X0, X27
+lay_add28_tmpl:
+    ADD X0, X0, X28
+
+// lay_index — the index of the loop times 2 to the X24, in the register numbered X2.
+// 1 or 2 instructions.  Clobbers X9-X11.
+lay_index:
     LDR W11, lay_index_tmpl
     ORR W11, W11, W2                // Rd
     STR W11, [X21], #4
-    RET
+    CBZ X24, 1f
+    LDR W11, lay_shift_tmpl
+    ORR W11, W11, W2
+    ORR W11, W11, W2, LSL #5
+    MOV W9, #64                     // LSL #n is UBFM #64-n, #63-n
+    SUB W9, W9, W24
+    ORR W11, W11, W9, LSL #16
+    SUB W9, W9, #1
+    ORR W11, W11, W9, LSL #10
+    STR W11, [X21], #4
+1:  RET
 lay_index_tmpl:
     ADD X0, X27, X28
+lay_shift_tmpl:
+    UBFM X0, X0, #0, #0
+
+// lay_offset — the offset X0 of an index of type X1, in the register numbered X2.
+lay_offset:
+    TBZ X1, #0, lay_number
+    // fall through
 
 // lay_address — the same for an address of any kind. It is always two
 // instructions if the ADRP reaches, so that how much room a definition takes does
@@ -3065,6 +3151,26 @@ lay_page:
 lay_page_tmpl:
     .word 0x90000000                // ADRP X0, with no distance
 
+// lay_imm12 — does the number X9 fit an add or a subtract? The immediate is 12 bits, or 12
+// bits times 4096, either sign. Returns EQ if it does, with X9 = the field for it, and
+// X10 = 0, or 4 if it is the opposite instruction that is wanted.  Clobbers X11.
+lay_imm12:
+    MOV X10, XZR
+    TBZ X9, #63, 1f
+    NEG X9, X9
+    MOV X10, #4
+1:  LSR X11, X9, #12
+    CBZ X11, 2f
+    TST X9, #0xFFF
+    B.NE 3f
+    CMP X11, #0xFFF
+    B.HI 3f
+    MOV X9, X11
+    ORR X9, X9, #(1 << 12)          // LSL #12
+2:  LSL X9, X9, #10
+    CMP X9, X9
+3:  RET
+
 // lay_at — a load or a store at the address X0. W1 = the instruction, which goes
 // through X10 with no offset. The offset it can hold is counted in what it loads
 // or stores, so the low bits of an address fit if that divides them.
@@ -3092,15 +3198,71 @@ lay_at:
     LDP X29, X30, [SP], #16
     RET
 
-// lay_at_item — lay_at for the item X0 of type X2. With the index of the loop as the
-// address it is one instruction: LDR X9, [X27, X28].  Clobbers X0-X2, X9-X11.
+// lay_at_item — lay_at for the item X0 of type X2. For an index, whichever is the first
+// that will do:
+//   LDR X9, [X27, X28]                                          no scale and no offset
+//   ADD X10, X27, X28 ; LDR X9, [X10, #offset]                  with an LSL for a scale
+//   ADD X11, X27, X28 ; the offset in X10 ; LDR X9, [X10, X11, LSL #3]
+//                                         no scale, or the size of what is moved
+//   the sum in X10 (lay_sum) ; LDR X9, [X10]
+// The third is not used if there is no scale and the offset fits an ADD: the last is no
+// longer then.  1 to 7 instructions.  Clobbers X0-X2, X9-X11.
 lay_at_item:
     TBZ X2, #WAIT_INDEX_BIT, lay_at
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    MOV W23, W1                     // the instruction
+    UBFX X24, X2, #WAIT_SCALE_AT, #2
+    MOV X1, X2
+    MOV X2, #10
+    TBNZ X1, #0, 4f                 // WAIT_ADDRESS
+    CBNZ X0, 1f
+    CBNZ X24, 2f
     LDR W9, kt_fetch                // these two differ in where, and in nothing else
     LDR W10, kt_index
-    EOR W9, W9, W10
-    EOR W1, W1, W9
-    STR W1, [X21], #4
+    B 6f
+1:  LSR W9, W23, #30                // log2 of the size
+    LSR X10, X0, X9
+    LSL X11, X10, X9
+    CMP X11, X0
+    B.NE 3f                         // it is no multiple of that
+    CMP X10, #0xFFF
+    B.HI 3f
+    ORR W23, W23, W10, LSL #10
+2:  BL lay_index
+    B 7f
+3:  ADD X9, X0, #256                // LDUR and STUR: 9 bits, signed, of bytes
+    CMP X9, #512
+    B.HS 4f
+    AND W9, W0, #0x1FF
+    ORR W23, W23, W9, LSL #12
+    AND W23, W23, #~(1 << 24)
+    B 2b
+4:  CBZ X24, 5f
+    LSR W9, W23, #30
+    CMP X24, X9
+    B.EQ 8f
+9:  BL lay_sum
+    B 7f
+5:  TBNZ X1, #0, 8f
+    MOV X9, X0
+    BL lay_imm12
+    B.EQ 9b
+8:  STP X24, X2, [SP, #-16]!
+    MOV X24, XZR
+    MOV X2, #11
+    BL lay_index
+    LDP X24, X2, [SP], #16
+    BL lay_offset
+    CBZ X24, 1f
+    ORR W23, W23, #(1 << 12)        // LSL by the size
+1:  LDR W9, kt_fetch
+    LDR W10, kt_indexed
+6:  EOR W9, W9, W10
+    EOR W23, W23, W9
+7:  STR W23, [X21], #4
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
     RET
 
 // ---------- copy_word (internal) ----------
@@ -3217,7 +3379,7 @@ known_word:
     LDR X9, [X9]
     CBZ X9, .Lkw_call
     // The known_ routines use X23-X26 and call others freely, so they are
-    // branched to and come back by a branch, to one of the two places below.
+    // branched to and come back by a branch, to one of the three places below.
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
     STP X0, X12, [SP, #-16]!
@@ -3227,6 +3389,7 @@ known_word:
     BR X10
 known_done:                         // the count of items holds for all they laid down
     DEPTH_MARK
+known_kept:                         // nothing is laid down, and the count is what it was
     ADD SP, SP, #16
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
@@ -3324,8 +3487,8 @@ known_fold:
 .section .data.rel.ro,"aw"
 .balign 8
 known_table:
-    .quad known_arith, kt_add       // K_ADD
-    .quad known_arith, kt_sub       // K_SUB
+    .quad known_add, kt_add         // K_ADD
+    .quad known_sub, kt_sub         // K_SUB
     .quad known_mul, 0
     .quad known_logic, kt_and       // K_AND
     .quad known_logic, kt_orr       // K_OR
@@ -3359,6 +3522,13 @@ known_table:
     .quad known_pick, 0
     .quad known_two_fetch, 0
     .quad known_two_store, 0
+    // these work on an index that waits, and only there: what they add to the offset,
+    // and what to the scale
+    .quad known_step, 1             // K_ONE_PLUS
+    .quad known_step, -1            // K_ONE_MINUS
+    .quad known_step, CELL          // K_CELL_PLUS
+    .quad known_scale, 3            // K_CELLS
+    .quad known_scale, 1            // K_TWO_STAR
 .text
 
 // With an immediate, with the immediate negated, and with a register.
@@ -3410,6 +3580,7 @@ kt_cstore:  STRB W9, [X10]
 kt_wstore:  STRH W9, [X10]
 kt_lstore:  STR W9, [X10]
 kt_index:   LDR X20, [X27, X28]     // kt_fetch, from the index (lay_at_item)
+kt_indexed: LDR X20, [X10, X11]     // and from an offset and the index
 
 kt_cmpr:    CMP X9, X10
 kt_bcond:   B.EQ .                  // EQ is 0 in the condition field
@@ -3437,7 +3608,7 @@ kt_two_pop: MOV X9, X20
 kt_two_store:
             STP X9, X11, [X10]
 
-.equ KNOWN_MAX, 48                  // more than any of them lays down
+.equ KNOWN_MAX, 64                  // more than any of them lays down
 
 // known_take — X23 = the top item, X24 = its type; the others are written out,
 // and there is room.  known_pop only takes it.  Clobber X9-X11.
@@ -3468,25 +3639,18 @@ known_peek:
     RET
 
 // lay_arith — an add, subtract or compare of the top item, or of X9, and the item
-// in X23 and X24, with the templates at X26. The immediate is 12 bits, or 12 bits times 4096, either
-// sign. Anything else goes through X10.  Clobbers X0-X2, X9-X11.
+// in X23 and X24, with the templates at X26. A number that does not fit the
+// instruction (lay_imm12), an address and an index go through X10.
+// Clobbers X0-X2, X9-X11.
 lay_arith:
-    CBNZ X24, 3f                    // an address, or the index
-    MOV X10, X26
+    CBNZ X24, 3f
+    STP X29, X30, [SP, #-16]!
     MOV X9, X23
-    TBZ X9, #63, 1f
-    NEG X9, X9
-    ADD X10, X10, #4                // the opposite operation
-1:  LDR W11, [X10]
-    LSR X10, X9, #12
-    CBZ X10, 2f
-    TST X9, #0xFFF
+    BL lay_imm12
+    LDP X29, X30, [SP], #16
     B.NE 3f
-    LSR X9, X10, #12
-    CBNZ X9, 3f
-    MOV X9, X10
-    ORR W11, W11, #(1 << 22)        // LSL #12
-2:  ORR W11, W11, W9, LSL #10
+    LDR W11, [X26, X10]
+    ORR W11, W11, W9
     STR W11, [X21], #4
     RET
 3:  ADD X26, X26, #8
@@ -3512,6 +3676,67 @@ lay_need:
     LAY kt_probe
 1:  DEPTH_MARK
     RET
+
+// `+` with an index on top or under it, and a number or an address for the other: that
+// goes into the offset, and nothing is compiled. The sum is an address if one of them was.
+known_add:
+    BL known_two
+    B.LO known_arith
+    EOR X16, X24, X14
+    TBZ X16, #WAIT_INDEX_BIT, known_arith   // just one of them?
+    ADD X23, X23, X25
+    ORR X24, X24, X14
+known_merged:                       // X23 and X24 take the place of the two
+    STP X23, X24, [X11, #-4*CELL]
+    SUB X10, X10, #1
+    STR X10, [X9]
+    B known_kept
+
+// `-` with an index under a number. What is taken off an address leaves an address.
+known_sub:
+    BL known_two
+    B.LO known_arith
+    TBZ X24, #WAIT_INDEX_BIT, known_arith
+    CBNZ X14, known_arith           // WAIT_NUMBER
+    SUB X23, X23, X25
+    B known_merged
+
+// known_two — the two newest items: X23 and X24 = the lower one and its type, X25 and
+// X14 = the top one. X11 = the end of the queue, X10 = how many there are, X9 = where
+// that is. Returns LO if there is only one.
+known_two:
+    ADR X9, wait_count
+    LDR X10, [X9]
+    ADR X11, wait_items
+    ADD X11, X11, X10, LSL #4
+    CMP X10, #2
+    B.LO 1f
+    LDP X23, X24, [X11, #-4*CELL]
+    LDP X25, X14, [X11, #-2*CELL]
+1:  RET
+
+// 1+ 1- cell+ : X26 more in the offset.
+known_step:
+    BL known_two
+    LDP X23, X24, [X11, #-2*CELL]
+    TBZ X24, #WAIT_INDEX_BIT, known_not
+    ADD X23, X23, X26
+    STR X23, [X11, #-2*CELL]
+    B known_kept
+
+// cells 2* : the scale and the offset times 2 to the X26, as long as an instruction has
+// such a scale. An address is not multiplied.
+known_scale:
+    BL known_two
+    LDP X23, X24, [X11, #-2*CELL]
+    TBZ X24, #WAIT_INDEX_BIT, known_not
+    TBNZ X24, #0, known_not         // WAIT_ADDRESS
+    ADD X24, X24, X26, LSL #WAIT_SCALE_AT
+    CMP X24, #(WAIT_INDEX + WAIT_SCALE)     // more than 8?
+    B.HI known_not
+    LSL X23, X23, X26
+    STP X23, X24, [X11, #-2*CELL]
+    B known_kept
 
 //   LDR XZR, [X19] ; ADD X20, X20, #n                       2 to 6 instructions
 known_arith:
@@ -3603,7 +3828,7 @@ lay_flag:
     STP X25, X26, [SP, #-16]!
     MOV X25, X1
     MOV X23, X0
-    AND X24, X1, #0xF
+    AND X24, X1, #0x3F
     AND X24, X24, #~(WAIT_COMPARE + WAIT_STACK)     // the type of the operand
     BL known_room
     BL lay_need
@@ -3977,7 +4202,7 @@ compile_test:
     STP X25, X26, [SP, #-16]!
     MOV X25, X1
     MOV X23, X0
-    AND X24, X1, #0xF
+    AND X24, X1, #0x3F
     AND X24, X24, #~(WAIT_COMPARE + WAIT_STACK)     // the type of the operand
     BL known_room                   // clobbers X9, X10
     UBFX X9, X25, #8, #8            // the K_ code
@@ -10614,10 +10839,10 @@ DEFWORD dict_semicolon,  ";",          forth_semicolon,  dict_colon, F_IMMEDIATE
 DEFWORD dict_immediate,  "immediate",  forth_immediate,  dict_semicolon
 DEFWORD dict_mul,        "*",          forth_mul,         dict_immediate, 0, F2_PURE, K_MUL, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_divmod,     "/mod",       forth_divmod,      dict_mul
-DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_cell_plus,  "cell+",      forth_cell_plus,   dict_one_minus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_cells,      "cells",      forth_cells,       dict_cell_plus, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PURE, K_ONE_PLUS, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, K_ONE_MINUS, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_cell_plus,  "cell+",      forth_cell_plus,   dict_one_minus, 0, F2_PURE, K_CELL_PLUS, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_cells,      "cells",      forth_cells,       dict_cell_plus, 0, F2_PURE, K_CELLS, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_abs,        "abs",        forth_abs,         dict_cells, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
@@ -10637,7 +10862,8 @@ DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K
 DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
 DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3, COPY, 3, 0, P_FIRST
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_rot, 0, F2_PURE, 0, 2, COPY, 2, -1
+DEFWORD dict_minus_rot,  "-rot",       forth_minus_rot,   dict_rot, 0, F2_PURE, 0, 3, COPY, 3, 0, P_FIRST
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_minus_rot, 0, F2_PURE, 0, 2, COPY, 2, -1
 DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2, COPY, 2, 1, P_FIRST
 DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2, COPY, 2, 2, P_FIRST
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY, 2, -2
@@ -10700,7 +10926,7 @@ DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
 DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_two_star,   "2*",         forth_two_star,    dict_two_div, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_two_star,   "2*",         forth_two_star,    dict_two_div, 0, F2_PURE, K_TWO_STAR, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_star, 0, F2_PURE, K_ULT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_u_ge,       "u>=",        forth_u_ge,        dict_u_le, 0, F2_PURE, K_UGE, 2, COPY, 2, -1, P_FIRST
