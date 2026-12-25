@@ -1,14 +1,34 @@
 # Changelog
 
-## Unreleased
+## v0.29.0 — 2026-12-24
 
-### Added: `examples/intro.fs`, the program from the introductory video
+### Changed: a short colon word is compiled in place of a call
 
-The video "Introducing BasicForth" builds a program a word at a time at
-the prompt: it asks your name, draws a red border and says hello in the
-middle of the screen in changing colors until a key is pressed. This is
-that program, with the same words in the same order and a comment for
-each part. `basicforth examples/intro.fs` runs it.
+A colon word made of up to 8 numbers and words, such as
+`: square dup * ;`, is no longer called from a definition that uses it:
+what it is made of is compiled there again, as if it had been typed. The
+optimizer then works across it, so `: t 3 square ;` compiles to a 9.
+
+| | mandel | cd16sim | fcp | start-up |
+|---|---|---|---|---|
+| Laptop, before | 10.4 ms | 38.6 ms | 126.3 ms | 11.7 ms |
+| Laptop, after | 8.8 ms | 28.8 ms | 122.5 ms | 11.9 ms |
+| Pi 400, before | 55.2 ms | 167.8 ms | 653.6 ms | 48.3 ms |
+| Pi 400, after | 42.0 ms | 134.1 ms | 643.5 ms | 50.2 ms |
+
+- **What qualifies:** no more than 8 items; no `if`, loop, `exit`,
+  `recurse`, local, string or other immediate word in it (comments are
+  fine); nothing that touches a return address. Anything else is called
+  as before, and so is every word with `BASICFORTH_OPTIMIZE=0`.
+- **What you can see:** `dis` shows the word's instructions where the
+  call was, and does not name the word. `see`, `'` and `execute` are as
+  before.
+- **Redefining a word** still leaves earlier definitions as they were.
+- **To keep a call,** put `[ ]` in the word: `: square [ ] dup * ;`.
+- **Start-up is 2 ms slower on the Pi** and about 1% on the laptop:
+  `core.fs` compiles to more code (9.7 KB on x86-64, 7.3 KB on ARM64).
+- `fib` on the laptop measures 20.4 ms where it was 18.4, with the same
+  instructions at a different address. It is unchanged on the Pi.
 
 ### Fixed: a bad address and a full return stack no longer end the session
 
@@ -39,34 +59,6 @@ stack overflow, -9 invalid memory address. Before, any of these in a
 worker ended BasicForth. A lock the worker held stays held, as with an
 uncaught `throw`.
 
-### Changed: a short colon word is compiled in place of a call
-
-A colon word made of up to 8 numbers and words, such as
-`: square dup * ;`, is no longer called from a definition that uses it:
-what it is made of is compiled there again, as if it had been typed. The
-optimizer then works across it, so `: t 3 square ;` compiles to a 9.
-
-| | mandel | cd16sim | fcp | start-up |
-|---|---|---|---|---|
-| Laptop, before | 10.4 ms | 38.6 ms | 126.3 ms | 11.7 ms |
-| Laptop, after | 8.8 ms | 28.8 ms | 122.5 ms | 11.9 ms |
-| Pi 400, before | 55.2 ms | 167.8 ms | 653.6 ms | 48.3 ms |
-| Pi 400, after | 42.0 ms | 134.1 ms | 643.5 ms | 50.2 ms |
-
-- **What qualifies:** no more than 8 items; no `if`, loop, `exit`,
-  `recurse`, local, string or other immediate word in it (comments are
-  fine); nothing that touches a return address. Anything else is called
-  as before, and so is every word with `BASICFORTH_OPTIMIZE=0`.
-- **What you can see:** `dis` shows the word's instructions where the
-  call was, and does not name the word. `see`, `'` and `execute` are as
-  before.
-- **Redefining a word** still leaves earlier definitions as they were.
-- **To keep a call,** put `[ ]` in the word: `: square [ ] dup * ;`.
-- **Start-up is 2 ms slower on the Pi** and about 1% on the laptop:
-  `core.fs` compiles to more code (9.7 KB on x86-64, 7.3 KB on ARM64).
-- `fib` on the laptop measures 20.4 ms where it was 18.4, with the same
-  instructions at a different address. It is unchanged on the Pi.
-
 ### Changed: `true`, `false` and `bl` are constants
 
 They were colon words, and `true` was the most called word in `core.fs`
@@ -74,6 +66,14 @@ They were colon words, and `true` was the most called word in `core.fs`
 optimizer can fold into the word after it. `see true` shows
 `-1 constant TRUE`. The compiled code of `core.fs` is 1.1 KB longer. The
 seven benchmark programs and start-up run as before on both machines.
+
+### Added: `examples/intro.fs`, the program from the introductory video
+
+The video "Introducing BasicForth" builds a program a word at a time at
+the prompt: it asks your name, draws a red border and says hello in the
+middle of the screen in changing colors until a key is pressed. This is
+that program, with the same words in the same order and a comment for
+each part. `basicforth examples/intro.fs` runs it.
 
 ## v0.28.0 — 2026-12-24
 
