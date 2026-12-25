@@ -13803,13 +13803,13 @@ lsz 'i cells @'     19 16
 lsz 'i 4 + @'       12 12
 lsz 'i 5000 + @'    15 12
 lsz 'i 5004 + @'    15 16
-lsz 'i 5001 + @'    15 20
+lsz 'i 5001 + @'    15 16
 lsz 'i v + @'       15 20
 lsz 'v i cells + @' 19 20
 lsz 'v i cells + c@'  20 24
 lsz 'i 2* v + w@'   20 20
 lsz 'i cells 5000000000 + @'  25 24
-lsz 'v i cells + 2@'  31 24
+lsz 'v i cells + 2@'  31 28
 lsz 'v i cells + !' 22 24
 lsz '7 v i cells + !'  16 20
 lsz '0 v i cells + !'  16 16
