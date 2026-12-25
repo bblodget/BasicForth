@@ -28,3 +28,14 @@ swap.
 | `i` used in place, pair in memory | 0.84 | | 7.8 | |
 | pair in registers, `i` used in place, and for `bubble` the step known | 0.42 | 0.73 | 3.6 | 3.3 |
 | and `dup +loop` as one | 0.20 | | 1.1 | |
+
+`main3.c` (with `k3x.s` or `k3a.s`), after both parts were built: a loop
+over 6000 cells by index, as v0.30.0 compiles it and with `i cells` and
+the array's address taken as one item.
+
+| | Laptop | Pi 400 |
+|---|---|---|
+| `arr i cells + @ +`, as compiled | 1.58 | 5.0 |
+| `arr i cells + @ +`, as one item | 1.58 | 4.2 |
+| `7 arr i cells + !`, as compiled | 0.62 | 4.0 |
+| `7 arr i cells + !`, as one item | 0.22 | 1.4 |
