@@ -70,30 +70,32 @@ and project phases.
 
 ## Status
 
-**v0.28.0** — **Compiled code is faster again,** by three changes.
-A definition checks that a stack item is there once, where it checked at
-every word. `move`, `cmove`, `cmove>` and `fill` are assembly that
-handles 8 bytes at a time. `cells`, `cell+`, `2*` and `u>` are laid down
-in place, and `of` compiles to a compare and a jump.
+**v0.29.0** — **A short word costs no call, and a bad address no
+longer ends the session.** A colon word made of up to 8 numbers and
+words, such as `: square dup * ;`, is compiled in place where it is
+used, and the optimizer works across it: `: t 3 square ;` compiles to
+a 9. `0 @`, `execute` of a number and recursion that never ends now
+print `invalid memory address` or `return stack overflow` and go back
+to the prompt, as a stack underflow does. In a worker thread any of
+these ends that thread, and `join` gives its code.
 
-Against v0.27.0, in ms:
+Against v0.28.0, in ms:
 
-    Pi 400     fib      111 to 103      bubble   249 to 235      cd16sim   411 to 167
-               sieve    308 to 223      mandel    59 to  55      fcp       756 to 643
-               matrix  18.1 to 14.7
+    Pi 400     mandel   55 to  42      cd16sim  168 to 134      fcp   654 to 644
+    laptop     mandel 10.4 to 8.8      cd16sim 38.6 to 28.8     fcp   126 to 123
 
-    laptop     fib     21.0 to 17.8     bubble  32.1 to 29.1     cd16sim  79.5 to 37.8
-               sieve   37.3 to 25.0     mandel  11.6 to 10.6     fcp       158 to 124
-               matrix   2.7 to  2.1
+The other four benchmarks are as they were. Start-up is 2 ms slower on
+the Pi (48 to 50) and about 1% on the laptop.
 
-**What a program may notice:** it computes what it did, and stack
-underflow is reported as before. `dis` shows fewer instructions, and
-`see` says the eight words are primitives. A copy may load and store 8
-bytes at any address; [CHANGELOG.md](CHANGELOG.md) says what that means
-for memory a device answers.
+**What a program may notice:** it computes what it did. `dis` shows a
+short word's instructions where its call was. A word that should stay a
+call can have `[ ]` put in it. `catch` does not see the new reports, as
+it does not see a stack underflow, and a fault inside a C library still
+ends the process. [CHANGELOG.md](CHANGELOG.md) has the rules.
 
-Builds on v0.27.0, in which the top of the data stack is in a register
-(X20 on ARM64, R14 on x86-64), on v0.26.0, in which code, headers, data
+Builds on v0.28.0, in which a definition checks for a stack item once
+and the copying words are assembly, on v0.27.0, in which the top of the
+data stack is in a register (X20 on ARM64, R14 on x86-64), on v0.26.0, in which code, headers, data
 and strings each have a region of their own (64 MB for code, 64 MB for
 data, 16 MB for headers and 4 MB for string text) and only code can be
 run, and on v0.25.0, in which the compiler optimizes: numbers,
@@ -101,7 +103,7 @@ constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
 turns the optimizations off (`help optimizing`).
-241 unit tests, 3033 integration tests, 147 PTY tests, 34 lesson replays and
+242 unit tests, 3294 integration tests, 156 PTY tests, 35 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -110,8 +112,8 @@ What works today:
 - **ANS Forth core word set** — all 133 required words from section 6.1
 - **Core extensions** — every word of section 6.2
 - An optimizing compiler: numbers, constants, variables and comparisons
-  compile into the word that uses them, short primitives are copied in
-  place, and a call that ends a definition is a jump
+  compile into the word that uses them, short primitives and short colon
+  words are compiled in place, and a call that ends a definition is a jump
 - Conditional compilation: `[IF]`, `[ELSE]`, `[THEN]`, `[DEFINED]`,
   `[UNDEFINED]`, and `REFILL`
 - Interactive REPL with a full line editor: arrow-key cursor movement,
