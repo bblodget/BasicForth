@@ -109,6 +109,8 @@ and `tail3` compile nothing, so those two rows measure an empty loop.
 `cr8 drop` is a load and a `drop`, with no call.
 `loopreg-laptop.json` and `loopreg-pi400.json` are the laptop and the Pi with the index of a loop in two registers, saved on 2026-12-25. An empty loop is two instructions there, so
 the `empty loop` that every other row has taken off is smaller.
+`loopidx-laptop.json` is the laptop with `i` taken from those registers by the word behind it, and `+loop` by a known step, saved the same day. There
+`i var !` and `i to val` are two instructions, with no push, and `pair 2@ 2drop` takes its address from the instruction.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.

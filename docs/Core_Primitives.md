@@ -223,7 +223,8 @@ gets a line in `tests/loop_words.fs`, which runs words in a loop.
 `tests/check_copied_primitives.py` compare
 these with the code, and run as part of the integration suite. A `K_` form
 has to do exactly what the primitive does, for every input: `tests/waiting.fs`
-compares them.
+compares them. With `i` for the top operand it takes the index of a loop from its
+registers, and `tests/loop_index.fs` compares that.
 
 ## Where a Primitive Sits (x86-64)
 

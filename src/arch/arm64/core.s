@@ -111,6 +111,8 @@
 .equ K_LSTORE, 30
 .equ K_PLUS_STORE, 31
 .equ K_PICK, 32
+.equ K_TWO_FETCH, 33
+.equ K_TWO_STORE, 34
 // The last argument of DEFWORD: the primitive is straight-line code that means the
 // same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 // longer than COPY_MAX bytes is called all the same.
@@ -2890,6 +2892,10 @@ ref_blr_tmpl:
 // written out, and anything that joins the queue has it written out first, as
 // the flag it leaves. So known_fold and the known_ routines never meet one.
 //
+// So does the index of the innermost loop (forth_i), which is in two registers, X27
+// and X28 (see DO). A word that has a use for it takes it from there: `i @` is one load
+// and `i +` adds. It is not known when compiling, so nothing is folded with it.
+//
 // An item is a value and a type, and the type is one of these:
 .equ WAIT_NUMBER,  0
 .equ WAIT_ADDRESS, 1                // points into the dictionary
@@ -2899,6 +2905,9 @@ ref_blr_tmpl:
                                     //   says if that is an address
 .equ WAIT_STACK,   4                // with WAIT_COMPARE: all its operands are on
                                     //   the stack, and the value is its xt
+.equ WAIT_INDEX,   8                // the index of the loop. The value is 0. With
+                                    //   WAIT_COMPARE it is the operand
+.equ WAIT_INDEX_BIT, 3
 .equ MAX_WAITING,  8
 
 // compile_number — a number the program gives: X0.
@@ -2979,7 +2988,7 @@ wait_flush:
     RET
 
 // compile_item — X0 = value, X1 = type. A number or an address is pushed, by 2 to
-// 5 instructions. A comparison leaves its flag: its own code or a call to it, if
+// 5 instructions, and the index of the loop by 2. A comparison leaves its flag: its own code or a call to it, if
 // its operands are on the stack, or else the instructions that hold the one that
 // is known.
 // Clobbers X0-X2, X9-X11, X16, X17.
@@ -3003,10 +3012,21 @@ compile_item:
 // worked out for itself may be anywhere, and is then built like a number.
 //
 // lay_value — put X0, of type X1, in the register numbered X2. An address is an
-// ADRP and an ADD, and a number moves, 1 to 4 of them.  Clobbers X0, X9-X11.
+// ADRP and an ADD, a number moves, 1 to 4 of them, and the index of the loop an ADD.
+// Clobbers X0, X9-X11.
 lay_value:
     CBZ X1, lay_number
     // fall through
+
+// lay_where — the same for what is used as an address: a number counts as one.
+lay_where:
+    TBZ X1, #WAIT_INDEX_BIT, lay_address
+    LDR W11, lay_index_tmpl
+    ORR W11, W11, W2                // Rd
+    STR W11, [X21], #4
+    RET
+lay_index_tmpl:
+    ADD X0, X27, X28
 
 // lay_address — the same for an address of any kind. It is always two
 // instructions if the ADRP reaches, so that how much room a definition takes does
@@ -3070,6 +3090,17 @@ lay_at:
 1:  BL lay_address
 2:  STR W1, [X21], #4
     LDP X29, X30, [SP], #16
+    RET
+
+// lay_at_item — lay_at for the item X0 of type X2. With the index of the loop as the
+// address it is one instruction: LDR X9, [X27, X28].  Clobbers X0-X2, X9-X11.
+lay_at_item:
+    TBZ X2, #WAIT_INDEX_BIT, lay_at
+    LDR W9, kt_fetch                // these two differ in where, and in nothing else
+    LDR W10, kt_index
+    EOR W9, W9, W10
+    EOR W1, W1, W9
+    STR W1, [X21], #4
     RET
 
 // ---------- copy_word (internal) ----------
@@ -3168,6 +3199,14 @@ known_word:
     B.HI 1f                         // not all of them are known
     CMP X9, #MAX_WAITING
     B.HS 1f                         // DUP and the like have to have room
+    ADR X10, wait_items
+    ADD X10, X10, X9, LSL #4
+    MOV X9, X14
+2:  LDR X11, [X10, #-CELL]          // its type
+    TBNZ X11, #WAIT_INDEX_BIT, 1f   // it waits, and is not known
+    SUB X10, X10, #2*CELL
+    SUBS X9, X9, #1
+    B.NE 2b
     LDP X29, X30, [SP], #16
     B known_fold
 1:  SUB W9, W13, #K_EQ
@@ -3212,13 +3251,14 @@ wait_compare:
     LDR X10, [X9]
     CBZ X10, 1f
     CMP X13, #K_ZEQ                 // a zero test comes here with its operand
-    B.HS 1f                         //   known only when the queue is full
+    B.HS 1f                         //   waiting if that is an index, or the queue
+                                    //   is full. Then it has it on the stack
     SUB X10, X10, #1
     STR X10, [X9]
     ADR X11, wait_items
     ADD X11, X11, X10, LSL #4
     LDP X0, X10, [X11]
-    ORR X1, X1, X10                 // is it an address?
+    ORR X1, X1, X10                 // is it an address, or the index?
     B 2f
 1:  ORR X1, X1, X15, LSL #16
     ORR X1, X1, #WAIT_STACK         // X0 = the xt
@@ -3317,6 +3357,8 @@ known_table:
     .quad known_store, kt_lstore    // K_LSTORE
     .quad known_plus_store, 0
     .quad known_pick, 0
+    .quad known_two_fetch, 0
+    .quad known_two_store, 0
 .text
 
 // With an immediate, with the immediate negated, and with a register.
@@ -3367,6 +3409,7 @@ kt_store:   STR X9, [X10]
 kt_cstore:  STRB W9, [X10]
 kt_wstore:  STRH W9, [X10]
 kt_lstore:  STR W9, [X10]
+kt_index:   LDR X20, [X27, X28]     // kt_fetch, from the index (lay_at_item)
 
 kt_cmpr:    CMP X9, X10
 kt_bcond:   B.EQ .                  // EQ is 0 in the condition field
@@ -3386,6 +3429,13 @@ kt_ldr9:    LDR X9, [X11]
 kt_ldr10:   LDR X10, [X11]
 kt_add10:   ADD X9, X9, X10
 kt_str9:    STR X9, [X11]
+kt_two_fetch:
+            LDP X20, X9, [X10]      // the first is the one at the address
+            STR X9, [X19, #-CELL]!
+kt_two_pop: MOV X9, X20
+            LDP X11, X20, [X19], #2*CELL
+kt_two_store:
+            STP X9, X11, [X10]
 
 .equ KNOWN_MAX, 48                  // more than any of them lays down
 
@@ -3408,12 +3458,20 @@ known_pop:
     ADD X11, X11, X10, LSL #4
     LDP X23, X24, [X11]
     RET
+// known_peek — X9 = the top item, X10 = its type.
+known_peek:
+    ADR X10, wait_count
+    LDR X10, [X10]
+    ADR X9, wait_items - 2*CELL
+    ADD X9, X9, X10, LSL #4
+    LDP X9, X10, [X9]
+    RET
 
 // lay_arith — an add, subtract or compare of the top item, or of X9, and the item
 // in X23 and X24, with the templates at X26. The immediate is 12 bits, or 12 bits times 4096, either
 // sign. Anything else goes through X10.  Clobbers X0-X2, X9-X11.
 lay_arith:
-    CBNZ X24, 3f                    // an address
+    CBNZ X24, 3f                    // an address, or the index
     MOV X10, X26
     MOV X9, X23
     TBZ X9, #63, 1f
@@ -3475,7 +3533,7 @@ known_mul:
 known_logic:
     BL known_take
     BL lay_need
-    CBNZ X24, 1f                    // an address
+    CBNZ X24, 1f                    // an address, or the index
     CBZ X23, 1f
     CMN X23, #1                     // neither all zeros nor all ones has a form
     B.EQ 1f
@@ -3502,6 +3560,8 @@ known_logic:
 // The count is taken modulo 64, as LSLV and LSRV take it.
 //   LDR XZR, [X19] ; LSL X20, X20, #n                                       2
 known_lshift:
+    BL known_peek
+    TBNZ X10, #WAIT_INDEX_BIT, known_not
     BL known_take
     BL lay_need
     AND X10, X23, #63
@@ -3516,6 +3576,8 @@ known_lshift:
     STR W11, [X21], #4
     B known_done
 known_rshift:
+    BL known_peek
+    TBNZ X10, #WAIT_INDEX_BIT, known_not
     BL known_take
     BL lay_need
     AND X9, X23, #63                // immr = n
@@ -3541,7 +3603,8 @@ lay_flag:
     STP X25, X26, [SP, #-16]!
     MOV X25, X1
     MOV X23, X0
-    AND X24, X1, #WAIT_ADDRESS
+    AND X24, X1, #0xF
+    AND X24, X24, #~(WAIT_COMPARE + WAIT_STACK)     // the type of the operand
     BL known_room
     BL lay_need
     ADR X26, kt_cmp
@@ -3561,8 +3624,9 @@ known_fetch:
     DEPTH 0, 1
     LAY kt_save
     MOV X0, X23
+    MOV X2, X24
     LDR W1, [X26]
-    BL lay_at
+    BL lay_at_item
     B known_done
 
 // With the value on the stack:
@@ -3570,9 +3634,11 @@ known_fetch:
 //   STR X9, [X10, #low]                                                 4 to 7
 // With the value known too:
 //   MOV X9, #n ; ADRP X10, address ; STR X9, [X10, #low]                3 to 9
+// and a 0 needs no MOV: it is XZR that is stored.
 known_store:
     BL known_pop
     MOV X25, X23                    // the address
+    MOV X14, X24                    //   and its type
     ADR X9, wait_count
     LDR X9, [X9]
     CBNZ X9, 1f
@@ -3585,11 +3651,17 @@ known_store:
     MOV X0, X23
     MOV X1, X24
     MOV X2, #9
+    ORR X9, X23, X24
+    CBZ X9, 3f
     BL lay_value
-2:  MOV X0, X25
-    LDR W1, [X26]
-    BL lay_at
+2:  LDR W1, [X26]
+4:  MOV X0, X25
+    MOV X2, X14
+    BL lay_at_item
     B known_done
+3:  LDR W1, [X26]
+    ORR W1, W1, #31                 // Rt: X9 becomes XZR
+    B 4b
 
 // With the number on the stack:
 //   MOV X9, X20 ; LDR X20, [X19], #8 ; ADRP X11, address
@@ -3601,6 +3673,7 @@ known_store:
 known_plus_store:
     BL known_pop
     MOV X25, X23                    // the address
+    MOV X14, X24                    //   and its type
     ADR X9, wait_count
     LDR X9, [X9]
     CBNZ X9, 1f
@@ -3608,32 +3681,60 @@ known_plus_store:
     DEPTH 1, -1
     LAY2 kt_pop
     MOV X0, X25
+    MOV X1, X14
     MOV X2, #11
-    BL lay_address
+    BL lay_where
     LAY kt_ldr10
     LAY kt_add10
     B 2f
 1:  BL known_take
     DEPTH 0, 0
     MOV X0, X25
+    MOV X1, X14
     MOV X2, #11
-    BL lay_address
+    BL lay_where
     LAY kt_ldr9
     ADR X26, kt_add9
     BL lay_arith
 2:  LAY kt_str9
     B known_done
 
+// 2@ : the cell behind the address goes under the one at it. LDP and STP have no form
+// with two registers as the address, so it is always made in X10.
+//   STR X20, [X19, #-8]! ; ADRP X10, address ; ADD X10, X10, #low
+//   LDP X20, X9, [X10] ; STR X9, [X19, #-8]!                            4 to 7
+known_two_fetch:
+    BL known_take
+    DEPTH 0, 2
+    LAY kt_save
+    MOV X0, X23
+    MOV X1, X24
+    MOV X2, #10
+    BL lay_where
+    LAY2 kt_two_fetch
+    B known_done
+
+// 2! : both cells come off the stack before either is stored.
+//   ADRP X10, address ; ADD X10, X10, #low ; MOV X9, X20
+//   LDP X11, X20, [X19], #16 ; STP X9, X11, [X10]                       4 to 7
+known_two_store:
+    BL known_take
+    DEPTH 2, -2
+    MOV X0, X23
+    MOV X1, X24
+    MOV X2, #10
+    BL lay_where
+    LAY2 kt_two_pop
+    LAY kt_two_store
+    B known_done
+
 // The item at that depth, if the instruction can hold how deep it is.
 // The first is NEED n+1. After the save the item is at that distance.
 //   LDR XZR, [X19, #n*8] ; STR X20, [X19, #-8]! ; LDR X20, [X19, #n*8]      3
 known_pick:
-    ADR X9, wait_count
-    LDR X9, [X9]
-    ADR X10, wait_items - 16
-    ADD X10, X10, X9, LSL #4
-    LDR X10, [X10]
-    CMP X10, #4095
+    BL known_peek
+    TBNZ X10, #WAIT_INDEX_BIT, known_not
+    CMP X9, #4095
     B.HI known_not
     BL known_take
     ADD X16, X23, #1
@@ -3876,7 +3977,8 @@ compile_test:
     STP X25, X26, [SP, #-16]!
     MOV X25, X1
     MOV X23, X0
-    AND X24, X1, #WAIT_ADDRESS
+    AND X24, X1, #0xF
+    AND X24, X24, #~(WAIT_COMPARE + WAIT_STACK)     // the type of the operand
     BL known_room                   // clobbers X9, X10
     UBFX X9, X25, #8, #8            // the K_ code
     CMP X9, #K_ZEQ
@@ -5086,8 +5188,8 @@ interpret_more:
     // wait_direct tells them that it was the interpreter that ran them.
     //
     // Where a program's code has run, a branch of its own may land, so nothing is
-    // known of the stack there (depth_step). I and J are words of ours that only
-    // push, and those with F2_WAITS see to that too.
+    // known of the stack there (depth_step). J is a word of ours that only
+    // pushes, and those with F2_WAITS see to that too.
     //
     // It also ends the list of what the definition is made of (body_none), but for a
     // comment, which adds nothing, and `;`, which wants the list.
@@ -5101,15 +5203,11 @@ interpret_more:
     CMP X1, X9
     B.EQ .Lil_found_execute
     BL body_none                    // so does this
-    ADRP X9, dict_i
-    ADD X9, X9, :lo12:dict_i
-    CMP X1, X9
-    B.EQ 2f
     ADRP X9, dict_j
     ADD X9, X9, :lo12:dict_j
     CMP X1, X9
     B.NE .Lil_found_execute
-2:  DROPN 1                         // drop flag
+    DROPN 1                         // drop flag
     BL forth_execute
     B .Lil_loop
 1:  ADRP X9, dict_paren
@@ -10138,6 +10236,11 @@ loop_tmpl:
 plus_loop_tmpl:
     ADDS X27, X27, X20
     LDR X20, [X19], #CELL           // the step comes off
+// With its step known, for lay_arith as kt_add is: an immediate, that negated, a register.
+step_tmpl:
+    ADDS X27, X27, #0
+    SUBS X27, X27, #0
+    ADDS X27, X27, X10
 // Then back to the start of the loop, to be patched.
 loop_back_tmpl:
     B.VC loop_back_tmpl
@@ -10179,15 +10282,35 @@ forth_loop:
     B close_loop
 
 // +LOOP ( n -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
+// A number that waits is the step, and then none comes off the stack.
 .global forth_plus_loop
 forth_plus_loop:
-    ADR X1, plus_loop_tmpl
+    ADR X9, wait_count
+    LDR X10, [X9]
+    CBZ X10, 1f
+    STP X29, X30, [SP, #-16]!
+    BL known_peek
+    CBZ X10, 2f                     // WAIT_NUMBER
+    BL wait_flush
+    LDP X29, X30, [SP], #16
+    B 1f
+2:  MOV X1, X9
+    ADR X9, wait_count
+    LDR X10, [X9]
+    SUB X10, X10, #1
+    STR X10, [X9]
+    BL wait_flush                   // what was under it. Keeps X1
+    LDP X29, X30, [SP], #16
+    MOV X2, XZR
+    B close_loop
+1:  ADR X1, plus_loop_tmpl
     MOV X2, #2
     // fall through
 
 // close_loop — the rest of LOOP and +LOOP: X1 = the instructions that add to the
-// index (loop_tmpl or plus_loop_tmpl), X2 = how many.
-// Compiles 12 bytes for LOOP and 16 for +LOOP.
+// index (loop_tmpl or plus_loop_tmpl), X2 = how many. With X2 = 0 it is a +LOOP by
+// the known step X1, and ADDS or SUBS adds that. The overflow is the same.
+// Compiles 12 bytes for LOOP and 16 for +LOOP, or with a known step 12 to 28.
 close_loop:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
@@ -10205,12 +10328,20 @@ close_loop:
     MOV X0, #CF_ORIG
     BL cf_check_tag
     DROPN 1                         // drop tag
-    CHECK_CODE 16
+    CHECK_CODE 28
+    CBNZ X26, 1f
+    STP X23, X25, [SP, #-16]!
+    MOV X23, X24
+    MOV X24, #WAIT_NUMBER
+    ADR X26, step_tmpl
+    BL lay_arith
+    LDP X23, X25, [SP], #16
+    B 2f
 1:  LDR W9, [X24], #4
     STR W9, [X21], #4
     SUBS X26, X26, #1
     B.NE 1b
-    SUB X10, X23, X21               // B.VC back to the body
+2:  SUB X10, X23, X21               // B.VC back to the body
     ASR X10, X10, #2
     LDR W9, loop_back_tmpl
     BFI W9, W10, #5, #19
@@ -10245,9 +10376,20 @@ close_loop:
 // With no loop open here it is the index of the loop that is running, in the word that
 // called this one or further up. It reads no return address, so tail calls are not
 // its concern.
+// It waits, so that the next word can take it from the registers (wait_push). If a
+// program runs this (`postpone i`), its code is laid down at once.
 .global forth_i
 forth_i:
-    CHECK_CODE 8
+    ADR X9, wait_direct
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, optimize
+    LDR X9, [X9]
+    CBZ X9, 1f
+    MOV X0, XZR
+    MOV X1, #WAIT_INDEX
+    B wait_push
+1:  CHECK_CODE 8
     DEPTH 0, 1
     LAY2 i_tmpl
     DEPTH_MARK
@@ -10452,8 +10594,8 @@ DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY
 DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH, 0, COPY, 1, 0, P_FIRST
 DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE, 0, COPY, 2, -2
 DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE, 0, COPY, 2, -2
-DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store, 0, 0, 0, 0, COPY, 3, -3
-DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store, 0, 0, 0, 0, COPY, 1, 1, P_FIRST
+DEFWORD dict_two_store,  "2!",   forth_two_store,  dict_plus_store, 0, 0, K_TWO_STORE, 0, COPY, 3, -3
+DEFWORD dict_two_fetch,  "2@",   forth_two_fetch,  dict_two_store, 0, 0, K_TWO_FETCH, 0, COPY, 1, 1, P_FIRST
 DEFWORD dict_cfetch,  "c@",      forth_cfetch,  dict_two_fetch, 0, 0, K_CFETCH, 0, COPY, 1, 0, P_FIRST
 DEFWORD dict_cstore,  "c!",      forth_cstore,  dict_cfetch, 0, 0, K_CSTORE, 0, COPY, 2, -2
 DEFWORD dict_emit,    "emit",    forth_emit,    dict_cstore
@@ -10530,8 +10672,8 @@ DEFWORD dict_create,     "create",     forth_create,      dict_c_comma
 DEFWORD dict_constant,   "constant",   forth_constant,    dict_create
 DEFWORD dict_do,         "do",         forth_do,          dict_constant,  F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_loop,       "loop",       forth_loop,        dict_do,        F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_plus_loop,  "+loop",      forth_plus_loop,   dict_loop,      F_IMMEDIATE+F_COMPILE_ONLY
-DEFWORD dict_i,          "i",          forth_i,           dict_plus_loop, F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_plus_loop,  "+loop",      forth_plus_loop,   dict_loop,      F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
+DEFWORD dict_i,          "i",          forth_i,           dict_plus_loop, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_j,          "j",          forth_j,           dict_i,         F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_unloop,     "unloop",     forth_unloop,      dict_j,         F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_leave,      "leave",      forth_leave,       dict_unloop,    F_IMMEDIATE+F_COMPILE_ONLY

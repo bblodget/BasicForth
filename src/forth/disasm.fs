@@ -338,12 +338,15 @@ variable (d-best)
     dup $1F and 10 <> if drop false exit then
     dup $9F000000 and $90000000 =                               \ adrp
     over $1F800000 and $12800000 = or                           \ movz, movn, movk
+    over $8B1C036A = or                                         \ add x10, x27, x28
     swap $FFC003E0 and $91000140 = or ;                         \ add x10, x10, #n
 : (d-pushes64?) ( addr -- f )               \ the same as (d-pushes?), on ARM64
     begin dup l@ (d-x10?) while 4 + repeat  l@
+    dup $A9402554 = if drop true exit then                      \ ldp x20, x9, [x10]
     dup $1F and 20 <> if drop false exit then
     dup $9F000000 and $90000000 =                               \ adrp
     over $1F800000 and $12800000 = or                           \ movz, movn
+    over $3FFFFFE0 and $387C6B60 = or                           \ a load, [x27, x28]
     over $3FC00000 and $39400000 =                              \ a load, but `@` is
     rot $3E0 and $280 <> and or ;                               \   one from [x20]
 : (d-pushes?) ( addr -- f )                 \ is what follows a push the rest of it?
@@ -353,9 +356,10 @@ variable (d-best)
         over $B08B4C = or  over $308B4C = or                    \ local(%rax), (%rax)
         over $778B4D = or  over $B78B4D = or                    \ n(%r15)
         over $748B4C = or  over $348B4C = or                    \ n(%rsp)
-        over $358B44 = or  swap $308B44 = or  or                \ l@
-    over $35B60F44 = or  over $30B60F44 = or                    \ c@
-    over $35B70F44 = or  swap $30B70F44 = or ;                  \ w@
+        over $358B44 = or  over $308B44 = or                    \ l@
+        swap $348B44 = or  or
+    over $35B60F44 = or  over $30B60F44 = or  over $34B60F44 = or   \ c@
+    over $35B70F44 = or  over $30B70F44 = or  swap $34B70F44 = or ; \ w@
 : (d-part?) ( addr u -- f )
     (d-x86?) 0= if                                              \ str x20, [x19, #-8]!
         4 = if dup l@ $F81F8E74 = if 4 + (d-pushes64?) exit then then
@@ -397,6 +401,48 @@ variable (d-best#)
     dup l@ $F81F8E74 <> if drop 0 exit then                     \ str x20, [x19, #-8]!
     4 + dup l@ $8B1C0374 = if drop [char] i exit then           \ add x20, x27, x28
     l@ $A9402BE9 = if [char] j else 0 then ;                    \ ldp x9, x10, [sp]
+\ A word that takes `i` from those two registers itself has them as the address of its
+\ load or store, or adds them up in a register other than the top item's: then the
+\ next instruction is what works with it, and only `2@`, `2!` and `+!` are named.
+: (d-with-i64) ( addr -- c-addr u | 0 )     \ (d-with-i) on ARM64
+    dup l@
+    dup $3FBFFFE0 and $383C6B60 = if nip                        \ .. xN, [x27, x28]
+        dup $400000 and if
+            30 rshift case 0 of s" i c@" endof 1 of s" i w@" endof
+                2 of s" i l@" endof >r s" i @" r> endcase exit then
+        30 rshift case 0 of s" i c!" endof 1 of s" i w!" endof
+            2 of s" i l!" endof >r s" i !" r> endcase exit then
+    dup $FFFFFFE0 and $8B1C0360 <>                              \ add xN, x27, x28
+    over $1F and 20 = or if 2drop 0 exit then                   \   and no push of it
+    $8B1C036B = if drop s" i +!" exit then
+    dup 4 + l@ $A9402554 = if drop s" i 2@" exit then           \ ldp x20, x9, [x10]
+    12 + l@ $A9002D49 = if s" i 2!" else s" i" then ;           \ stp x9, x11, [x10]
+: (d-with-i) ( addr -- c-addr u | 0 )       \ what this instruction does with `i`
+    (d-x86?) 0= if (d-with-i64) exit then
+    dup l@ case
+        $2B048D48 of drop s" i" endof                           \ lea (%rbx,%rbp),%rax
+        $2B0C8D48 of drop s" i" endof                           \ ..., %rcx
+        $2B348B4C of drop s" i @" endof
+        $2B348B44 of drop s" i l@" endof
+        $34B60F44 of 4 + c@ $2B = if s" i c@" else 0 then endof
+        $34B70F44 of 4 + c@ $2B = if s" i w@" else 0 then endof
+        $2B448B48 of 12 + (d-past) ! s" i 2@" endof             \ mov 8(%rbx,%rbp),%rax
+        $2B0C8948 of dup 4 + l@ $2B548948 = if                  \ mov %rdx,8(%rbx,%rbp)
+            9 + (d-past) ! s" i 2!" else drop s" i !" then endof
+        $2B04C748 of drop s" i !" endof
+        $2B0C8966 of drop s" i w!" endof
+        $2B04C766 of drop s" i w!" endof
+        $2B0C0148 of drop s" i +!" endof
+        $2B048348 of drop s" i +!" endof
+        $2B048148 of drop s" i +!" endof
+        nip $FFFFFF and case                                    \ three bytes
+            $2B0C88 of s" i c!" endof
+            $2B04C6 of s" i c!" endof
+            $2B0C89 of s" i l!" endof
+            $2B04C7 of s" i l!" endof
+            >r 0 r>
+        endcase 0
+    endcase ;
 : (d-line) ( a u -- )       \ one line of a dictionary word
     2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
     dup (d-past) @ <  over (d-adrp?) or if drop type cr exit then
@@ -404,6 +450,8 @@ variable (d-best#)
         nip -rot type  (d-owner.) if drop else (d-place.) then cr exit then
     dup (d-index?) ?dup if
         swap (d-step) + (d-past) !  -rot type ."   \ " emit cr exit then
+    dup (d-with-i) ?dup if                                      ( a u addr c-addr2 u2 )
+        >r >r drop type ."   \ " r> r> type cr exit then
     dup (d-copy>nt) ?dup 0= if
         (d-built) dup (d-text?) if -rot type (d-string.) cr exit then
         drop (d-annotate) exit then
