@@ -3374,10 +3374,6 @@ kt_cmp:
     CMP X20, #0
     CMN X20, #0
     CMP X20, X10
-kt_step:                            // for +LOOP with its step known
-    ADDS X27, X27, #0
-    SUBS X27, X27, #0
-    ADDS X27, X27, X10
 kt_add9:                            // for +! with its number known
     ADD X9, X9, #0
     SUB X9, X9, #0
@@ -10240,6 +10236,11 @@ loop_tmpl:
 plus_loop_tmpl:
     ADDS X27, X27, X20
     LDR X20, [X19], #CELL           // the step comes off
+// With its step known, for lay_arith as kt_add is: an immediate, that negated, a register.
+step_tmpl:
+    ADDS X27, X27, #0
+    SUBS X27, X27, #0
+    ADDS X27, X27, X10
 // Then back to the start of the loop, to be patched.
 loop_back_tmpl:
     B.VC loop_back_tmpl
@@ -10332,7 +10333,7 @@ close_loop:
     STP X23, X25, [SP, #-16]!
     MOV X23, X24
     MOV X24, #WAIT_NUMBER
-    ADR X26, kt_step
+    ADR X26, step_tmpl
     BL lay_arith
     LDP X23, X25, [SP], #16
     B 2f
