@@ -286,8 +286,9 @@ The data is too far from the code for one instruction to reach. `adrp` makes the
 address of the 4 KB page it is on, and the next instruction adds the place in the page.
 
 A constant is just its number, with no name to show. A word made with `does>`
-is its body's address and then a call to the code after `does>`, shown as
-`\ does> of` and the defining word.
+is its body's address and then the code after `does>`. If that is as short as a short word
+it is compiled right there, and else it is a call, shown as `\ does> of` and the defining
+word.
 
 Control flow compiles to ordinary branches over the same stack idioms.
 `if` pops a flag and tests it, usually with `cbz`, which compares against

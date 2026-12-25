@@ -13011,8 +13011,8 @@ tb "a call to a word that is not"      ': t p r p ;'                        n
 tb "a deferred word"                   ': t d ;'                            n
 tb "a does> child"                     ': mk create does> drop p ; : u r ; mk x : u2 r ; : t x ;'  y
 tb "a does> child that is called"      ': mk create does> [ ] drop p ; : u r ; mk x : u2 r ; : t x ;'  y
-tb "a does> child whose code is clean, behind something that is not"  ': mk >r r> create does> drop p ; mk x : t x ;'  y
-tb "...and that is called"             ': mk >r r> create does> [ ] drop p ; mk x : t x ;'  n
+tb "a does> child whose code is clean, behind something that is not"  ': mk >r r> create does> drop p ; 5 mk x drop : t x ;'  y
+tb "...and that is called"             ': mk >r r> create does> [ ] drop p ; 5 mk x drop : t x ;'  n
 tb "a word that is not clean in front of its does>"  ': t >r r> create does> drop p ;'  n
 tb "...and one that is not behind it"  ': t create does> r> drop ;'  n
 tb "a does> child of a word that is not" ': mk create does> r> 2drop ; : u p ; mk x : u2 p ; : t x ;'  n
