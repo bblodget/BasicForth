@@ -992,8 +992,13 @@ Medians in ms, from three runs of each build in turn.
   compiles to 336 bytes less, so `fib` has the same instructions at
   another address, and "Where Code Sits" measured it between 19.7 and
   25.2 ms by address alone.
-- **`cd16sim` is 5% slower on the Pi,** in all three runs. It uses `i`
-  three times. Not explained.
+- **`cd16sim` is 5% slower on the Pi,** in all three runs, and it is
+  fewer instructions. The only words of it that compile differently
+  store a known 0: `mov x9, #0` and a store of X9 became a store of XZR.
+  Everything behind each such store sits 4 bytes sooner. Moving all code
+  by 16, 32 or 48 bytes changed either build by up to 4 ms and left the
+  new one 2 to 3 ms behind at each, so it is where code sits inside a
+  word, which moving whole words does not change.
 
 ## Still Open
 
