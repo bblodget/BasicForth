@@ -13612,12 +13612,14 @@ wi "the end of a line"           ': t 2 0 do i
 6 + i
 . . loop ; t'                    "0 6 1 7"
 wi "a short word"                ': sq dup * ; : +k k + ; : at @ ; : t 4 2 do i sq . i +k . loop v 1+ v do 7 i ! i at . loop ; t'  "4 7 9 8 7"
+wi "pick"                        ': t 2 0 do 40 50 i pick . 2drop loop ; t'         "50 40"
 wi "a comparison, and then i"    ': t 4 2 do i 3 = i . . loop ; t'                    "2 0 3 -1"
 wi "case and of"                 ': t 4 0 do i case 1 of 10 . endof i of 20 . endof endcase loop ; t'  "20 10 20 20"
 wi "a word that is run while compiling"  ': m s" 5 +" evaluate ; immediate : t 2 0 do i m . loop ; t'  "5 6"
 wi "postpone of it"              ': m postpone i 5 postpone literal postpone + ; immediate : t 2 0 do m . loop ; t'  "5 6"
 wi "code that runs after postpone of it"  ': m (code-here) postpone i (code-here) < ; immediate : t 2 0 do m [ p. ] . loop ; t'  "99 0 1"
 wi "postpone of +loop"           ': m 2 postpone literal postpone +loop ; immediate : t 5 0 do i . m ; t'  "0 2 4"
+wi "a word, with the switch off"  '0 (optimize) ! : t 2 0 do 10 i + . i 5 + . loop ; t'  "10 5 11 6"
 wi "an error, and it is forgotten"  ': bad 3 0 do 5 i nosuchword
 : t 3 ; t . depth .'             "? nosuchword 3 0"
 wi "a local with its name"       ': t {: i :} 2 0 do i 4 + . loop ; 9 t'              "note: local i shadows an existing word 13 13"
