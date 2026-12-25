@@ -9156,6 +9156,11 @@ dis dup" | grep -q 'x20' && dis_arm=1
             "$(dis_names "do i cells dup i + drop i begin 1+ dup until i 8 + q i cells cells loop")"  \
             "$(dis_a '\ i \ cells \ dup \ i \ drop \ i \ 1+ \ dup \ i 8 + \ q \ i \ cells \ cells ' \
                 '\ i \ cells \ dup \ i \ drop \ i \ 1+ \ dup \ i \ cell+ \ q \ i \ cells \ cells ')"
+        # What ARM64's registers hold is followed from line to line, up to a branch. The second
+        # word has no branch, so the store there is named.
+        [ "$dis_arm" = 1 ] && hw_check "dis forgets at a branch what the registers held" \
+            "$(dis_names 'do i 4 + @ [ $14000001 4 (code,) $F9000149 4 (code,) ] loop')$(dis_names 'do i 4 + @ [ $F9000149 4 (code,) ] loop')"  \
+            '\ i \ i 4 + @ \ i \ i 4 + @ \ i ! '
         hw_check "dis names -rot" "$(dis_names "-rot 1 2 rot")"  '\ -rot \ rot '
     fi
     # The end of a loop: one add, and a branch back to it if that is all there is.
