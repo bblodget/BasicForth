@@ -246,7 +246,7 @@ Notes:
 - End the script with `bye` (or `0 bye-code`); otherwise BasicForth enters
   the interactive REPL after the script runs.
 - If the script hits an error (an undefined word, a failed parse, a stack
-  underflow, `ABORT`, …), BasicForth prints the diagnostic and exits with a
+  underflow, a bad memory address, `ABORT`, …), BasicForth prints the diagnostic and exits with a
   non-zero status instead of dropping into the REPL — so a Forth utility fails
   like any other Unix program. (Errors while loading `core.fs` still drop to
   the REPL, since a broken bootstrap is a development problem, not a script

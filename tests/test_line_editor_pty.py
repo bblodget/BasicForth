@@ -1237,5 +1237,23 @@ report("Ctrl-D on an empty line ends the skip, not the session",
        out.endswith(b"ok\r\n> ") and b"Goodbye" not in out, out)
 send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
 
+# --- A fault at a terminal: the line editor goes on, and so does Ctrl-C, whose
+# handler and the fault's hold each other off.
+fd = spawn()
+send(fd, b": kept 17 ; : deep 1 begin dup >r again ;\r", 0.4)
+for what, line, said in ((b"a bad address", b"0 @", b"invalid memory address"),
+                         (b"a full return stack", b"deep", b"return stack overflow")):
+    for again in ("", ", and again"):
+        out = send(fd, line + b"\r", 0.6)
+        report(f"{what.decode()} at the terminal is reported on its own line{again}",
+               out.endswith(b"\r\n" + said + b"\r\n> "), out)
+    send(fd, b": spin begin again ;\r", 0.4)
+    send(fd, b"spin\r", 0.6)
+    out = send(fd, CTRL_C, 0.6)
+    report("Ctrl-C after it interrupts", out.endswith(b"interrupted\r\n> "), out)
+out = send(fd, UP + UP + UP + BS * 40 + b"kept 1+ .\r", 0.6)
+report("the session and the editor go on after the faults", b"18  ok" in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
+
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 sys.exit(1 if failed else 0)

@@ -9509,21 +9509,15 @@ go' \
 # between the two stacks, and above the return stack. Without them the two
 # stacks are neighbors: a return stack that overflows walks into the data
 # stack, and a data stack popped past empty reads the return stack -- wrong
-# answers with no crash. Popping an empty stack and touching it must now die
-# loudly. Verified: unfenced, the line below prints SURVIVED-SILENTLY.
-thr_out=$(printf '%s\n' 'require threads.fs
+# answers with no crash. Popping an empty stack and touching it ends the thread.
+# Unfenced, the line below prints 0 0.
+thr_check "a worker stack overrun faults instead of corrupting its neighbor" \
+'require threads.fs
 : under  drop dup ;
-: go     ['"'"'] under thread drop join 2drop ;
-go
-." REACHED-THE-END"' | BASICFORTH_PATH="$FORTH_LIB" timeout 30 $FORTH 2>&1)
-thr_status=$?
-# The REPL echoes its input, so a marker string appears in the output either
-# way -- the exit status is what distinguishes a fenced fault from surviving.
-if [ "$thr_status" -ne 0 ]; then
-    printf "  ${GREEN}PASS${NC}  a worker stack overrun faults instead of corrupting its neighbor\n"; ((passed++))
-else
-    printf "  ${RED}FAIL${NC}  worker stack overrun was not fenced (exit %s)\n" "$thr_status"; ((failed++))
-fi
+: go     ['"'"'] under thread drop join . . ;
+go' \
+"stack underflow
+0 -4"
 
 thr_check "two workers run concurrently and both complete" \
 'require threads.fs
@@ -14337,8 +14331,8 @@ here 1- c@ . unused . (code-here) 8 + code> ! 1 8 (code,) code> @ (code-here) - 
 2 0 0 code space full"
 
 # --- what may be run -----------------------------------------------------
-# Only the code region holds code, and only it can be executed. A program that jumps
-# into data dies of it like any other wild jump: r holds a return instruction, for
+# Only the code region holds code, and only it can be executed. A jump into data is
+# reported like any other bad address: r holds a return instruction, for
 # the architecture it is on, and running it must not come back. The other half of
 # the test puts the same instruction in the code region, where it does.
 #
@@ -14358,8 +14352,8 @@ if [[ "$FORTH" == *qemu* && "$rx_data" == *"came back"* ]]; then
     printf "  ${YELLOW}SKIP${NC}  regions: data cannot be run (this qemu runs it; natively it is checked)\n"
     printf "  ${YELLOW}SKIP${NC}  regions: headers cannot be run (the same)\n"
 else
-    hw_check "regions: the same one in data cannot be run, and ends the program"  "$rx_data"  " 139"
-    hw_check "regions: ...nor among the headers"  "$rx_head"  " 139"
+    hw_check "regions: the same one in data cannot be run"  "$rx_data"  "invalid memory addressGoodbye! 0"
+    hw_check "regions: ...nor among the headers"  "$rx_head"  "invalid memory addressGoodbye! 0"
 fi
 rx_maps='create mb 300 allot  variable lo  variable hi
 : num ( c-addr u -- c-addr u n )  0 0 2swap >number 2swap drop ;
@@ -14766,12 +14760,177 @@ ds "data stack: ...pick, roll and locals" \
 variable r1 variable r2 variable r3 : k {: a b :} b a ; : w 1 2 3 2 pick 100 * r1 ! 2 roll 10 * + + r2 ! 7 8 k 10 * + r3 ! ; 5 6 '\'' w thread drop join .s 2drop r1 @ . r2 @ . r3 @ .' \
     '<4> 5 6 0 0 100 15 78'
 
-# Nothing recovers a fault in a worker (docs/Threading.md): it ends the program,
-# and does so at the instruction that ran short of items.
-ds_out=$( { printf '%s\n' 'require threads.fs
-: w 7 drop ." before " drop ." after " ; 5 6 '"' w thread drop join .s" |
-    (ulimit -c 0; BASICFORTH_PATH="$FORTH_LIB" timeout 30 $FORTH 2> /dev/null); echo "exit $?"; } 2> /dev/null | grep -v '^> ')
-hw_check "data stack: a worker with too few items, and two under main's" "$ds_out" "before exit 139"
+# A fault in a worker ends the worker, at the instruction that ran short of items.
+ds "data stack: a worker with too few items, and two under main's" \
+    'require threads.fs
+: w 7 drop ." before " drop ." after " ; 5 6 '\'' w thread drop join .s' \
+    'before stack underflow <4> 5 6 -4 0'
+
+# =========================================================================
+section "Memory Faults"
+# =========================================================================
+# A bad address and a full return stack are reported, and end where a stack
+# underflow ends. mf runs lines and joins the answers with |, without the lines
+# typed and without " ok", and ends with the exit status.
+mf_run() {  # <lines> [args for BasicForth]
+    local in="$1"; shift
+    { printf '%s\n' "$in" | (ulimit -c 0; BASICFORTH_PATH="$FORTH_LIB" timeout 30 $FORTH "$@" 2>/dev/null)
+      printf '\nexit %s\n' "$?"; } 2>/dev/null \
+        | sed '/^> /d; /^>$/d; /^\.\.\. /d; s/ *ok$//; /^$/d' | paste -sd '|'
+}
+mf() {
+    local out; out=$(mf_run "$2")
+    if [ "$out" = "$3" ]; then
+        printf "  ${GREEN}PASS${NC}  %s\n" "$1"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  %s\n    Input:    %s\n    Expected: %s\n    Got:      %s\n" \
+            "$1" "$2" "$3" "$out"; ((failed++))
+    fi
+}
+mf_bad="invalid memory address"
+mf_rs="return stack overflow"
+# Each twice, then something that works, an underflow, and something that works.
+mf_twice() {  # <name> <definitions> <line> <message>
+    mf "fault: $1, twice, and the session goes on" ": kept 77 ;
+$2
+$3
+$3
+1 2 + . kept .
+drop
+depth . kept ." "$4|$4|3 77|stack underflow|0 77|exit 0"
+}
+while IFS=';' read -r mf_line; do
+    mf_twice "$mf_line" "" "$mf_line" "$mf_bad"
+done <<'EOF'
+0 @
+0 c@
+1 0 !
+1 0 c!
+0 2@
+-1 @
+1 62 lshift @
+0 execute
+4 execute
+1 40 lshift execute
+0 10 evaluate
+0 here 8 move
+EOF
+mf_twice "a fetch in a definition"        ': t 0 @ ;'                  't'  "$mf_bad"
+mf_twice "a store in a definition"        ': t 5 0 ! ;'                't'  "$mf_bad"
+mf_twice "a return to a number"           ': t 5 >r ;'                 't'  "$mf_bad"
+mf_twice "...with another under it"       ': t 5 >r 6 >r ;'            't'  "$mf_bad"
+mf_twice "...or zeros"                    ': t 0 >r 0 >r ;'            't'  "$mf_bad"
+mf_twice "exit out of a loop"             ': t 10 0 do i 5 = if exit then loop ;'  't'  "$mf_bad"
+mf_twice "a return stack popped too far"  ': t begin r> drop again ;'  't'  "$mf_bad"
+mf_twice "a full return stack"            ': t 1 2 begin dup >r again ;'  't'  "$mf_rs"
+mf_twice "recursion with no end"          ': t recurse 1+ ;'           't'  "$mf_rs"
+mf_twice "...by way of evaluate"          'create s 116 c, 32 c, : t s 1 evaluate ;'  't'  "$mf_rs"
+mf_twice "a page that may not be read"    'require threads.fs create b 12288 allot : p b 4095 + -4096 and ; p 4096 (prot-none) drop'  'p @'  "$mf_bad"
+mf_twice "...nor run"                     'require threads.fs create b 12288 allot : p b 4095 + -4096 and ; p 4096 (prot-none) drop'  'p execute'  "$mf_bad"
+mf_twice "a C function at 0"              'require ffi.fs'             '0 0 (ccall)'  "$mf_bad"
+# The end of the stack is where the process has it, not where it was here.
+mf_small=$(ulimit -s 512; mf_run ': t 1 2 begin dup >r again ; t
+1 2 + .')
+hw_check "fault: a return stack of another size"  "$mf_small"  "$mf_rs|3|exit 0"
+
+# The same thing with an underflow and with each new fault, everywhere a word can
+# run. What comes out has to be the same but for the message.
+mf_dir="$(mktemp -d)"
+mf_same() {  # <name> <lines, where f faults> [script]
+    local want="" got line ok=1 lines="${2//l.fs/$mf_dir/l.fs}"
+    for line in 'begin drop again|stack underflow' "0 @|$mf_bad" "0 execute|$mf_bad" \
+                "1 2 begin dup >r again|$mf_rs" "recurse 1+|$mf_rs"; do
+        printf ': f %s ;\n%s\n' "${line%%|*}" "${3:-}" > "$mf_dir/s.fs"
+        printf ': g 3 ;\n5 .\nf\n6 .\n' > "$mf_dir/l.fs"
+        if [ -n "${3:-}" ]; then got=$(mf_run "$lines" "$mf_dir/s.fs")
+        else got=$(mf_run ": f ${line%%|*} ;
+$lines"); fi
+        case "$got" in *"${line##*|}"*) ;; *) ok="" ;; esac
+        got="${got//${line##*|}/MSG}"
+        [ -z "$want" ] && want="$got"
+        [ "$got" = "$want" ] || ok=""
+        [ -n "$ok" ] || { printf "  ${RED}FAIL${NC}  fault: as an underflow does: %s\n    With:         %s\n    Expected:     %s\n    Got:          %s\n" \
+                              "$1" "$line" "$want" "$got"; ((failed++)); return; }
+    done
+    printf "  ${GREEN}PASS${NC}  fault: as an underflow does: %s\n" "$1"; ((passed++))
+}
+mf_same "at the prompt, with a line to finish"  '1 2 f 7 .
+.s depth .'
+mf_same "after output on the line"         ': t ." some" f ." more" ; t
+9 .'
+mf_same "with output saved up"             ': t buffered ." some" f ." more" ; t
+9 .'
+mf_same "inside a definition left open"    ': kept 4 ; : broken 5 [ f ] ;
+broken
+kept . : after 6 ; after .'
+mf_same "...begun on an earlier line"      ': broken 5
+[ f
+broken
+: after 6 ; after .'
+mf_same "inside catch"                     "' f catch 8 .
+9 . : t ['] f catch . 7 . ; t
+9 . : u 5 throw ; ' u catch ."
+mf_same "inside evaluate"                  's" f 8 ." evaluate 9 .
+9 . source-id .'
+mf_same "inside a word with locals"        ': t {: a b :} f a b + ; 1 2 t
+: k {: a :} a ; 4 k . (lp@) (lp0@) = .'
+mf_same "in a file being loaded, and loaded again"  'include l.fs
+8 . g . source-id .
+include l.fs
+8 . 1 2 + .'
+mf_same "in a script"                      '8 .'  '5 .
+f
+6 .'
+mf_same "...from a definition, inside catch"  '8 .'  ": t ['] f catch 6 . ; t"
+export BASICFORTH_SESSION=1
+mf_same "...with a session to go on to"    '8 .'  '5 .
+f
+6 .'
+unset BASICFORTH_SESSION
+rm -rf "$mf_dir"
+
+# What is not Forth is not recovered: a C function given a bad pointer, and one
+# that calls a bad address itself.
+mf "fault: in a C function it ends the process" 'require ffi.fs
+: fn ( addr u -- f )  s" libc.so.6" dlopen -rot dlsym ;
+create m 65 c, 66 c, 0 c, m 1 s" strlen" fn (ccall) .
+0 1 s" strlen" fn (ccall) .
+1 2 + .'  "2|exit 139"
+mf "fault: ...and when C jumps to 0" 'require ffi.fs
+: fn ( addr u -- f )  s" libc.so.6" dlopen -rot dlsym ;
+create m 32 allot  m 4 8 0 4 s" qsort" fn (ccall) .
+1 2 + .'  "exit 139"
+
+# The prompt runs a hook before it reads a line. If that faults, going back to the
+# prompt would go on for ever.
+export BASICFORTH_SESSION=1
+mf "fault: a prompt that cannot run ends the process" ": bad 0 @ ; ' bad 2 (hook!)
+1 2 + ."  "$mf_bad|exit 139"
+unset BASICFORTH_SESSION
+
+# A worker has stacks of its own. What it faults on ends it, and JOIN gives the
+# code: -9, -5, -4 and -3.
+mf_w() {  # <name> <definition of w> <message> <code>
+    mf "fault: in a worker, $1" "require threads.fs
+$2
+: go ['] w thread throw join . . ;
+5 6 go
+go .s
+0 @
+1 2 + ." "$3|0 $4|$3|0 $4 <2> 5 6|$mf_bad|3|exit 0"
+}
+mf_w "a bad address"           ': w 0 @ ;'                       "$mf_bad"           -9
+mf_w "a bad jump"              ': w 0 execute ;'                 "$mf_bad"           -9
+mf_w "a return to a number"    ': w 5 >r ;'                      "$mf_bad"           -9
+mf_w "a return stack popped too far" ': w begin r> drop again ;' "$mf_bad"           -9
+mf_w "a full return stack"     ': w 1 begin dup >r again ;'      "$mf_rs"            -5
+mf_w "recursion with no end"   ': w recurse 1+ ;'                "$mf_rs"            -5
+mf_w "inside catch"            ": x 0 @ ; : w ['] x catch drop ;"  "$mf_bad"         -9
+mf_w "an underflow"            ': w drop ;'                      "stack underflow"   -4
+mf_w "an overflow"             ': w begin 1 again ;'             "stack overflow"    -3
+mf_w "a locals overflow"       ': x {: a :} a 1+ recurse a + ; : w 0 x ;'  "locals stack overflow" -3
+mf "fault: in a worker, C that faults ends the process" 'require threads.fs
+: w 0 1 (libc) s" strlen" dlsym (ccall) ; '"' w thread drop join . ."  "exit 139"
 
 # =========================================================================
 # Summary

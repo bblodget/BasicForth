@@ -8050,6 +8050,14 @@ forth_thread_tramp:
     mov %rsp, %fs:thread_csp@tpoff  # our way back, kept out of the worker's
                                     #   reach (see thread_csp in the TLS block)
 
+    # The fault handler's stack: the part of the C stack below here, which
+    # nothing uses while the worker is on its own stacks. The gap keeps the way
+    # out, which runs just below thread_csp, off it.
+    push %rdi
+    lea -(ALT_STACK_SIZE + 512)(%rsp), %rdi
+    call platform_sigstack          # refused: a fault ends the process
+    pop %rdi
+
     # Seed this worker's RNG, BEFORE the stacks are switched below -- this is
     # the last point at which we are still on the C stack glibc gave us, and
     # so the last point where the SysV alignment guarantee holds. Seeding after
@@ -8107,12 +8115,17 @@ forth_thread_tramp:
 
     mov %fs:thread_csp@tpoff, %rsp  # back onto the C stack glibc gave us
     mov %fs:thread_ctx@tpoff, %rdi
+# A fault comes here from sigsegv_handler, with RSP, RDI and RAX set as above.
+.global forth_thread_done
+forth_thread_done:
     mov %rax, 24(%rdi)              # ctx.ior, collected by join
     movq $2, 40(%rdi)               # ctx.state = finished, published AFTER the
                                     #   result. x86-64 is TSO -- stores retire
                                     #   in order -- so no barrier is needed for
                                     #   a reader that sees 'finished' to also
                                     #   see the ior. ARM64 needs STLR here.
+    xor %edi, %edi
+    call platform_sigstack          # the C stack is glibc's again, all of it
     pop %r15
     pop %r14
     pop %r13

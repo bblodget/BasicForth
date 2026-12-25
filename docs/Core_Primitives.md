@@ -61,7 +61,8 @@ it. When the stack is empty, DSP equals `sp0` (which points to
 
 The data stack is bracketed by two 4096-byte guard pages marked
 `PROT_NONE` via `mprotect` at startup. Any access to a guard page
-triggers a SIGSEGV, which our signal handler catches and recovers from.
+triggers a SIGSEGV, which our signal handler catches and recovers from,
+as it does any other bad address in Forth code.
 See [Error_Handling.md](Error_Handling.md) for details.
 
 - **Underflow**: reading past `sp0` touches the underflow guard page.

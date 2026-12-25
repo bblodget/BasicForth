@@ -42,20 +42,34 @@ the check happens in hardware, at the speed of every other memory access.
 
 ### Setup (platform_linux.s)
 
-At startup, `platform_init_guard_pages` does three things:
+At startup, `platform_init_guard_pages` does four things, the first two for the
+locals stack as well:
 
 1. `mprotect(guard_page_underflow, 4096, PROT_NONE)` — make the underflow
    page inaccessible
 2. `mprotect(guard_page_overflow, 4096, PROT_NONE)` — make the overflow
    page inaccessible
-3. `rt_sigaction(SIGSEGV, handler, SA_SIGINFO | SA_NODEFER)` — register
-   the signal handler
+3. `sigaltstack` — give the handler a stack of its own (below)
+4. `rt_sigaction(SIGSEGV, handler, SA_SIGINFO | SA_ONSTACK)`, and the same for
+   SIGBUS — register the signal handler
 
 On x86-64, the kernel requires `SA_RESTORER` with an `rt_sigreturn`
 trampoline.  ARM64 does not need a restorer.
 
-`SA_NODEFER` prevents the kernel from blocking SIGSEGV after the handler
-returns, so the handler can fire again on the next underflow.
+The signal mask of the handler is full, so nothing interrupts it: a Ctrl-C waits
+until it has returned. `rt_sigreturn` puts the old mask back, so the handler can
+fire again on the next fault. A fault inside the handler finds SIGSEGV blocked, and
+for that the kernel ends the process.
+
+SIGBUS is there for ARM64, where a branch to an odd address is one.
+
+### The Alternate Stack
+
+The return stack is the machine stack. When it is full, the kernel has nowhere to
+put a signal frame, and without an alternate stack it ends the process before any
+handler runs. `alt_stack` in platform_linux.s is `ALT_STACK_SIZE` bytes (32 KB,
+config.inc) of `.bss` for this. An alternate stack belongs to one thread; a worker's
+is described in [Threading.md](Threading.md).
 
 ### Signal Handler
 
@@ -69,15 +83,24 @@ When SIGSEGV fires, the kernel calls our handler with three arguments:
 
 The handler:
 
-1. **Reads `si_addr`** from siginfo (offset 16) — the faulting address.
+1. **Reads `si_code` and `si_addr`** from siginfo (offsets 8 and 16). A code of 0 or
+   less means that another program sent the signal, and is not recovered.
+   Otherwise `si_addr` is the faulting address.
 
-2. **Checks the address** against guard page ranges:
-   - In underflow guard page → print "stack underflow"
-   - In overflow guard page → print "stack overflow"
-   - Neither → not our fault.  Reset handler to `SIG_DFL` and return,
-     so the signal re-fires and produces a normal crash with core dump.
+2. **Sorts the fault**, in this order:
 
-3. **Prints the error message** using raw `SYS_write` (async-signal-safe).
+   | The fault | Message |
+   |---|---|
+   | In Forth code, within 1 KB of the stack pointer, below the top of the return stack | `return stack overflow` |
+   | ...the same, above the top: popped too far | `invalid memory address` |
+   | In the page above or below the data stack | `stack underflow`, `stack overflow` |
+   | In the page above or below the locals stack | `locals stack underflow`, `locals stack overflow` |
+   | Any other, in Forth code | `invalid memory address` |
+   | Any other, in C code | none: the default action, which ends the process |
+
+   The guard pages of the main thread count from C code too.
+
+3. **Prints the message** using raw `SYS_write` (async-signal-safe).
 
 4. **Modifies the saved registers** in the `ucontext_t` structure:
 
@@ -98,6 +121,48 @@ The handler:
 
 5. **Returns**.  The kernel restores the modified register context, and
    execution resumes at `repl_loop` with a clean stack and prompt.
+
+### Where the Return Stack Ends
+
+There is no number for it. The kernel makes the main thread's stack longer when an
+address below it is touched, down to the limit (`ulimit -s`), so a fault right beside
+the stack pointer can only mean that there is no more to be had. `RS_REACH` is how
+far beside: more than the largest frame a routine of ours makes. With
+`ulimit -s unlimited` there is no end to run into, and recursion that never stops
+takes memory until the system has no more.
+
+### Forth Code or C Code
+
+A C function may hold a lock or be halfway through an update, so a fault in one is
+not recovered. `fault_in_forth` decides, from the program counter: Forth is the code
+region and the program's own `.text`.
+
+After a jump to a bad address the program counter is that address, and what counts is
+who jumped:
+
+- `execute`, and any call, leaves a return address: on the stack on x86-64, in X30 on
+  ARM64. If that is in the program's own image, it was Forth.
+- `: t 5 >r ;` returns to 5, and `exit` out of a `do` loop returns to the loop's index.
+  What lies under that on the return stack may be another number. So the handler goes
+  up the stack, past every cell that is the address of nothing or of the stack itself,
+  to the first that is something else, and asks the same of that.
+
+Whether there is something at an address is a question for the kernel:
+`rt_sigprocmask` reads a set of signals there, or says EFAULT. The set changes
+nothing, because every signal is blocked already.
+
+A C function that ends in a jump to a bad address leaves Forth's return address, and
+counts as Forth.
+
+A system call that is given a bad address does not fault. It returns an error, so
+`0 10 type` prints nothing and goes on.
+
+### A Prompt That Faults
+
+The way back to the prompt runs code, the line editor among it, and what a program
+overwrote may make that fault too. `fault_busy` is set on the way there and cleared
+when the prompt has read a line. A fault while it is set gets the default action
+and ends the process.
 
 ### ucontext Register Offsets
 
@@ -190,7 +255,7 @@ with which of them are gated by nesting depth and which are not.
 There are **three** recovery shapes, and they differ in what happens to the
 data stack. Confusing them is easy, because all three end at a fresh prompt.
 
-**Full reset** — guard-page fault, `code_full`, `dict_full`, `data_full`, `string_full`, and an uncaught `THROW`
+**Full reset** — a fault (guard page, full return stack, bad address), `code_full`, `dict_full`, `data_full`, `string_full`, and an uncaught `THROW`
 (including `ABORT`, which is `-1 THROW`). These abandon every nesting level at
 once and resume at `repl_loop`:
 
@@ -272,6 +337,9 @@ REPL for debugging. See also the "Exiting With a Status" section of the Manual.
 |-------------------|---------------------|----------------------|
 | Stack underflow   | Guard page (SIGSEGV)| `stack underflow`    |
 | Stack overflow    | Guard page (SIGSEGV)| `stack overflow`     |
+| Locals stack overflow | Guard page (SIGSEGV)| `locals stack overflow` |
+| Return stack overflow | SIGSEGV beside SP | `return stack overflow` |
+| Bad address: fetch, store, `execute`, return | Any other SIGSEGV or SIGBUS in Forth code | `invalid memory address` |
 | Code space full   | CHECK_CODE macro    | `code space full`    |
 | Header space full | CHECK_HEADER macro  | `dictionary full`    |
 | Data space full   | CHECK_DATA macro, `allot` | `data space full` |
@@ -288,10 +356,14 @@ it goes through `throw`, so a program can catch it.
 - **Guard pages are Linux-specific**.  A bare-metal port would need a
   different mechanism (e.g., explicit checks or MPU regions).
 - **QEMU user-mode** emulates signals correctly for our use case, but
-  behavior may differ from real hardware in edge cases.
+  behavior may differ from real hardware in edge cases. qemu-user 6.2 lets data be
+  executed. Without `-R` its own memory can turn up at address 0; the Makefile
+  passes it.
 - **The underflow guard page is 4096 bytes** (512 cells).  A single word
   cannot underflow by more than 512 cells without going past the guard
-  page.  This is not a practical concern.
+  page.  What it reaches there may be memory in use, or `invalid memory address`.
+- **A bad address that is mapped is no fault.** A store through a wrong pointer
+  into memory the process owns goes ahead.
 - **The four regions** use software checks and have no guard pages.
 
 ## Inspiration

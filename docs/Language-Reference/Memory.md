@@ -45,7 +45,8 @@ Examples below use `variable`/`create` to make an address, and `.s` shows the
 stack as `<count> bottom ... top`.
 
 ## @ ( a-addr -- x )
-Fetch the cell stored at an address ("fetch").
+Fetch the cell stored at an address ("fetch"). From an address where there is
+nothing, like 0, it is an `invalid memory address`, as with every word here.
 
     variable v  42 v !  v @ .     \ 42
 

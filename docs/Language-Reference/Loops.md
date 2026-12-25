@@ -126,8 +126,8 @@ loop — those keep nothing on the return stack. What counts is the *enclosing*
 counted loops, not the loop you stand in: an `exit` from a `begin` loop nested
 inside a `do` loop still needs one.
 
-A missing `unloop` — or one that is not needed — corrupts the return stack and
-usually crashes.
+A missing `unloop` — or one that is not needed — corrupts the return stack.
+The word then returns to the wrong place, usually an `invalid memory address`.
 
 ## recurse ( -- )
 Call the current definition from within itself — the iterative alternative for

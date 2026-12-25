@@ -8780,6 +8780,15 @@ forth_thread_tramp:
     MOV X10, SP                     //   registers are all spoken for
     STR X10, [X9]                   // our way back, out of the worker's reach
 
+    // The fault handler's stack: the part of the C stack below here, which
+    // nothing uses while the worker is on its own stacks. The gap keeps the way
+    // out, which runs just below thread_csp, off it. X23 is saved above.
+    MOV X23, X0
+    SUB X0, X10, #512
+    SUB X0, X0, #ALT_STACK_SIZE
+    BL platform_sigstack            // refused: a fault ends the process
+    MOV X0, X23
+
     // Seed this worker's RNG, BEFORE the stacks are switched below -- this is
     // the last point at which SP is still the C stack glibc gave us, and so
     // the last point where its 16-byte alignment is guaranteed. Seeding after
@@ -8840,6 +8849,9 @@ forth_thread_tramp:
     MOV SP, X11                     // back onto the C stack glibc gave us
     TLS_ADDR X10, thread_ctx
     LDR X10, [X10]
+// A fault comes here from sigsegv_handler, with SP, X10 and X9 set as above.
+.global forth_thread_done
+forth_thread_done:
     STR X9, [X10, #24]              // ctx.ior, collected by join
     // ctx.state = finished, published AFTER the result. Unlike x86-64's TSO,
     // ARM64 may reorder plain stores, so this is a store-RELEASE: it orders
@@ -8849,6 +8861,8 @@ forth_thread_tramp:
     MOV X11, #2
     ADD X12, X10, #40
     STLR X11, [X12]
+    MOV X0, #0
+    BL platform_sigstack            // the C stack is glibc's again, all of it
     LDP X19, X20, [SP], #16
     LDP X21, X22, [SP], #16
     LDP X23, X24, [SP], #16

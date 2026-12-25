@@ -4,6 +4,8 @@
 //
 // Linux-specific I/O via syscalls. Swap this file to port to bare metal.
 
+.include "../../config.inc"
+
 .equ SYS_ioctl,          29
 .equ SYS_read,           63
 .equ SYS_write,          64
@@ -997,14 +999,18 @@ platform_bye:
     B platform_exit
 
 // ---------- Guard Pages ----------
-// Set up SIGSEGV handler and mprotect guard pages around the data stack.
-// Must be called before platform_raw_mode (early in startup).
+// mprotect the guard pages around the data and locals stacks, and set up the
+// handler for the faults they and any other bad address cause. Must be called before platform_raw_mode (early in startup).
 
 .equ SYS_mprotect,     226
 .equ SYS_rt_sigaction, 134
 .equ SIGSEGV,          11
 .equ PROT_NONE,        0
 .equ SA_SIGINFO,       0x04
+.equ SIGBUS,           7
+.equ SA_ONSTACK,       0x08000000
+.equ SYS_sigaltstack,  132
+.equ SS_DISABLE,       2
 .equ PAGE_SIZE,        4096
 
 // ucontext_t offsets for ARM64 (from kernel headers)
@@ -1016,13 +1022,16 @@ platform_bye:
 // sp  = 176 + 256 = 432
 // pc  = 176 + 264 = 440
 .equ UC_X0,  184
+.equ UC_X9,  256                 // regs[9], and X10 behind it
 .equ UC_X19, 336
 .equ UC_X21, 352
 .equ UC_X22, 360
+.equ UC_X30, 424
 .equ UC_SP,  432
 .equ UC_PC,  440
 
-// siginfo_t offset
+// siginfo_t offsets
+.equ SI_CODE, 8                 // 0 or less: sent by a kill
 .equ SI_ADDR, 16
 
 .global platform_init_guard_pages
@@ -1076,7 +1085,12 @@ platform_init_guard_pages:
     SVC #0
     CBNZ X0, .Lguard_fail
 
-    // rt_sigaction(SIGSEGV, &sigact, NULL, sizeof(sigset_t))
+    ADRP X0, alt_stack
+    ADD X0, X0, :lo12:alt_stack
+    BL platform_sigstack
+    CBNZ X0, .Lguard_fail
+
+    // rt_sigaction(SIGSEGV, &sigact, NULL, sizeof(sigset_t)), and SIGBUS
     // Kernel sigaction struct: [handler:8][flags:8][mask:128]
     // (ARM64 has no sa_restorer field)
     ADR X9, sigact
@@ -1085,16 +1099,15 @@ platform_init_guard_pages:
     ADR X10, sigsegv_handler
     STR X10, [X9]
 
-    // Set flags: SA_SIGINFO
-    MOV X10, #SA_SIGINFO
+    // SA_ONSTACK: the return stack may be what is full.
+    LDR X10, =(SA_SIGINFO | SA_ONSTACK)
     STR X10, [X9, #8]
 
-    // Zero the signal mask (128 bytes at offset 16)
-    ADD X10, X9, #16
-    MOV X11, #16                // 16 qwords = 128 bytes
-1:  STR XZR, [X10], #8
-    SUBS X11, X11, #1
-    B.NE 1b
+    // Block every signal while the handler runs. A Ctrl-C waits until it is
+    // done, and a second fault inside it ends the process: the kernel gives a
+    // blocked SIGSEGV its default action. fault_in_forth relies on it too.
+    MOV X10, #-1
+    STR X10, [X9, #16]          // mask: 8 bytes are all the kernel reads
 
     // rt_sigaction syscall
     MOV X0, #SIGSEGV
@@ -1105,7 +1118,34 @@ platform_init_guard_pages:
     SVC #0
     CBNZ X0, .Lguard_fail
 
+    MOV X0, #SIGBUS             // a branch to an odd address is one of these
+    ADR X1, sigact
+    MOV X2, #0
+    MOV X3, #8
+    MOV X8, #SYS_rt_sigaction
+    SVC #0
+    CBNZ X0, .Lguard_fail
+
     LDP X29, X30, [SP], #16
+    RET
+
+// platform_sigstack ( X0=lowest address, or 0 for none -- X0=0 or -errno )
+// Give the calling thread ALT_STACK_SIZE bytes there for its fault handler.
+// Changes X0, X1, X2 and X8 only.
+.global platform_sigstack
+platform_sigstack:
+    SUB SP, SP, #32                 // stack_t: sp, flags, size
+    CMP X0, #0
+    MOV X1, #SS_DISABLE
+    CSEL X1, X1, XZR, EQ
+    STP X0, X1, [SP]
+    MOV X2, #ALT_STACK_SIZE
+    STR X2, [SP, #16]
+    MOV X0, SP
+    MOV X1, #0
+    MOV X8, #SYS_sigaltstack
+    SVC #0
+    ADD SP, SP, #32
     RET
 
 .Lguard_fail:
@@ -1372,115 +1412,256 @@ platform_break_report:
     LDP X29, X30, [SP], #16
     RET
 
-// SIGSEGV signal handler
+// ---------- Faults ----------
+// How far from the stack pointer an instruction of ours reaches: more than the
+// largest frame any routine here makes.
+.equ RS_REACH, 1024
+// How many cells fault_in_forth looks at.
+.equ RS_LOOK, 4096
+
+// fault_in_forth ( X3=address X23=ucontext X4=top of the return stack -- X5 )
+// X5 = 1 if the code that faulted is Forth, 0 if it is C. Keeps X3 and X4;
+// changes X0-X2 and X8-X13.
+//
+// Mostly the program counter says so. It does not when the fault is a jump to a
+// bad address: then it IS that address, and what is asked is who jumped. A call,
+// or EXECUTE, which ends in a jump, left the return address in X30. A return
+// took a cell that was no return address (`: t 5 >r ;`, or EXIT out of a DO
+// loop); then X30 is that cell, and there may be more of those on the stack. So:
+// skip what is the address of nothing, or of the return stack itself, and look
+// at the first cell that is something else. (Every 8 bytes: our routines save X29
+// and X30 as a pair, a cell of >R has nothing in its other half.)
+fault_in_forth:
+    MOV X5, #1
+    LDR X9, [X23, #UC_PC]
+    ADRP X10, code_base             // what the compiler wrote?
+    LDR X10, [X10, :lo12:code_base]
+    CMP X9, X10
+    B.LO 1f
+    ADRP X10, code_limit
+    LDR X10, [X10, :lo12:code_limit]
+    CMP X9, X10
+    B.LO 9f
+1:  ADRP X11, __executable_start    // our own program?
+    ADD X11, X11, :lo12:__executable_start
+    CMP X9, X11
+    B.LO 2f
+    ADRP X10, _etext
+    ADD X10, X10, :lo12:_etext
+    CMP X9, X10
+    B.LO 9f
+2:  CMP X9, X3                      // a jump?
+    B.EQ 3f
+    TST X9, #3                      // or to where no instruction can be, which
+    B.NE 3f                         //   need not come with the address
+    LSR X9, X9, #48
+    CBZ X9, 8f
+3:  ADRP X12, _end
+    ADD X12, X12, :lo12:_end
+    LDR X10, [X23, #UC_SP]
+    MOV X13, #RS_LOOK
+    LDR X9, [X23, #UC_X30]
+4:  CMP X9, X11                     // ours, code or data
+    B.LO 5f
+    CMP X9, X12
+    B.LO 9f
+    // Is there anything at X9? The kernel reads 8 bytes there and says so. They
+    // name signals to block, and here every one is blocked already. For a 0 it
+    // would read nothing, and call that fine.
+5:  CBZ X9, 6f
+    LDR X0, [X23, #UC_SP]
+    CMP X9, X0
+    CCMP X9, X4, #2, HS             // (#2: as if higher)
+    B.LS 6f
+    TLS_ADDR X0, thread_csp         // nor the frame pointer glibc started a
+    LDR X0, [X0]                    //   worker with, just above there (0 here
+    SUB X0, X9, X0                  //   on the REPL thread)
+    CMP X0, #4096
+    B.LO 6f
+    MOV X0, #0                      // SIG_BLOCK
+    MOV X1, X9
+    MOV X2, #0
+    MOV X8, #SYS_rt_sigprocmask
+    STP X3, X4, [SP, #-16]!
+    MOV X3, #8
+    SVC #0
+    LDP X3, X4, [SP], #16
+    CBZ X0, 8f                      // somebody else's: C
+6:  CMP X10, X4                     // nothing up to the top: not C, which would
+    B.HS 9f                         //   have (ccall) above it
+    LDR X9, [X10], #8
+    SUBS X13, X13, #1
+    B.NE 4b
+8:  MOV X5, #0
+9:  RET
+
+// The handler for SIGSEGV and SIGBUS
 // Called with: X0 = signum, X1 = siginfo_t*, X2 = ucontext_t*
+//
+// It runs on the alternate stack, with every signal blocked. It sorts the fault,
+// says what it was, and goes back to the prompt, or in a worker ends the thread.
+// What it does not know, or may not unwind, gets the default action.
 sigsegv_handler:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
     MOV X23, X2                 // X23 = ucontext (save before syscalls clobber X2)
+    MOV X25, X0                 // X25 = signal
 
-    // Get faulting address from siginfo_t
+    LDR W9, [X1, #SI_CODE]     // not a fault: another program sent it
+    CMP W9, #0
+    B.LE .Lsig_unknown
     LDR X3, [X1, #SI_ADDR]     // X3 = faulting address
 
-    // Check if fault is in underflow guard page
-    ADR X4, guard_page_underflow
+    // Whose stacks? X4 = the top of this thread's return stack.
+    TLS_ADDR X9, is_repl
+    LDR X26, [X9]               // X26 = is this the REPL thread
+    CBZ X26, 1f
+    ADRP X9, fault_busy         // the prompt itself faults: do not go back there
+    LDR X9, [X9, :lo12:fault_busy]
+    CBNZ X9, .Lsig_unknown
+    ADR X4, rp0
+    LDR X4, [X4]
+    B 2f
+1:  TLS_ADDR X9, thread_ctx
+    LDR X9, [X9]
+    CBZ X9, .Lsig_unknown       // a thread of a C library's
+    LDR X4, [X9, #16]           // ctx.return-stack top
+2:  BL fault_in_forth           // X5
+
+    // The return stack. All of it that exists can be written, and the kernel
+    // makes the REPL's longer as it is used. So a fault beside the stack
+    // pointer means there is no more to be had, wherever the end may be. Above
+    // the top it is the other end, a return stack popped too far. In a worker
+    // the pages at both ends guard another stack too, so this comes first.
+    CBZ X5, 3f
+    LDR X9, [X23, #UC_PC]       // not if it was a jump there
+    CMP X9, X3
+    B.EQ 3f
+    LDR X9, [X23, #UC_SP]
+    SUB X9, X3, X9
+    ADD X9, X9, #RS_REACH
+    CMP X9, #(2*RS_REACH)
+    B.HS 3f
     CMP X3, X4
-    B.LO .Lsig_check_overflow
-    ADD X5, X4, #PAGE_SIZE
-    CMP X3, X5
+    B.HS .Lsig_badaddr
+    B .Lsig_rsover
+
+    // The guard pages of the data stack, then the locals stack: a page above
+    // where it starts, and a page below its end. The locals stack's are named
+    // separately so a report says which stack went, rather than sending someone
+    // to look at the wrong one. On the REPL thread these count even if C ran
+    // into them.
+3:  ORR X9, X5, X26
+    CBZ X9, .Lsig_unknown
+    TLS_ADDR X9, sp0
+    LDR X9, [X9]
+    SUB X9, X3, X9
+    CMP X9, #PAGE_SIZE
     B.LO .Lsig_underflow
-
-.Lsig_check_overflow:
-    // Check if fault is in overflow guard page
-    ADR X4, guard_page_overflow
-    CMP X3, X4
-    B.LO .Lsig_check_lunder
-    ADD X5, X4, #PAGE_SIZE
-    CMP X3, X5
+    LDR X10, =(DATA_STACK_SIZE + PAGE_SIZE)
+    ADD X9, X9, X10
+    CMP X9, #PAGE_SIZE
     B.LO .Lsig_overflow
-
-.Lsig_check_lunder:
-    // The locals stack's own pair. Named separately from the data stack's so a
-    // report says which stack went, rather than sending someone to look at the
-    // wrong one.
-    ADR X4, lguard_page_underflow
-    CMP X3, X4
-    B.LO .Lsig_check_lover
-    ADD X5, X4, #PAGE_SIZE
-    CMP X3, X5
+    TLS_ADDR X9, lp0
+    LDR X9, [X9]
+    SUB X9, X3, X9
+    CMP X9, #PAGE_SIZE
     B.LO .Lsig_lunderflow
-
-.Lsig_check_lover:
-    ADR X4, lguard_page_overflow
-    CMP X3, X4
-    B.LO .Lsig_unknown
-    ADD X5, X4, #PAGE_SIZE
-    CMP X3, X5
+    LDR X10, =(LOCALS_STACK_SIZE + PAGE_SIZE)
+    ADD X9, X9, X10
+    CMP X9, #PAGE_SIZE
     B.LO .Lsig_loverflow
 
+    CBNZ X5, .Lsig_badaddr
+    // C code. It may hold a lock or be halfway through an update, so there is
+    // no going on without it.
+
 .Lsig_unknown:
-    // Not our guard page — re-raise default SIGSEGV
+    // Not ours to recover — re-raise with the default action
     BL platform_flush          // the last thing it printed may say why
     ADR X1, sigact
     STR XZR, [X1]              // handler = SIG_DFL
     STR XZR, [X1, #8]         // flags = 0
-    MOV X0, #SIGSEGV
+    MOV X0, X25
     MOV X2, #0
     MOV X3, #8
     MOV X8, #SYS_rt_sigaction
     SVC #0
     // Return — faulting instruction re-executes with default handler → crash
-    LDP X23, X24, [SP], #16
-    LDP X29, X30, [SP], #16
-    RET
+    B .Lsig_done
 
+    // What happened, and the code JOIN gives if it was in a worker: the one
+    // Forth 2012 has for it.
 .Lsig_underflow:
-    // Print "stack underflow\n". These two messages write with a raw syscall
-    // rather than platform_write, so they must pay the owed newline themselves
-    // or they land on the command line (`> dropstack underflow`). Safe from a
-    // signal handler: pay_and_flush only touches globals and write(2), and
-    // leaves X23 (the ucontext pointer) alone; X30 is restored on the way out.
-    BL pay_and_flush
-    MOV X0, #STDOUT
     ADR X1, msg_underflow
     MOV X2, #msg_underflow_len
-    MOV X8, #SYS_write
-    SVC #0
-    B .Lsig_recover
-
+    MOV X24, #-4
+    B .Lsig_report
 .Lsig_overflow:
-    // Print "stack overflow\n" (see the note above about the owed newline)
-    BL pay_and_flush
-    MOV X0, #STDOUT
     ADR X1, msg_overflow
     MOV X2, #msg_overflow_len
-    MOV X8, #SYS_write
-    SVC #0
-    B .Lsig_recover
-
+    MOV X24, #-3
+    B .Lsig_report
 .Lsig_lunderflow:
     // LP went back above lp0: a frame was torn down that was never set up.
     // That is an engine bug, not a program one, so say so -- there is no Forth
     // code that can cause it.
-    BL pay_and_flush
-    MOV X0, #STDOUT
     ADR X1, msg_lunderflow
     MOV X2, #msg_lunderflow_len
-    MOV X8, #SYS_write
-    SVC #0
-    B .Lsig_recover
-
+    MOV X24, #-4
+    B .Lsig_report
 .Lsig_loverflow:
-    BL pay_and_flush
-    MOV X0, #STDOUT
     ADR X1, msg_loverflow
     MOV X2, #msg_loverflow_len
+    MOV X24, #-3
+    B .Lsig_report
+.Lsig_rsover:
+    ADR X1, msg_rsover
+    MOV X2, #msg_rsover_len
+    MOV X24, #-5
+    B .Lsig_report
+.Lsig_badaddr:
+    ADR X1, msg_badaddr
+    MOV X2, #msg_badaddr_len
+    MOV X24, #-9
+
+.Lsig_report:
+    // The message goes out with a raw syscall rather than platform_write, so it
+    // must pay the owed newline itself or it lands on the command line
+    // (`> dropstack underflow`). Safe from a signal handler: pay_and_flush only
+    // touches globals and write(2), and leaves X23-X26 alone; X30 is restored
+    // on the way out.
+    STP X1, X2, [SP, #-16]!
+    BL pay_and_flush
+    LDP X1, X2, [SP], #16
+    MOV X0, #STDOUT
     MOV X8, #SYS_write
     SVC #0
+    CBNZ X26, .Lsig_recover
+
+    // A worker: go on in the trampoline, where a word that is done or has
+    // thrown goes on. Its context is forgotten here, so a fault on the way out
+    // finds none and is not caught again.
+    TLS_ADDR X9, thread_ctx
+    LDR X10, [X9]
+    STR XZR, [X9]
+    STP X24, X10, [X23, #UC_X9]        // X9 = ior, X10 = ctx
+    TLS_ADDR X9, thread_csp
+    LDR X9, [X9]
+    STR X9, [X23, #UC_SP]
+    ADRP X9, forth_thread_done
+    ADD X9, X9, :lo12:forth_thread_done
+    STR X9, [X23, #UC_PC]
+    B .Lsig_done
+.ltorg
 
 .Lsig_recover:
     // Modify ucontext registers to resume at repl_loop with clean state
     // X23 = ucontext_t* (saved at handler entry)
+    ADRP X3, fault_busy
+    MOV X4, #1
+    STR X4, [X3, :lo12:fault_busy]
     ADR X3, repl_loop
     STR X3, [X23, #UC_PC]              // PC = repl_loop
 
@@ -1520,6 +1701,7 @@ sigsegv_handler:
     STR X21, [X23, #UC_X21]            // X21 = saved code pointer
 
 .Lsig_done:
+    LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
@@ -1540,6 +1722,10 @@ msg_loverflow:  .ascii "locals stack overflow\n"
 .equ msg_loverflow_len, . - msg_loverflow
 msg_lunderflow: .ascii "locals stack underflow (engine bug -- please report)\n"
 .equ msg_lunderflow_len, . - msg_lunderflow
+msg_rsover:     .ascii "return stack overflow\n"
+.equ msg_rsover_len, . - msg_rsover
+msg_badaddr:    .ascii "invalid memory address\n"
+.equ msg_badaddr_len, . - msg_badaddr
 msg_guard_fail: .ascii "fatal: guard page setup failed\n"
 .equ msg_guard_fail_len, . - msg_guard_fail
 
@@ -1560,6 +1746,14 @@ break_last:                         // when the last press counted, in ms
 .global break_key
 break_key:                          // a press at the prompt, not yet read
     .space 8
+// Set when a fault goes back to the prompt, cleared when the prompt has read a
+// line. A fault in between is one the prompt runs into by itself.
+.global fault_busy
+fault_busy:
+    .space 8
+.balign 16
+alt_stack:
+    .space ALT_STACK_SIZE
 in_child:                           // a child process has the terminal
     .space 8
 // Non-zero once platform_raw_mode has actually switched the terminal to raw,

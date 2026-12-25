@@ -20,7 +20,8 @@ At a glance:
 interactive prompt. Four rules keep the return stack safe:
 
 - **Balance them.** Every `>r` needs a matching `r>`, and every `2>r` a
-  matching `2r>`, in the same definition, before it returns — otherwise the word returns to the wrong place and crashes.
+  matching `2r>`, in the same definition, before it returns — otherwise the word returns to the wrong place, usually an
+  `invalid memory address`. One that never stops pushing is a `return stack overflow`.
 - **Don't straddle a `;` or a word call** with an unbalanced item.
 - **Leave the return addresses to words that mean it.** A word may take its own
   return address off with `r> drop`, and then returns to its caller's caller. It

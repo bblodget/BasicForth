@@ -108,7 +108,7 @@ must flush first:**
 - `platform_system`, `platform_popen`, `platform_pclose`
 - `(ccall)`, `(ccallf)`, `(ccallf>f)` and `(dlopen)`, in core.s
 - writes to fd 2, through either path
-- `platform_exit`, the guard page reports, a crash, and dying of Ctrl-C
+- `platform_exit`, the fault reports, a crash, and dying of Ctrl-C
 - the REPL loop, which also turns buffering off
 
 `platform_flush` is one load and a branch when there is nothing to send. It
@@ -200,7 +200,7 @@ the flushing write, so paying it cannot recurse.
 recurring cost of this design.** Three so far beyond the write paths:
 
 - `platform_exit`, so the shell prompt never lands on a half-finished line.
-- The **SIGSEGV guard messages** (`stack underflow`, `stack overflow`), which
+- The **fault messages** (`stack underflow`, `invalid memory address`), which
   write with a raw syscall from the handler and so bypass `platform_write`.
 - **`platform_system`**, because the *child process* writes to fd 1 itself.
   Nothing of ours runs, so the newline must be settled before the fork —
@@ -398,15 +398,28 @@ Used by DOT, DOT-S, TYPE, error messages, and other multi-character output.
 
 ### platform_init_guard_pages
 
-Set up SIGSEGV handler and mprotect guard pages around the data stack.
-Must be called before `platform_raw_mode` (early in startup).
+mprotect the guard pages around the data and locals stacks, and set up the handler
+for SIGSEGV and SIGBUS, on an alternate stack and with every signal blocked. Must be called before `platform_raw_mode` (early in startup).
 See [Error_Handling.md](Error_Handling.md) for details.
 
 |              | ARM64              | x86-64             |
 |--------------|--------------------|---------------------|
 | **Input**    | none               | none                |
 | **Output**   | none (fatal on failure) | none (fatal on failure) |
-| **Syscall**  | mprotect, rt_sigaction | mprotect, rt_sigaction |
+| **Syscall**  | mprotect, sigaltstack, rt_sigaction | mprotect, sigaltstack, rt_sigaction |
+
+The handler itself also uses write, rt_sigaction and rt_sigprocmask.
+
+### platform_sigstack
+
+Give the calling thread `ALT_STACK_SIZE` bytes as the alternate stack for its fault
+handler, or take it away. The thread trampoline calls it for a worker.
+
+|              | ARM64              | x86-64             |
+|--------------|--------------------|---------------------|
+| **Input**    | X0 = lowest address, 0 for none | RDI = the same |
+| **Output**   | X0 = 0 or -errno   | RAX = 0 or -errno   |
+| **Syscall**  | sigaltstack        | sigaltstack         |
 
 ### platform_open_file_mode
 
@@ -959,6 +972,8 @@ VMIN and VTIME are at c_cc indices 6 and 5 respectively on both platforms.
 | mprotect      |     226 |       10 | (addr, len, prot)                    |
 | munmap        |     215 |       11 | (addr, len)                          |
 | rt_sigaction  |     134 |       13 | (sig, &act, &oldact, sigsetsize)     |
+| rt_sigprocmask |    135 |       14 | (how, &set, &oldset, sigsetsize)     |
+| sigaltstack   |     132 |      131 | (&stack, &old_stack)                 |
 | ioctl         |      29 |       16 | (fd, cmd, arg)                       |
 | nanosleep     |     101 |       35 | (&timespec_req, &timespec_rem)       |
 | clock_gettime |     113 |      228 | (clockid, &timespec)                 |
