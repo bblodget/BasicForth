@@ -307,7 +307,11 @@ carry no such limit and run in parallel freely.
       compiled again at each use.
     - **`fib` on the laptop went from 18.4 ms to 20.4** with the same
       instructions at another address (it starts at ...50 before and
-      ...40 after). Unchanged on the Pi.
+      ...40 after). Unchanged on the Pi. Measured at all four starts
+      (0, 16, 32, 48 in a 64-byte line): 21.8, 19.8, 19.7 and 25.2 ms,
+      with the same branch misses at each, and the other six programs
+      within 4% to 9%. No alignment rule follows from one word; see
+      "Where Code Sits" in `docs/Optimizing_BasicForth.md`.
     - **`dis` does not name the word that was put in place.** It would
       take a table the compiler keeps, one record per body (start, end,
       header), rolled back by markers and errors, and read by

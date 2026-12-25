@@ -538,6 +538,19 @@ memory, with the instructions unchanged.
 - **A definition's start.** After the split, `fib` takes 21.0 to 24.7 ms
   as its code is shifted 16 bytes at a time, and in the build before it
   took 19.8 to 24.3 shifted 8 bytes at a time.
+  - After step 18 all seven programs were run with everything after
+    `core.fs` shifted by 0, 16, 32 and 48 bytes. `fib` took 21.8, 19.8,
+    19.7 and 25.2 ms. The other six stayed within 4% to 9%, about what
+    their runs spread by, and no shift was best for all.
+  - At every shift `fib` ran the same number of instructions and
+    branches and missed the same number of branches (0.35%); only the
+    cycles differed, 17% more at 48 than at 32.
+  - On the Pi the same four shifts gave `fib` 101.8 to 103.1 ms, and
+    every program within 4%.
+  - So a definition is not started on a 64-byte boundary: one word of
+    one benchmark would gain, at about 24 bytes a word. A change of the
+    laptop's `fib` row from one step to the next of up to a quarter can
+    be this alone.
 
 The Pi showed none of these.
 
