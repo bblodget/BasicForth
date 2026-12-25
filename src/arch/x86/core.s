@@ -4245,6 +4245,8 @@ build_header_anon:
 
 .Lbh_build:
     CHECK_HEADER HEADER_MAX
+    push %rbx
+    push %rbp
 
     # Clamp name length to F_LENMASK (31) max
     cmp $F_LENMASK, %rcx
@@ -4319,6 +4321,8 @@ build_header_anon:
     # Update LATEST
     mov %rbx, %r12                  # LATEST = new entry (still HIDDEN)
 
+    pop %rbp
+    pop %rbx
     clc                             # success
     ret
 
@@ -5848,13 +5852,13 @@ forth_else:
     mov $CF_ORIG, %rax
     call cf_check_tag
     DROPN 1                         # drop tag
-    DPOP %rbx                       # pop if-patch
-    push %rbx                       # save if-patch
+    push %r14                       # pop if-patch
+    DROPN 1
     call compile_branch             # RAX = else-patch
-    pop %rbx                        # restore if-patch
+    pop %rcx                        # restore if-patch
     DPUSH %rax                      # push else-patch
     DPUSH $CF_ORIG                  # push tag
-    mov %rbx, %rax
+    mov %rcx, %rax
     call patch_forward              # patch IF's JZ to the code pointer
     ret
 
@@ -5933,13 +5937,13 @@ forth_repeat:
     mov $CF_ORIG, %rax              # check WHILE's tag
     call cf_check_tag
     DROPN 1                         # drop tag
-    DPOP %rbx                       # pop while-patch
+    DPOP %rax                       # pop while-patch
     # An IF from before the loop has the same tag, and so has a WHILE left by an
     # earlier loop. Only a WHILE of this loop branches from after its start.
-    cmp %rcx, %rbx
+    cmp %rcx, %rax
     jb .Lcf_mismatch
+    push %rax                       # save while-patch
     mov %rcx, %rax                  # RAX = begin-addr
-    push %rbx                       # save while-patch
     call compile_branch_back        # JMP back to begin
     pop %rax                        # RAX = while-patch
     call patch_forward              # patch WHILE's JZ to the code pointer
@@ -6501,8 +6505,8 @@ forth_noname:
     call build_header_anon          # fails only if a definition is still open
     jc .Lnoname_done                # ...in which case touch nothing
 
-    # Tag Flags2: anonymous definition (RBX = new entry)
-    movb $T_NONAME, 9(%rbx)
+    # Tag Flags2: anonymous definition (LATEST = new entry)
+    movb $T_NONAME, 9(%r12)
 
     # Push xt (the code pointer = code area)
     DPUSH %r13
@@ -6520,48 +6524,14 @@ forth_noname:
     ret
 
 # ---------- ?DO ----------
-# ?DO ( limit index -- ) (R: -- limit index)  IMMEDIATE, COMPILE_ONLY
+# ?DO ( limit index -- ) (R: -- x1 x2)  IMMEDIATE, COMPILE_ONLY
 # Skips the loop body if limit == index. In BasicForth this is the SAME code
-# DO emits (see compile_do_inline) — both zero-trip on equal bounds; ?DO is
-# kept as the standard, portable spelling.
-# Compiles: compare-and-branch-equal-forward, then push to return stack.
-# The forward branch is patched by LOOP/+LOOP (same as DO's skip-patch).
+# DO emits — both zero-trip on equal bounds; ?DO is kept as the standard,
+# portable spelling.
 .balign 16
 .global forth_question_do
 forth_question_do:
-    # Compile ?DO inline code:
-    # Phase 1: Load limit and index, pop from data stack
-    # Phase 2: Compare — if equal, branch forward (skip loop body entirely)
-    # Phase 3: Push limit and index to return stack
-    call compile_question_do_inline # RAX = skip-patch address
-    incq do_depth(%rip)
-    sub $6*CELL, %r15
-    mov %r14, 5*CELL(%r15)          # what was the top
-    mov %rax, 4*CELL(%r15)          # skip-patch address
-    movq $CF_ORIG, 3*CELL(%r15)     # tag
-    mov leave_count(%rip), %rax
-    mov %rax, 2*CELL(%r15)
-    movq $CF_LEAVE, CELL(%r15)      # tag
-    mov %r13, (%r15)                # body address = the code pointer
-    movq $CF_DEST, %r14             # tag
-    ret
-
-# compile_question_do_inline — emit ?DO's inline code (25 bytes).
-# Byte-identical to compile_do_inline: compare and branch BEFORE pushing to
-# return stack, so an equal-bounds loop is skipped with a clean return stack.
-# Returns: RAX = address of JE offset field (for LOOP to patch).
-compile_question_do_inline:
-    CHECK_CODE 25
-    movl $0x49F0894C, 0(%r13)       # mov %r14, %rax         (index)
-    movl $0x8B4D178B, 4(%r13)       # mov (%r15), %rdx       (limit)
-    movl $0x83490877, 8(%r13)       # mov 8(%r15), %r14      (the new top)
-    movl $0x394810C7, 12(%r13)      # add $16, %r15 ; cmp %rax, %rdx
-    movl $0x00840FC2, 16(%r13)      # je rel32               (skip if equal)
-    movl $0, 19(%r13)               # placeholder offset
-    movw $0x5052, 23(%r13)          # push %rdx (limit) ; push %rax (index)
-    lea 19(%r13), %rax              # RAX = JE offset field address
-    add $25, %r13
-    ret
+    jmp forth_do
 
 # ---------- WORDS ----------
 # WORDS ( -- )
@@ -7770,7 +7740,8 @@ forth_source:
 #   [ 80] file_name_addr [ 88] il_rsp        [ 96] source_id
 #   [104] name_end       [112] (padding)     [120] to_in
 #   [128] source_len     [136] source_addr   [144] LATEST
-#   [152] saved LP       [160] saved DSP     [168] CATCH's return address
+#   [152] saved LP       [160] saved DSP     [168] RBX, and
+#   [176] RBP: the loop that was running     [184] CATCH's return address
 .equ CATCH_SOURCE, 17*CELL          # the interpreter's part: [8] up to [144]
 
 # The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
@@ -8455,6 +8426,8 @@ forth_thread_tramp_addr:
 .global forth_catch
 forth_catch:
     DPOP %rax                       # xt
+    push %rbp                       # frame: the loop that is running (DO). THROW
+    push %rbx                       #   may leave loops that would put these back
     push %r15                       # frame: data-stack pointer
     # Frame: locals pointer. The one place a saved LP is unavoidable -- every
     # other release is a compile-time add of a known frame size, but THROW
@@ -8498,8 +8471,8 @@ forth_catch:
     mov %rsp, %fs:handler@tpoff
     call *%rax
     popq %fs:handler@tpoff              # normal return: unlink the frame,
-    add $CATCH_SOURCE+3*CELL, %rsp  #   discard the snapshot (globals are live)
-                                    #   with LATEST, LP and DSP above it
+    add $CATCH_SOURCE+5*CELL, %rsp  #   discard the snapshot (globals are live)
+                                    #   with LATEST, LP, DSP and the loop above it
     DPUSH $0                        # report success
     ret
 
@@ -8605,6 +8578,8 @@ throw_rax:                          # break_entry joins here, with n in RAX
     pop %rcx                        # restore LP saved by CATCH: releases every
     mov %rcx, %fs:lp@tpoff          #   frame opened inside the caught word
     pop %r15                        # restore DSP saved by CATCH
+    pop %rbx                        # and its loop
+    pop %rbp
     sub $CELL, %r15                 # push n: the top then is still in the cell
     mov %rax, %r14                  #   that CATCH took the xt's place from
 .Lthrow_noop:
@@ -9169,93 +9144,92 @@ forth_dot_quote:
     ret
 
 # ---------- DO / LOOP / +LOOP / I / J / UNLOOP ----------
-# All IMMEDIATE + COMPILE_ONLY. Compile inline machine code that
-# manipulates the return stack for counted loops.
-# Return stack layout during loop: [RSP]=index, [RSP+8]=limit
+# All IMMEDIATE + COMPILE_ONLY. They compile the code of a counted loop in place.
+#
+# While a loop runs its two numbers are in registers:
+#
+#   RBP = offset = limit - 2^63
+#   RBX = biased = index - offset
+#
+# So the index is RBX + RBP, and RBX goes over from the largest number to the
+# smallest just where the index goes from limit-1 to limit. That is an overflow, in
+# either direction, and it is the end of the loop: one add and one branch.
+#
+# DO saves the two registers on the return stack before it loads them, and every way
+# out of the loop takes them back: the end of LOOP and +LOOP, LEAVE and UNLOOP. So
+# they belong to the innermost loop that is running, in whichever word that is, and
+# to a definition they are callee-saved, as they are in the SysV ABI. Every
+# primitive has to leave them as they were, too: tests/check_kept_registers.py.
+#
+# Return stack during a loop, two cells: [RSP] = RBX and [RSP+8] = RBP of the loop
+# around it, which J adds up.
 
-# compile_do_inline — emit DO's inline code (25 bytes).
+# lay_code — copy ECX bytes of code from RSI to the code pointer.
+# Clobbers RCX, RSI, RDI.
+lay_code:
+    mov %r13, %rdi
+    cld
+    rep movsb
+    mov %rdi, %r13
+    ret
+
+# compile_do_inline — emit the code of DO and ?DO (39 bytes). It branches before it
+# saves the registers, so a loop with equal bounds is skipped with nothing to undo.
 # Returns: RAX = address of JE offset field (for LOOP to patch).
 compile_do_inline:
-    CHECK_CODE 25
-    movl $0x49F0894C, 0(%r13)       # mov %r14, %rax         (index)
-    movl $0x8B4D178B, 4(%r13)       # mov (%r15), %rdx       (limit)
-    movl $0x83490877, 8(%r13)       # mov 8(%r15), %r14      (the new top)
-    movl $0x394810C7, 12(%r13)      # add $16, %r15 ; cmp %rax, %rdx
-    movl $0x00840FC2, 16(%r13)      # je rel32               (skip if equal)
-    movl $0, 19(%r13)               # placeholder offset
-    movw $0x5052, 23(%r13)          # push %rdx (limit) ; push %rax (index)
-    lea 19(%r13), %rax              # RAX = JE offset field address
-    add $25, %r13
+    CHECK_CODE .Ldo_code_end-.Ldo_code
+    lea .Ldo_code_skip-.Ldo_code(%r13), %rax
+    lea .Ldo_code(%rip), %rsi
+    mov $.Ldo_code_end - .Ldo_code, %ecx
+    jmp lay_code
+.Ldo_code:
+    mov %r14, %rax                  # index
+    mov (%r15), %rdx                # limit
+    mov CELL(%r15), %r14            # the new top
+    add $2*CELL, %r15
+    cmp %rax, %rdx
+    .byte 0x0F, 0x84                # je rel32: skip if equal
+.Ldo_code_skip:
+    .long 0
+    push %rbp
+    push %rbx
+    mov %rdx, %rbp
+    btc $63, %rbp                   # offset = limit - 2^63
+    mov %rax, %rbx
+    sub %rbp, %rbx                  # biased = index - offset
+.Ldo_code_end:
+
+# What LOOP and +LOOP add. The branch after it goes by the overflow of the ADD, and
+# neither MOV nor LEA changes the flags.
+.Lloop_code:
+    add $1, %rbx
+.Lloop_code_end:
+.Lplus_loop_code:
+    add %r14, %rbx
+    mov (%r15), %r14                # the step comes off
+    lea CELL(%r15), %r15
+.Lplus_loop_code_end:
+
+# The registers of the loop around come back: UNLOOP, and the end of a loop.
+.equ UNLOOP_CODE, 0x5D5B            # pop %rbx ; pop %rbp
+
+# compile_loop_end — emit the end of a loop: the bytes at RSI, ECX of them (.Lloop_code
+# or .Lplus_loop_code), the branch back and what the loop does when it is over.
+# LOOP is 12 bytes, +LOOP 18.  Input: RAX = loop body address (backward target).
+compile_loop_end:
+    push %rcx
+    CHECK_CODE .Lplus_loop_code_end-.Lplus_loop_code+8
+    pop %rcx
+    call lay_code
+    movw $0x810F, 0(%r13)           # jno rel32
+    lea 6(%r13), %rcx               # address after it
+    sub %rcx, %rax                  # offset = target - after
+    mov %eax, 2(%r13)
+    movw $UNLOOP_CODE, 6(%r13)
+    add $8, %r13
     ret
 
-# compile_loop_inline — emit LOOP's inline code (17 bytes).
-# Input: RAX = loop body address (backward target).
-compile_loop_inline:
-    CHECK_CODE 17
-    movb $0x58, 0(%r13)            # pop %rax (index)
-    movb $0x5A, 1(%r13)            # pop %rdx (limit)
-    movb $0x48, 2(%r13)            # inc %rax
-    movb $0xFF, 3(%r13)
-    movb $0xC0, 4(%r13)
-    movb $0x48, 5(%r13)            # cmp %rdx, %rax
-    movb $0x39, 6(%r13)
-    movb $0xC2, 7(%r13)
-    movb $0x74, 8(%r13)            # je +7 (skip push+push+jmp)
-    movb $0x07, 9(%r13)
-    movb $0x52, 10(%r13)           # push %rdx (limit)
-    movb $0x50, 11(%r13)           # push %rax (index)
-    movb $0xE9, 12(%r13)           # jmp rel32
-    lea 17(%r13), %rcx             # address after jmp
-    sub %rcx, %rax                 # offset = target - after
-    mov %eax, 13(%r13)
-    add $17, %r13
-    ret
-
-# compile_plus_loop_inline — emit +LOOP's inline code (36 bytes).
-# Input: RAX = loop body address (backward target).
-# Uses boundary-crossing detection: exit when (old-limit) XOR (new-limit)
-# has the sign bit set (index crossed the limit in either direction).
-compile_plus_loop_inline:
-    CHECK_CODE 36
-    movb $0x58, 0(%r13)            # pop %rax (old index)
-    movb $0x5A, 1(%r13)            # pop %rdx (limit)
-    movb $0x48, 2(%r13)             # mov %rax, %rsi  (save old index)
-    movb $0x89, 3(%r13)
-    movb $0xC6, 4(%r13)
-    movb $0x48, 5(%r13)             # sub %rdx, %rsi  (old - limit)
-    movb $0x29, 6(%r13)
-    movb $0xD6, 7(%r13)
-    movb $0x4C, 8(%r13)             # add %r14, %rax  (new index)
-    movb $0x01, 9(%r13)
-    movb $0xF0, 10(%r13)
-    movb $0x4D, 11(%r13)            # mov (%r15), %r14  (pop increment)
-    movb $0x8B, 12(%r13)
-    movb $0x37, 13(%r13)
-    movb $0x49, 14(%r13)            # add $8, %r15
-    movb $0x83, 15(%r13)
-    movb $0xC7, 16(%r13)
-    movb $0x08, 17(%r13)
-    movb $0x48, 18(%r13)           # mov %rax, %rdi  (new index copy)
-    movb $0x89, 19(%r13)
-    movb $0xC7, 20(%r13)
-    movb $0x48, 21(%r13)           # sub %rdx, %rdi  (new - limit)
-    movb $0x29, 22(%r13)
-    movb $0xD7, 23(%r13)
-    movb $0x48, 24(%r13)           # xor %rdi, %rsi  (cross check)
-    movb $0x31, 25(%r13)
-    movb $0xFE, 26(%r13)
-    movb $0x78, 27(%r13)           # js +7  (sign set → boundary crossed)
-    movb $0x07, 28(%r13)
-    movb $0x52, 29(%r13)           # push %rdx (limit)
-    movb $0x50, 30(%r13)           # push %rax (new index)
-    movb $0xE9, 31(%r13)           # jmp rel32
-    lea 36(%r13), %rcx
-    sub %rcx, %rax
-    mov %eax, 32(%r13)
-    add $36, %r13
-    ret
-
-# DO ( limit index -- ) (R: -- limit index)  IMMEDIATE, COMPILE_ONLY
+# DO ( limit index -- ) (R: -- x1 x2)  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_do
 forth_do:
@@ -9272,122 +9246,65 @@ forth_do:
     movq $CF_DEST, %r14             # tag
     ret
 
-# LOOP ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
+# LOOP ( -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_loop
 forth_loop:
-    mov $CF_DEST, %rax
-    call cf_check_tag
-    DROPN 1                         # drop tag
-    DPOP %rax                       # body address
-    push %rax                       # save body address
-    mov $CF_LEAVE, %rax
-    call cf_check_tag
-    DROPN 1                         # drop tag
-    DPOP %rax                       # saved leave count
-    push %rax                       # save it
-    mov $CF_ORIG, %rax
-    call cf_check_tag
-    DROPN 1                         # drop tag
-    DPOP %rbx                       # skip-patch address
-    pop %rcx                        # saved leave count
-    pop %rax                        # body address
-    push %rcx                       # re-save leave count
-    push %rbx                       # save skip-patch
-    call compile_loop_inline
-    pop %rax                        # skip-patch
-    call patch_forward              # patch DO's JE to the code pointer
-    # Patch all LEAVEs for this loop
-    mov leave_count(%rip), %rbx     # current count
-    pop %rcx                        # saved leave count (from DO)
-    push %rcx                       # keep for restore
-    cmp %rcx, %rbx
-    je .Lloop_leave_done
-    lea leave_stack(%rip), %rdx
-.Lloop_leave_patch:
-    dec %rbx
-    mov (%rdx,%rbx,8), %rax
-    push %rbx
-    push %rcx
-    push %rdx
-    call patch_forward
-    pop %rdx
-    pop %rcx
-    pop %rbx
-    cmp %rcx, %rbx
-    jne .Lloop_leave_patch
-.Lloop_leave_done:
-    pop %rax                        # restore saved leave count
-    mov %rax, leave_count(%rip)
-    decq do_depth(%rip)
-    ret
+    lea .Lloop_code(%rip), %rsi
+    mov $.Lloop_code_end - .Lloop_code, %ecx
+    jmp close_loop
 
-# +LOOP ( n -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
+# +LOOP ( n -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_plus_loop
 forth_plus_loop:
+    lea .Lplus_loop_code(%rip), %rsi
+    mov $.Lplus_loop_code_end - .Lplus_loop_code, %ecx
+    # fall through
+
+# close_loop — the rest of LOOP and +LOOP. RSI and ECX are for compile_loop_end.
+close_loop:
+    push %rbx
     mov $CF_DEST, %rax
     call cf_check_tag
+    DROPN 1                         # drop tag
+    push %r14                       # body address
     DROPN 1
-    DPOP %rax
-    push %rax
     mov $CF_LEAVE, %rax
     call cf_check_tag
-    DROPN 1
-    DPOP %rax                       # saved leave count
-    push %rax
+    DROPN 1                         # drop tag
+    DPOP %rbx                       # saved leave count
     mov $CF_ORIG, %rax
     call cf_check_tag
-    DROPN 1
-    DPOP %rbx
-    pop %rcx                        # saved leave count
+    DROPN 1                         # drop tag
     pop %rax                        # body address
-    push %rcx
-    push %rbx                       # skip-patch
-    call compile_plus_loop_inline
-    pop %rax                        # skip-patch
-    call patch_forward
-    # Patch all LEAVEs for this loop
-    mov leave_count(%rip), %rbx
-    pop %rcx                        # saved leave count
-    push %rcx
-    cmp %rcx, %rbx
-    je .Lploop_leave_done
-    lea leave_stack(%rip), %rdx
-.Lploop_leave_patch:
-    dec %rbx
-    mov (%rdx,%rbx,8), %rax
-    push %rbx
-    push %rcx
-    push %rdx
-    call patch_forward
-    pop %rdx
-    pop %rcx
-    pop %rbx
-    cmp %rcx, %rbx
-    jne .Lploop_leave_patch
-.Lploop_leave_done:
-    pop %rax
+    call compile_loop_end
+    DPOP %rax                       # skip-patch address
+    call patch_forward              # patch DO's JE to the code pointer
+    # Patch all LEAVEs for this loop, down to the count that DO saved
+1:  mov leave_count(%rip), %rax
+    cmp %rbx, %rax
+    je 2f
+    dec %rax
     mov %rax, leave_count(%rip)
-    decq do_depth(%rip)
+    lea leave_stack(%rip), %rdx
+    mov (%rdx,%rax,8), %rax
+    call patch_forward
+    jmp 1b
+2:  decq do_depth(%rip)
+    pop %rbx
     ret
 
 # I ( -- index )  IMMEDIATE, COMPILE_ONLY
+# With no loop open here it is the index of the loop that is running, in the word that
+# called this one or further up. It reads no return address, so tail calls are not
+# its concern.
 .balign 16
 .global forth_i
 forth_i:
     CHECK_CODE 11
-    mov do_depth(%rip), %rax        # with no loop open it reads the return
-    sub tail_unloops(%rip), %rax    #   address
-    cmp $1, %rax
-    jge 1f
-    movq $1, tail_unclean(%rip)
-1:
     call lay_save_top               # sub $8, %r15 ; mov %r14, (%r15)
-    movb $0x4C, 0(%r13)             # mov (%rsp), %r14
-    movb $0x8B, 1(%r13)
-    movb $0x34, 2(%r13)
-    movb $0x24, 3(%r13)
+    movl $0x2B348D4C, 0(%r13)       # lea (%rbx,%rbp), %r14
     add $4, %r13
     DEPTH_MARK
     ret
@@ -9396,24 +9313,22 @@ forth_i:
 .balign 16
 .global forth_j
 forth_j:
-    CHECK_CODE 12
-    mov do_depth(%rip), %rax        # likewise, unless two loops are open
-    sub tail_unloops(%rip), %rax
-    cmp $2, %rax
+    CHECK_CODE 16
+    mov do_depth(%rip), %rax        # with no loop open it reads the return
+    sub tail_unloops(%rip), %rax    #   address
+    cmp $1, %rax
     jge 1f
     movq $1, tail_unclean(%rip)
 1:
     call lay_save_top               # sub $8, %r15 ; mov %r14, (%r15)
-    movb $0x4C, 0(%r13)             # mov 16(%rsp), %r14
-    movb $0x8B, 1(%r13)
-    movb $0x74, 2(%r13)
-    movb $0x24, 3(%r13)
-    movb $0x10, 4(%r13)
-    add $5, %r13
+    movl $0x24348B4C, 0(%r13)       # mov (%rsp), %r14
+    movl $0x2474034C, 4(%r13)       # add 8(%rsp), %r14
+    movb $0x08, 8(%r13)
+    add $9, %r13
     DEPTH_MARK
     ret
 
-# LEAVE ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
+# LEAVE ( -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 # Emit UNLOOP + forward JMP. Store patch address in leave_stack.
 .balign 16
 .global forth_leave
@@ -9422,12 +9337,9 @@ forth_leave:
     je .Lcf_mismatch                # no — trigger mismatch error
     cmpq $MAX_LEAVES, leave_count(%rip)
     jae .Lleave_full                # no room to note another
-    CHECK_CODE 4                    # UNLOOP = 4 bytes (compile_branch does its own CHECK_CODE)
-    movb $0x48, 0(%r13)            # add $16, %rsp  (UNLOOP inline)
-    movb $0x83, 1(%r13)
-    movb $0xC4, 2(%r13)
-    movb $0x10, 3(%r13)
-    add $4, %r13
+    CHECK_CODE 2                    # UNLOOP (compile_branch does its own CHECK_CODE)
+    movw $UNLOOP_CODE, (%r13)
+    add $2, %r13
     call compile_branch             # RAX = patch address of forward JMP
     mov leave_count(%rip), %rcx
     lea leave_stack(%rip), %rdx
@@ -9441,22 +9353,19 @@ forth_leave:
     movq $msg_leave_full_len, err_pfx_len(%rip)
     jmp .Lcf_abort
 
-# UNLOOP ( -- ) (R: limit index -- )  IMMEDIATE, COMPILE_ONLY
+# UNLOOP ( -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_unloop
 forth_unloop:
-    CHECK_CODE 4
+    CHECK_CODE 2
     incq tail_unloops(%rip)         # one more than the loops open here takes
     mov do_depth(%rip), %rax        #   return addresses off
     cmp %rax, tail_unloops(%rip)
     jbe 1f
     movq $1, tail_unclean(%rip)
 1:
-    movb $0x48, 0(%r13)            # add $16, %rsp
-    movb $0x83, 1(%r13)
-    movb $0xC4, 2(%r13)
-    movb $0x10, 3(%r13)
-    add $4, %r13
+    movw $UNLOOP_CODE, (%r13)
+    add $2, %r13
     ret
 
 # ---------- CMOVE, CMOVE>, MOVE, FILL ----------
