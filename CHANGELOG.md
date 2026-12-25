@@ -10,6 +10,43 @@ middle of the screen in changing colors until a key is pressed. This is
 that program, with the same words in the same order and a comment for
 each part. `basicforth examples/intro.fs` runs it.
 
+### Fixed: a bad address and a full return stack no longer end the session
+
+`0 @`, a store to an address that is not there, `execute` of a number,
+and a return to something that was never a return address now print
+`invalid memory address`. Recursion that never ends, or `>r` in a loop,
+prints `return stack overflow`. Both then go to the prompt the way a
+stack underflow does: stacks empty, definitions kept. Before, each ended
+BasicForth with a segmentation fault.
+
+    > 0 @
+    invalid memory address
+    > : t recurse 1+ ; t
+    return stack overflow
+    > 1 2 + .
+    3  ok
+
+- `catch` does not see these, as it does not see a stack underflow.
+- A fault inside a C library called through the FFI still ends the
+  process: the library may hold a lock or be halfway through an update.
+
+### Changed: a fault in a worker thread ends that thread, not the process
+
+A worker that underflows or overflows a stack, fills its return stack or
+uses a bad address prints the message and ends. `join` gives the code
+Forth 2012 has for it: -3 stack overflow, -4 stack underflow, -5 return
+stack overflow, -9 invalid memory address. Before, any of these in a
+worker ended BasicForth. A lock the worker held stays held, as with an
+uncaught `throw`.
+
+### Changed: `true`, `false` and `bl` are constants
+
+They were colon words, and `true` was the most called word in `core.fs`
+(126 calls). As constants they compile to a number in place, which the
+optimizer can fold into the word after it. `see true` shows
+`-1 constant TRUE`. The compiled code of `core.fs` is 1.1 KB longer. The
+seven benchmark programs and start-up run as before on both machines.
+
 ## v0.28.0 — 2026-12-24
 
 Three changes to compiled code, each with its own entry below. Together,

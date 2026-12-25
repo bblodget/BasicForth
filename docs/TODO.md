@@ -447,6 +447,16 @@ carry no such limit and run in parallel freely.
       and `core.fs` grew by the CORE EXT words. Measure where loading
       `core.fs` spends its time before it grows further.
 
+- [ ] **Left by the memory-fault fix (2026-12-24).** `catch` sees none
+      of the faults that go to the prompt (stack underflow, a bad
+      address, a full return stack); they are not throws. A fault inside
+      C code (SDL3, libc) still ends the process, since the library may
+      hold a lock. An illegal instruction (running garbage inside the
+      code region) is not handled. With `ulimit -s unlimited` a
+      recursion that never ends takes memory until the system has no
+      more; not tried. `0 10 type` prints nothing and says ` ok`: the
+      kernel refuses the address, so there is no fault.
+
 - [ ] **Seen by the workers and left.** `word` drops a space or a tab
       after a name where `s"` drops only a space. `(nt-by-name)` answers
       true for an empty name (`action-of` does not check first). A
@@ -454,10 +464,7 @@ carry no such limit and run in parallel freely.
       the next key with it. Three `help` tests are skipped under qemu as
       too slow and may be affordable now. `help find` does not say that
       `find` answers -2 for a compile-only word. `save` does not record
-      what `defer!` did. A return stack that overflows kills the
-      process with a segmentation fault where the data stack reports and
-      returns to the prompt: `: t 1 2 begin dup >r again ; t`. So does
-      `0 @`.
+      what `defer!` did.
 
 - [x] **`[ENGINE]` Engine plan, step 4: tail calls. DONE 2026-12-22.**
       A definition whose last thing is a call ends in a jump, by the

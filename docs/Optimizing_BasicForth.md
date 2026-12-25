@@ -736,6 +736,34 @@ busier than when the baseline in the scoreboard was saved.
 - **`mandel` gained from `2*` alone.** Its own three short words are
   still called.
 
+### 17. Three Constants
+
+Counting the references in the compiled code of `core.fs` showed `true`
+as its most called word: 126 calls to `: true -1 ;`, and 25 to `bl`.
+`true`, `false` and `bl` became constants, which compile to a number in
+place.
+
+| | startup | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|---|
+| Laptop, before | 11.8 | 18.6 | 26.1 | 2.11 | 30.4 | 10.6 | 38.0 | 126.6 |
+| Laptop, after | 11.7 | 18.7 | 26.8 | 1.97 | 30.2 | 10.9 | 38.5 | 125.2 |
+| Pi, before | 48.0 | 103.5 | 221.9 | 15.4 | 237.0 | 54.8 | 167.8 | 647.5 |
+| Pi, after | 48.6 | 102.0 | 222.2 | 15.0 | 239.7 | 53.9 | 167.3 | 646.4 |
+
+Medians in ms: the programs from three runs of each build in turn,
+start-up from 150 starts of each in turn (300 on the laptop). The
+laptop's "after" build also has the fault handler of the same day.
+
+- **Nothing moved.** Every difference is inside the spread of the runs.
+  None of the seven programs calls `true` or `bl` in its inner loop, and
+  start-up does not either.
+- **The code of `core.fs` is 1,152 bytes longer** (100,042 to 101,194 on
+  x86-64): a number in place is longer than a call.
+- **Why it was kept:** a number in place can be folded into the word
+  after it, and a call cannot.
+- **A count of calls in the code is not a count of calls made.** The
+  profile of step 16 found what was worth doing; this count did not.
+
 ## Still Open
 
 - **A short colon word is still called.** With `descale`, `fx*` and
@@ -744,7 +772,7 @@ busier than when the baseline in the scoreboard was saved.
 - **Three probes in a byte loop helped the Pi** (step 14). A loop of that
   shape in a program may be a few percent slower there without them.
 - **`cd16sim` is 3% slower on the Pi after step 7.** Not explained.
-- **Still called, and short:** `cells`, `cell+` and `u>` are colon words.
+- **Still called, and short:** `base`, `>in`, `state` and `?dup`.
   `and if` still makes a flag and tests it.
 
 ## Against Gforth
