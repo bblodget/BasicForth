@@ -418,8 +418,18 @@ carry no such limit and run in parallel freely.
     - **`fib` on the laptop went from 20.8 ms to 24.1** with the same
       instructions at another address: `core.fs` is shorter.
     - **`cd16sim` on the Pi went from 81.9 ms to 86.2** (runs 85.0,
-      81.9, 81.3 before and 86.2, 85.9, 86.9 after). It has three uses
-      of `i`. Not explained; see the item on where it sits.
+      81.9, 81.3 before and 86.2, 85.9, 86.9 after). Looked at
+      2026-12-25: the only words of it that compile differently are six
+      that store a known 0, where `mov x9, #0` and a store of X9 became
+      a store of XZR, one instruction less each time (`getopcd` 528
+      bytes to 396, the largest `process` 2028 to 1944). Nothing else in
+      them changed, so what follows each store sits 4 bytes sooner.
+      With all code moved by 0, 16, 32 and 48 bytes, three rounds, the
+      old build took 84.2, 82.4, 81.3 and 80.7 ms and the new one 87.4,
+      86.1, 84.1 and 82.6: 2 to 3 ms apart at each, and 4 ms from one
+      placement to another in either. Moving whole words does not undo
+      it; where code sits inside a word is not something the compiler
+      chooses yet. See the item on where `cd16sim` sits.
   - **HERE and LATEST out of their registers.** A large edit: `%r13` is on about 420 lines of the
     x86-64 `core.s`.
   - **A C function declared with its stack comment,** as in
