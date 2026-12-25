@@ -184,7 +184,8 @@ DOES> is IMMEDIATE, so it executes during compilation. It:
 1. Compiles `CALL/BL forth_does_runtime` — the runtime helper below
 2. Compiles epilog+RET — ends the defining word's normal code path
 3. On ARM64: compiles a prolog (STP) for the does-body
-4. Returns — subsequent words compile into the does-body
+4. Starts the list of what the does-body is made of (see "The Code After does>" in
+   [Compiler.md](Compiler.md)), and returns — subsequent words compile into the does-body
 5. `;` closes the does-body as it does any definition: epilog+RET, or a jump to
    the last word called. The RET of step 2 is never a jump: `(does>)` finds the
    does-body right behind it.
@@ -197,7 +198,8 @@ The `(does>)` runtime helper:
 2. Finds the record of LATEST, the most recently defined word
 3. Stores the does-body address in the record's second cell
 4. Sets the word's type code to `T_DOES`, so a reference compiled from then on
-   pushes the data field address and calls the does-body
+   pushes the data field address and calls the does-body, or has what a short does-body
+   is made of in place of the call
 5. Returns normally to the defining word's caller
 
 No code is written. The stub is the same before and after, so an xt taken earlier
@@ -227,7 +229,9 @@ CALL forth_comma          ; ,
 CALL forth_does_runtime   ; (DOES>) runtime helper
 RET                       ; end of defining word's normal path
 ; ---- does-body starts here ----
-JMP forth_fetch           ; @, the last call, so ; compiles a jump
+MOV (%r15), %rax          ; @, copied in place: its probe...
+MOV (%r14), %r14          ; ...and the fetch
+RET
 ```
 
 **ARM64:**
@@ -240,8 +244,10 @@ LDP X29, X30, [SP], #16     ; defining word epilog
 RET                           ; end of defining word's normal path
 ; ---- does-body starts here ----
 STP X29, X30, [SP, #-16]!   ; does-body prolog
+LDR XZR, [X19]              ; @, copied in place: its probe...
+LDR X20, [X20]              ; ...and the fetch
 LDP X29, X30, [SP], #16     ; does-body epilog
-B forth_fetch                 ; @, the last call, so ; compiles a jump
+RET
 ```
 
 ### The Record, Before and After
@@ -278,9 +284,17 @@ The does-body is a standalone subroutine. On ARM64, the stub leaves X30 alone, s
 the does-body receives the caller's return address and can save/restore it with its
 own prolog/epilog.
 
-A definition that uses `answer` pushes the data field address itself and calls
-the does-body, which cannot tell the difference: the stack is the same, and it
-returns to the definition.
+**A definition that uses `answer` does not run the stub.** It pushes the data field
+address itself and calls the does-body, which cannot tell the difference: the stack is
+the same, and it returns to the definition.
+
+**A short does-body is not called either.** If it is no more than eight numbers and words,
+with no control flow, local or string in it, a definition that uses the child gets the
+does-body compiled in place, as if it had been typed after the address. `answer` in a
+definition is one load. Put `[ ]` in the does-body to have it called. "The Code After
+does>" in [Compiler.md](Compiler.md) has the rules. The list of what the does-body is made of
+is kept behind the header of the defining word, and the does-body is there in any case, for
+`execute` and the prompt.
 
 ## Word Reference
 

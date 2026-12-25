@@ -111,6 +111,28 @@ unlike a primitive a short word has no bytes of its own to compare with, since w
 depends on what is around them. `see` shows the word that was typed. A word that
 has `[ ]` in it is always called, for a listing with the calls in it.
 
+**The code after a `does>` is compiled in place as well, if it is short,** in a word that
+uses a child (see "The Code After does>" there). The listing names the child, by the address of
+its body, and shows no `\ does> of`:
+
+```
+> : mask ( n <name> -- )  create ,  does> @ and ;
+ ok
+> $FF mask &lo
+ ok
+> : low ( n -- u )  &lo ;
+ ok
+> dis low
+low: 25 bytes at 004602A0 (dictionary)
+  4602a0:  49 83 ef 08           sub    $0x8,%r15
+  4602a4:  4d 89 37              mov    %r14,(%r15)
+  4602a7:  4c 8b 35 22 c5 3e 05  mov    0x53ec522(%rip),%r14        # 0x584c7d0  \ &lo
+  4602ae:  4d 23 37              and    (%r15),%r14  \ and
+  4602b1:  49 83 c7 08           add    $0x8,%r15
+  4602b5:  49 8b 07              mov    (%r15),%rax
+  4602b8:  c3                    ret
+```
+
 **A definition may end in a jump, with no return.** A call in the last place is
 compiled as a jump to the word (see docs/Compiler.md, "Tail Calls"), and the
 listing names it as it does a call. There is a `ret` when the last thing is not
@@ -179,7 +201,7 @@ t: 35 bytes at 0045D390 (dictionary)
 | the body of a `create`d or `does>` word | `\ name` |
 | the cell of a value or a deferred word | `\ name` |
 | further into the body of a `create`d word | `\ name + 16`, in bytes |
-| the middle of another word: the code after its `does>` | `\ does> of name` |
+| the middle of another word: the code after its `does>`, where that is called | `\ does> of name` |
 
 A constant leaves only its number, so its name is not shown. A number that
 happens to equal one of these addresses is named as if it were one. The body of a

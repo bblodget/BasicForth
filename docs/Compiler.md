@@ -177,7 +177,7 @@ as everything else does, by the address in front of the word's code.
 | `create`, `variable` | push the body's address, an immediate | 13 | 12 |
 | value | load its cell, push that | 14 | 12 |
 | deferred word | call through its cell | 6 | 12 |
-| `does>` word | push the body's address, call the code after `does>` | 18 | 16 |
+| `does>` word | push the body's address, call the code after `does>`. If that is short there is [no call](#the-code-after-does) | 18 | 16 |
 
 ```
 x86-64                               ARM64
@@ -214,7 +214,8 @@ LATEST, so any older word is settled and safe to compile in place. Inside a
 definition LATEST is the definition itself, and `create` is refused until it
 ends, so the case comes up only for code that sets `state` by hand.
 
-A constant's number and a body's address wait like a number that was typed, so
+A constant's number and a body's address wait like a number that was typed, and so does
+the body's address of a `does>` word that is not called, so
 the shapes above are what they compile to when the next word has no use for
 them.
 
@@ -446,13 +447,14 @@ is given back with the header, by a `marker`, an error or the end of a session.
   that caller there. That leaves out the return stack words, `execute`, a deferred word,
   and any word that calls one that is not clean.
 
-A `:noname`, a deferred word and a `does>` word have no list.
+A `:noname` and a deferred word have no list. A word with a `does>` has one of the
+[code after it](#the-code-after-does).
 
 **There is no table of what is not allowed.** `:` starts an empty list, and
 `body_count` is -1 at any other time. It becomes -1, which is for good, when the
 interpreter runs an immediate word other than `(` `\` and `;`, when there are too many
 items, and when the code pointer is not where the last item left it (`body_at`). So code
-that came from anywhere else rules the word out.
+that came from anywhere else rules the word out. `does>` alone starts a list again.
 
 **These stay calls:**
 
@@ -472,11 +474,70 @@ cannot name the word they came from.
 On the laptop `mandel` takes about 0.83 of the time it takes with calls and `cd16sim` 0.74,
 and `core.fs` is 111 KB of code where calls would make it 101 KB.
 
+### The Code After does>
+
+The code that a defining word has after its `does>` is compiled in place too, in a
+reference to a child, if it is as short as a short word. The address of the child's body
+waits, as that of a `create`d word does, and what the code is made of follows it:
+
+```
+: mask ( n <name> -- )  create ,  does> @ and ;     $FF mask &lo
+: low? ( n -- f )  &lo 5 < ;
+
+low? on x86-64, up to the compare    low? on ARM64, behind the NOP
+  sub  $8,%r15                         str  x20, [x19, #-8]!
+  mov  %r14,(%r15)                     adrp x10, 0x585c000
+  mov  0x53ec522(%rip),%r14            ldr  x20, [x10, #2000]   \ &lo
+  and  (%r15),%r14                     ldr  xzr, [x19, #8]      \ and
+  add  $8,%r15                         ldr  x9, [x19], #8
+  mov  (%r15),%rax                     and  x20, x9, x20
+```
+
+The address went into the load that `@` is. It goes into whatever can take it, so for
+`: array create cells allot does> swap cells + ;` and `10 array a` all of `3 a @` is one
+load from `a + 24`. A child with nothing after its `does>` is its address and no more.
+
+**The list is the defining word's.** `does>` starts a new one, of the code after it
+(`body_does`), and `;` keeps that behind the header of the defining word, marked
+`BODY_DOES` and not `BODY_KEPT`, so a reference to the defining word itself is a call. A
+`marker`, an error or the end of a session gives it back with that header. No child can be
+left without it: a child is always newer than the word whose `does>` it has.
+
+**How a child finds it.** The child's record has the address of the code after the
+`does>`. `does_of` goes down the dictionary from the child to the newest word whose code
+starts at or below that address, which is the word it is in, since code is laid in order.
+`tail_judge` needs that word [as well](#which-callees-are-safe), so `compile_does_ref` goes
+by what it found. The child is read when the reference to it is compiled, so the code is
+that of the last `does>` that changed it.
+
+**Which code qualifies.** The rules are those of a short word, for what is after the
+`does>`: at most `INLINE_MAX` items, without the address; nothing else in it; and clean.
+What is in front of the `does>` can be anything. If something there is not clean, that
+does not count (`body_does` makes `tail_unclean` 2, and only what comes later makes it 1
+again).
+
+**These stay calls,** besides those of a short word:
+
+- **A child of a word with more than one `does>`,** whichever of them it has. The second
+  one ends the list for good.
+- **A child that is `immediate`,** when it is postponed.
+
+A `:noname` with a `does>` has a header, so its children are compiled in place like any
+other's. `does>` is compile-only and cannot be typed at the prompt.
+
+**A child in a short word** gives the list its address and the items of its `does>`, each
+of them one item, so the limit counts what is laid down here too. The address is the
+header of the child with `BODY_ADDRESS` added. A child that is called is one item, its
+header. The same goes for a child in the code after another `does>`.
+
+**The child itself is as it was.** `'`, `execute`, `>body`, `see` and the prompt use its
+own stub, which goes on to the one copy of the code in the defining word.
+
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
-`(optimize)` is false. Nothing waits, no primitive is copied, no short word is compiled in
-place, no probe is left out,
+`(optimize)` is false. Nothing waits, no primitive is copied, no short word or code after a
+`does>` is compiled in place, no probe is left out,
 and every definition ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
 `core.fs` loads, so the whole system is compiled that way; any other value
 leaves it on. A change while running applies to what is compiled after it.
@@ -527,7 +588,7 @@ have seen without a queue.
 | the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
 | the outer interpreter, at the end of a line | what runs between lines |
-| `compile_ref` | calls, copied primitives, values, deferred words, `does>` words. Not a short word: what it is made of comes through here itself |
+| `compile_ref` | calls, copied primitives, values, deferred words, `does>` words that are called. Not a short word or the code after a `does>`: what it is made of comes through here itself |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
 Fourteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
@@ -761,8 +822,9 @@ many return addresses as it likes.
 | colon word that is not clean | no | no |
 | primitive | yes, if it is a call | yes |
 | primitive with `F2_CALLED` | no | no |
-| `does>` child of a clean defining word | yes, to the code after `does>` | yes |
-| `does>` child of another defining word | no | no |
+| `does>` child of a clean defining word | yes, to the code after `does>`, if it is a call | yes |
+| `does>` child of another defining word, if the code after `does>` is [short](#the-code-after-does) | yes, if it is a call | yes |
+| any other `does>` child | no | no |
 | deferred word | no | no |
 | constant, `create`d word, value | there is no call | yes |
 | a bare xt, from `compile,` | no | no |
@@ -857,7 +919,8 @@ When `;` executes (it runs even in compile mode because it is IMMEDIATE):
    - x86: RET (1 byte), or JMP in place of a last CALL
    - ARM64: LDP + RET (8 bytes), or LDP + B in place of a last BL
 3. Sets F2_CLEAN if nothing in the definition ruled it out, and turns any
-   `recurse exit` in it into a jump. A short word gets its list behind the header. On
+   `recurse exit` in it into a jump. A short word, or one with short code after its
+   `does>`, gets its list behind the header. On
    ARM64, if the definition is clean and
    no call is left in it, the STP and each LDP become NOPs
 4. Calculates code length = code pointer - code start, and refuses a definition
