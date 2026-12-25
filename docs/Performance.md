@@ -129,7 +129,7 @@ and the others have none (docs/Compiler.md, "Probes Left Out").
 **A word that is called costs more.** The primitives that are too long to copy are
 called, and so are your own words, but for the short ones: a word made of up to eight others,
 with no `if` or loop in it, is compiled in place of the call (docs/Compiler.md, "Short Words
-Compiled in Place"). With `BASICFORTH_OPTIMIZE=0` every word is called.
+Compiled in Place"), and so is short code after a `does>`. With `BASICFORTH_OPTIMIZE=0` every word is called.
 The same loop with one `1+` takes 0.98 s then, so the call and its return add about
 0.6 ns to it. That is little for a word that does some work, and several times what
 the `1+` itself costs.

@@ -105,7 +105,7 @@ of them, both saved that day.
 saved the same day.
 `inline-laptop.json` and `inline-pi400.json` are the laptop and the Pi with short colon words compiled in place of a call, saved the same day. There `nop`
 and `tail3` compile nothing, so those two rows measure an empty loop.
-`does-laptop.json` is the laptop with the code after a short `does>` compiled in place too, saved the same day. There
+`does-laptop.json` and `does-pi400.json` are the laptop and the Pi with the code after a short `does>` compiled in place too, saved that night. There
 `cr8 drop` is a load and a `drop`, with no call.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of

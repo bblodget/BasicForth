@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.29.0 — 2026-12-24
+## v0.29.0 — 2026-12-25
 
 ### Changed: a short colon word is compiled in place of a call
 
@@ -29,6 +29,36 @@ optimizer then works across it, so `: t 3 square ;` compiles to a 9.
   `core.fs` compiles to more code (9.7 KB on x86-64, 7.3 KB on ARM64).
 - `fib` on the laptop measures 20.4 ms where it was 18.4, with the same
   instructions at a different address. It is unchanged on the Pi.
+
+### Changed: a short `does>` is compiled in place of a call
+
+A word made by a defining word, such as `&lo` from
+`: mask create , does> @ and ;  $FF mask &lo`, is no longer called from a
+definition that uses it when the code after `does>` is short. Its address
+and that code are compiled there, and the optimizer works across them:
+`&lo` is a load and an `and`. A child with nothing after its `does>` is
+its address, so for `: w: create -1 , does> ;  w: a` the phrase `a @` is
+one load.
+
+| | cd16sim before | cd16sim after |
+|---|---|---|
+| Laptop | 28.6 ms | 14.6 ms |
+| Pi 400 | 131.8 ms | 84.2 ms |
+
+The other six benchmarks are within 4% on the laptop and 2% on the Pi.
+Start-up is unchanged on both.
+
+- **What qualifies:** the rules of a short word, for what is after the
+  `does>`: no more than 8 items, no `if`, loop, `exit`, `recurse`, local,
+  string or other immediate word, nothing that touches a return address.
+  What is in front of the `does>` can be anything.
+- **Still called:** a child of a defining word with more than one
+  `does>`, and every child with `BASICFORTH_OPTIMIZE=0`.
+- **What you can see:** `dis` shows the child's address and the
+  instructions where the call was. `see`, `'`, `execute` and `>body` are
+  as before.
+- **To keep a call,** put `[ ]` after the `does>`:
+  `: mask create , does> [ ] @ and ;`.
 
 ### Fixed: a bad address and a full return stack no longer end the session
 
