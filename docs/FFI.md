@@ -94,7 +94,8 @@ Current limits, by design (extend when a binding needs it):
 - No callbacks (C calling back into Forth). SDL3 is poll-based, so none are
   needed for the graphics/input/audio roadmap.
 
-**No safety net:** C code trusts the arguments. A wrong count, a Forth string
+**No safety net:** C code trusts the arguments, and a fault inside it ends the
+process: only faults in Forth code come back to the prompt. A wrong count, a Forth string
 where C expects NUL-terminated, or a bad pointer will crash or corrupt the
 process. Keep the C prototype next to the binding.
 

@@ -426,6 +426,7 @@ repl_loop:
 .Lrepl_accept:
     call forth_accept               # ( c-addr max -- count )
 .Lrepl_have_line:
+    movq $0, fault_busy(%rip)           # the prompt works: see sigsegv_handler
     cmpq $0, prompt_broken(%rip)
     jne repl_broken
     # Enter printed no newline; one is owed. The next write to stdout pays it

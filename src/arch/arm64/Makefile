@@ -19,7 +19,9 @@ ifeq ($(ARCH),aarch64)
     QEMU :=
 else
     # -L: the dynamically-linked binary needs the aarch64 ld.so + libc
-    QEMU := qemu-aarch64-static -L /usr/aarch64-linux-gnu
+    # -R: reserve the program's whole address space (39 bits) for it. Without
+    # this, address 0 can be a page of qemu's own, and `0 @` reads it.
+    QEMU := qemu-aarch64-static -R 0x8000000000 -L /usr/aarch64-linux-gnu
 endif
 
 VERSION := $(shell git -C $(CURDIR)/../../.. describe --tags --dirty 2>/dev/null || echo "unknown")
@@ -57,6 +59,7 @@ main.o: main.s version.inc stack.inc ../../config.inc
 # the stack they fence would be assembled from different numbers.
 core.o: core.s stack.inc ../../config.inc
 regions.o: regions.s ../../config.inc
+platform_linux.o: platform_linux.s ../../config.inc
 
 %.o: %.s
 	$(AS) -o $@ $<

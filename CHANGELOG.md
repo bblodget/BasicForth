@@ -1,5 +1,110 @@
 # Changelog
 
+## v0.29.0 — 2026-12-25
+
+### Changed: a short colon word is compiled in place of a call
+
+A colon word made of up to 8 numbers and words, such as
+`: square dup * ;`, is no longer called from a definition that uses it:
+what it is made of is compiled there again, as if it had been typed. The
+optimizer then works across it, so `: t 3 square ;` compiles to a 9.
+
+| | mandel | cd16sim | fcp | start-up |
+|---|---|---|---|---|
+| Laptop, before | 10.4 ms | 38.6 ms | 126.3 ms | 11.7 ms |
+| Laptop, after | 8.8 ms | 28.8 ms | 122.5 ms | 11.9 ms |
+| Pi 400, before | 55.2 ms | 167.8 ms | 653.6 ms | 48.3 ms |
+| Pi 400, after | 42.0 ms | 134.1 ms | 643.5 ms | 50.2 ms |
+
+- **What qualifies:** no more than 8 items; no `if`, loop, `exit`,
+  `recurse`, local, string or other immediate word in it (comments are
+  fine); nothing that touches a return address. Anything else is called
+  as before, and so is every word with `BASICFORTH_OPTIMIZE=0`.
+- **What you can see:** `dis` shows the word's instructions where the
+  call was, and does not name the word. `see`, `'` and `execute` are as
+  before.
+- **Redefining a word** still leaves earlier definitions as they were.
+- **To keep a call,** put `[ ]` in the word: `: square [ ] dup * ;`.
+- **Start-up is 2 ms slower on the Pi** and about 1% on the laptop:
+  `core.fs` compiles to more code (9.7 KB on x86-64, 7.3 KB on ARM64).
+- `fib` on the laptop measures 20.4 ms where it was 18.4, with the same
+  instructions at a different address. It is unchanged on the Pi.
+
+### Changed: a short `does>` is compiled in place of a call
+
+A word made by a defining word, such as `&lo` from
+`: mask create , does> @ and ;  $FF mask &lo`, is no longer called from a
+definition that uses it when the code after `does>` is short. Its address
+and that code are compiled there, and the optimizer works across them:
+`&lo` is a load and an `and`. A child with nothing after its `does>` is
+its address, so for `: w: create -1 , does> ;  w: a` the phrase `a @` is
+one load.
+
+| | cd16sim before | cd16sim after |
+|---|---|---|
+| Laptop | 28.6 ms | 14.6 ms |
+| Pi 400 | 131.8 ms | 84.2 ms |
+
+The other six benchmarks are within 4% on the laptop and 2% on the Pi.
+Start-up is unchanged on both.
+
+- **What qualifies:** the rules of a short word, for what is after the
+  `does>`: no more than 8 items, no `if`, loop, `exit`, `recurse`, local,
+  string or other immediate word, nothing that touches a return address.
+  What is in front of the `does>` can be anything.
+- **Still called:** a child of a defining word with more than one
+  `does>`, and every child with `BASICFORTH_OPTIMIZE=0`.
+- **What you can see:** `dis` shows the child's address and the
+  instructions where the call was. `see`, `'`, `execute` and `>body` are
+  as before.
+- **To keep a call,** put `[ ]` after the `does>`:
+  `: mask create , does> [ ] @ and ;`.
+
+### Fixed: a bad address and a full return stack no longer end the session
+
+`0 @`, a store to an address that is not there, `execute` of a number,
+and a return to something that was never a return address now print
+`invalid memory address`. Recursion that never ends, or `>r` in a loop,
+prints `return stack overflow`. Both then go to the prompt the way a
+stack underflow does: stacks empty, definitions kept. Before, each ended
+BasicForth with a segmentation fault.
+
+    > 0 @
+    invalid memory address
+    > : t recurse 1+ ; t
+    return stack overflow
+    > 1 2 + .
+    3  ok
+
+- `catch` does not see these, as it does not see a stack underflow.
+- A fault inside a C library called through the FFI still ends the
+  process: the library may hold a lock or be halfway through an update.
+
+### Changed: a fault in a worker thread ends that thread, not the process
+
+A worker that underflows or overflows a stack, fills its return stack or
+uses a bad address prints the message and ends. `join` gives the code
+Forth 2012 has for it: -3 stack overflow, -4 stack underflow, -5 return
+stack overflow, -9 invalid memory address. Before, any of these in a
+worker ended BasicForth. A lock the worker held stays held, as with an
+uncaught `throw`.
+
+### Changed: `true`, `false` and `bl` are constants
+
+They were colon words, and `true` was the most called word in `core.fs`
+(126 calls). As constants they compile to a number in place, which the
+optimizer can fold into the word after it. `see true` shows
+`-1 constant TRUE`. The compiled code of `core.fs` is 1.1 KB longer. The
+seven benchmark programs and start-up run as before on both machines.
+
+### Added: `examples/intro.fs`, the program from the introductory video
+
+The video "Introducing BasicForth" builds a program a word at a time at
+the prompt: it asks your name, draws a red border and says hello in the
+middle of the screen in changing colors until a key is pressed. This is
+that program, with the same words in the same order and a comment for
+each part. `basicforth examples/intro.fs` runs it.
+
 ## v0.28.0 — 2026-12-24
 
 Three changes to compiled code, each with its own entry below. Together,

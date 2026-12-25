@@ -148,7 +148,7 @@ resume at `repl_loop`, abandoning every nesting level at once — but they do
 | `forth_quit` | `QUIT` | **preserved** |
 | `.Lthrow_uncaught` → `.Lthrow_reset` | `THROW`/`ABORT` with no handler | emptied |
 | `code_full`, `dict_full`, `data_full`, `string_full` (`main.s`) | A region exhausted | emptied |
-| `sigsegv_handler` (`platform_linux.s`) | Guard-page hit on either stack | emptied |
+| `sigsegv_handler` (`platform_linux.s`) | A guard page of either stack, a full return stack, or a bad address, in Forth code | emptied |
 
 `QUIT` is the exception and reads like it is not: it sits beside the others in
 the source and resets the return stack and LP the same way, but neither arch's
@@ -157,7 +157,14 @@ the source and resets the return stack and LP the same way, but neither arch's
 
 The signal handler is the awkward one: it recovers by **rewriting the ucontext**
 (RIP/RSP/DSP) rather than by executing a reset, so grepping for the usual reset
-idiom does not find it. `LP` lives in TLS, so it stores that directly.
+idiom does not find it. `LP` lives in TLS, so it stores that directly. All of its
+faults take the one route, `.Lsig_recover`, and differ in the message only.
+
+It has two ways out that are not that route. A fault in C code, or one while the
+prompt is on its way back from another (`fault_busy`), gets the default action and
+ends the process. A fault in a worker goes to `forth_thread_done` in the thread
+trampoline, which ends that thread and touches nothing of the dictionary or the
+interpreter ([Threading.md](Threading.md)).
 
 None of these are propagation candidates — they already abort everything. They
 matter here because they are the four places that must stay correct if the

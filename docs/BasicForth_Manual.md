@@ -246,7 +246,7 @@ Notes:
 - End the script with `bye` (or `0 bye-code`); otherwise BasicForth enters
   the interactive REPL after the script runs.
 - If the script hits an error (an undefined word, a failed parse, a stack
-  underflow, `ABORT`, …), BasicForth prints the diagnostic and exits with a
+  underflow, a bad memory address, `ABORT`, …), BasicForth prints the diagnostic and exits with a
   non-zero status instead of dropping into the REPL — so a Forth utility fails
   like any other Unix program. (Errors while loading `core.fs` still drop to
   the REPL, since a broken bootstrap is a development problem, not a script
@@ -784,8 +784,9 @@ sq: 19 bytes at 0045D320 (dictionary)
  ok
 ```
 
-`dup` and `*` are short, so `sq` has their instructions in it. A longer word, or
-one of your own, is called. If it comes last it is jumped to, and returns
+`dup` and `*` are short, so `sq` has their instructions in it. A word of your own that
+is made of only a few others, as `sq` is, goes into the words that use it in the same way.
+A longer one is called. If it comes last it is jumped to, and returns
 straight to whoever called the definition.
 
 Works on both architectures (objdump does the decoding). `dis` also knows
@@ -819,7 +820,9 @@ A billion iterations in 0.39 s — `do`/`loop` compiles fully inline, with
 zero subroutine calls per iteration, so counted loops run at the speed of
 unoptimized C and about 2.5× gforth-fast. Put one `1+` in the body
 and it is 0.40 s: a short primitive is copied into the loop and not called, and
-`dis` shows you exactly that. A word of your own is called, which adds a few
+`dis` shows you exactly that. So is what a short word of your own is made of, and
+short code after a `does>`. A longer
+one, or one with an `if` in it, is called, which adds a few
 tenths of a nanosecond each time.
 
 `time` leaves the stack as it found it, so words that take arguments work

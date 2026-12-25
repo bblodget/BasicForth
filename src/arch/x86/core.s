@@ -116,6 +116,25 @@
 .equ COPY, 1
 .equ COPY_FORM, 2
 .equ COPY_MAX, 24
+# What `;` leaves in the last four bytes of the header of a colon word that is short
+# enough to be compiled in place of a call (body_keep): in bits 0-7 how many items it is
+# made of, BODY_KEPT, and from bit BODY_NUMBERS on a bit for each item, the first the
+# lowest, which is set if it is a number. The items follow the header, a cell each: the
+# number, or the header of a word. Without BODY_KEPT the word is always called.
+#
+# In a word with a does> it can be the code after that which is short. BODY_DOES says so,
+# in place of BODY_KEPT, and the items are what that code is made of. Then it is a child
+# that is compiled in place, as its address and the items, and the word itself is called.
+#
+# An item with BODY_ADDRESS added to the header is the address of a child by itself: the
+# items of its does> are in the list behind it.
+.equ BODY_KEPT, 0x100
+.equ BODY_DOES, 0x200
+.equ BODY_ADDRESS, 1                # a header is at a multiple of 8
+.equ BODY_NUMBERS, 16
+.if INLINE_MAX > 32 - BODY_NUMBERS
+.error "INLINE_MAX: there is no room in the header for so many"
+.endif
 # Where the probe of a primitive that is copied is: its NEED, which a copy leaves
 # out where the items are known to be there (depth_step). With none of these it has
 # no probe: it reads the deepest item it needs.
@@ -2295,9 +2314,8 @@ compile_ref:
     je .Lcref_call
     movzbl 9(%rdx), %edi            # Flags2
     and $F2_TYPE_MASK, %edi
-    lea compile_table(%rip), %rcx
-    mov (%rcx,%rdi,8), %rcx
-    jmp *%rcx                       # RAX = xt, RDX = header
+    lea compile_table(%rip), %r8
+    jmp *(%r8,%rdi,8)               # RAX = xt, RDX = header, RCX = does_of's
 .Lcref_call:
     call wait_flush
     jmp compile_call
@@ -2322,11 +2340,18 @@ compile_table:
 .text
 
 # A call, and one that may end the definition as a jump if RSI says so.  5 bytes
-# A primitive may not need the call (known_word).
+# A primitive may not need the call (known_word), nor does a short colon word: what it
+# is made of is compiled here instead, item by item, as if it had been typed. One that
+# became immediate after its `;` is called.
 compile_plain_ref:
     cmp code_base(%rip), %rax
     jb known_word
-    call wait_flush
+    testb $F_IMMEDIATE, 8(%rdx)
+    jnz 1f
+    call body_of
+    test $BODY_KEPT, %edi
+    jnz body_replay
+1:  call wait_flush
 .Lcpr_call:
     test %rsi, %rsi
     jz compile_call
@@ -2347,7 +2372,8 @@ compile_call_tail:
 # What a reference to a word means for tail calls. RAX = xt, RDX = its header,
 # both kept. Returns RSI = 1 if a call to it may become a jump, else 0, and marks
 # the open definition not clean if calling the word could let something reach a
-# return address other than its own.  Clobbers RCX, RDI.
+# return address other than its own. For a does> child it leaves in RCX what does_of
+# gives.  Clobbers RCX, RDI.
 tail_judge:
     xor %esi, %esi
     cmp %r12, %rdx                  # LATEST: (does>) can still change it
@@ -2372,20 +2398,12 @@ tail_judge:
                                     #   a primitive with no F2_CALLED
     jae .Ltj_unclean
     jmp .Ltj_may
-.Ltj_does:                          # the code is the word's that holds its does>:
-    mov -CELL(%rax), %rcx           #   the newest whose code starts at or below
-    mov CELL(%rcx), %rcx            #   it, since code is laid in order
-    mov %rdx, %rdi
-1:  mov (%rdi), %rdi
-    test %rdi, %rdi
+.Ltj_does:                          # the code is the word's that holds its does>
+    call does_of
+    test %rcx, %rcx
     jz .Ltj_unclean
-    movzbl 8(%rdi), %esi
-    and $F_LENMASK, %esi
-    lea 17(%rdi,%rsi), %rsi
-    and $~7, %rsi                   # its CodePtr, as in meta_from_entry
-    cmp %rcx, (%rsi)
-    ja 1b
-    xor %esi, %esi
+    testl $BODY_DOES, 12+SRC_META_BYTES(%rcx)
+    jnz .Ltj_may                    # what is before the does> does not count
     testb $F2_CLEAN, 9(%rdi)
     jz .Ltj_unclean
 .Ltj_may:
@@ -2395,6 +2413,218 @@ tail_judge:
     movq $1, tail_unclean(%rip)
 .Ltj_done:
     ret
+
+# ---------- Short words ----------
+# While a definition is open, the outer interpreter notes each number and each reference
+# to a word that it compiles (body_number, body_ref). If that is all there is in the
+# definition, and there are no more than INLINE_MAX, `;` keeps the list behind the
+# header (body_keep), and a reference to the word compiles the list again in place of
+# a call (body_replay). A short word in the definition gives the list its own items and
+# not itself, so a list never leads to another, and the limit counts what is really
+# laid down.
+#
+# Nothing has to say that it does not belong in a list. body_count is -1 except in a
+# definition that `:` began, and becomes -1 for good when an immediate word runs other
+# than a comment or `;`, and when the code pointer is not where the last item left it
+# (body_at): then something else has laid down code, a local for one.
+#
+# `does>` starts a new list, of the code after it, and `;` keeps that one. A second does>
+# in the definition ends it for good: from a child it could not be told whose it is.
+
+# body_of — RDX = the header of a colon word, kept. EDI = what `;` left at the end of it
+# (BODY_KEPT), RCX = where its CodePtr is.
+body_of:
+    movzbl 8(%rdx), %ecx
+    and $F_LENMASK, %ecx
+    lea 17(%rdx,%rcx), %rcx
+    and $~7, %rcx                   # its CodePtr, as in meta_from_entry
+    mov 12+SRC_META_BYTES(%rcx), %edi
+    ret
+
+# does_of — RDX = the header of a does> child and RAX = its xt, both kept. RDI = the
+# header of the word that holds the does> it has now, and RCX = where the CodePtr of that
+# is, or 0 if there is none. It is the newest word whose code starts at or below the code
+# after the does>, since code is laid in order.
+does_of:
+    push %rsi
+    mov -CELL(%rax), %rsi
+    mov CELL(%rsi), %rsi            # the code after the does>
+    mov %rdx, %rdi
+1:  xor %ecx, %ecx
+    mov (%rdi), %rdi
+    test %rdi, %rdi
+    jz 2f
+    movzbl 8(%rdi), %ecx
+    and $F_LENMASK, %ecx
+    lea 17(%rdi,%rcx), %rcx
+    and $~7, %rcx                   # its CodePtr, as in meta_from_entry
+    cmp %rsi, (%rcx)
+    ja 1b
+2:  pop %rsi
+    ret
+
+# body_replay — RCX and EDI from body_of. Compile the items of a short word.
+body_replay:
+    push %rbx
+    push %rbp
+    movzbl %dil, %eax
+    lea 12+SRC_META_BYTES+4(%rcx), %rbx     # the first item
+    lea (%rbx,%rax,CELL), %rax
+    push %rax                               # the end of the last
+    mov %edi, %ebp
+    shr $BODY_NUMBERS, %ebp
+1:  cmp (%rsp), %rbx
+    je 3f
+    mov (%rbx), %rax
+    add $CELL, %rbx
+    shr $1, %ebp
+    jc 2f
+    mov %rax, %rdx
+    and $~BODY_ADDRESS, %rdx
+    push %rax
+    call body_of
+    pop %rdi
+    mov (%rcx), %rax                # its xt
+    test $BODY_ADDRESS, %dil
+    jnz 4f
+    call compile_ref
+    jmp 1b
+2:  call compile_number
+    jmp 1b
+4:  call compile_create_ref         # the address of a child, and nothing else
+    jmp 1b
+3:  pop %rax
+    pop %rbp
+    pop %rbx
+    ret
+
+# body_number — RAX = a number that is about to be compiled.
+# body_ref — RDX = the header of a word to which a reference is, RAX = its xt.
+# Both keep RAX and RDX.  Clobber RCX, RSI, RDI, R8, R9.
+body_number:
+    mov body_count(%rip), %rcx
+    test %rcx, %rcx
+    js 9f
+    cmp %r13, body_at(%rip)
+    jne body_none
+    cmp $INLINE_MAX, %rcx
+    jae body_none
+    bts %rcx, body_kinds(%rip)
+    mov %rax, %rdi
+    jmp body_append
+body_ref:
+    mov body_count(%rip), %rcx
+    test %rcx, %rcx
+    js 9f
+    cmp %r13, body_at(%rip)
+    jne body_none
+    cmp code_base(%rip), %rax
+    jb 1f
+    movzbl 9(%rdx), %esi
+    and $F2_TYPE_MASK, %esi
+    jnz 4f                          # a data word
+    call body_of
+    test $BODY_KEPT, %edi
+    jnz 2f
+5:  mov body_count(%rip), %rcx
+1:  cmp $INLINE_MAX, %rcx
+    jae body_none
+    mov %rdx, %rdi
+body_append:                        # RDI = the item, RCX = body_count
+    lea body_items(%rip), %rsi
+    mov %rdi, (%rsi,%rcx,CELL)
+    inc %rcx
+    mov %rcx, body_count(%rip)
+9:  ret
+2:  lea 12+SRC_META_BYTES+4(%rcx), %rsi     # a short word: take over its items
+    mov %edi, %r8d
+    shr $BODY_NUMBERS, %r8d
+    mov body_count(%rip), %rcx
+    shl %cl, %r8
+    movzbl %dil, %edi
+    add %rcx, %rdi                  # how many that makes
+    cmp $INLINE_MAX, %rdi
+    ja body_none
+    or %r8, body_kinds(%rip)
+    lea body_items(%rip), %r8
+    mov %rdi, body_count(%rip)
+3:  cmp %rdi, %rcx
+    jae 9b
+    push (%rsi)
+    pop (%r8,%rcx,CELL)
+    add $CELL, %rsi
+    inc %rcx
+    jmp 3b
+4:  cmp $T_DOES, %esi
+    jne 1b
+    call does_of
+    test %rcx, %rcx
+    jz 5b
+    mov 12+SRC_META_BYTES(%rcx), %edi
+    test $BODY_DOES, %edi
+    jz 5b
+    mov body_count(%rip), %rsi      # a child: its address, and then what its does> is
+    cmp $INLINE_MAX, %rsi           #   made of
+    jae body_none
+    lea body_items(%rip), %r8
+    lea BODY_ADDRESS(%rdx), %r9
+    mov %r9, (%r8,%rsi,CELL)
+    incq body_count(%rip)
+    jmp 2b
+body_none:
+    movq $-1, body_count(%rip)
+    ret
+
+# body_flush — wait_flush, where what waits is of the items noted.
+# Changes no register but the flags.
+body_flush:
+    cmp %r13, body_at(%rip)
+    jne wait_flush
+    call wait_flush
+    mov %r13, body_at(%rip)
+    ret
+
+# body_does — at `does>`, when all that is laid down for it is there: start the list of
+# the code after it. That code runs by itself, so what came before does not make it
+# unclean: tail_unclean goes from 1 to 2, and back to 1 if something after it does.
+# Clobbers RCX.
+body_does:
+    cmpq $0, tail_unclean(%rip)
+    je 1f
+    movq $2, tail_unclean(%rip)
+1:  cmpq $0, body_kind(%rip)
+    jne body_none                   # the second in this definition
+    movq $BODY_DOES, body_kind(%rip)
+    movq $0, body_count(%rip)
+    movq $0, body_kinds(%rip)
+    mov %r13, body_at(%rip)
+    ret
+
+# body_keep — at `;`, in a definition that is complete, and clean, or clean from its
+# does> on: put its list behind its header. If the region has no room for that the word is called, as any other.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
+body_keep:
+    mov body_count(%rip), %rcx
+    test %rcx, %rcx
+    js 1f
+    mov colon_code_len_addr(%rip), %rdi
+    add $4+SRC_META_BYTES+4, %rdi   # the end of the header
+    lea (%rdi,%rcx,CELL), %rdx
+    cmp header_limit(%rip), %rdx
+    ja 1f
+    mov body_kinds(%rip), %rax
+    shl $BODY_NUMBERS, %eax
+    add %ecx, %eax
+    mov $BODY_KEPT, %esi
+    cmpq $0, body_kind(%rip)
+    cmovne body_kind(%rip), %esi
+    or %esi, %eax
+    mov %eax, -4(%rdi)
+    lea body_items(%rip), %rsi
+    cld
+    rep movsq
+    mov %rdx, header_here(%rip)
+1:  ret
 
 # ---------- tail_reset (internal) ----------
 # Forget the open definition: `:` and `:noname` start from this, `;` and every
@@ -2409,6 +2639,8 @@ tail_reset:
     movq $0, tail_unclean(%rip)
     movq $0, tail_by_hand(%rip)
     movq $0, tail_self_count(%rip)
+    movq $-1, body_count(%rip)
+    movq $0, body_kind(%rip)
     movq $0, wait_count(%rip)
     movq $0, wait_direct(%rip)
     movq $0, depth_at(%rip)
@@ -2550,8 +2782,24 @@ compile_defer_ref:
 
 # Push the body address, then call the does> code: the two cells of the word's
 # record.                                                    18 to 22 bytes
+# If that code is short, the address waits, and what the code is made of is compiled
+# here in place of the call. A child that became immediate is called, as a colon word is.
+# RCX = from tail_judge, where the CodePtr of the word with the does> is, or 0.
 compile_does_ref:
-    call wait_flush
+    test %rcx, %rcx
+    jz 1f
+    testb $F_IMMEDIATE, 8(%rdx)
+    jnz 1f
+    mov 12+SRC_META_BYTES(%rcx), %edi
+    test $BODY_DOES, %edi
+    jz 1f
+    push %rcx
+    push %rdi
+    call compile_create_ref
+    pop %rdi
+    pop %rcx
+    jmp body_replay
+1:  call wait_flush
     mov -CELL(%rax), %rax
     push %rax
     mov (%rax), %rax
@@ -3753,7 +4001,8 @@ dict_restore:
 #
 # Dictionary entry layout:
 #   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
-#   [SrcId:2] [Len:2] [Off:4] [4 bytes not used]
+#   [SrcId:2] [Len:2] [Off:4] [Body:4]
+# and behind that, for a short colon word, what it is made of (body_keep).
 # That is a whole number of cells, and the next header follows at once: the region
 # holds nothing else. HERE does not move. The code is in the code region, and
 # CodePtr says where. It starts on a multiple of 16, so that where a word falls in a cache line depends on
@@ -4063,6 +4312,7 @@ build_header_anon:
     movw $0, 2(%rdi)               # Len:2 (filled at finalize)
     mov cur_line_off(%rip), %rax
     mov %eax, 4(%rdi)             # Off:4
+    movl $0, SRC_META_BYTES(%rdi)   # not a short word, until `;` says so (body_keep)
     add $SRC_META_BYTES+4, %rdi     # past metadata, to a cell boundary
     mov %rdi, header_here(%rip)
 
@@ -4140,6 +4390,9 @@ forth_colon:
     jc .Lcolon_done                 # error → bail
 
     call tail_reset
+    movq $0, body_count(%rip)       # nothing in it so far (body_ref)
+    movq $0, body_kinds(%rip)
+    mov %r13, body_at(%rip)
     # Save data stack depth for control-flow balance check in ;
     mov %r15, colon_dsp(%rip)
 
@@ -4174,6 +4427,10 @@ forth_semicolon:
     cmp %rax, %r15
     jne .Lsemi_unbalanced
 
+    cmp %r13, body_at(%rip)         # is there anything in it that was not noted?
+    je 1f
+    call body_none
+1:
     # Compile the return, which releases the frame first, then forget the names:
     # the list is per-definition, and a leftover would silently rename words in
     # the next one.
@@ -4193,11 +4450,15 @@ forth_semicolon:
 1:
 
     # Nothing in it reached past its own return address: say so in the header,
-    # and let its own tail recursions jump.
-    cmpq $0, tail_unclean(%rip)
-    jne .Lsemi_unclean
+    # and let its own tail recursions jump. The list needs that only of the code it is
+    # of (body_does).
+    cmpq $1, tail_unclean(%rip)
+    je .Lsemi_unclean
     testb $F_HIDDEN, 8(%r12)        # LATEST is the word being ended, unless
     jz .Lsemi_unclean               #   STATE was set by hand with none open
+    call body_keep
+    cmpq $0, tail_unclean(%rip)
+    jne .Lsemi_unclean
     orb $F2_CLEAN, 9(%r12)
     cmpq $0, optimize(%rip)
     je .Lsemi_unclean
@@ -4431,7 +4692,9 @@ interpret_more:
     # header forth_find left there.
     DROPN 1                         # drop flag
     DPOP %rax                       # RAX = xt
+    call body_ref
     call compile_ref
+    mov %r13, body_at(%rip)
     jmp .Lil_loop
 
     # An immediate word can do anything: lay down code, compile a
@@ -4442,10 +4705,17 @@ interpret_more:
     # Where a program's code has run, a branch of its own may land, so nothing is
     # known of the stack there (depth_step). I and J are words of ours that only
     # push, and those with F2_WAITS see to that too.
+    #
+    # It also ends the list of what the definition is made of (body_none), but for a
+    # comment, which adds nothing, and `;`, which wants the list.
 .Lil_immediate:
     testb $F2_WAITS, 9(%rdx)        # RDX = header, from forth_find
     jnz 1f
-    call wait_flush
+    call body_flush
+    lea dict_semicolon(%rip), %rcx
+    cmp %rcx, %rdx
+    je .Lil_found_execute
+    call body_none
     lea dict_i(%rip), %rcx
     cmp %rcx, %rdx
     je 2f
@@ -4455,7 +4725,14 @@ interpret_more:
 2:  DROPN 1                         # drop flag
     call forth_execute
     jmp .Lil_loop
-1:  movq $1, wait_direct(%rip)
+1:  lea dict_paren(%rip), %rcx
+    cmp %rcx, %rdx
+    je 3f
+    lea dict_backslash(%rip), %rcx
+    cmp %rcx, %rdx
+    je 3f
+    call body_none
+3:  movq $1, wait_direct(%rip)
     DROPN 1                         # drop flag
     call forth_execute
     movq $0, wait_direct(%rip)
@@ -4494,7 +4771,9 @@ interpret_more:
 
     # Compiling — compile literal
     DPOP %rax                       # RAX = number
+    call body_number
     call compile_number             # push the number; nothing reads it back
+    mov %r13, body_at(%rip)
     jmp .Lil_loop
 
 .Lil_not_found:
@@ -4556,7 +4835,7 @@ interpret_more:
     ret
 
 .Lil_done:
-    call wait_flush                 # what runs between lines may look at the code pointer
+    call body_flush                 # what runs between lines may look at the code pointer
     # End of line — drop 0 0 from PARSE-WORD
     DROPN 2
     xor %eax, %eax                  # return 0 = success
@@ -7314,7 +7593,7 @@ forth_does:
     call compile_ret
     # Does-body starts at the code pointer now. Subsequent words compile into it.
     # ; will close it with RET.
-    ret
+    jmp body_does
 
 # ---------- BASE / PAD ----------
 
@@ -8050,6 +8329,14 @@ forth_thread_tramp:
     mov %rsp, %fs:thread_csp@tpoff  # our way back, kept out of the worker's
                                     #   reach (see thread_csp in the TLS block)
 
+    # The fault handler's stack: the part of the C stack below here, which
+    # nothing uses while the worker is on its own stacks. The gap keeps the way
+    # out, which runs just below thread_csp, off it.
+    push %rdi
+    lea -(ALT_STACK_SIZE + 512)(%rsp), %rdi
+    call platform_sigstack          # refused: a fault ends the process
+    pop %rdi
+
     # Seed this worker's RNG, BEFORE the stacks are switched below -- this is
     # the last point at which we are still on the C stack glibc gave us, and
     # so the last point where the SysV alignment guarantee holds. Seeding after
@@ -8107,12 +8394,17 @@ forth_thread_tramp:
 
     mov %fs:thread_csp@tpoff, %rsp  # back onto the C stack glibc gave us
     mov %fs:thread_ctx@tpoff, %rdi
+# A fault comes here from sigsegv_handler, with RSP, RDI and RAX set as above.
+.global forth_thread_done
+forth_thread_done:
     mov %rax, 24(%rdi)              # ctx.ior, collected by join
     movq $2, 40(%rdi)               # ctx.state = finished, published AFTER the
                                     #   result. x86-64 is TSO -- stores retire
                                     #   in order -- so no barrier is needed for
                                     #   a reader that sees 'finished' to also
                                     #   see the ior. ARM64 needs STLR here.
+    xor %edi, %edi
+    call platform_sigstack          # the C stack is glibc's again, all of it
     pop %r15
     pop %r14
     pop %r13
@@ -9718,7 +10010,8 @@ tail_unloops:                       # UNLOOPs since the last way out
     .space 8
 .global tail_unclean
 tail_unclean:                       # true: this definition, or a word it calls,
-    .space 8                        #   may touch a return address not its own
+    .space 8                        #   may touch a return address not its own.
+                                    #   2: only in what is before its does>
 .global tail_by_hand
 tail_by_hand:                       # true: `,` `c,` or `allot` ran in it
     .space 8
@@ -9744,6 +10037,23 @@ wait_direct:                        # true: the interpreter itself is running a
 .global wait_items
 wait_items:                         # each its value and its type, oldest first
     .space (MAX_WAITING + 2) * 16   #   two more: DUP and the like add some
+# What the definition is made of so far, for `;` to keep if it is short (body_ref).
+# tail_reset forgets it.
+.global body_kind
+body_kind:                          # BODY_DOES if it is of the code after a does>,
+    .space 8                        #   else 0: of all of it
+.global body_count
+body_count:                         # how many items, or -1: it is not to be kept
+    .space 8
+.global body_at
+body_at:                            # the code pointer behind the last of them
+    .space 8
+.global body_kinds
+body_kinds:                         # bit n set: item n is a number, not a header
+    .space 8
+.global body_items
+body_items:
+    .space INLINE_MAX * CELL
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state

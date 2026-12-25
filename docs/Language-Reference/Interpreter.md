@@ -266,6 +266,15 @@ enclosing `catch`, non-zero n resets to the REPL like `abort`, reporting
 and -2 (`abort"`), which stay silent because their message, if any, was
 already printed, and -28 (Ctrl-C), which prints `interrupted`.
 
+Some mistakes are no `throw`, and no `catch` sees them. They print one of these
+and go to the prompt, with both stacks empty and your definitions kept:
+
+    stack underflow           a word needed more items than there were
+    stack overflow            more than 1024 items
+    return stack overflow     recursion that never ends, or `>r` in a loop
+    locals stack overflow     the same, with locals
+    invalid memory address    `@`, `!`, `execute` or a return, to nowhere
+
     : must-fit ( n -- )  10 > if 1 throw then ;
     : try  ['] must-fit catch if ." too big" cr then ;
 

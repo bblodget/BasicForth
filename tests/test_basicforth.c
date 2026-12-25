@@ -2416,7 +2416,9 @@ static void test_type_codes(void)
           ": mk create does> ; mk w (latest@) 9 + c@", 6 },
         /* A header is in a region of its own. HERE is for data. */
         { "header: a colon word's is 40 bytes",
-          "(header-here) : w 1 ; (header-here) swap -", 40 },
+          "(header-here) : w [ ] 1 ; (header-here) swap -", 40 },
+        { "header: ...and a short one's has a cell for each number and word in it",
+          "(header-here) : w 1 2 + ( a ) ; (header-here) swap -", 64 },
         { "header: ...and it does not move HERE", "here : w 1 ; here swap -", 0 },
         { "header: a created word's does not move HERE, its record does",
           "here create w here swap -", 16 },
@@ -2475,6 +2477,7 @@ extern char locals_names, leave_stack;
 extern int64_t tail_end, tail_join, tail_unloops, tail_unclean, tail_by_hand;
 extern int64_t tail_self_count, tail_self_sites;
 extern int64_t wait_count, wait_direct, wait_items;
+extern int64_t body_kind, body_count, body_at, body_kinds, body_items;
 extern int64_t optimize;
 extern void compiler_state_save(void *buf);
 extern void compiler_state_restore(const void *buf);
@@ -2488,7 +2491,8 @@ static void test_compiler_state(void)
         &dict_anchor, &dict_open, &do_depth, &leave_count, &locals_count,
         &locals_names, &leave_stack, &tail_end, &tail_join, &tail_unloops,
         &tail_unclean, &tail_by_hand, &tail_self_count, &tail_self_sites,
-        &wait_count, &wait_direct, &wait_items };
+        &wait_count, &wait_direct, &wait_items,
+        &body_kind, &body_count, &body_at, &body_kinds, &body_items };
     int ok = n > 0 && n % 8 == 0 && n + 16 <= sizeof buf;
 
     for (i = 0; i < sizeof parts / sizeof parts[0]; i++)
@@ -2558,7 +2562,7 @@ static void test_tail_calls(void)
 {
     static const struct { const char *name, *src; int on; int want; } t[] = {
         { "tail call: a colon word is jumped to",
-          ": p 1 drop ; : t p ; ' t (code-here) ' p", 1, 'j' },
+          ": p [ ] 1 drop ; : t p ; ' t (code-here) ' p", 1, 'j' },
         { "tail call: a primitive is jumped to",
           ": t depth ; ' t (code-here) ' depth", 1, 'j' },
         { "tail call: recurse is jumped to",
@@ -2570,9 +2574,9 @@ static void test_tail_calls(void)
         { "tail call: a word that is not clean stays a call",
           ": p r> drop ; : t p ; ' t (code-here) ' p", 1, 'c' },
         { "tail call: a return a branch lands on stays",
-          ": p 1 drop ; : t if p then ; ' t (code-here) ' p", 1, 'c' },
+          ": p [ ] 1 drop ; : t if p then ; ' t (code-here) ' p", 1, 'c' },
         { "tail call: none with the switch off",
-          ": p 1 drop ; : t p ; ' t (code-here) ' p", 0, 'c' },
+          ": p [ ] 1 drop ; : t p ; ' t (code-here) ' p", 0, 'c' },
     };
     int64_t was = optimize;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {

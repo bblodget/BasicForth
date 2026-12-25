@@ -251,9 +251,9 @@ and a `movk`, which fills in the next 16.
 Under Subroutine Threaded Code, calling a Forth word is calling a
 subroutine. There is no inner interpreter and no dispatch loop:
 
-    bl  0x45e384  \ next-row
+    bl  0x46c7f0  \ clip
 
-The `\ next-row` is `dis` reverse-mapping the target through the dictionary —
+The `\ clip` is `dis` reverse-mapping the target through the dictionary —
 `objdump` supplies the address, BasicForth supplies the name.
 
 **A short primitive is not called.** Its own instructions are copied into the
@@ -261,6 +261,11 @@ definition, and `dis` puts its name beside the first of them:
 
     ldr xzr, [x19]  \ dup
     str x20, [x19, #-8]!
+
+**A short word of your own is not called either.** If it is made of no more than eight
+numbers and words, with no `if`, loop, local or string in it, what it is made of is compiled
+where the call would be. The listing of a word that uses `: sq dup * ;` shows a `dup` and a
+`*`, and nothing says that they came from `sq`.
 
 **A word that holds data is not called.** Its number or address is built in
 where it is used, and `dis` names the word the address belongs to:
@@ -281,8 +286,9 @@ The data is too far from the code for one instruction to reach. `adrp` makes the
 address of the 4 KB page it is on, and the next instruction adds the place in the page.
 
 A constant is just its number, with no name to show. A word made with `does>`
-is its body's address and then a call to the code after `does>`, shown as
-`\ does> of` and the defining word.
+is its body's address and then the code after `does>`. If that is as short as a short word
+it is compiled right there, and else it is a call, shown as `\ does> of` and the defining
+word.
 
 Control flow compiles to ordinary branches over the same stack idioms.
 `if` pops a flag and tests it, usually with `cbz`, which compares against

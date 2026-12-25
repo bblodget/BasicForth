@@ -116,8 +116,8 @@ mapping of a file whose load was cut short.
 
 ## Interactions and limits
 
-- **Guard faults are not throws.** A stack underflow/overflow or SIGSEGV
-  inside a caught word still recovers to the REPL (the fault handler cannot
+- **Faults are not throws.** A stack underflow or overflow, a full return stack or
+  a bad address inside a caught word still recovers to the REPL (the fault handler cannot
   unwind to a Forth frame safely); the `catch` never returns. The session
   survives either way.
 - **Interpreter errors are not throws** (v1): an undefined word inside an

@@ -130,6 +130,11 @@ platform_getenv:
 
 // Always "no entropy available": the unit tests must not depend on a syscall,
 // and the caller's clock fallback is the path this exercises.
+.global platform_sigstack
+platform_sigstack:
+    MOV X0, #0
+    RET
+
 .global platform_random
 platform_random:
     MOV X0, #0

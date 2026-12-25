@@ -506,6 +506,8 @@ repl_loop:
 .Lrepl_accept:
     BL forth_accept                 // ( c-addr max -- count )
 .Lrepl_have_line:
+    ADRP X9, fault_busy            // the prompt works: see sigsegv_handler
+    STR XZR, [X9, :lo12:fault_busy]
     ADR X9, prompt_broken
     LDR X10, [X9]
     CBNZ X10, repl_broken

@@ -41,6 +41,7 @@ main.o: main.s version.inc stack.inc ../../config.inc
 # the stack they fence would be assembled from different numbers.
 core.o: core.s stack.inc ../../config.inc
 regions.o: regions.s ../../config.inc
+platform_linux.o: platform_linux.s ../../config.inc
 
 %.o: %.s
 	$(AS) -o $@ $<

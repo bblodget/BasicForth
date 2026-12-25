@@ -19,12 +19,34 @@ Offset    Size    Field
 aligned   8       CodePtr     Execution token — address of the code to run
 aligned+8 4       CodeLen     Length of code in bytes (0 for ASM primitives)
 +12       8       source      File, length and offset of the definition's text
-+20       4       unused
++20       4       Body        Whether the word is short, and how many items follow
++24       8*n     items       What a short word, or the code after its does>, is made of
 ```
 
 The next header starts right behind this, and the code is in a region of its own
 ([below](#the-regions)). CodePtr is what says where. See "Data Words" in
 [Defining_Words.md](Defining_Words.md).
+
+### What a Short Word Is Made Of
+
+A reference to a short colon word compiles what the word is made of and not a call
+(see "Short Words Compiled in Place" in [Compiler.md](Compiler.md)). `;` leaves the list
+behind the header, and says so in the last four bytes of it:
+
+```
+Bits 0-7      how many items, 0 to 8
+Bit 8         BODY_KEPT       this is a short word
+Bit 9         BODY_DOES       the code after its does> is short, and this is what that is made of
+Bits 16-31    one bit for each item, the first the lowest: 1 = a number, 0 = a word
+```
+
+An item is a cell: the number, or the address of the word's header. With 1 added
+(`BODY_ADDRESS`) it is the header of a `does>` child and means the address of its body
+alone. The items of the child's `does>` follow it.
+
+A word has one of the two bits at most. With `BODY_DOES` the word itself is called, and its
+children are compiled in place (see "The Code After does>" in [Compiler.md](Compiler.md)). The
+four bytes are 0 for every other word made while running. A primitive has no such field.
 
 ### Alignment
 
@@ -115,11 +137,13 @@ executed (see "Where Code Goes" in [Compiler.md](Compiler.md)).
 
 A region cannot borrow from another. A full one is an error, `code space full`,
 `string space full`, `dictionary full` for headers or `data space full`, and what was
-being defined is dropped. `unused` reports what is left for data. `core.fs` takes about
-100 KB of code on x86-64 and 90 KB on ARM64, 7 KB of strings, 37 KB of headers and 45 KB of data.
+being defined is dropped. (Only the list of a short word is no error: with no room for it,
+the word, or the child of one with a `does>`, is called like any other.) `unused` reports what is left for data. `core.fs` takes about
+111 KB of code on x86-64 and 98 KB on ARM64, 7 KB of strings, 39 KB of headers and 45 KB of data.
 
 **A header takes `align8(10 + N) + 24` bytes** for a name of N characters: 40 for one
-of up to 6, or for a `:noname`, and 72 for the longest, 31. Headers follow each other
+of up to 6, or for a `:noname`, and 72 for the longest, 31. A short word, or one with short code after its `does>`, takes 8 more for
+each thing in the list, 64 at most. Headers follow each other
 with nothing in between, so the region has no other bytes in it. A new header is always
 at a higher address than the ones before it.
 

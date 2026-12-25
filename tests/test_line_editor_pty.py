@@ -707,6 +707,24 @@ report("...and again after reload",
        t.stop(b"interrupted\r\n ok\r\n> ", 0) and t.alive(), t.last)
 t.close()
 
+# examples/intro.fs, the program of the introductory video: it asks a name, draws
+# a border, and types the greeting a character at a time in changing colors until
+# a key is pressed. With the escape sequences taken out, the greeting is there.
+t = Session(os.path.join(REPO_ROOT, "examples", "intro.fs"))
+t.until(b"What is your name? ")
+asked = t.ok
+t.keys(b"Ada\r")
+t.until(b"!")                           # the end of a first title
+time.sleep(0.5)                         # a few more of them
+t.keys(b" ")
+t.until(b"\x1b[2J\x1b[H> ") or t.until(b"> ")
+shown = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.last)
+report("examples/intro.fs asks a name and shows the greeting until a key",
+       asked and t.ok and b"Hello, Ada!" in shown, t.last)
+report("...and its words are there at the prompt afterwards",
+       t.run(b"greet", b"Hello, Ada! ok"), t.last)
+t.close()
+
 # A file that runs its program while it loads is a script: it dies of SIGINT,
 # unless it catches.
 t = Session(ctrl_c_file("top.fs", ": go  begin .\" Hi \" again ;\ngo\n"))
@@ -1217,6 +1235,24 @@ send(fd, b"0 [if] nosuchword\r", 0.4)
 out = send(fd, b"\x04", 0.6)
 report("Ctrl-D on an empty line ends the skip, not the session",
        out.endswith(b"ok\r\n> ") and b"Goodbye" not in out, out)
+send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
+
+# --- A fault at a terminal: the line editor goes on, and so does Ctrl-C, whose
+# handler and the fault's hold each other off.
+fd = spawn()
+send(fd, b": kept 17 ; : deep 1 begin dup >r again ;\r", 0.4)
+for what, line, said in ((b"a bad address", b"0 @", b"invalid memory address"),
+                         (b"a full return stack", b"deep", b"return stack overflow")):
+    for again in ("", ", and again"):
+        out = send(fd, line + b"\r", 0.6)
+        report(f"{what.decode()} at the terminal is reported on its own line{again}",
+               out.endswith(b"\r\n" + said + b"\r\n> "), out)
+    send(fd, b": spin begin again ;\r", 0.4)
+    send(fd, b"spin\r", 0.6)
+    out = send(fd, CTRL_C, 0.6)
+    report("Ctrl-C after it interrupts", out.endswith(b"interrupted\r\n> "), out)
+out = send(fd, UP + UP + UP + BS * 40 + b"kept 1+ .\r", 0.6)
+report("the session and the editor go on after the faults", b"18  ok" in out, out)
 send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
 
 print(f"\n{passed} passed, {failed} failed, {passed + failed} total")

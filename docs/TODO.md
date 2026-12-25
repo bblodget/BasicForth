@@ -292,9 +292,46 @@ carry no such limit and run in parallel freely.
       push the address of a variable and could compile as one. `?dup`
       has a branch. `1 of` pushes the 1 and copies `over` before it
       compares, as `1 over = if drop` does; comparing with the known
-      number directly would be shorter. A colon word of a few
-      instructions is still called: `mandel` spends 76% of its time in
-      four such words of its own.
+      number directly would be shorter.
+  - **Done 2026-12-24: a short colon word is compiled in place of a
+    call.** A word of up to 8 numbers and word references
+    (`INLINE_MAX`), with no immediate word in it and no return address
+    touched, keeps its list behind its header, and a reference compiles
+    the list again. The two builds in turn, three times each, medians in
+    ms. Pi: `mandel` 55.2 to 42.0, `cd16sim` 167.8 to 134.1, the others
+    within 3%. Laptop: `mandel` 10.4 to 8.8, `cd16sim` 38.6 to 28.8,
+    `fcp` 126.3 to 122.5. Left:
+    - **Start-up is slower on the Pi,** 48.3 ms to 50.2 (200 starts of
+      each in turn); on the laptop about 1%. `core.fs` compiles to 9.7 KB
+      more code on x86-64 and 7.3 KB more on ARM64, and its bodies are
+      compiled again at each use.
+    - **`fib` on the laptop went from 18.4 ms to 20.4** with the same
+      instructions at another address (it starts at ...50 before and
+      ...40 after). Unchanged on the Pi. Measured at all four starts
+      (0, 16, 32, 48 in a 64-byte line): 21.8, 19.8, 19.7 and 25.2 ms,
+      with the same branch misses at each, and the other six programs
+      within 4% to 9%. No alignment rule follows from one word; see
+      "Where Code Sits" in `docs/Optimizing_BasicForth.md`.
+    - **`dis` does not name the word that was put in place.** It would
+      take a table the compiler keeps, one record per body (start, end,
+      header), rolled back by markers and errors, and read by
+      `disasm.fs`. Not decided.
+    - **Still called:** a word with `[char]`, `[']`, a string or a
+      local in it.
+    - Limits of 4 and 16 were measured on the laptop: 4 gives `mandel`
+      9.5 ms where 8 gives 8.4, and 16 adds nothing clear.
+  - **Done 2026-12-25:** the code after a short `does>` is compiled in
+    place of a call to the child, behind the child's address. The list
+    is kept behind the defining word's header, and a child finds it by
+    the code address in its record. The two builds in turn, three times
+    each, medians in ms. Pi: `cd16sim` 131.8 to 84.2, the others within
+    2%. Laptop: `cd16sim` 28.6 to 14.6, the others within 4%. `core.fs`
+    compiles to the same code, with 48 more bytes of headers, and
+    `cd16sim` to 29.4 KB of code where it was 38.4. Start-up is
+    unchanged: 50.2 and 50.1 ms on the Pi (200 starts of each in turn),
+    11.85 and 11.81 on the laptop (400). Left:
+    - **A child of a defining word with more than one `does>` is
+      called.** The second `does>` ends the list.
   - **Done 2026-12-24:** `cells`, `cell+`, `2*` and `u>` are primitives
     laid down in place, `u>` joins `if`, `while` and `until`, and `of`
     and `endcase` lay down no calls. The two builds in turn, three
@@ -447,6 +484,16 @@ carry no such limit and run in parallel freely.
       and `core.fs` grew by the CORE EXT words. Measure where loading
       `core.fs` spends its time before it grows further.
 
+- [ ] **Left by the memory-fault fix (2026-12-24).** `catch` sees none
+      of the faults that go to the prompt (stack underflow, a bad
+      address, a full return stack); they are not throws. A fault inside
+      C code (SDL3, libc) still ends the process, since the library may
+      hold a lock. An illegal instruction (running garbage inside the
+      code region) is not handled. With `ulimit -s unlimited` a
+      recursion that never ends takes memory until the system has no
+      more; not tried. `0 10 type` prints nothing and says ` ok`: the
+      kernel refuses the address, so there is no fault.
+
 - [ ] **Seen by the workers and left.** `word` drops a space or a tab
       after a name where `s"` drops only a space. `(nt-by-name)` answers
       true for an empty name (`action-of` does not check first). A
@@ -454,10 +501,7 @@ carry no such limit and run in parallel freely.
       the next key with it. Three `help` tests are skipped under qemu as
       too slow and may be affordable now. `help find` does not say that
       `find` answers -2 for a compile-only word. `save` does not record
-      what `defer!` did. A return stack that overflows kills the
-      process with a segmentation fault where the data stack reports and
-      returns to the prompt: `: t 1 2 begin dup >r again ; t`. So does
-      `0 @`.
+      what `defer!` did.
 
 - [x] **`[ENGINE]` Engine plan, step 4: tail calls. DONE 2026-12-22.**
       A definition whose last thing is a call ends in a jump, by the

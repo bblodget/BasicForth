@@ -70,28 +70,47 @@ live on is just memory it points at. All but the top one: that number has a regi
 its own, `%r14` or `x20`, and the work gets done there. The memory starts with the number
 under it. `next`.
 
-## Subroutine Threaded Code
+## A short word of your own
 
 What about a word of your own?
 
     : cube  dup sq * ;
     dis cube
 
-Between the `dup` and the `*` there is one instruction for `sq`: a `call` (on
-ARM64 a `bl`), with the name of the word it goes to. The CPU runs `sq` and comes
+There is normally no `sq` in the listing. A word made of only a few others is not worth
+going to either, so the compiler put what `sq` is made of in its place: you see `dup`,
+`dup`, `*` and `*`, as if you had typed them. Small words with good names cost
+nothing. (With `BASICFORTH_OPTIMIZE=0` there is a call to `sq`.) `next`.
+
+## Subroutine Threaded Code
+
+A longer word, or one with an `if` in it, stays where it is:
+
+    : clip  dup 100 > if drop 100 then ;
+    : grow  1+ clip 2 * ;
+    dis grow
+
+Between the `1+` and the `2 *` there is one instruction for `clip`: a `call` (on
+ARM64 a `bl`), with the name of the word it goes to. The CPU runs `clip` and comes
 back for the rest. Calling one word after another is called **Subroutine
-Threaded Code**, and it's the heart of BasicForth. All of your own words are
-called like this, and so are the built-in ones that are too long to copy. `next`.
+Threaded Code**, and it's the heart of BasicForth. The built-in words that are too
+long to copy are called like this too. `next`.
 
 ## The last call is a jump
 
-    : fourth  sq sq ;
-    dis fourth
+    : grow2  grow grow ;
+    dis grow2
 
-`fourth` calls `sq` twice, but normally there is one `call`, and then a `jmp` (on
-ARM64 a `b`). A `call` comes back, and after the second `sq` there is nothing left
-for `fourth` to do but return. So it jumps, and `sq` returns straight to whoever
-called `fourth`. When the last thing is not a call, as in `cube`, the definition
+`grow` is short, so what it is made of is here twice, and `clip` comes up two times. Both
+are a `call`, because there is still a `2 *` to do after each. Now put it last:
+
+    : up2  1+ clip 1+ clip ;
+    dis up2
+
+Normally there is one `call`, and then a `jmp` (on
+ARM64 a `b`). A `call` comes back, and after the second `clip` there is nothing left
+for `up2` to do but return. So it jumps, and `clip` returns straight to whoever
+called `up2`. When the last thing is not a call, as in `grow`, the definition
 ends in a `ret` of its own. (With `BASICFORTH_OPTIMIZE=0` every definition does.)
 `next`.
 

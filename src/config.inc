@@ -60,6 +60,16 @@
                                    handed to it by the kernel, so there is
                                    nothing here to unify it with. */
 
+/* --- signals ------------------------------------------------------------- */
+
+.equ ALT_STACK_SIZE,    32768   /* What the fault handler runs on, because the
+                                   stack it interrupts may be the full one. The
+                                   kernel puts every register there first, which
+                                   is up to about 12 KB with the largest vector
+                                   units. The REPL's is in platform_linux.s, a
+                                   worker's is part of its C stack
+                                   (forth_thread_tramp). */
+
 /* --- regions ------------------------------------------------------------- */
 /*
  * What a program is compiled into. regions.s reserves them, and nothing else
@@ -79,6 +89,11 @@
                                    x86-64 has no such limit and keeps to the
                                    same one, so that both take the same
                                    programs. */
+
+.equ INLINE_MAX,        8       /* A colon word made of no more than this many
+                                   numbers and words is compiled in place of
+                                   a call to it. 16 is the most that can be
+                                   kept (BODY_NUMBERS in core.s). */
 
 /* The REPL's stacks are reserved in .bss by core.s; a worker's are carved from
  * the single allocate block in threads.fs. Different mechanisms, same numbers:

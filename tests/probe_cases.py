@@ -143,6 +143,45 @@ do loop | | 2 | -2
 ( a comment ) 1+ | | 1 | 0
 """
 
+# Short colon words, which are compiled in place of a call: what is in it | needs | net
+SHORT = """
+| 0 | 0
+dup * | 1 | 0
++ 2 + | 2 | -1
+5 | 0 | 1
+4 + | 1 | 0
+5 < | 1 | 0
+5 <> | 1 | 0
+v @ | 0 | 1
+v ! | 1 | -1
+5 v ! | 0 | 0
+u + | 1 | 0
+1+ 1+ 1+ | 1 | 0
+over over + rot drop | 2 | 0
+drop dup | 2 | 0
+2drop 5 | 2 | -1
+rot + swap | 3 | -1
+s.dup s.* 1+ | 1 | 0
+s.+ s.+ | 3 | -2
+swap s.drop s.1+ | 2 | -1
+"""
+
+
+def shorts():
+    """(name, what is in it, needs, net): every primitive alone, and those above"""
+    alone = [w.split() for w in PRIMITIVES.split(";")]
+    found = [("s." + w, w, int(needs), int(net)) for w, needs, net in alone]
+    for n, line in enumerate(SHORT.strip().splitlines()):
+        text, needs, net = (f.strip() for f in line.split("|"))
+        found.append(("short-%d" % n, text, int(needs), int(net)))
+    return found
+
+
+def children():
+    """The same behind a does>. The address that a child begins with is one item more."""
+    return [("does-" + name, text, max(needs - 1, 0), net + 1)
+            for name, text, needs, net in shorts()]
+
 
 def phrases():
     """group -> [(phrase, end, needs, net)]"""
@@ -158,6 +197,13 @@ def phrases():
         for line in text.strip().splitlines():
             p, end, needs, net = (f.strip() for f in line.split("|"))
             found[name].append((p, end, int(needs), int(net)))
+    found["short-words"] = [(name, "", needs, net) for name, _, needs, net in shorts()]
+    found["short-words"] += [(name + " if", "then", needs, net - 1)
+                             for name, text, needs, net in shorts() if text in ("=", "0<>", "5 <>")]
+    found["does-children"] = [(name, "", needs, net) for name, _, needs, net in children()]
+    # The address of a child is no other item's, so <> is true, and = would not be.
+    found["does-children"] += [(name + " if", "then", needs, net - 1)
+                               for name, text, needs, net in children() if text in ("<>", "0<>", "5 <>")]
     return found
 
 
@@ -194,6 +240,12 @@ def cases(group):
 def source(group):
     print("create room 64 allot  room 32 + constant mid  variable item  mid item !")
     print("variable v  0 value u  variable xt  100 allocate drop constant far")
+    if group in ("short-words", "does-children"):
+        for name, text, _, _ in shorts():
+            print(": %s %s ;" % (name, text))
+    if group == "does-children":
+        for name, text, _, _ in children():
+            print(": mk create 4 cells allot does> %s ;  mk %s" % (text, name))
     print("create anchor (dict-record) allot  : clear begin depth while drop repeat ;")
     print("anchor (dict-save)")
     for n, (caller, text, _) in enumerate(cases(group)):

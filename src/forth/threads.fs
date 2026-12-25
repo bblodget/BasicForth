@@ -36,9 +36,9 @@ s" libc.so.6" dlopen value (libc)
 \ All three grow down. Without the fences a worker that overflowed its return
 \ stack walked silently into its own data stack, and a data stack popped past
 \ empty walked into the return stack -- wrong answers, no crash, nothing to
-\ debug. With them every direction hits a dead page and dies loudly: the
-\ SIGSEGV handler only recovers faults inside the MAIN thread's guard pages, so
-\ any other address re-raises with the default handler and dumps core.
+\ debug. With them every direction hits a dead page, and the fault handler
+\ (platform_linux.s) says which stack it was and ends the thread, with a code
+\ for JOIN. It works out where the fences are from this layout.
 \ The context sits above the top fence, out of reach of every stack.
 \
 \ The locals stack is per-thread for the same reason BASE and the CATCH chain

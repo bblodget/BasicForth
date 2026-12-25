@@ -53,7 +53,7 @@ functions that take a float.
         >r -42 1 r> (ccall) . ;   \ 42
 
 C code runs with no safety net: a bad pointer or wrong argument count can
-crash BasicForth. Check stack pictures against the C prototype.
+end BasicForth, where in Forth a bad address only returns you to the prompt. Check stack pictures against the C prototype.
 
 ## (ccallf) ( iargs.. fargs.. nint nfloat fnptr -- ret )
 Call a C function that takes **float** parameters, returning its integer

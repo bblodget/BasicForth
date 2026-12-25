@@ -31,8 +31,8 @@ Until you set its action, executing a deferred word reports
 > value or deferred word` otherwise — including constants and ordinary words,
 > whose compiled code the store used to silently corrupt). `' w to d` on a
 > defer still works; note that `5 to game` on a defer remains *semantically*
-> your problem — a plain number where an xt belongs will crash when `game`
-> runs.
+> your problem — a plain number where an xt belongs is an `invalid memory
+> address` when `game` runs.
 
 ## Why: top-down development
 
