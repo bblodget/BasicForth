@@ -60,7 +60,7 @@ current directory. With them the suite takes about 35 seconds.
 ## The Loops
 
 The rows after the programs time one short loop body each, in ns per pass:
-constants, variables, values, `does>` words, deferred words, short words that end in a call,
+constants, variables, values, `does>` words, deferred words, short words made of short words,
 literals and strings. They show which change had an effect; the programs
 show whether it matters. The `empty loop` row is the loop alone; every
 other row has it taken off. The rows with `execute`, and `dcon` to `ddfr`,
