@@ -292,9 +292,31 @@ carry no such limit and run in parallel freely.
       push the address of a variable and could compile as one. `?dup`
       has a branch. `1 of` pushes the 1 and copies `over` before it
       compares, as `1 over = if drop` does; comparing with the known
-      number directly would be shorter. A colon word of a few
-      instructions is still called: `mandel` spends 76% of its time in
-      four such words of its own.
+      number directly would be shorter.
+  - **Done 2026-12-24: a short colon word is compiled in place of a
+    call.** A word of up to 8 numbers and word references
+    (`INLINE_MAX`), with no immediate word in it and no return address
+    touched, keeps its list behind its header, and a reference compiles
+    the list again. The two builds in turn, three times each, medians in
+    ms. Pi: `mandel` 55.2 to 42.0, `cd16sim` 167.8 to 134.1, the others
+    within 3%. Laptop: `mandel` 10.4 to 8.8, `cd16sim` 38.6 to 28.8,
+    `fcp` 126.3 to 122.5. Left:
+    - **Start-up is slower on the Pi,** 48.3 ms to 50.2 (200 starts of
+      each in turn); on the laptop about 1%. `core.fs` compiles to 9.7 KB
+      more code on x86-64 and 7.3 KB more on ARM64, and its bodies are
+      compiled again at each use.
+    - **`fib` on the laptop went from 18.4 ms to 20.4** with the same
+      instructions at another address (it starts at ...50 before and
+      ...40 after). Unchanged on the Pi.
+    - **`dis` does not name the word that was put in place.** It would
+      take a table the compiler keeps, one record per body (start, end,
+      header), rolled back by markers and errors, and read by
+      `disasm.fs`. Not decided.
+    - **A `does>` child is still called** (`mask` and `w:` are 9% of
+      `cd16sim`), and so is a word with `[char]`, `[']`, a string or a
+      local in it.
+    - Limits of 4 and 16 were measured on the laptop: 4 gives `mandel`
+      9.5 ms where 8 gives 8.4, and 16 adds nothing clear.
   - **Done 2026-12-24:** `cells`, `cell+`, `2*` and `u>` are primitives
     laid down in place, `u>` joins `if`, `while` and `until`, and `of`
     and `endcase` lay down no calls. The two builds in turn, three

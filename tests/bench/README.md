@@ -103,7 +103,7 @@ no change then. `tos-laptop.json` is the laptop after the same step on x86-64, s
 of them, both saved that day.
 `short-pi400.json` and `short-laptop.json` are the Pi and the laptop with `cells`, `cell+`, `2*` and `u>` as primitives and with `of` compiled in place,
 saved the same day.
-`inline-laptop.json` is the laptop with short colon words compiled in place of a call, saved the same day. There `nop`
+`inline-laptop.json` and `inline-pi400.json` are the laptop and the Pi with short colon words compiled in place of a call, saved the same day. There `nop`
 and `tail3` compile nothing, so those two rows measure an empty loop.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
