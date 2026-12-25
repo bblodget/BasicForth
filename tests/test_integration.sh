@@ -9123,6 +9123,16 @@ dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
     if [ "$OPT_MODE" != "off" ]; then hw_check "dis tells a dup with no probe from a push" \
         "$(dis_names "1+ dup 10 and dup v + dup v ! dup 5 v ! v @ 20 v 3 + @ 5000000000")"  \
         '\ 1+ \ dup \ dup \ v \ dup \ v \ dup \ v \ v \ v + 3 '; fi
+    # The index of a loop is in registers, and j and r@ read the return stack.
+    hw_check "dis tells i, j and r@ apart" \
+        "$(dis_names "3 0 do 4 0 do i j r@ + + drop i dup +loop loop")"  \
+        '\ i \ j \ r@ \ + \ + \ drop \ i \ dup '
+    # The end of a loop: one add, and a branch back to it if that is all there is.
+    hw_check "dis shows the two instructions that a loop goes round" \
+        "$(run_forth "$dis_pre
+: e 1000 0 do loop ;
+dis e" | awk '/add +\$0x1,%rbx|adds\tx27, x27, #0x1/ { sub(":", "", $1); at = $1; next }
+              at { print ($NF == "0x" at && /jno|b\.vc/) ? "round" : $0; exit }')"  "round"
     hw_check "dis does not take an if for a drop" \
         "$(dis_names "if drop then v")"  '\ drop \ v '
     assert_contains "dis primitive: bounded by symbol" \
