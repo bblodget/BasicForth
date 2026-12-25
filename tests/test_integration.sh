@@ -9509,21 +9509,15 @@ go' \
 # between the two stacks, and above the return stack. Without them the two
 # stacks are neighbors: a return stack that overflows walks into the data
 # stack, and a data stack popped past empty reads the return stack -- wrong
-# answers with no crash. Popping an empty stack and touching it must now die
-# loudly. Verified: unfenced, the line below prints SURVIVED-SILENTLY.
-thr_out=$(printf '%s\n' 'require threads.fs
+# answers with no crash. Popping an empty stack and touching it ends the thread.
+# Unfenced, the line below prints 0 0.
+thr_check "a worker stack overrun faults instead of corrupting its neighbor" \
+'require threads.fs
 : under  drop dup ;
-: go     ['"'"'] under thread drop join 2drop ;
-go
-." REACHED-THE-END"' | BASICFORTH_PATH="$FORTH_LIB" timeout 30 $FORTH 2>&1)
-thr_status=$?
-# The REPL echoes its input, so a marker string appears in the output either
-# way -- the exit status is what distinguishes a fenced fault from surviving.
-if [ "$thr_status" -ne 0 ]; then
-    printf "  ${GREEN}PASS${NC}  a worker stack overrun faults instead of corrupting its neighbor\n"; ((passed++))
-else
-    printf "  ${RED}FAIL${NC}  worker stack overrun was not fenced (exit %s)\n" "$thr_status"; ((failed++))
-fi
+: go     ['"'"'] under thread drop join . . ;
+go' \
+"stack underflow
+0 -4"
 
 thr_check "two workers run concurrently and both complete" \
 'require threads.fs
@@ -14843,14 +14837,14 @@ hw_check "fault: a return stack of another size"  "$mf_small"  "$mf_rs|3|exit 0"
 # run. What comes out has to be the same but for the message.
 mf_dir="$(mktemp -d)"
 mf_same() {  # <name> <lines, where f faults> [script]
-    local want got line ok=1
+    local want="" got line ok=1 lines="${2//l.fs/$mf_dir/l.fs}"
     for line in 'begin drop again|stack underflow' "0 @|$mf_bad" "0 execute|$mf_bad" \
                 "1 2 begin dup >r again|$mf_rs" "recurse 1+|$mf_rs"; do
         printf ': f %s ;\n%s\n' "${line%%|*}" "${3:-}" > "$mf_dir/s.fs"
         printf ': g 3 ;\n5 .\nf\n6 .\n' > "$mf_dir/l.fs"
-        if [ -n "${3:-}" ]; then got=$(cd "$mf_dir" && mf_run "$2" "$mf_dir/s.fs")
-        else got=$(cd "$mf_dir" && mf_run ": f ${line%%|*} ;
-$2"); fi
+        if [ -n "${3:-}" ]; then got=$(mf_run "$lines" "$mf_dir/s.fs")
+        else got=$(mf_run ": f ${line%%|*} ;
+$lines"); fi
         case "$got" in *"${line##*|}"*) ;; *) ok="" ;; esac
         got="${got//${line##*|}/MSG}"
         [ -z "$want" ] && want="$got"
