@@ -31,7 +31,7 @@ slow machine give the one-line loops more passes, not fewer: on the Pi 400,
 | `siev` | loops and byte access |
 | `matrix` | loops, multiplication, stack words |
 | `bubble` | memory access, comparisons, `2@` and `2!` |
-| `mandel` | multiplication, shifts, stack words, short calls |
+| `mandel` | multiplication, shifts, stack words, short words |
 
 `mandel` is `mandel.fs` beside the script: a Mandelbrot set in scaled
 integers, written for this suite.
@@ -60,7 +60,7 @@ current directory. With them the suite takes about 35 seconds.
 ## The Loops
 
 The rows after the programs time one short loop body each, in ns per pass:
-constants, variables, values, `does>` words, deferred words, tail calls,
+constants, variables, values, `does>` words, deferred words, short words that end in a call,
 literals and strings. They show which change had an effect; the programs
 show whether it matters. The `empty loop` row is the loop alone; every
 other row has it taken off. The rows with `execute`, and `dcon` to `ddfr`,
@@ -103,6 +103,8 @@ no change then. `tos-laptop.json` is the laptop after the same step on x86-64, s
 of them, both saved that day.
 `short-pi400.json` and `short-laptop.json` are the Pi and the laptop with `cells`, `cell+`, `2*` and `u>` as primitives and with `of` compiled in place,
 saved the same day.
+`inline-laptop.json` is the laptop with short colon words compiled in place of a call, saved the same day. There `nop`
+and `tail3` compile nothing, so those two rows measure an empty loop.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.

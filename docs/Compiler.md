@@ -92,7 +92,7 @@ the pair. So does a second STP (the code after `does>`), and so does finding a
 different number of LDPs than were compiled, which would mean one of them is
 not an instruction. The text of a string is not in the code at all.
 
-On the Pi 400 three words that each only call the next (`tail3`) went from
+On the Pi 400 three words that each call the next, and do nothing else, went from
 9.7 ns to between 3.0 and 3.4 ns, and `matrix` and `mandel` to 0.92 of their
 time.
 
@@ -469,8 +469,8 @@ which is how to have a call where one is wanted.
 **No record is kept** of what was compiled in place. `dis` shows the instructions and
 cannot name the word they came from.
 
-On the laptop `mandel` takes 0.80 of its time and `cd16sim` 0.74, and `core.fs` takes 111 KB
-of code where calls would make it 101 KB.
+On the laptop `mandel` takes about 0.83 of the time it takes with calls and `cd16sim` 0.74,
+and `core.fs` is 111 KB of code where calls would make it 101 KB.
 
 ### The Off Switch
 
