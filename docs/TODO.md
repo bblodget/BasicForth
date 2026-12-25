@@ -387,12 +387,32 @@ carry no such limit and run in parallel freely.
       and reads well in `dis`.
     - The `dup` rule could be done at any time. A larger batch waits for
       step 8, which changes the code nearly every rule produces.
-  - **The loop index and limit in registers.** They are popped and
-    pushed on every pass today. A candidate for after step 8. `catch`
-    and `throw`, calls back from C, threads and nested loops would have
-    to save and restore them.
-  - **HERE and LATEST out of their registers,** which would free two
-    for the loop. A large edit: `%r13` is on about 420 lines of the
+  - **Done 2026-12-25: the loop index and limit in registers** (RBX and
+    RBP, X27 and X28), as `index - limit + 2^63` and `limit - 2^63`, so
+    a loop ends on overflow. `do` saves the pair of the loop around it
+    and every way out puts it back; `catch` saves it too. The two builds
+    in turn, three times each, medians. Pi: sieve 221.8 ms to 191.5,
+    `matrix` 15.3 to 14.7, `bubble` 236.2 to 229.9, `mandel` 42.0 to
+    39.9, `fcp` 640.8 to 623.8, the empty loop 3.97 ns to 1.12. Laptop:
+    sieve 26.9 to 22.5, `bubble` 29.4 to 28.1, `mandel` 9.0 to 8.3, the
+    empty loop 0.41 ns to 0.20. Left:
+    - **`i` still goes through the data stack,** and the step of
+      `cell +loop` is pushed and popped. Kernels written by hand
+      (branch `scratch/loop-kernels`) put the sieve's inner loop at 0.33
+      of its time on the laptop and 0.41 on the Pi with `i` used in
+      place, and `bubble`'s at 0.65 and 0.49 with the step known as
+      well. This is part B of the plan.
+    - **`dup +loop` as one rule** took the sieve's kernel to 0.16 and
+      0.13. To decide after part B.
+    - **The laptop was measured once idle, by the worker.** A second set
+      with a recording running gave the sieve 0.83 and `fcp` 0.96 again.
+      `cd16sim` was 14.7 ms to 15.8 in the idle set and 0.99 and 1.01 of
+      itself in two others. To measure again.
+    - **The loop rows of the bench are higher** by up to 3 ns on the Pi:
+      each has the empty loop taken off, and that is 2.85 ns less. With
+      it added back all but `i 7 / drop` and `i 7 mod drop` take the
+      same time or less, and those two take 0.3 ns more.
+  - **HERE and LATEST out of their registers.** A large edit: `%r13` is on about 420 lines of the
     x86-64 `core.s`.
   - **A C function declared with its stack comment,** as in
     `FUNCTION: read ( fd buf count -- n )`, in place of `dlsym` and

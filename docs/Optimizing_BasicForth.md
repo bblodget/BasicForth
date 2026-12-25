@@ -85,7 +85,8 @@ that commit again; the others were saved when the step merged.
 | 16. Short words in place | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
 | 18. Short colon words in place | 20.4 | 26 | 2.0 | 30 | 8.8 | 29 | 123 |
 | 19. A short `does>` in place | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
-| Of v0.24.0 | 0.20 | 0.16 | 0.07 | 0.06 | 0.10 | 0.02 | 0.07 |
+| 20. The loop index in registers | 20.8 | 22 | 2.0 | 28 | 8.3 | 15.8 | 120 |
+| Of v0.24.0 | 0.20 | 0.14 | 0.07 | 0.05 | 0.10 | 0.03 | 0.07 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -107,16 +108,17 @@ before step 14 there, so its row is first.
 | 16. Short words in place | 103 | 222 | 14.8 | 238 | 55 | 167 | 648 |
 | 18. Short colon words in place | 106 | 222 | 15.2 | 232 | 42 | 134 | 644 |
 | 19. A short `does>` in place | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
-| Of v0.24.0 | 0.35 | 0.38 | 0.31 | 0.23 | 0.24 | 0.06 | 0.17 |
+| 20. The loop index in registers | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
+| Of v0.24.0 | 0.35 | 0.33 | 0.29 | 0.22 | 0.22 | 0.06 | 0.16 |
 
-The laptop ended at 0.02 to 0.20 of its starting times and the Pi at 0.06
-to 0.38. Step 7 did most of it on the laptop and step 13 on the Pi. On
+The laptop ended at 0.03 to 0.20 of its starting times and the Pi at 0.06
+to 0.35. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
 copy and fill, on both machines, and step 16 the two real programs.
 Step 18 is `mandel` and `cd16sim`; `fib` on the laptop is 2 ms slower
 after it with the same instructions at another address. Step 19 is
-`cd16sim` alone.
+`cd16sim` alone, and step 20 the sieve.
 
 ## The Techniques
 
@@ -883,8 +885,75 @@ each in turn, 11.85 and 11.81 on the laptop from 400.
 - **`core.fs` compiles to the same code.** Its headers are 48 bytes
   longer.
 
+### 20. The Loop Index in Registers
+
+`do` put the index and the limit on the return stack, and `loop` took
+both off, added one, compared, and put both back: on every pass, so that
+`i` could read the index there. The sieve, `bubble` and `matrix` are
+loops and little else.
+
+Before it was built the inner loops of the sieve and of `bubble` were
+written by hand both ways (the branch `scratch/loop-kernels`). In ns a
+pass:
+
+| | Laptop sieve | Laptop bubble | Pi sieve | Pi bubble |
+|---|---|---|---|---|
+| as compiled | 1.26 | 1.12 | 8.9 | 6.8 |
+| the pair in registers | 1.04 | 1.07 | 8.3 | 7.8 |
+| and `i` used in place, the step known | 0.42 | 0.73 | 3.6 | 3.3 |
+
+So the registers alone were worth little, and most of a pass is `i`
+going onto the data stack and off again. The plan became two parts, and
+this step is the first: it puts the pair where the second can use it.
+
+- **Two registers, as a sum.** One holds `limit - 2^63` and the other
+  `index - limit + 2^63`; `i` is the two added. The second overflows
+  just where the index reaches the limit, from either side, so `loop`
+  is an add of 1 and a branch on no overflow, and `+loop` an add of the
+  step, the pop of the step and the same branch. `+loop` was fourteen
+  instructions on x86-64 and ten on ARM64.
+- **`do` saves the pair of the loop around it** on the return stack and
+  every way out puts it back, so to a definition the two registers are
+  callee-saved. That is two cells, as before, and what counts
+  return-stack cells did not change. `j` adds the two saved cells.
+- **`catch` saves the pair too,** since a `throw` passes the ends of the
+  loops it leaves.
+- **Every routine has to keep the two registers.** The assembly's rule
+  was already to save a callee-saved register before borrowing it, and
+  nothing had relied on it. `tests/check_kept_registers.py` reads the
+  built program and follows every path through each routine. On x86-64
+  55 of 472 routines use RBX or RBP and six lost one: the compilers of
+  `loop`, `+loop`, `else` and `repeat`, and the two that build a
+  header. On ARM64 three of 512 use X27 or X28 and all three put it
+  back.
+
+| | startup | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|---|
+| Laptop, before | 10.8 | 21.2 | 26.9 | 2.10 | 29.4 | 9.0 | 14.7 | 122.8 |
+| Laptop, after | 11.0 | 20.8 | 22.5 | 2.03 | 28.1 | 8.3 | 15.8 | 119.6 |
+| | | 0.98 | 0.84 | 0.97 | 0.95 | 0.93 | 1.08 | 0.97 |
+| Pi, before | 47.4 | 101.5 | 221.8 | 15.3 | 236.2 | 42.0 | 83.0 | 640.8 |
+| Pi, after | 47.1 | 101.6 | 191.5 | 14.7 | 229.9 | 39.9 | 81.9 | 623.8 |
+| | | 1.00 | 0.86 | 0.96 | 0.97 | 0.95 | 0.99 | 0.97 |
+
+Medians in ms, from three runs of each build in turn.
+
+- **The empty loop** went from 0.41 ns a pass to 0.20 on the laptop and
+  from 3.97 to 1.12 on the Pi, as the kernels had it.
+- **The sieve came to 0.84 and 0.86,** where the kernel of its inner
+  loop gave 0.83 and 0.94.
+- **`cd16sim` on the laptop** was 0.99 and 1.01 of itself in two other
+  sets, taken while the machine was busy.
+- **The loop rows of the bench went up,** by as much as 3 ns on the Pi.
+  Each has the time of the empty loop taken off, and that is now 2.85 ns
+  less.
+- **A `+loop` also ended at the point 2^63 away from the limit** in the
+  old test for crossing. It ends only at the limit now.
+
 ## Still Open
 
+- **`i` goes onto the data stack and off again,** and so does the step
+  of `cell +loop`.
 - **A short word with `[char]`, a string or a local in it is still
   called,** and so is a child of a defining word with two `does>`.
 - **Start-up on the Pi is 2 ms slower after step 18.**
@@ -910,6 +979,7 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 16 | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
 | BasicForth after step 18 | 20.4 | 26 | 2.0 | 30 | 8.8 | 29 | 123 |
 | BasicForth after step 19 | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
+| BasicForth after step 20 | 20.8 | 22 | 2.0 | 28 | 8.3 | 15.8 | 120 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -928,6 +998,8 @@ Gforth's runs spread by 2 to 8 ms.
 - After step 18 `cd16sim` is at 29 ms to Gforth's 55 and `mandel` at 8.8
   to 24.2. The three behind are as they were.
 - After step 19 `cd16sim` is at 14.6 ms to Gforth's 55.
+- After step 20 the sieve is at 22 ms to Gforth's 20, and `bubble` at 28
+  to 23.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -947,6 +1019,7 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth after step 16 | 103 | 222 | 14.8 | 238 | 55 | 167 | 648 |
 | BasicForth after step 18 | 106 | 222 | 15.2 | 232 | 42 | 134 | 644 |
 | BasicForth after step 19 | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
+| BasicForth after step 20 | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
@@ -963,13 +1036,18 @@ result. Its runs spread by 9 to 34 ms.
   and behind on the sieve, `bubble` and `matrix` by 1.1 to 1.6 times.
 - After step 18 `cd16sim` is ahead by 4.8 times and `mandel` by 2.2.
 - After step 19 `cd16sim` is ahead by 7.6 times.
+- After step 20 the sieve is ahead as well, 192 ms to 201. `bubble` and
+  `matrix` are behind by 1.2 and 1.6 times.
 
 ## What Comes Next
 
-**The loop itself.** `fib`, `bubble`, the sieve and `matrix` are one
-loop each, and nothing outside the loop is left to gain. The index and
-limit in registers, and more stack items in registers, are the ideas on
-the list.
+**`i` used in place.** With the index in registers, `i @`, `0 i c!` and
+`i 2@` can take it from there as they take a number or a variable's
+address, and `cell +loop` can add a known 8. The kernels of step 20 put
+the two inner loops at 0.33 to 0.65 of their time with that.
+
+**More stack items in registers.** `fib` is calls and the others are
+loops whose bodies push and pop.
 
 **Other words that loop over bytes in Forth.** `compare` and
 `-trailing` are colon words that go a byte at a time.
