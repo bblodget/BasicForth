@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Changed: a counted loop keeps its index in registers
+
+`do ... loop` and `+loop` no longer keep the index and the limit on the
+return stack and take both off and put both back on every pass. The two
+are in registers while the loop runs (RBX and RBP on x86-64, X27 and X28
+on ARM64), and the end of a loop is an add and a branch.
+
+| | sieve | empty loop, a pass |
+|---|---|---|
+| Laptop, before | 26.9 ms | 0.41 ns |
+| Laptop, after | 22.5 ms | 0.20 ns |
+| Pi 400, before | 221.8 ms | 3.97 ns |
+| Pi 400, after | 191.5 ms | 1.12 ns |
+
+On the Pi `matrix`, `bubble`, `mandel` and `fcp` are 3% to 5% faster as
+well. A loop computes what it did. What a program may notice:
+
+- **`i` after a `>r`** inside a loop gives the index. It gave what `>r`
+  had put there.
+- **`r@` inside a loop** is not the index. It was, by the way loops were
+  built.
+- **`i` in a word that has no loop of its own** gives the index of the
+  loop that called it. It gave a return address.
+- **Taking a loop's two cells off the return stack by hand,** in place
+  of `unloop`, breaks the loop around it: those cells now hold that
+  loop's registers.
+- **`+loop` ends only where the index crosses the limit,** as the
+  standard has it. It also ended where the index crossed the point 2^63
+  away from the limit.
+- **`dis`** names `i`, `j` and `r@` each, and shows `i` as the sum of the
+  two registers.
+- With `BASICFORTH_OPTIMIZE=0` loops are built the same way.
+
 ## v0.29.0 — 2026-12-25
 
 ### Changed: a short colon word is compiled in place of a call
