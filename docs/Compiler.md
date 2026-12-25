@@ -83,8 +83,8 @@ definition by offset changes.
 It applies to a definition that is clean (F2_CLEAN, under
 [Tail Calls](#tail-calls)) with the optimizations on. That leaves out any word
 that uses `>r`, `r>` or `r@`, which reach the return stack, and any that calls
-a word that might. A `do` loop is no obstacle: its index and limit go on the
-return stack and come off again, and nothing in the loop looks below them.
+a word that might. A `do` loop is no obstacle: what it saves goes on the
+return stack and comes off again, and nothing in the loop looks below it.
 
 Whether a call is left is read from the code itself, after the tail calls are
 jumps. One BL or BLR anywhere in the definition, however it got there, keeps
@@ -856,8 +856,9 @@ well, so that a word compiled then can be called by one compiled later with the
 switch on.
 
 - A callee that is not clean, from the table above.
-- `i` with no loop open, or `j` with fewer than two: they read what is there,
-  which is a return address.
+- `j` with no loop open: it reads what is on the return stack, which is a return
+  address. With one loop open it reads what that loop saved, and `i` reads two
+  registers ([Conditionals.md](Conditionals.md), "Counted Loops").
 - **An `unloop` too many.** The compiler knows how many `do` loops are open
   (`do_depth`) and counts the `unloop`s since the last way out (`tail_unloops`).
   More `unloop`s than loops take return addresses off. So does a branch, or a

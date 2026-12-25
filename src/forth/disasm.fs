@@ -322,7 +322,7 @@ variable (d-best)
         dup l@ $FFFFFF and  dup $378B4D =  swap $778B4D =  or       \ mov ..(%r15),%r14
         0= if drop false exit then
         3 - l@ $FFFFFF and  dup $F1894C =  over $F2894C = or    \ mov %r14,%rcx or %rdx
-        over $F0014C = or  swap $178B49 = or exit then          \ +LOOP, DO
+        swap $178B49 = or exit then                             \ DO
     dup l@ $F8408674 <> if drop false exit then                 \ ldr x20, [x19], #8
     dup 4 - l@ $FFFFFFE0 and $AA1403E0 =                        \ mov xN, x20
     swap 4 + l@ $FF000010 and $54000000 = or ;                  \ b.cond
@@ -384,17 +384,31 @@ variable (d-best#)
         2dup (d-copy#) dup (d-best#) @ > if
             (d-best#) !  dup (d-best) ! else drop then @
     repeat 2drop (d-best) @ ;
+\ `i` and `j` are no primitives that are copied, but what they compile is always the
+\ same: a push, and the sum of the two numbers of a loop, which are in registers for
+\ `i` and on the return stack for `j`.
+: (d-index?) ( addr -- c | 0 )              \ the letter
+    (d-x86?) if
+        dup l@ $08EF8349 <> if drop 0 exit then                 \ sub $8,%r15
+        7 + dup l@ $2B348D4C = if drop [char] i exit then       \ lea (%rbx,%rbp),%r14
+        dup l@ $24348B4C =                                      \ mov (%rsp),%r14
+        swap 4 + l@ $2474034C = and                             \ add 8(%rsp),%r14
+        if [char] j else 0 then exit then
+    dup l@ $F81F8E74 <> if drop 0 exit then                     \ str x20, [x19, #-8]!
+    4 + dup l@ $8B1C0374 = if drop [char] i exit then           \ add x20, x27, x28
+    l@ $A9402BE9 = if [char] j else 0 then ;                    \ ldp x9, x10, [sp]
 : (d-line) ( a u -- )       \ one line of a dictionary word
     2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
     dup (d-past) @ <  over (d-adrp?) or if drop type cr exit then
     dup (d-paged) ?dup if
         nip -rot type  (d-owner.) if drop else (d-place.) then cr exit then
+    dup (d-index?) ?dup if
+        swap (d-step) + (d-past) !  -rot type ."   \ " emit cr exit then
     dup (d-copy>nt) ?dup 0= if
         (d-built) dup (d-text?) if -rot type (d-string.) cr exit then
         drop (d-annotate) exit then
     swap (d-best#) @ + (d-past) !                                 ( a u nt )
-    -rot type ."   \ " (nt>name) 2dup type
-    s" r@" compare 0= if ."  or i" then cr ;    \ in a loop, the index is there
+    -rot type ."   \ " (nt>name) type cr ;
 
 \ --- dictionary words: split into code spans (objdump) + data spans ---
 : (d-rm-tmp) ( -- ) (d-tmp) (d-tmp#) @ (sh-rm) ;

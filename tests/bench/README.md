@@ -107,6 +107,8 @@ saved the same day.
 and `tail3` compile nothing, so those two rows measure an empty loop.
 `does-laptop.json` and `does-pi400.json` are the laptop and the Pi with the code after a short `does>` compiled in place too, saved that night. There
 `cr8 drop` is a load and a `drop`, with no call.
+`loopreg-laptop.json` is the laptop with the index of a loop in two registers, saved on 2026-12-25. An empty loop is two instructions there, so
+the `empty loop` that every other row has taken off is smaller.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.

@@ -98,15 +98,18 @@ X20 = Top of the data stack        — reserved, the top item itself
 X21 = code pointer                 — reserved, where the next code goes
 X22 = LATEST pointer               — reserved, newest dictionary entry
 SP  = Return stack                 — hardware stack
+X27 = biased index of the loop     — index = X27 + X28
+X28 = offset of the loop           — limit - 0x8000000000000000
 X30 = Link register                — written by every BL; a definition that
                                      calls anything must spill it first
 ```
 
 The first five are the engine state and are held across every call. Everything
-else is scratch, including the registers that look spare. `X23`-`X28`
+else but `X27` and `X28` is scratch, including the registers that look spare. `X23`-`X26`
 are in heavy scratch use (`X23`/`X24` are pushed as a pair at 32
-sites in `core.s`), not held in reserve for STATE or BASE. All of them are
-callee-saved, so whoever borrows one saves and restores it.
+sites in `core.s`), not held in reserve for STATE or BASE. `X27` and `X28` belong
+to the innermost `do` loop that is running (docs/Conditionals.md, "Counted Loops").
+All six are callee-saved, so whoever borrows one saves and restores it.
 
 ## Key Differences from x86
 

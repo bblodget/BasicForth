@@ -183,7 +183,7 @@ syntax is not the standard syntax, and the gap shows up first in the examples.
 
 - **A separate locals stack**, not the return stack. This is the decision that
   removes most of the danger: no interaction with `>r`/`r>`, and none with
-  `do`/`loop` control parameters, which live on the return stack.
+  what `do`/`loop` keeps on the return stack.
 - **Per-thread**, via the existing `.tdata` TLS block in `core.s` — the same
   place `sp0`, `handler` and `base` already live. Workers get their own copy
   for free from the `.tdata` image, exactly as `is_repl` does.

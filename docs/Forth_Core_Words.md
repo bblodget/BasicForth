@@ -209,13 +209,13 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | UNTIL  | ( flag -- )                                    | asm   | (x)    | Inline conditional back  |
 | WHILE  | ( flag -- )                                    | asm   | (x)    | Inline conditional fwd   |
 | REPEAT | ( -- )                                         | asm   | (x)    | Inline branch, patch     |
-| DO     | ( limit index -- ) (R: -- limit index )        | asm   | (x)    | Inline loop setup        |
-| LOOP   | ( -- ) (R: limit index -- )                    | asm   | (x)    | Increment and test       |
-| +LOOP  | ( n -- ) (R: limit index -- )                  | asm   | (x)    | Boundary-crossing test   |
-| I      | ( -- n ) (R: limit index -- limit index )       | asm   | (x)    | Current loop index       |
+| DO     | ( limit index -- ) (R: -- loop-sys )           | asm   | (x)    | Inline loop setup        |
+| LOOP   | ( -- ) (R: loop-sys -- )                       | asm   | (x)    | Increment and test       |
+| +LOOP  | ( n -- ) (R: loop-sys -- )                     | asm   | (x)    | Add the step and test    |
+| I      | ( -- n )                                       | asm   | (x)    | Current loop index       |
 | J      | ( -- n )                                       | asm   | (x)    | Outer loop index         |
 | LEAVE  | ( -- ) (R: loop-sys -- )                       | asm   | (x)    | Exit DO loop early       |
-| UNLOOP | ( -- ) (R: limit index -- )                    | asm   | (x)    | Discard loop params      |
+| UNLOOP | ( -- ) (R: loop-sys -- )                       | asm   | (x)    | End the loop, before EXIT |
 | RECURSE| ( -- )                                         | asm   | (x)    | Compile call to self     |
 | EXIT   | ( -- )                                         | asm   | (x)    | IMMEDIATE+COMPILE_ONLY   |
 

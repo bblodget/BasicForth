@@ -812,14 +812,14 @@ half of "look under the hood" is one line away:
 > : bench 1000000000 0 do loop ;
  ok
 > time bench
-0.392 s
+0.203 s
  ok
 ```
 
-A billion iterations in 0.39 s — `do`/`loop` compiles fully inline, with
-zero subroutine calls per iteration, so counted loops run at the speed of
-unoptimized C and about 2.5× gforth-fast. Put one `1+` in the body
-and it is 0.40 s: a short primitive is copied into the loop and not called, and
+A billion iterations in 0.20 s — `do`/`loop` compiles fully inline and keeps
+its index in registers, so an empty loop is two instructions, takes about half
+the time of unoptimized C and is about 5× as fast as gforth-fast. Put one `1+` in the body
+and it is still 0.20 s: a short primitive is copied into the loop and not called, and
 `dis` shows you exactly that. So is what a short word of your own is made of, and
 short code after a `does>`. A longer
 one, or one with an `if` in it, is called, which adds a few
