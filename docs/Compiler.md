@@ -25,7 +25,8 @@ x86-64:                     ARM64:
 Not everything is a call. A word that only holds data is
 [compiled in place](#words-compiled-in-place), and so is a short primitive such
 as `dup` or `+`: its own instructions are
-[copied into the definition](#primitives-copied-in-place).
+[copied into the definition](#primitives-copied-in-place). A colon word made of a few
+others is compiled as [what it is made of](#short-words-compiled-in-place).
 
 A definition whose last word is a call ends in a jump to it instead, with no
 return of its own (see [Tail Calls](#tail-calls)).
@@ -66,7 +67,7 @@ it. `:` cannot know that, and compiles the STP as always. `;` knows, and
 `tail_no_frame` turns the STP and each LDP in front of a way out into a NOP:
 
 ```
-: sq dup * ;                        : a2 a1 ;
+: sq dup * ;                        : a2 a1 ;       \ a1 is not a short word
   nop                                 nop
   ldr xzr, [x19]        \ dup         nop
   str x20, [x19, #-8]!                b   a1
@@ -91,7 +92,7 @@ the pair. So does a second STP (the code after `does>`), and so does finding a
 different number of LDPs than were compiled, which would mean one of them is
 not an instruction. The text of a string is not in the code at all.
 
-On the Pi 400 three words that each only call the next (`tail3`) went from
+On the Pi 400 three words that each call the next, and do nothing else, went from
 9.7 ns to between 3.0 and 3.4 ns, and `matrix` and `mandel` to 0.92 of their
 time.
 
@@ -141,7 +142,8 @@ code from the header's Flags2 byte (see
 [Defining_Words.md](Defining_Words.md)), and jumps through `compile_table`,
 which holds one compile routine for each of the sixteen values the code can
 have. A colon word and an unassigned code compile as a plain call, which may
-become a jump at the end of the definition (see [Tail Calls](#tail-calls)). So
+become a jump at the end of the definition (see [Tail Calls](#tail-calls)), unless it is
+a [short word](#short-words-compiled-in-place). So
 does a primitive, unless one of the forms below applies to it.
 
 | Comes from | Header |
@@ -400,10 +402,81 @@ it has changed any. `tests/probe_cases.py` generates definitions for the integra
 suite that run each copied primitive and each emitter with every number of items that is
 too few, some from the caller and the others from the definition, and with just enough.
 
+### Short Words Compiled in Place
+
+A colon word that is made of no more than eight numbers and words is not called. What
+it is made of is compiled where the call would be, as if it had been typed there:
+
+```
+: descale 12 rshift ;   : fx* * descale ;   : area fx* 1+ ;
+
+area on x86-64                       area on ARM64, between the two NOPs
+  imul (%r15),%r14                     ldr xzr, [x19, #8]     \ *
+  add  $8,%r15                         ldr x9, [x19], #8
+                                       mul x20, x9, x20
+  mov  (%r15),%rax                     lsr x20, x20, #12      \ 12 rshift
+  shr  $12,%r14
+  add  $1,%r14                         add x20, x20, #1       \ 1+
+```
+
+It is the same code as `* 12 rshift 1+` gives. Whatever the compiler does with one word
+and the next, it does across the edge of a short word too: `3 sq` compiles the number 9,
+`: small? 5 < ;` and `small? if` one compare and one jump, and the count of
+[items known to be there](#probes-left-out) goes on. No bytes are copied, so there is
+nothing to relocate.
+
+**The list.** While a definition is open, the outer interpreter notes each number and
+each reference to a word that it compiles (`body_number`, `body_ref`). `;` keeps the list
+in the header region, right behind the header, if the word qualifies (`body_keep`, and
+[Dictionary.md](Dictionary.md#what-a-short-word-is-made-of) for how it is laid out). It
+is given back with the header, by a `marker`, an error or the end of a session.
+`body_replay` compiles it, item by item, through `compile_number` and `compile_ref`.
+
+**Which words qualify:**
+
+- **at most `INLINE_MAX` items,** 8, in `src/config.inc`. An item is a number or a word.
+  A short word in the definition gives the list its own items and not itself, so the limit
+  counts what is really laid down, and a list never leads to another. A word that is not
+  short is one item, a call. No items at all is a short word too, and compiles to nothing;
+- **nothing else in it.** An immediate word ends the list for good, and so do a local and
+  code laid down by a program. That leaves out `if` and all control flow, `exit`,
+  `recurse`, `i`, strings, `[char]`, `[']`, `to`, `is`, `literal`, `postpone`, `does>` and
+  `[`. Comments are allowed;
+- **it is [clean](#which-callees-are-safe).** A word that returns past its caller has to find
+  that caller there. That leaves out the return stack words, `execute`, a deferred word,
+  and any word that calls one that is not clean.
+
+A `:noname`, a deferred word and a `does>` word have no list.
+
+**There is no table of what is not allowed.** `:` starts an empty list, and
+`body_count` is -1 at any other time. It becomes -1, which is for good, when the
+interpreter runs an immediate word other than `(` `\` and `;`, when there are too many
+items, and when the code pointer is not where the last item left it (`body_at`). So code
+that came from anywhere else rules the word out.
+
+**These stay calls:**
+
+- a word that became `immediate` after its `;`, when it is postponed;
+- a reference with no header, from `compile,`, and one to LATEST;
+- everything with [the switch](#the-off-switch) off. The list is kept then as well, so that
+  a word compiled with it off can be compiled in place later.
+
+**The word itself is as it was.** It has its own code, and `'`, `execute`, `see` and the
+prompt use that. The list holds the headers of the words that were found when it was
+made, so redefining one of them changes nothing. A word with `[ ]` in it is always called,
+which is how to have a call where one is wanted.
+
+**No record is kept** of what was compiled in place. `dis` shows the instructions and
+cannot name the word they came from.
+
+On the laptop `mandel` takes about 0.83 of the time it takes with calls and `cd16sim` 0.74,
+and `core.fs` is 111 KB of code where calls would make it 101 KB.
+
 ### The Off Switch
 
 `compile_word` compiles a plain call for everything when the flag at
-`(optimize)` is false. Nothing waits, no primitive is copied, no probe is left out,
+`(optimize)` is false. Nothing waits, no primitive is copied, no short word is compiled in
+place, no probe is left out,
 and every definition ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
 `core.fs` loads, so the whole system is compiled that way; any other value
 leaves it on. A change while running applies to what is compiled after it.
@@ -454,7 +527,7 @@ have seen without a queue.
 | the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
 | the outer interpreter, at the end of a line | what runs between lines |
-| `compile_ref` | calls, copied primitives, values, deferred words, `does>` words |
+| `compile_ref` | calls, copied primitives, values, deferred words, `does>` words. Not a short word: what it is made of comes through here itself |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
 Fourteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
@@ -485,8 +558,9 @@ arithmetic of its own, so the answer cannot differ from what the call gives.
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` `popcount` |
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
 
-Division is not folded, whatever the operands. Neither is a colon word, such as
-`char+`: only primitives can carry the flag.
+Division is not folded, whatever the operands. Only primitives can carry the flag. A
+[short word](#short-words-compiled-in-place) made of them, such as `char+`, is folded as they
+are.
 
 ### One Known Operand
 
@@ -629,7 +703,8 @@ as `wait_flag` does with a comparison, or handled in each.
 
 ## Tail Calls
 
-When the last thing a definition does is call a word, it jumps to that word
+When the last thing a definition does is call a word, itself or as the last item of a
+[short word](#short-words-compiled-in-place), it jumps to that word
 instead. The callee then returns straight to the definition's caller. The same
 holds for the way out that `exit` compiles.
 
@@ -682,7 +757,7 @@ many return addresses as it likes.
 
 | Callee | A call to it may become a jump | Leaves the caller clean |
 |---|---|---|
-| clean colon word | yes | yes |
+| clean colon word | yes, if it is a call | yes |
 | colon word that is not clean | no | no |
 | primitive | yes, if it is a call | yes |
 | primitive with `F2_CALLED` | no | no |
@@ -763,9 +838,12 @@ When `:` executes, it:
    - Code pointer (8 bytes) = where the code will start, in the code region
    - Code length placeholder (4 bytes, filled by `;`)
    - Where the source is (8 bytes)
+   - 0 (4 bytes): not a short word, so far
 5. On ARM64: compiles the prolog (`STP X29, X30, [SP, #-16]!`)
 6. Updates LATEST to the new entry
-7. Sets STATE = compiling
+7. Starts the list of what the word is made of (see
+   [Short Words](#short-words-compiled-in-place))
+8. Sets STATE = compiling
 
 The HIDDEN flag prevents the partially-defined word from being found by
 FIND during its own definition.
@@ -779,7 +857,8 @@ When `;` executes (it runs even in compile mode because it is IMMEDIATE):
    - x86: RET (1 byte), or JMP in place of a last CALL
    - ARM64: LDP + RET (8 bytes), or LDP + B in place of a last BL
 3. Sets F2_CLEAN if nothing in the definition ruled it out, and turns any
-   `recurse exit` in it into a jump. On ARM64, if the definition is clean and
+   `recurse exit` in it into a jump. A short word gets its list behind the header. On
+   ARM64, if the definition is clean and
    no call is left in it, the STP and each LDP become NOPs
 4. Calculates code length = code pointer - code start, and refuses a definition
    with more than 1 MB (`MAX_DEFINITION`)
@@ -962,6 +1041,8 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `tail_self_count`, `tail_self_sites` | each `recurse exit` in the definition, at most 16 (`MAX_SELF_EXITS`) |
 | `wait_count`, `wait_items` | what is waiting to be compiled: at most 8 (`MAX_WAITING`), each a value and a type |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
+| `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
+| `body_at`            | the code pointer behind the last item |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
 
 ### Saving and Restoring the Compiler's State
@@ -971,7 +1052,8 @@ All of these except `optimize` sit in one block, `compiler_state` in
 bytes and `compiler_state_restore` copies it back, so that a definition can be
 compiled inside another. Nothing calls them outside the unit tests.
 
-`tail_reset` clears the `tail_` cells, the loop state and the waiting items. `:` and `:noname` start
+`tail_reset` clears the `tail_` cells, the loop state and the waiting items, and sets
+`body_count` to -1. `:` and `:noname` start
 from it, and `;` and every path that gives up a definition end with it.
 
 The block is not everything. A nested definition also has to deal with:
@@ -1015,6 +1097,9 @@ internally:
 | `wait_flush`      | each item's   | each item's   | Compile everything that waits |
 | `wait_flag`       | 7-27 bytes    | 8-28 bytes    | Compile a comparison that waits as its flag |
 | `compile_test`    | 16-26 bytes   | 12-28 bytes   | The branch of `if`, `while`, `until` and `of`, with a comparison if one waits |
+| `body_replay`     | each item's   | each item's   | Compile a short word in place of a call to it |
+| `body_ref`, `body_number` | nothing | nothing     | Add a word or a number to the list of what the definition is made of |
+| `body_keep`       | nothing       | nothing       | At `;`: keep that list behind the header |
 | `known_word`      | 0-24 bytes    | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operand built in |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at the code pointer |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |

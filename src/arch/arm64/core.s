@@ -114,6 +114,17 @@
 // longer than COPY_MAX bytes is called all the same.
 .equ COPY, 1
 .equ COPY_MAX, 24                   // 6 instructions
+// What `;` leaves in the last four bytes of the header of a colon word that is short
+// enough to be compiled in place of a call (body_keep): in bits 0-7 how many items it is
+// made of, BODY_KEPT, and from bit BODY_NUMBERS on a bit for each item, the first the
+// lowest, which is set if it is a number. The items follow the header, a cell each: the
+// number, or the header of a word. Without BODY_KEPT the word is always called.
+.equ BODY_KEPT, 0x100
+.equ BODY_KEPT_BIT, 8
+.equ BODY_NUMBERS, 16
+.if INLINE_MAX > 32 - BODY_NUMBERS
+.error "INLINE_MAX: there is no room in the header for so many"
+.endif
 // Where the probe of a primitive that is copied is: its NEED, which a copy leaves
 // out where the items are known to be there (depth_step). Without this it has no
 // probe: it reads the deepest item it needs.
@@ -144,7 +155,7 @@
 // TAIL_RESET: forget the open definition. `:` and `:noname` start from this,
 // `;` and every abort path leave it. DO nesting is in it because UNLOOP is
 // counted against it. The first eight cells are tail_end to tail_restores.
-// Changes X16 only.
+// Changes X16 and X17.
 .macro TAIL_RESET
     ADR X16, tail_end
     STP XZR, XZR, [X16]
@@ -159,6 +170,9 @@
     STP XZR, XZR, [X16]
     ADR X16, depth_at
     STR XZR, [X16]
+    ADR X16, body_count
+    MOV X17, #-1
+    STR X17, [X16]
 .endm
 
 // LAY tmpl: compile the instruction at tmpl. LAY2: the two there.  Clobber X9.
@@ -2262,13 +2276,22 @@ compile_table:
 
 // A call, and one that may end the definition as a jump if X12 says so.
 //                                                                1 instruction
-// A primitive may not need the call (known_word).
+// A primitive may not need the call (known_word), nor does a short colon word: what it
+// is made of is compiled here instead, item by item, as if it had been typed. One that
+// became immediate after its `;` is called.
 compile_plain_ref:
     ADR X9, code_base
     LDR X9, [X9]
     CMP X0, X9
     B.LO known_word
+    LDRB W9, [X1, #8]
+    TST W9, #F_IMMEDIATE
+    B.NE 1f
     STP X29, X30, [SP, #-16]!
+    BL body_of                      // X10 = its CodePtr, W9 = what `;` left
+    LDP X29, X30, [SP], #16
+    TBNZ W9, #BODY_KEPT_BIT, body_replay
+1:  STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0 and X12
     LDP X29, X30, [SP], #16
 .Lcpr_call:
@@ -2346,6 +2369,170 @@ tail_judge:
     STR X10, [X9]
 .Ltj_done:
     RET
+
+// ---------- Short words ----------
+// While a definition is open, the outer interpreter notes each number and each reference
+// to a word that it compiles (body_number, body_ref). If that is all there is in the
+// definition, and there are no more than INLINE_MAX, `;` keeps the list behind the
+// header (body_keep), and a reference to the word compiles the list again in place of
+// a call (body_replay). A short word in the definition gives the list its own items and
+// not itself, so a list never leads to another, and the limit counts what is really
+// laid down.
+//
+// Nothing has to say that it does not belong in a list. body_count is -1 except in a
+// definition that `:` began, and becomes -1 for good when an immediate word runs other
+// than a comment or `;`, and when the code pointer is not where the last item left it
+// (body_at): then something else has laid down code, a local for one.
+
+// body_of — X1 = the header of a colon word, kept. W9 = what `;` left at the end of it
+// (BODY_KEPT), X10 = where its CodePtr is.
+body_of:
+    LDRB W10, [X1, #8]
+    AND X10, X10, #F_LENMASK
+    ADD X10, X10, #17
+    ADD X10, X10, X1
+    AND X10, X10, #~7               // its CodePtr, as in meta_from_entry
+    LDR W9, [X10, #12+SRC_META_BYTES]
+    RET
+
+// body_replay — X10 and W9 from body_of. Compile the items of a short word.
+body_replay:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
+    ADD X23, X10, #12+SRC_META_BYTES+4      // the first item
+    AND X24, X9, #0xFF
+    ADD X24, X23, X24, LSL #3               // the end of the last
+    LSR W25, W9, #BODY_NUMBERS
+1:  CMP X23, X24
+    B.EQ 3f
+    LDR X0, [X23], #CELL
+    TST W25, #1
+    LSR W25, W25, #1                // keeps the flags
+    B.NE 2f
+    MOV X1, X0
+    BL body_of
+    LDR X0, [X10]                   // its xt
+    BL compile_ref
+    B 1b
+2:  BL compile_number
+    B 1b
+3:  LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+
+// body_number — X0 = a number that is about to be compiled.
+// body_ref — X1 = the header of a word to which a reference is, X0 = its xt.
+// Both keep X0 and X1.  Clobber X9-X17.
+body_number:
+    ADR X12, body_count
+    LDP X11, X9, [X12]              // and body_at
+    TBNZ X11, #63, 9f
+    CMP X9, X21
+    B.NE body_none
+    CMP X11, #INLINE_MAX
+    B.HS body_none
+    MOV X9, #1
+    LSL X9, X9, X11
+    LDR X10, [X12, #16]             // body_kinds
+    ORR X10, X10, X9
+    STR X10, [X12, #16]
+    MOV X13, X0
+    B body_append
+body_ref:
+    ADR X12, body_count
+    LDP X11, X9, [X12]
+    TBNZ X11, #63, 9f
+    CMP X9, X21
+    B.NE body_none
+    ADR X9, code_base
+    LDR X9, [X9]
+    CMP X0, X9
+    B.LO 1f
+    LDRB W9, [X1, #9]
+    TST W9, #F2_TYPE_MASK
+    B.NE 1f                         // a data word
+    MOV X17, X30
+    BL body_of
+    MOV X30, X17
+    TBNZ W9, #BODY_KEPT_BIT, 2f
+1:  CMP X11, #INLINE_MAX
+    B.HS body_none
+    MOV X13, X1
+body_append:                        // X13 = the item, X11 = body_count, X12 its address
+    ADD X9, X12, X11, LSL #3
+    STR X13, [X9, #24]              // body_items
+    ADD X11, X11, #1
+    STR X11, [X12]
+9:  RET
+2:  ADD X10, X10, #12+SRC_META_BYTES+4      // a short word: take over its items
+    LSR W14, W9, #BODY_NUMBERS
+    LSL X14, X14, X11
+    AND X13, X9, #0xFF
+    ADD X13, X13, X11               // how many that makes
+    CMP X13, #INLINE_MAX
+    B.HI body_none
+    LDR X9, [X12, #16]
+    ORR X9, X9, X14
+    STR X9, [X12, #16]
+    STR X13, [X12]
+    ADD X15, X12, #24               // body_items
+3:  CMP X11, X13
+    B.HS 9b
+    LDR X9, [X10], #CELL
+    STR X9, [X15, X11, LSL #3]
+    ADD X11, X11, #1
+    B 3b
+// Clobbers X9, X10.
+body_none:
+    ADR X9, body_count
+    MOV X10, #-1
+    STR X10, [X9]
+    RET
+
+// body_flush — wait_flush, where what waits is of the items noted.
+// Clobbers X9-X11, X16, X17.
+body_flush:
+    ADR X9, body_at
+    LDR X9, [X9]
+    CMP X9, X21
+    B.NE wait_flush
+    STP X29, X30, [SP, #-16]!
+    BL wait_flush
+    LDP X29, X30, [SP], #16
+    ADR X9, body_at
+    STR X21, [X9]
+    RET
+
+// body_keep — at `;`, in a definition that is clean and complete: put its list behind
+// its header. If the region has no room for that the word is called, as any other.
+// Clobbers X9-X15.
+body_keep:
+    ADR X9, body_count
+    LDR X10, [X9], #24              // X9 = body_items
+    TBNZ X10, #63, 2f
+    ADR X11, colon_code_len_addr
+    LDR X11, [X11]
+    ADD X11, X11, #4+SRC_META_BYTES+4       // the end of the header
+    ADD X12, X11, X10, LSL #3
+    ADR X13, header_limit
+    LDR X13, [X13]
+    CMP X12, X13
+    B.HI 2f
+    LDUR X14, [X9, #-8]             // body_kinds
+    LSL X14, X14, #BODY_NUMBERS
+    ORR X14, X14, #BODY_KEPT
+    ORR X14, X14, X10
+    STUR W14, [X11, #-4]
+1:  CMP X11, X12
+    B.EQ 3f
+    LDR X15, [X9], #CELL
+    STR X15, [X11], #CELL
+    B 1b
+3:  ADR X9, header_here
+    STR X12, [X9]
+2:  RET
 
 // ---------- compile_return (internal) ----------
 // Compile the way out of a definition, for `;` and EXIT: release the locals,
@@ -2590,7 +2777,7 @@ compile_does_ref:
     BL compile_item                 // keeps X12
     LDP X0, X9, [SP], #16
     LDP X29, X30, [SP], #16
-    B compile_plain_ref
+    B .Lcpr_call
 
 // A template for the above, as for compile_literal_imm.
 ref_blr_tmpl:
@@ -4027,7 +4214,8 @@ dict_restore:
 //
 // Dictionary entry layout:
 //   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
-//   [SrcId:2] [Len:2] [Off:4] [4 bytes not used]
+//   [SrcId:2] [Len:2] [Off:4] [Body:4]
+// and behind that, for a short colon word, what it is made of (body_keep).
 // That is a whole number of cells, and the next header follows at once: the region
 // holds nothing else. HERE does not move. The code is in the code region, and
 // CodePtr says where. It starts on a multiple of 16, so that where a word falls in a cache line depends on
@@ -4356,6 +4544,7 @@ build_header_anon:
     ADR X9, cur_line_off
     LDR X9, [X9]
     STR W9, [X10, #4]            // Off:4
+    STR WZR, [X10, #SRC_META_BYTES] // not a short word, until `;` says so (body_keep)
     ADD X10, X10, #SRC_META_BYTES+4 // past metadata, to a cell boundary
     ADR X9, header_here
     STR X10, [X9]
@@ -4435,6 +4624,9 @@ forth_colon:
     BL compile_prolog
 
     TAIL_RESET
+    ADR X9, body_count              // nothing in it so far (body_ref)
+    STP XZR, X21, [X9]              // and body_at
+    STR XZR, [X9, #16]              // body_kinds
     // Save data stack depth for control-flow balance check in ;
     ADR X9, colon_dsp
     STR X19, [X9]
@@ -4477,6 +4669,12 @@ forth_semicolon:
 
     STP X29, X30, [SP, #-16]!
 
+    ADR X9, body_at                 // is there anything in it that was not noted?
+    LDR X9, [X9]
+    CMP X9, X21
+    B.EQ 1f
+    BL body_none
+1:
     // Compile the return, which releases the frame first, then forget the names:
     // the list is per-definition, and a leftover would silently rename words in
     // the next.
@@ -4508,6 +4706,7 @@ forth_semicolon:
     LDRB W9, [X22, #9]
     ORR W9, W9, #F2_CLEAN
     STRB W9, [X22, #9]
+    BL body_keep
     ADR X9, optimize
     LDR X9, [X9]
     CBZ X9, .Lsemi_unclean
@@ -4779,7 +4978,10 @@ interpret_more:
     // header forth_find left there.
     DROPN 1                         // drop flag
     POP X0                          // pop xt into X0
+    BL body_ref
     BL compile_ref
+    ADR X9, body_at
+    STR X21, [X9]
     B .Lil_loop
 
     // An immediate word can do anything: lay down code, compile a
@@ -4790,11 +4992,19 @@ interpret_more:
     // Where a program's code has run, a branch of its own may land, so nothing is
     // known of the stack there (depth_step). I and J are words of ours that only
     // push, and those with F2_WAITS see to that too.
+    //
+    // It also ends the list of what the definition is made of (body_none), but for a
+    // comment, which adds nothing, and `;`, which wants the list.
 .Lil_immediate:
     LDRB W9, [X1, #9]               // X1 = header, from forth_find
     TST W9, #F2_WAITS
     B.NE 1f
-    BL wait_flush                   // keeps X1
+    BL body_flush                   // keeps X1
+    ADRP X9, dict_semicolon
+    ADD X9, X9, :lo12:dict_semicolon
+    CMP X1, X9
+    B.EQ .Lil_found_execute
+    BL body_none                    // so does this
     ADRP X9, dict_i
     ADD X9, X9, :lo12:dict_i
     CMP X1, X9
@@ -4806,7 +5016,16 @@ interpret_more:
 2:  DROPN 1                         // drop flag
     BL forth_execute
     B .Lil_loop
-1:  ADR X9, wait_direct
+1:  ADRP X9, dict_paren
+    ADD X9, X9, :lo12:dict_paren
+    CMP X1, X9
+    B.EQ 3f
+    ADRP X9, dict_backslash
+    ADD X9, X9, :lo12:dict_backslash
+    CMP X1, X9
+    B.EQ 3f
+    BL body_none
+3:  ADR X9, wait_direct
     MOV X10, #1
     STR X10, [X9]
     DROPN 1                         // drop flag
@@ -4851,7 +5070,10 @@ interpret_more:
 
     // Compiling — compile literal
     POP X0                          // pop number into X0
+    BL body_number
     BL compile_number               // push the number; nothing reads it back
+    ADR X9, body_at
+    STR X21, [X9]
     B .Lil_loop
 
 .Lil_not_found:
@@ -4926,7 +5148,7 @@ interpret_more:
     RET
 
 .Lil_done:
-    BL wait_flush                   // what runs between lines may look at the code pointer
+    BL body_flush                   // what runs between lines may look at the code pointer
     // End of line — drop 0 0 from PARSE-WORD
     DROPN 2
     MOV X0, XZR                     // return 0 = success
@@ -10678,6 +10900,20 @@ depth_at:                           // ...where the code pointer is this, and on
 .global wait_items
 wait_items:                         // each its value and its type, oldest first
     .space (MAX_WAITING + 2) * 16   //   two more: DUP and the like add some
+// What the definition is made of so far, for `;` to keep if it is short (body_ref).
+// These four are used in this order.
+.global body_count
+body_count:                         // how many items, or -1: it is not to be kept
+    .space 8
+.global body_at
+body_at:                            // the code pointer behind the last of them
+    .space 8
+.global body_kinds
+body_kinds:                         // bit n set: item n is a number, not a header
+    .space 8
+.global body_items
+body_items:
+    .space INLINE_MAX * CELL
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state
