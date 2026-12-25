@@ -166,11 +166,12 @@ the same loop with `i drop` as its body:
     base              ( : emp  0 do i drop loop ; )       0.08 s   0.4 ns
     read a value      ( : rval 0 do n drop loop ; )       0.08 s   0.4 ns
     read a variable   ( : rvar 0 do v @ drop loop ; )     0.08 s   0.4 ns
-    write a value     ( : wval 0 do i to n loop ; )       0.08 s   0.4 ns
-    write a variable  ( : wvar 0 do i v ! loop ; )        0.08 s   0.4 ns
+    write a value     ( : wval 0 do i to n loop ; )       0.04 s   0.2 ns
+    write a variable  ( : wvar 0 do i v ! loop ; )        0.04 s   0.2 ns
 
 The two reads compile to the same instructions with a different address in them, and so
-do the two writes. With the number known as well a write is one instruction:
+do the two writes. A write takes `i` from the registers it is in, with no push, so it costs
+less than the `i drop` (docs/Compiler.md, "The Index of a Loop"). With the number known as well a write is one instruction:
 
     : wval  7 to n ;      movq $7, <addr>
     : wvar  7 v ! ;       movq $7, <addr>

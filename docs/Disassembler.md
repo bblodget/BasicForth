@@ -97,6 +97,10 @@ Left Out" there), and takes the longest that matches. Some things follow from th
 - **`i` and `j` are named like a copied primitive,** though they are not on that list:
   `i` adds the two registers of the loop, `j` the two cells on top of the return stack, and
   `r@` copies the first of those. The code of `do`, `loop`, `leave` and `unloop` has no name.
+- **A word that takes `i` from its registers itself** (see "The Index of a Loop" there) is
+  named on the line that has the two registers, if that says which word it is: `\ i @`,
+  `\ i c!`, `\ i 2@`. If it adds them up in a scratch register for the next instruction to
+  use, the line says `\ i`, and the instruction after it what is done.
 - **Every pop has a `drop` in it:** the load that makes the second item the top, and on
   x86-64 the `add` after it. After a `mov` of the top register (`x20`, `%r14`) to another
   one it is part of something else and has no name. The same goes for ARM64's in front of a
@@ -104,6 +108,26 @@ Left Out" there), and takes the longest that matches. Some things follow from th
 - **`dup` without its probe is how every push starts.** A push that goes on to load the
   top register has no name. On x86-64 `nip` without its probe is the end of every pop, and
   that `add` has none either, right after the load of a pop.
+
+In this loop the push of `i @` is two instructions with no name, as that of `v @` is. The
+last two are `8 +loop`:
+
+```
+> : total ( addr u -- n )  cells over + 0 -rot swap do i @ + 8 +loop ;
+ ok
+> dis total
+total: 158 bytes at 00461100 (dictionary)
+  ...
+  46117c:  49 83 ef 08           sub    $0x8,%r15
+  461180:  4d 89 37              mov    %r14,(%r15)
+  461183:  4c 8b 34 2b           mov    (%rbx,%rbp,1),%r14  \ i @
+  461187:  4d 03 37              add    (%r15),%r14  \ +
+  46118a:  49 83 c7 08           add    $0x8,%r15
+  46118e:  49 8b 07              mov    (%r15),%rax
+  461191:  48 83 c3 08           add    $0x8,%rbx
+  461195:  0f 81 e1 ff ff ff     jno    0x46117c
+  ...
+```
 
 **A short word of your own is not called either.** What it is made of is compiled in its
 place (see docs/Compiler.md, "Short Words Compiled in Place"). In `cube` above the second

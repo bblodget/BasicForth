@@ -192,6 +192,9 @@ suite runs it:
 operands on the stack, with one known and with both known, over values from the
 ends of every range, and counts how often the three disagree.
 
+`tests/loop_index.fs` does the same for `i`, which waits too. It compiles a phrase with `i`
+and again with `i [ ]`, which has the index pushed, and runs both at the same index.
+
 ## Which primitives may be copied
 
 `tests/check_copied_primitives.py` assembles both `core.s` files and reads the

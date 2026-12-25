@@ -320,6 +320,17 @@ they held goes on the return stack, for the loop around this one:
 The numbers are chosen so that the addition overflows just when the index reaches
 the limit. That saves the compare: `b.vc` branches if there was no overflow.
 
+A word that can take the index from the two registers does, and then `i` is not pushed.
+These are `i @`, `0 i c!` and `8 +loop`:
+
+    str x20, [x19, #-8]!       // room for what is fetched
+    ldr x20, [x27, x28]        // ...from the address that is the index
+
+    strb wzr, [x27, x28]       // a store, with nothing on the stack
+
+    adds x27, x27, #0x8        // the step is in the instruction
+    b.vc 0x467d30
+
 Locals reach their frame through a TLS slot, so they are per-thread. This
 is the one place ARM64 is conspicuously wordier:
 

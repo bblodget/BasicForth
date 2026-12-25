@@ -246,13 +246,17 @@ branches to land after that. Restores the leave count for nesting.
 Runtime: increment and test counted loop.
 
 ### +LOOP ( n -- ) (R: loop-sys -- )
-Compile: like LOOP, but adds the item on the data stack and pops it. The loop
+Compile: like LOOP, but adds the item on the data stack and pops it. If the step is a
+number that is [waiting](Compiler.md#the-index-of-a-loop), as in `8 +LOOP`, it is added
+from the instruction and nothing is popped. The loop
 ends when the index crosses the boundary between the limit and the number below
 it, in either direction, so a step need not land on the limit:
 `10 0 DO ... 3 +LOOP` exits after 0, 3, 6, 9.
 
 ### I ( -- index )
-Compile: emit inline code to add the two loop registers and push the sum.
+Compile: leave the index waiting, for the next word to take it from the two loop
+registers: `i @` is one load (see [Compiler.md](Compiler.md#the-index-of-a-loop)). If that
+word has no use for it, emit inline code to add the two registers and push the sum.
 Runtime: push current loop index.
 
 ### J ( -- index )
@@ -302,7 +306,8 @@ x86-64:                          ARM64:
 from below the limit to the limit or above, and a step down when it goes from
 the limit or above to below it, which is where a loop has to end. The step is
 popped by instructions that leave the flags alone, `mov` and `lea` on x86-64
-and `ldr` on ARM64. All of it is arithmetic that wraps, so a loop may run up to the largest
+and `ldr` on ARM64. A step that is known when compiling is in the addition itself:
+`8 +LOOP` is `add $8,%rbx` and `jno`, or `adds x27, x27, #8` and `b.vc`. All of it is arithmetic that wraps, so a loop may run up to the largest
 number or start at the smallest.
 
 Subtracting 0x8000000000000000 changes only the top bit. `do` does it with `btc`
