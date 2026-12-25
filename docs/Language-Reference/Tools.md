@@ -162,7 +162,7 @@ that takes arguments still works, and whatever the word leaves is still
 there afterwards.
 
     : bench 1000000000 0 do loop ;
-    time bench             \ 0.419 s
+    time bench             \ 0.203 s
     50000000 time spin     \ a word that takes an argument
 
 Resolution is the millisecond tick of `ms@`, so anything faster than that

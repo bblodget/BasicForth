@@ -1093,6 +1093,157 @@ $(leaves 0 19)40 0 do 1+
 $(leaves 0 12)loop loop ;"                                      "too many pending (limit 32): leave"
 
 # =========================================================================
+section "Loops: The Index In Registers"
+# =========================================================================
+# The index of the innermost loop that runs is in two registers, and `do` saves
+# those of the loop around it (docs/Conditionals.md). So every way out of a loop
+# has to put them back, in whichever word the loop around it is. Everything here
+# prints between brackets, with a mark where a loop ended.
+lp() { assert_result "$1" "$2"  "$3"; }
+lp_p=': [[ ." [" ; : ]] ." ]" ; : | ." | " ;'
+
+# --- i and j ---
+lp "three loops deep, i and j in each" "$lp_p
+: t 2 0 do 12 10 do i . j . 22 20 do i . j . loop i . j . loop i . loop ; [[ t ]]" \
+    "[10 0 20 10 21 10 10 0 11 0 20 11 21 11 11 0 0 10 1 20 10 21 10 10 1 11 1 20 11 21 11 11 1 1 ]"
+lp "j in a +loop, of a +loop" "$lp_p
+: t 30 10 do 5 -5 do i j + . 5 +loop 10 +loop ; [[ t ]]"  "[5 10 15 20 ]"
+lp "two loops one after the other in a loop" "$lp_p
+: t 2 0 do 2 0 do i . j . loop | 2 0 ?do i . j . loop | i . loop ; [[ t ]]" \
+    "[0 0 1 0 | 0 0 1 0 | 0 0 1 1 1 | 0 1 1 1 | 1 ]"
+lp "an inner loop that is skipped" "$lp_p
+: t 3 0 do i 0 ?do i . j . loop | i . 5 5 do 99 . loop loop ; [[ t ]]"  "[| 0 0 1 | 1 0 2 1 2 | 2 ]"
+lp "a loop in a word that is called from a loop" "$lp_p
+: in 2 0 do i . loop ; : mid 7 5 do in i . loop ; : t 3 1 do mid i . loop ; [[ t ]]" \
+    "[0 1 5 0 1 6 1 0 1 5 0 1 6 2 ]"
+lp "a word that is called as the last thing in a loop's word" "$lp_p
+: in 2 0 do i . loop ; : mid 7 6 do i . loop in ; : t 3 1 do mid i . loop ; [[ t ]]"  "[6 0 1 1 6 0 1 2 ]"
+lp "recursion, a loop at every level" "$lp_p
+: t dup 0= if drop exit then 2 0 do i . dup 1- recurse i . loop drop ; [[ 2 t ]]" \
+    "[0 0 0 1 1 0 1 0 0 1 1 1 ]"
+lp "locals and loops" "$lp_p
+: in {: a :} 2 0 do a i + . loop ; : t {: n | s :} n 0 do i n * in s i + to s 2 0 do s j + i + . loop loop s . ; [[ 3 t ]]" \
+    "[0 1 0 1 3 4 2 3 6 7 5 6 3 ]"
+
+# --- the ways out ---
+lp "leave from an inner loop" "$lp_p
+: t 3 0 do 9 0 do i 2 = if leave then i . j . loop | i . loop ; [[ t ]]" \
+    "[0 0 1 0 | 0 0 1 1 1 | 1 0 2 1 2 | 2 ]"
+lp "leave from each of two loops" "$lp_p
+: t 9 0 do 9 0 do i 1 = if leave then i . loop i 1 = if leave then i . loop ; : u 4 3 do t i . loop ; [[ u ]]"  "[0 0 0 3 ]"
+lp "leave from a +loop" "$lp_p
+: t 2 0 do 90 0 do i 20 = if leave then i . 10 +loop i . loop ; [[ t ]]"  "[0 10 0 0 10 1 ]"
+lp "unloop exit" "$lp_p
+: in 9 0 do i 3 = if unloop exit then loop ; : t 3 0 do in i . loop ; [[ t ]]"  "[0 1 2 ]"
+lp "unloop unloop exit" "$lp_p
+: in 9 0 do 9 0 do i j + 3 = if i . unloop i . unloop i . exit then loop loop ; : t 7 5 do in loop ; [[ t ]]" \
+    "[3 0 5 3 0 6 ]"
+
+# --- where a loop ends ---
+lp "+loop: up, onto the limit and past it" "$lp_p
+: t do i . dup +loop drop ; [[ 5 20 0 t | 5 18 0 t | 7 1 0 t ]]"  "[0 5 10 15 | 0 5 10 15 | 0 ]"
+# Going down, the limit itself is a pass, and the end is between it and the one below.
+lp "+loop: down, onto the limit and past it" "$lp_p
+: t do i . dup +loop drop ; [[ -5 0 20 t | -5 2 20 t | -1 0 2 t | -7 0 1 t ]]" \
+    "[20 15 10 5 0 | 20 15 10 5 | 2 1 0 | 1 ]"
+lp "+loop: a step that changes sign on the way" "$lp_p
+: t 6 0 do i . i 3 = if 100 . -2 else i 1 = if 2 else 1 then then dup 0< if drop 9 then +loop ; [[ t ]]"  "[0 1 3 100 ]"
+lp "+loop: a step of zero goes round again" "$lp_p
+variable n : t 0 n ! 3 0 do i . n @ 2 = if 3 else 1 n +! 0 then +loop ; [[ t ]]"  "[0 0 0 ]"
+lp "+loop: down from under the limit" "$lp_p
+variable n : t 0 n ! do 1 n +! i . n @ 4 = if leave then -1 +loop ; [[ 5 2 t ]]"  "[2 1 0 -1 ]"
+lp_m='$7fffffffffffffff constant hi  $8000000000000000 constant lo'
+lp "loops at the ends of the numbers" "$lp_p $lp_m
+: t do i . loop ; [[ hi hi 2 - t | lo 2 + lo t | lo hi 1- t ]]" \
+    "[9223372036854775805 9223372036854775806 | -9223372036854775808 -9223372036854775807 | 9223372036854775806 9223372036854775807 ]"
+lp "+loop at the ends of the numbers" "$lp_p $lp_m
+: t do i . dup +loop drop ; [[ 4 hi hi 6 - t | -4 lo lo 6 + t | 4 lo hi 6 - t | hi hi 0 t | lo 0 0 1- t ]]" \
+    "[9223372036854775801 9223372036854775805 | -9223372036854775802 -9223372036854775806 | 9223372036854775801 9223372036854775805 | 0 | -1 9223372036854775807 ]"
+lp "from the smallest number to the largest, in four steps" "$lp_p $lp_m
+: t hi lo do i . \$4000000000000000 +loop ; [[ t ]]" \
+    "[-9223372036854775808 -4611686018427387904 0 4611686018427387904 ]"
+# With the index above the limit `loop` goes up all the way round, so leave it.
+lp "an index above the limit" "$lp_p
+: t 0 5 do i . i 7 = if leave then loop ; [[ t ]]"  "[5 6 7 ]"
+lp "a skipped loop takes both numbers" "$lp_p
+: t 7 5 5 do 1 loop 6 6 ?do 1 loop 4 4 do 1 1 +loop ; [[ t . depth . ]]"  "[7 0 ]"
+
+# --- catch and throw ---
+# What a throw leaves behind did not put the registers back: catch does.
+lp "a throw out of a loop, caught in a loop" "$lp_p
+: in 50 40 do i 43 = if 7 throw then loop ; : t 3 0 do 12 10 do ['] in catch . i . j . loop loop ; [[ t ]]" \
+    "[7 10 0 7 11 0 7 10 1 7 11 1 7 10 2 7 11 2 ]"
+lp "a throw out of two loops and two words" "$lp_p
+: in 50 40 do 9 3 do i j + 45 = if 8 throw then loop loop ; : mid 60 50 do in loop ;
+: t 2 0 do ['] mid catch . i . loop ; [[ t ]]"  "[8 0 8 1 ]"
+lp "a catch in a loop in a catch in a loop" "$lp_p
+: a 9 8 do 5 throw loop ; : b 4 2 do ['] a catch . i . i 3 = if 6 throw then loop ; : t 2 0 do ['] b catch . i . loop ; [[ t ]]" \
+    "[5 2 5 3 6 0 5 2 5 3 6 1 ]"
+lp "nothing thrown, in a loop" "$lp_p
+: in 5 0 do loop ; : t 2 0 do ['] in catch . i . loop ; [[ t ]]"  "[0 0 0 1 ]"
+lp "abort and abort\" in a loop, caught in one" "$lp_p
+: a 5 0 do i 2 = if abort then loop ; : b 5 0 do i 2 = abort\" \" loop ;
+: t 2 0 do ['] a catch . ['] b catch . i . loop ; [[ t ]]"  "-2 1 ]"
+lp "an error in evaluate in a loop, caught in one" "$lp_p
+: in 9 5 do s\" nosuchword\" evaluate loop ; : t 2 0 do 4 3 do ['] in catch . i . j . loop loop ; [[ t ]]"  "-260 3 1 ]"
+lp "a throw through evaluate, out of a loop" "$lp_p
+: x 5 0 do 9 throw loop ; : in 9 5 do s\" x\" evaluate loop ; : t 2 0 do ['] in catch . i . loop ; [[ t ]]"  "[9 0 9 1 ]"
+lp_dir="$(mktemp -d)"
+printf ': lpx 5 0 do 9 throw loop ;\nlpx\n' > "$lp_dir/throws.fs"
+printf 'nosuchword\n' > "$lp_dir/bad.fs"
+lp "a throw through included, out of a loop" "$lp_p
+: in 9 5 do s\" $lp_dir/throws.fs\" included loop ; : t 2 0 do ['] in catch . i . loop ; t ]]"  "9 1 ]"
+lp "an error in a file that is included in a loop" "$lp_p
+: in 9 5 do s\" $lp_dir/bad.fs\" included loop ; : t 2 0 do ['] in catch . i . loop ; t ]]"  "-260 1 ]"
+rm -rf "$lp_dir"
+lp "a loop after an error that went to the prompt" "$lp_p
+: in 9 5 do 1 throw loop ; : t 3 0 do i . loop ; in
+[[ t ]]"  "[0 1 2 ]"
+lp "a loop after a stack underflow in a loop" "$lp_p
+: in 9 5 do drop loop ; : t 3 0 do i . loop ; in
+[[ t ]]"  "[0 1 2 ]"
+
+# --- what the return stack holds ---
+lp "i after >r in a loop is the index" "$lp_p
+: t 3 0 do 77 >r i . r> drop loop ; [[ t ]]"  "[0 1 2 ]"
+lp "r@ after >r in a loop is what >r put there" "$lp_p
+: t 3 0 do i 70 + >r r@ . i . r> drop loop ; [[ t ]]"  "[70 0 71 1 72 2 ]"
+# In the loop on its own r@ gives a number that `do` saved. It is the outer loop's,
+# and not the index: in ten passes it is the same.
+lp "r@ in a loop is not the index" "$lp_p
+: t 0 r@ drop 10 0 do r@ i = if 1+ then loop 2 < ; [[ t . ]]"  "[-1 ]"
+
+# --- a loop of its own in each thread ---
+# The worker counts its own loops while this thread counts its own. Both start before
+# either ends, and a register of one that got into the other would be a wrong sum.
+lp_thr=$(printf '%s\n' 'require threads.fs
+variable go1  variable wsum  variable msum
+: sums ( addr -- )  1000 0 do 40 0 do i j + over +! loop loop drop ;
+: work  1 go1 !  300 0 do wsum sums loop ;
+: main  begin go1 @ until  300 0 do msum sums loop ;
+: t  2 0 do 0 go1 ! 0 wsum ! 0 msum ! ['\''] work thread drop main join 2drop
+     wsum @ . msum @ . i . loop ;
+t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
+hw_check "a loop in a worker while this thread loops"  "$lp_thr"  "6228000000 6228000000 0 6228000000 6228000000 1"
+
+# --- what every word has to keep ---
+# Each word on the list runs in the inner of two loops, and `i` and `j` have to be the
+# same after it.
+lp_dir="$(mktemp -d)"
+lp_forth="${FORTH/.\//$PWD/}"          # absolutize: it runs in $lp_dir
+lp_out=$(cd "$lp_dir" && BASICFORTH_PATH="$FORTH_LIB" timeout 60 $lp_forth \
+    < "$REPO_ROOT/tests/loop_words.fs" 2>&1 | grep -aE '^LOST|^[0-9]+ phrases' | tail -n 5)
+rm -rf "$lp_dir"
+hw_check "the words that are called in a loop leave its index alone"  "$lp_out"  "99 phrases, 0 lost"
+# The same asked of the machine code of every routine, on every way out of it.
+lp_out=$(python3 "$REPO_ROOT/tests/check_kept_registers.py" "${FORTH##* }" 2>&1); lp_status=$?
+if [ $lp_status = 3 ]; then
+    printf "  ${YELLOW}SKIP${NC}  the registers that every routine keeps (no objdump for it)\n"
+else
+    hw_check "every routine leaves the registers of a loop as they were"  "$lp_status $lp_out"  ", 0 lose one"
+fi
+
+# =========================================================================
 section "Defining Words"
 # =========================================================================
 
@@ -8972,6 +9123,26 @@ dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
     if [ "$OPT_MODE" != "off" ]; then hw_check "dis tells a dup with no probe from a push" \
         "$(dis_names "1+ dup 10 and dup v + dup v ! dup 5 v ! v @ 20 v 3 + @ 5000000000")"  \
         '\ 1+ \ dup \ dup \ v \ dup \ v \ dup \ v \ v \ v + 3 '; fi
+    # The index of a loop is in registers, and j and r@ read the return stack.
+    hw_check "dis tells i, j and r@ apart" \
+        "$(dis_names "3 0 do 4 0 do i j r@ + + drop i dup +loop loop")"  \
+        '\ i \ j \ r@ \ + \ + \ drop \ i \ dup '
+    # A word that takes i from its registers itself is on the line that has them. What
+    # follows a push there is no `dup`.
+    if [ "$OPT_MODE" != "off" ]; then
+        hw_check "dis names what a load or a store through i is" \
+            "$(dis_names "do i @ i c@ i w@ i l@ i 2@ i ! i c! i w! i l! i 2! i +! 5 i ! 0 i c! 5 i w! 5 i l! 5 i +! 500 i +! loop")"  \
+            '\ i @ \ i c@ \ i w@ \ i l@ \ i 2@ \ i ! \ i c! \ i w! \ i l! \ i 2! \ i +! \ i ! \ i c! \ i w! \ i l! \ i +! \ i +! '
+        hw_check "dis names i where another instruction works with it" \
+            "$(dis_names "do i + i i ! i < if dup i xor then dup i 2@ dup i @ v i + 1 +loop")"  \
+            '\ i \ i \ i ! \ i \ dup \ i \ dup \ i 2@ \ dup \ i @ \ v \ i '
+    fi
+    # The end of a loop: one add, and a branch back to it if that is all there is.
+    hw_check "dis shows the two instructions that a loop goes round" \
+        "$(run_forth "$dis_pre
+: e 1000 0 do loop ;
+dis e" | awk '/add +\$0x1,%rbx|adds\tx27, x27, #0x1/ { sub(":", "", $1); at = $1; next }
+              at { print ($NF == "0x" at && /jno|b\.vc/) ? "round" : $0; exit }')"  "round"
     hw_check "dis does not take an if for a drop" \
         "$(dis_names "if drop then v")"  '\ drop \ v '
     assert_contains "dis primitive: bounded by symbol" \
@@ -12725,16 +12896,9 @@ tc "unloop with no loop open" \
     ": q pa unloop ; $tc_u"  "[A$tc_w]"
 tc "unloop after its loop has ended" \
     ": q 1 0 do pa loop unloop ; $tc_u"  "[A$tc_w]"
-# A loop's index is where the return address is when no loop is open: x86-64 has
-# the address itself there.
+# x86-64 has the return address itself on the return stack.
 if [ $tc_arch = x86 ]; then
     tc_in=": in-k1 ['] k1 dup 8 + within if pa else pb then ;"
-    tc "i with no loop open reads a return address" \
-        ": q i ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
-    tc "j in one loop reads a return address" \
-        ": q 0 1 0 do drop j loop ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
-    tc "i after unloop reads a return address" \
-        ": q 1 0 do unloop i exit loop ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
     tc "r@ reads a return address" \
         ": q r@ ; : k1 q ; : k2 k1 ; $tc_in [[ k2 in-k1 ]]"  "[A]"
 fi
@@ -13027,9 +13191,11 @@ tb "an unloop too many"                ': t 3 0 do unloop unloop exit loop ;'  n
 tb "unloop with no loop"               ': t unloop ;'                       n
 tb "exit with a loop still open"       ': t 3 0 do exit loop ;'             n
 tb "unloop, and on round the loop"     ': t 3 0 do unloop loop ;'           n
-tb "i with no loop"                    ': t i drop ;'                       n
-tb "j in one loop"                     ': t 3 0 do j drop loop ;'           n
-tb "i after unloop"                    ': t 3 0 do unloop i drop exit loop ;'  n
+tb "i with no loop"                    ': t i drop ;'                       y
+tb "j in one loop"                     ': t 3 0 do j drop loop ;'           y
+tb "i after unloop"                    ': t 3 0 do unloop i drop exit loop ;'  y
+tb "j with no loop"                    ': t j drop ;'                       n
+tb "j after unloop"                    ': t 3 0 do unloop j drop exit loop ;'  n
 # , c, and allot are for data, which is nowhere near the code.
 tb "code laid by hand"                 ': t [ 0 1 (code,) ] ;'              n
 tb "...and none of it"                 ': t [ 0 0 (code,) ] ;'              n
@@ -13371,7 +13537,172 @@ wx "the switch, turned while something waits" "$wz_pre
 ck_out=$(python3 "$REPO_ROOT/tests/check_known_primitives.py" \
     "$REPO_ROOT/src/arch/x86/core.s" "$REPO_ROOT/src/arch/arm64/core.s" 2>&1); ck_status=$?
 hw_check "the primitives that can be worked out are marked, the same on both architectures" \
-    "$ck_status $ck_out"  "0 47 are pure, 32 have a short form, 12 see to what waits"
+    "$ck_status $ck_out"  "0 47 are pure, 34 have a short form, 14 see to what waits"
+
+# =========================================================================
+section "Waiting Index: The Index Of A Loop"
+# =========================================================================
+# `i` is not compiled when it is met. It waits, and the next word takes it from the
+# registers if it can (docs/Compiler.md, "The Index of a Loop"). tests/loop_index.fs
+# compiles each phrase below with `i` where it says ~ and again with `i [ ]`, which has it
+# written out, and counts the times the two disagree.
+li_pre="$wk_pre
+include $REPO_ROOT/tests/loop_index.fs"
+li() {  # <runner> <how many cases each> <phrases...>
+    local runner="$1" cases="$2" w src="$li_pre" out; shift 2
+    for w in "$@"; do src="$src
+s\" $w\" $runner"; done
+    out=$(run_forth "$src" | sed '/^> /d')
+    for w in "$@"; do
+        hw_check "$w: the same with i waiting ($cases cases)" \
+            "$(awk -v w="$w: " 'index($0, w) == 1' <<< "$out")"  "$w: 0 wrong of $cases"
+    done
+}
+li at-index 1369    '~ +' '~ -' '~ *' '~ and' '~ or' '~ xor' '~ lshift' '~ rshift'
+li at-index 1369    '~ =' '~ <>' '~ <' '~ >' '~ <=' '~ >=' '~ u<' '~ u<=' '~ u>=' '~ u>'
+li at-index 1369    '~ = if 1 else 2 then' '~ <> if 1 else 2 then' '~ < if 1 else 2 then' '~ > if 1 else 2 then' \
+                    '~ u< if 1 else 2 then' '~ u>= if 1 else 2 then' 'begin ~ < while 5 leave repeat' '0 w ! begin 1 w +! w @ 2 > if leave then ~ u> until'
+li at-index 1369    '~ min' '~ max' '~ um*' '~ m*' '~ swap' '~ over' '~ nip' '~ tuck' '~ 2dup' '~ 2drop' '~ rot'
+li at-index 1369    '~' '~ negate' '~ abs' '~ 1+' '~ 1-' '~ cells' '~ cell+' '~ 2*' '~ 2/' '~ invert' '~ popcount' \
+                    '~ 0=' '~ 0<' '~ s>d' '~ dup' '~ ?dup' '~ drop'
+li at-index 1369    '~ ~' '~ ~ +' '~ ~ -' '~ ~ =' '~ ~ *' '~ 4 +' '~ 4 -' '~ 4 swap -' '~ 5 = if 1 then' '4 ~ +' '4 ~ -' '4 ~ <' \
+                    '~ 4 ~ + *' '4 5 ~ + +' '~ + ~ +' '~ if 1 then' '~ 0= if 1 then' '~ 0< if 1 then' '~ >r ~ r> +'
+li at-index 1369    '3 0 do ~ + loop ~ +' '3 0 do ~ loop ~' '~ 3 0 do ~ + j + loop ~' '5 ~ [ 6 ] literal ~' '~ case 7 of 1 endof ~ swap endcase' \
+                    '1 2 3 4 5 6 7 ~ 8 9 ~ 10 + + + + + + + + + + +'
+li at-address 666   '~ @' '~ c@' '~ w@' '~ l@' '~ 2@' '~ !' '~ c!' '~ w!' '~ l!' '~ 2!' '~ +!'
+li at-address 666   '5 ~ !' '5 ~ c!' '5 ~ w!' '5 ~ l!' '0 ~ !' '0 ~ c!' '0 ~ w!' '0 ~ l!' '-1 ~ w!' '5000000000 ~ !' '5000000000 ~ l!' \
+                    '3 4 ~ 2!' '5 ~ +!' '500 ~ +!' '5000000000 ~ +!' '0 ~ +!'
+li at-address 666   '~ ~ !' '~ ~ c!' '~ ~ +!' '~ ~ 2!' '~ mem 8 + !' '~ mem 9 + c!' '~ mem 8 + +!' '~ to u' '~ to u u' '~ is d' \
+                    '~ 2@ swap ~ 2!' '~ @ ~ 1+ c!' 'dup ~ c!' '~ @ ~ !' '~ c@ ~ c@ +' '5 ~ @' '5 6 ~ c@' '~ 8 + @' 'mem ~ @ - ~ !'
+wx "+loop by a known step goes where it goes with one from the stack"  "$li_pre
+steps"  "steps: 0 wrong of 5328"
+wx "2@ and 2! with a known address"  'create pr 5 , 6 , 100 allocate drop constant m
+: t pr 2@ . . 7 8 pr 2! pr 2@ . . pr @ . 9 pr 2! pr @ . pr cell+ @ . ; 4 t
+: u 7 8 m 2! m 2@ . . m @ . 9 m 2! m cell+ @ . ; 4 u depth .'  "5 6 8 7 8 9 4 8 7 8 4 0"
+
+# --- what comes after it ---
+# What waits has to be compiled before anything that changes the registers, or can tell.
+wi() { wx "i, and then $1" ": p. 100 + . ; variable v 3 value u 5 constant k
+$2"  "$3"; }
+wi "a loop inside, and i again"  ': t 2 0 do i 12 10 do i . loop i . . loop ; t'      "10 11 0 0 10 11 1 1"
+wi "a loop with its bounds from it" ': t 4 1 do i 0 do i . loop i . loop ; t'         "0 1 0 1 2 0 1 2 3"
+wi "?do"                         ': t 3 0 do 7 i ?do i . leave loop i . loop ; t'     "0 0 1 1 2 2"
+wi "loop"                        ': t 3 0 do i loop . . . ; t'                        "2 1 0"
+wi "loop, of two"                ': t 2 0 do 7 5 do i loop i loop . . . . . . ; t'    "1 6 5 0 6 5"
+wi "+loop"                       ': t 9 1 do i . i +loop ; t'                         "1 2 4 8"
+wi "leave"                       ': t 5 0 do 9 7 do i leave loop i leave loop . . ; t'  "0 7"
+wi "unloop"                      ': t 5 3 do 9 7 do i unloop i unloop exit loop loop ; t . .'  "3 7"
+wi "unloop, and it is used"      ': t 5 3 do 9 7 do i i unloop + . i . unloop exit loop loop ; t'  "14 3"
+wi "exit"                        ': f i exit ; : t 2 0 do f . loop ; t'               "0 1"
+wi "the end"                     ': f i ; : t 2 0 do f . loop ; t'                    "0 1"
+wi "if"                          ': t 3 0 do i if 1 . else 2 . then loop ; t'         "2 1 1"
+wi "a number and if"             ': t 2 0 do 5 i if . else p. then loop ; t'          "105 5"
+wi "else and then"               ': t 2 0 do i 0= if i else i i + then . loop ; t'    "0 2"
+wi "begin"                       ': t 3 0 do i begin dup while dup . 1- repeat drop loop ; t'  "1 2 1"
+wi "until and again"             ': t 2 0 do begin i . 1 until begin i . i leave again loop . ; t'  "0 0 0"
+wi "a call"                      ': t 2 0 do i p. i i p. . loop ; t'                  "100 100 0 101 101 1"
+wi "a call to a primitive"       ': t 9 7 do i 4 / . 63 i / . loop ; t'               "1 9 2 7"
+wi "a value, and a local"        ': t {: a :} 2 0 do i u - . i a + . i to a a . loop ; 9 t'  "-3 9 0 -2 1 1"
+wi "j"                           ': t 2 0 do 7 6 do i j . . i j + . loop loop ; t'    "0 6 6 1 6 7"
+wi "r@ and >r"                   ': t 2 0 do i >r i . i r@ + . r> . loop ; t'         "0 0 0 1 2 1"
+wi "a string"                    ': t 2 0 do i ." a" . i s" bc" type . loop ; t'      "a0 bc0 a1 bc1"
+wi "[ ]"                         ': t 2 0 do i [ (code-here) ] 6 + . [ (code-here) < p. ] loop ; t'  "99 6 7"
+wi "a comment"                   ': t 2 0 do i ( six ) 6 + . loop ; t'                "6 7"
+wi "the end of a line"           ': t 2 0 do i
+6 + i
+. . loop ; t'                    "0 6 1 7"
+wi "a short word"                ': sq dup * ; : +k k + ; : at @ ; : t 4 2 do i sq . i +k . loop v 1+ v do 7 i ! i at . loop ; t'  "4 7 9 8 7"
+wi "pick"                        ': t 2 0 do 40 50 i pick . 2drop loop ; t'         "50 40"
+wi "a comparison, and then i"    ': t 4 2 do i 3 = i . . loop ; t'                    "2 0 3 -1"
+wi "case and of"                 ': t 4 0 do i case 1 of 10 . endof i of 20 . endof endcase loop ; t'  "20 10 20 20"
+wi "a word that is run while compiling"  ': m s" 5 +" evaluate ; immediate : t 2 0 do i m . loop ; t'  "5 6"
+wi "postpone of it"              ': m postpone i 5 postpone literal postpone + ; immediate : t 2 0 do m . loop ; t'  "5 6"
+wi "code that runs after postpone of it"  ': m (code-here) postpone i (code-here) < ; immediate : t 2 0 do m [ p. ] . loop ; t'  "99 0 1"
+wi "postpone of +loop"           ': m 2 postpone literal postpone +loop ; immediate : t 5 0 do i . m ; t'  "0 2 4"
+wi "a word, with the switch off"  '0 (optimize) ! : t 2 0 do 10 i + . i 5 + . loop ; t'  "10 5 11 6"
+wi "an error, and it is forgotten"  ': bad 3 0 do 5 i nosuchword
+: t 3 ; t . depth .'             "? nosuchword 3 0"
+wi "a local with its name"       ': t {: i :} 2 0 do i 4 + . loop ; 9 t'              "note: local i shadows an existing word 13 13"
+
+# --- +loop by a known step ---
+wx "a known step, up onto the limit and past it"     ': t do i . 5 +loop ; 20 0 t 18 0 t 1 0 t'      "0 5 10 15 0 5 10 15 0"
+wx "a known step, down onto the limit and past it"   ': t do i . -5 +loop ; 0 20 t 2 20 t 0 1 t'     "20 15 10 5 0 20 15 10 5 1"
+wx "a known step of zero goes round again"           'variable n : t 0 n ! 3 0 do i . 1 n +! n @ 4 = if leave then 0 +loop ; t'  "0 0 0 0"
+wx "a known step too wide for an immediate"          ': t do i . 5000000000 +loop ; 15000000000 0 t 10000000001 0 t'  "0 5000000000 10000000000 0 5000000000 10000000000"
+wx "a known step of the smallest number"             ': t do i . $8000000000000000 +loop ; 0 1 t $8000000000000000 0 t'  "1 0 -9223372036854775808"
+wx "a known step that is a constant, and one worked out"  '8 constant c : t 24 0 do i . c +loop 24 0 do i . 1 cells +loop 9 0 do i . 1 2 + +loop ; t'  "0 8 16 0 8 16 0 3 6"
+wx "a known step with a number in front of it"       ': t 4 0 do 7 2 +loop . . ; t depth .'              "7 7 0"
+wx "a known step with i in front of it"              ': t 4 0 do i 2 +loop . . ; t depth .'              "2 0 0"
+wx "a known step with a comparison in front of it"   ': t 4 0 do i 2 = 2 +loop . . ; t depth .'          "-1 0 0"
+wx "a known step in a loop in a loop"                ': t 6 0 do 20 0 do i j + . 10 +loop i . 3 +loop ; t'  "0 10 0 3 13 3"
+wx "a step that a then follows is on the stack"      ': t 9 0 do i . i if 4 else 2 then +loop ; t'       "0 2 6"
+
+# --- a stack underflow has to stay one, and nothing is stored ---
+li_n=0; li_src='variable v 8 allot variable w'
+for w in 'i !' 'i c!' 'i w!' 'i l!' 'i +!' 'i 2!' '5 i 2!' 'i +' 'i -' 'i *' 'i and' 'i =' 'i u<' 'i < if then' 'i = if then' \
+         'i lshift' '+loop 9 0 do' 'dup i c!' 'dup 5 i 2!'; do
+    li_src="$li_src
+77 v ! 78 v cell+ ! : t v 1+ v do $w loop ; t .\" not caught: $w \"
+v @ . v cell+ @ . .\" kept\""; ((li_n++))
+done
+li_src="$li_src
+77 v ! 78 v cell+ ! : t v 1+ v do i 2! loop ; 5 t .\" not caught: 2! \"
+v @ . v cell+ @ . .\" kept\""; ((li_n++))
+li_out=$(run_forth "$li_src" | sed '/^> /d')
+hw_check "one item too few underflows with i waiting, and stores nothing, in $li_n forms" \
+    "$(grep -c 'stack underflow' <<< "$li_out") $(grep -c '^77 78 kept' <<< "$li_out") $(grep 'not caught' <<< "$li_out")"  "$li_n $li_n "
+
+# --- what gets compiled ---
+# In bytes, more than an empty loop. The first is x86-64's, the second ARM64's.
+lsz() {
+    local want="$2"; [ $wk_arch = arm64 ] && want="$3"
+    wx "in a loop: $1" "$wz_pre
+: e do loop ; (code-here) ' e - constant e#
+: t do $1 loop ; (code-here) ' t - e# - 100 + ."  "$((100 + want))"
+}
+lsz 'i'             11  8
+lsz 'i @'           11  8
+lsz 'i c@'          12  8
+lsz 'i w@'          12  8
+lsz 'i l@'          11  8
+lsz 'i 2@'          20 16
+lsz 'i !'           14 12
+lsz 'i c!'          13 12
+lsz 'i w!'          14 12
+lsz 'i l!'          13 12
+lsz 'i 2!'          23 16
+lsz 'i +!'          14 24
+lsz '0 i !'          8  4
+lsz '0 i c!'         4  4
+lsz '0 i w!'         6  4
+lsz '0 i l!'         7  4
+lsz '5 i c!'         4  8
+lsz '5 i +!'         5 16
+lsz 'i i !'          8  8
+lsz 'i v !'         11 12
+lsz 'i to u'        11 12
+lsz 'i +'           10 12
+lsz 'i -'           10 12
+lsz 'i and'         10 12
+lsz 'i *'           11 12
+lsz 'i ='           21 16
+lsz 'i i +'         18 16
+lsz 'i 4 +'         15 12
+lsz 'i dup'         18 12
+lsz 'i negate'      14 12
+wx "a known step: what +loop adds"  "$wz_pre
+: e do loop ; (code-here) ' e - constant e#
+: a do 8 +loop ; (code-here) ' a - e# - 100 + . : b do 1000 +loop ; (code-here) ' b - e# - 100 + .
+: c do -8 +loop ; (code-here) ' c - e# - 100 + . : d do 5000000000 +loop ; (code-here) ' d - e# - 100 + ." \
+    "$([ $wk_arch = arm64 ] && echo '100 100 100 112' || echo '100 103 100 109')"
+wx "2@ and 2! with a known address: what is compiled"  "$wz_pre
+: a v 2@ ; (code-here) ' a - empty - 100 + . : b v 2! ; (code-here) ' b - empty - 100 + ." \
+    "$([ $wk_arch = arm64 ] && echo '120 120' || echo '125 128')"
+wx "with the switch off i does not wait"  "$wz_pre
+0 (optimize) ! : e do loop ; (code-here) ' e - constant e#
+: a do i loop ; (code-here) ' a - e# - : b do dup loop ; (code-here) ' b - e# - : c do i @ loop ; (code-here) ' c - e# -
+rot - swap - 100 + . : f do +loop ; (code-here) ' f - : g do 5 +loop ; (code-here) ' g - : h 5 ; (code-here) ' h - : h0 ; (code-here) ' h0 - -
+- swap - 100 + ."  "100 100"
 
 # =========================================================================
 section "Compare And Branch: Results"
@@ -13909,7 +14240,7 @@ wkn "after if, and then"              'dup if 1+ then 1+'           37 32
 wkn "after a comparison and if"       '2dup < if + then'            42 36
 wkn "after while"                     'begin dup while 1- repeat'   35 28
 wkn "after until"                     'begin dup until 1-'          30 24
-wkn "in a loop, with i"               '0 do i 1+ drop loop'         77 68
+wkn "in a loop, with i"               '0 do i 1+ drop loop'         86 64
 wkn_dir="$(mktemp -d)"
 printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "$wkn_dir/lines.fs"
 wx "is dup known to 1+: the end of a line of a file"  "$wz_pre

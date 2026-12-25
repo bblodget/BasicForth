@@ -229,43 +229,44 @@ Runtime: always loop back to BEGIN.
 Compile: emit a CALL/BL to the current definition's code entry point.
 Runtime: call self recursively.
 
-### DO ( limit index -- ) (R: -- limit index)
-Compile: emit inline code to pop limit and index from data stack,
-compare, skip loop body if equal, push to return stack.
+### DO ( limit index -- ) (R: -- loop-sys )
+Compile: emit inline code to pop limit and index from the data stack,
+compare, skip the loop if equal, save the two loop registers on the return
+stack and load them (see [Counted Loops](#counted-loops)).
 Pushes three pairs to the compile-time stack: (skip-patch, CF_ORIG),
 (saved-leave-count, CF_LEAVE), (body-addr, CF_DEST).
 Runtime: set up counted loop. If limit == index, skip the body entirely.
+`?DO` is the same.
 
-### LOOP ( -- ) (R: limit index -- | limit index' )
-Compile: emit inline code to pop loop params from return stack,
-increment index by 1, compare with limit. If equal, loop is done
-(params stay popped). If not, push back and branch to loop body.
-Patches DO's skip-if-equal forward branch and all LEAVE forward
-branches to land after LOOP. Restores the leave count for nesting.
+### LOOP ( -- ) (R: loop-sys -- )
+Compile: emit inline code to add 1 to the biased index and branch back to the
+loop body if that did not overflow, and behind it the code that restores the
+two registers. Patches DO's skip-if-equal forward branch and all LEAVE forward
+branches to land after that. Restores the leave count for nesting.
 Runtime: increment and test counted loop.
 
-### +LOOP ( n -- ) (R: limit index -- | limit index' )
-Compile: like LOOP but pops increment from data stack instead of
-using 1. Uses boundary-crossing detection: the loop terminates when
-the index crosses the limit boundary, computed as
-`(old_index - limit) XOR (new_index - limit)` having the sign bit set.
-This correctly handles non-unit increments that don't land exactly on
-the limit (e.g., `10 0 DO ... 3 +LOOP` exits after 0, 3, 6, 9).
+### +LOOP ( n -- ) (R: loop-sys -- )
+Compile: like LOOP, but adds the item on the data stack and pops it. If the step is a
+number that is [waiting](Compiler.md#the-index-of-a-loop), as in `8 +LOOP`, it is added
+from the instruction and nothing is popped. The loop
+ends when the index crosses the boundary between the limit and the number below
+it, in either direction, so a step need not land on the limit:
+`10 0 DO ... 3 +LOOP` exits after 0, 3, 6, 9.
 
 ### I ( -- index )
-Compile: emit inline code to read the loop index from the return stack
-and push it to the data stack.
-Runtime: push current loop index. On x86-64 reads from `[RSP]`. On
-ARM64 reads from `[SP]` (loop params are above the prolog frame).
+Compile: leave the index waiting, for the next word to take it from the two loop
+registers: `i @` is one load (see [Compiler.md](Compiler.md#the-index-of-a-loop)). If that
+word has no use for it, emit inline code to add the two registers and push the sum.
+Runtime: push current loop index.
 
 ### J ( -- index )
-Compile: emit inline code to read the outer loop's index from the
-return stack (past the inner loop's params).
-Runtime: push outer loop index. Reads from `[RSP+16]` (x86-64) or
-`[SP+16]` (ARM64).
+Compile: emit inline code to add the two cells on top of the return stack and
+push the sum. They are the registers of the loop around the innermost one,
+as DO saved them.
+Runtime: push outer loop index.
 
-### LEAVE ( -- ) (R: limit index -- )
-Compile: emit UNLOOP (drop loop params from return stack) followed by an
+### LEAVE ( -- ) (R: loop-sys -- )
+Compile: emit UNLOOP followed by an
 unconditional forward branch. The branch is patched by LOOP or +LOOP to
 land after the loop. Multiple LEAVEs per loop are supported; all are
 patched when LOOP/+LOOP compiles. Up to 32 (`MAX_LEAVES`) can be waiting at
@@ -273,25 +274,81 @@ once, counting every loop that is open. One more is refused with
 `"too many pending (limit 32): leave"`, and the definition is rolled back.
 Runtime: exit the innermost DO loop immediately, continuing after LOOP/+LOOP.
 
-### UNLOOP ( -- ) (R: limit index -- )
-Compile: emit inline code to drop loop parameters from the return stack.
-Runtime: remove loop params without testing. Required before returning
-early from a word containing a DO loop, to clean up the return stack.
+### UNLOOP ( -- ) (R: loop-sys -- )
+Compile: emit inline code to restore the two loop registers from the return
+stack.
+Runtime: end the innermost loop without testing. Required before returning
+early from a word containing a DO loop: it takes the loop's two cells off the
+return stack, and gives the loop around it, which may be in a word that called
+this one, its index back.
 
-## Return Stack Layout (DO/LOOP)
+## Counted Loops
 
-DO pushes limit and index onto the return stack as a pair:
+The innermost loop that is running has its index in two registers:
+
+| | x86-64 | ARM64 |
+|---|---|---|
+| `biased` = index - `offset` | RBX | X27 |
+| `offset` = limit - 0x8000000000000000 | RBP | X28 |
+
+The index is `biased + offset`. The offset is chosen so that `biased` is the
+largest number there is when the index is one below the limit. One more
+overflows, and the processor notes that by itself, so the end of a loop is an
+addition and a branch, with no compare and no limit to fetch:
+
+```
+x86-64:                          ARM64:
+  add $1,%rbx                      adds x27, x27, #1
+  jno body                         b.vc body
+```
+
+`+LOOP` adds the step in the same way. A step up overflows when the index goes
+from below the limit to the limit or above, and a step down when it goes from
+the limit or above to below it, which is where a loop has to end. The step is
+popped by instructions that leave the flags alone, `mov` and `lea` on x86-64
+and `ldr` on ARM64. A step that is known when compiling is in the addition itself:
+`8 +LOOP` is `add $8,%rbx` and `jno`, or `adds x27, x27, #8` and `b.vc`. All of it is arithmetic that wraps, so a loop may run up to the largest
+number or start at the smallest.
+
+Subtracting 0x8000000000000000 changes only the top bit. `do` does it with `btc`
+on x86-64 and `eor` on ARM64.
+
+### What Is on the Return Stack
+
+The registers may belong to a loop already, in the same word or in one that
+called it. So DO saves both before it loads them, and every way out of the
+loop restores them: the end of LOOP and +LOOP, LEAVE and UNLOOP. That is two
+cells for each open loop:
 
 ```
 x86-64:                  ARM64:
-[RSP+0]  = index        [SP+0]  = index    ← I reads here
-[RSP+8]  = limit        [SP+8]  = limit
-[RSP+16] = ...           [SP+16] = ...      ← J reads here (outer loop)
+[RSP+0]  = saved RBX     [SP+0]  = saved X27    ← J adds these two
+[RSP+8]  = saved RBP     [SP+8]  = saved X28
+[RSP+16] = ...           [SP+16] = ...
 ```
 
+They are the biased index and the offset of the loop around it. `r@` in a loop
+gives the first of them, which is not an index. `i` reads no memory, so it
+gives the index whatever is on the return stack. `j` needs these two cells to be
+on top, so it does not work between a `>r` and its `r>`.
+
 On ARM64, DO uses `STP` to push both values as a 16-byte aligned pair.
-The colon definition's prolog frame (X29/X30) sits below the loop params
+The colon definition's prolog frame (X29/X30) sits below them,
 since DO pushes above it.
+
+### Who Has to Keep the Registers
+
+Every routine that a loop body can call returns with both registers as it found
+them. That goes for all of `core.s` and `platform_linux.s`. A
+primitive that borrows one saves it first, and C functions do so by the ABI. Two
+tests see to it (docs/Testing_Framework.md): one runs a long list of words in
+the inner of two loops, the other follows every path through the machine code of
+every routine.
+
+A `throw` leaves words without going through their ways out. `catch` therefore saves the pair in
+its frame, and a `throw` that lands there restores it (docs/Exceptions.md). An
+error that goes to the prompt has no loop to go back to. Each thread has its own
+registers.
 
 ## Examples
 

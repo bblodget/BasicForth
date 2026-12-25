@@ -87,19 +87,21 @@ step by more than one, or downward with a negative `n`.
     evens             \ 0 2 4 6 8
 
 ## i ( -- n )
-The index of the innermost counted loop.
+The index of the innermost counted loop. It is not on the return stack, so `i` works between a
+`>r` and its `r>` too.
 
     : five  5 0 do i . loop ;   five    \ 0 1 2 3 4
 
 ## j ( -- n )
-The index of the *next outer* counted loop, when loops are nested.
+The index of the *next outer* counted loop, when loops are nested. That one is on
+the return stack, so do not use `j` between a `>r` and its `r>`.
 
     : grid  2 0 do  2 0 do  j i + .  loop loop ;
     grid              \ 0 1 1 2
 
 ## leave ( -- )
 Exit the innermost enclosing *counted* loop immediately and carry on after it.
-`leave` cleans up after itself — never write `unloop` before it.
+`leave` cleans up after itself, as `loop` does — never write `unloop` before it.
 
     : upto3  10 0 do i . i 3 = if leave then loop ;
     upto3             \ 0 1 2 3
@@ -113,10 +115,10 @@ A loop can have up to 32, counting those in the loops around it. One more is a
 compile error: `too many pending (limit 32): leave`.
 
 ## unloop ( -- )
-Counted loops only, and only before `exit`. `do`/`?do` park their control
-parameters on the return stack. `loop` and `leave` clear those themselves, but
-`exit` returns from the whole word and bypasses them — so it must discard them
-first, one `unloop` per enclosing counted loop.
+Counted loops only, and only before `exit`. `do`/`?do` save the index of the loop
+around them on the return stack. `loop` and `leave` put it back themselves, but
+`exit` returns from the whole word and bypasses them — so it has to be put back
+first, with one `unloop` per enclosing counted loop.
 
     : find3  10 0 do i 3 = if unloop exit then i . loop ;
     find3             \ 0 1 2
@@ -128,6 +130,8 @@ inside a `do` loop still needs one.
 
 A missing `unloop` — or one that is not needed — corrupts the return stack.
 The word then returns to the wrong place, usually an `invalid memory address`.
+Nothing else does what `unloop` does: `r> r> 2drop` takes the same two cells off, and
+the loop around it has lost its index.
 
 ## recurse ( -- )
 Call the current definition from within itself — the iterative alternative for
@@ -142,4 +146,4 @@ A `recurse` that is the last thing the word does uses no return stack (see
 ## See Also
 
 - `help conditionals` — `if`/`else`/`then` and `case`, often used inside loops.
-- `help return-stack` — `i`/`j` live on the return stack; mind `>r`/`r>` inside loops.
+- `help return-stack` — `>r`/`r>` inside loops, and what a loop keeps there.

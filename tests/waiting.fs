@@ -28,7 +28,7 @@ create mark-1 (dict-record) allot   create mark-2 (dict-record) allot
 : mark ( a -- )  (dict-save) ;
 : rewind ( a -- )  (dict-restore) ;
 : xt  ( -- xt )  txt txt# @ evaluate ;
-create op$ 32 allot   variable op#
+create op$ 128 allot   variable op#
 : op!  ( c-addr u -- )  dup op# !  op$ swap cmove ;
 : op+  op$ op# @ t+ ;
 

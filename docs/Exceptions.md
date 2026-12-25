@@ -47,7 +47,8 @@ idioms.
 
 A `handler` global holds the return-stack address of the innermost live
 exception frame (0 = none). `catch` pushes a frame on the return stack and
-links it: the previous handler (chain link), the data-stack pointer, and the
+links it: the previous handler (chain link), the data-stack pointer, the two registers that
+hold the index of a running loop (docs/Conditionals.md, "Counted Loops"), and the
 interpreter's input-source + file-error context (`source_addr`/`source_len`/
 `>in`/`source-id`, `il_rsp`/`il_sp`, whether a file is loading and how far it
 has been read, and the INCLUDED error-reporting globals) — exactly the state `evaluate` and `included` save in their own
@@ -83,7 +84,8 @@ command line, unless it has a `catch` armed.
 Stopping at *any* instruction is safe because of what each piece keeps true:
 
 - **The stacks** come from the `catch` frame, or are reset. Nothing the
-  interrupted code had in a register is used, except the code pointer and LATEST.
+  interrupted code had in a register is used, except the code pointer and LATEST. The index of
+  a loop around the `catch` comes from its frame as well.
 - **The code pointer and LATEST** live in registers, so the engine must not borrow those
   registers for anything else on the REPL thread. The one place that does
   (`platform_popen`) holds breaks off.

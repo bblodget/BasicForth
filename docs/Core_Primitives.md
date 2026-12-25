@@ -213,11 +213,18 @@ them if they apply, on both architectures:
 DEFWORD dict_add, "+", forth_add, dict_over, 0, F2_PURE, K_ADD, 2, COPY, 2, -1, P_LAST
 ```
 
+RBX and RBP on x86-64, and X27 and X28 on ARM64, hold the index of the loop that is
+running ([Conditionals.md](Conditionals.md), "Counted Loops"). A primitive that
+borrows one saves it first and restores it on every way out.
+`tests/check_kept_registers.py` checks that in the built program. A new primitive also
+gets a line in `tests/loop_words.fs`, which runs words in a loop.
+
 `tests/check_called_primitives.py`, `tests/check_known_primitives.py` and
 `tests/check_copied_primitives.py` compare
 these with the code, and run as part of the integration suite. A `K_` form
 has to do exactly what the primitive does, for every input: `tests/waiting.fs`
-compares them.
+compares them. With `i` for the top operand it takes the index of a loop from its
+registers, and `tests/loop_index.fs` compares that.
 
 ## Where a Primitive Sits (x86-64)
 

@@ -101,6 +101,39 @@ v +! | | 1 | -1
 5000000000 <= | | 1 | 0
 4 + 3 * | | 1 | 0
 dup 4 + | | 1 | 1
+room 2@ | | 0 | 2
+room 2! | | 2 | -2
+far 2@ | | 0 | 2
+far 2! | | 2 | -2
+"""
+# The index of a loop, taken from its registers by the word behind it.
+INDEX = """
+@ | 0 | 1
+c@ | 0 | 1
+w@ | 0 | 1
+l@ | 0 | 1
+2@ | 0 | 2
+! | 1 | -1
+c! | 1 | -1
+w! | 1 | -1
+l! | 1 | -1
++! | 1 | -1
+2! | 2 | -2
++ | 1 | 0
+- | 1 | 0
+* | 1 | 0
+and | 1 | 0
+or | 1 | 0
+xor | 1 | 0
+= | 1 | 0
+u< | 1 | 0
+lshift | 1 | 0
+i ! | 0 | 0
+i + | 0 | 1
+v ! | 0 | 0
+to u | 0 | 0
+dup | 0 | 2
+4 + | 0 | 1
 """
 # Every item is an address, so none is zero and they are all equal.
 BRANCHES = """
@@ -197,6 +230,16 @@ def phrases():
         for line in text.strip().splitlines():
             p, end, needs, net = (f.strip() for f in line.split("|"))
             found[name].append((p, end, int(needs), int(net)))
+    found["index"] = []
+    for line in INDEX.strip().splitlines():
+        text, needs, net = (f.strip() for f in line.split("|"))
+        found["index"].append(("room 1+ room do i " + text, "loop", int(needs), int(net)))
+    found["index"] += [("room 1+ room do " + text, "loop", needs, net) for text, needs, net in (
+        ("5 i !", 0, 0), ("0 i c!", 0, 0), ("5 i +!", 0, 0), ("dup i c!", 1, 0), ("5 i 2!", 1, -1))]
+    # What the loop is ended by: a step that is known, and one that is not.
+    found["index"] += [("1 0 do " + text, "", needs, net) for text, needs, net in (
+        ("1 +loop", 0, 0), ("5000000000 +loop", 0, 0), ("5 1 +loop", 0, 1), ("+ 1 +loop", 2, -1),
+        ("+loop", 1, -1), ("dup +loop", 1, 0))]
     found["short-words"] = [(name, "", needs, net) for name, _, needs, net in shorts()]
     found["short-words"] += [(name + " if", "then", needs, net - 1)
                              for name, text, needs, net in shorts() if text in ("=", "0<>", "5 <>")]

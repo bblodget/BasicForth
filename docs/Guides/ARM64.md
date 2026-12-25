@@ -69,9 +69,14 @@ restore the callee-saved register you borrow.
 
 **Everything else is scratch, including the registers that look spare.**
 `X9`–`X15` are caller-saved temporaries and used freely.
-`X23`–`X28` are callee-saved but *not* reserved: they are in live scratch
+`X23`–`X26` are callee-saved but *not* reserved: they are in live scratch
 use throughout `core.s`, borrowed by whichever primitive needs them and
 saved on entry — `X23`/`X24` are pushed as a pair at 32 sites.
+
+**`X27` and `X28` hold the index of a loop,** the innermost `do` loop that is
+running, in whichever word that is. The index is their sum. `do` saves both and
+the end of the loop restores them. Save what you borrow here too: the loop
+your word is called in will not end where it should if you do not.
 
 `X16` and `X17` are linker veneer scratch and `X18` is platform-reserved:
 avoid all three. `SP` must stay 16-byte aligned.
@@ -131,7 +136,8 @@ here rarely spill anything.
 | `X20`      | `W20`         | **Reserved: the top of the data stack**              |
 | `X21`      | `W21`         | **Reserved: the code pointer**                       |
 | `X22`      | `W22`         | **Reserved: LATEST**                                 |
-| `X23`–`X28`  | `W23`–`W28`     | Callee-saved scratch — save what you borrow      |
+| `X23`–`X26`  | `W23`–`W26`     | Callee-saved scratch — save what you borrow      |
+| `X27` `X28`  | `W27` `W28`     | **The loop index**, as a sum — save what you borrow  |
 | `X29`      | `W29`         | Frame pointer; spilled for SP alignment          |
 | `X30`      | `W30`         | **LR** — written by every `BL`; see below              |
 | `SP`       | `WSP`         | **Reserved: the return stack**, 16-byte aligned      |
@@ -298,16 +304,32 @@ zero and branches in one instruction:
     ldr x20, [x19], #8         // ...comes off the stack
     cbz x9, 0x45c858           // ...to the else branch
 
-`do`/`loop` keeps the limit and index on the return stack as a pair, which
-is why `i` reads through `SP`:
+`do`/`loop` keeps the index in two registers, `x27` and `x28`, whose sum it is. What
+they held goes on the return stack, for the loop around this one:
 
-    stp x9, x10, [sp, #-16]!   // index and limit
+    stp x27, x28, [sp, #-16]!              // the loop around it
+    eor x28, x10, #0x8000000000000000      // from the limit
+    sub x27, x9, x28                       // from the index
     str x20, [x19, #-8]!       // i: make room
-    ldr x20, [sp]              // ...and get it
+    add x20, x27, x28          // ...and get it
     ...
-    add x9, x9, #0x1
-    cmp x9, x10
-    b.eq 0x45c97c              // done
+    adds x27, x27, #0x1        // the next index
+    b.vc 0x46cad0              // back, until that overflows
+    ldp x27, x28, [sp], #16    // done
+
+The numbers are chosen so that the addition overflows just when the index reaches
+the limit. That saves the compare: `b.vc` branches if there was no overflow.
+
+A word that can take the index from the two registers does, and then `i` is not pushed.
+These are `i @`, `0 i c!` and `8 +loop`:
+
+    str x20, [x19, #-8]!       // room for what is fetched
+    ldr x20, [x27, x28]        // ...from the address that is the index
+
+    strb wzr, [x27, x28]       // a store, with nothing on the stack
+
+    adds x27, x27, #0x8        // the step is in the instruction
+    b.vc 0x467d30
 
 Locals reach their frame through a TLS slot, so they are per-thread. This
 is the one place ARM64 is conspicuously wordier:

@@ -83,8 +83,8 @@ definition by offset changes.
 It applies to a definition that is clean (F2_CLEAN, under
 [Tail Calls](#tail-calls)) with the optimizations on. That leaves out any word
 that uses `>r`, `r>` or `r@`, which reach the return stack, and any that calls
-a word that might. A `do` loop is no obstacle: its index and limit go on the
-return stack and come off again, and nothing in the loop looks below them.
+a word that might. A `do` loop is no obstacle: what it saves goes on the
+return stack and comes off again, and nothing in the loop looks below it.
 
 Whether a call is left is read from the code itself, after the tail calls are
 jumps. One BL or BLR anywhere in the definition, however it got there, keeps
@@ -358,7 +358,7 @@ without. The probe is left out if `known` was no less than `need` already.
 |---|---|
 | the start of a definition, a call, `exit`, `then`, `else`, `begin`, `do`, `loop` and all else a branch lands on | 0 |
 | `dup` there | 2, with a probe |
-| `5`, `v @`, a value, `i`, a local | one more |
+| `5`, `v @`, a value, `i`, `i @`, a local | one more |
 | `+` | at least 1 |
 | `if`, `while`, `until`, where they do not jump | one less, or two less with a comparison of two items |
 | `of`, where it does not jump | two less |
@@ -376,8 +376,8 @@ after it (`DEPTH_MARK`). What ends the count without laying down code says so:
 - `TAIL_FLOW`, at each place a branch starts or lands;
 - `TAIL_BY_HAND`, `compile_word`, and the interpreter when a word has run while a
   definition is open. A program may take the code pointer for a place to branch to. The
-  words marked `F2_WAITS` are the compiler's own and do no such thing, and neither do
-  `i` and `j`;
+  words marked `F2_WAITS` are the compiler's own and do no such thing, and neither does
+  `j`;
 - the start of each line, unless it is the next line of a file.
 
 **These keep the count:** copied primitives, numbers and addresses, the
@@ -546,13 +546,16 @@ leaves it on. A change while running applies to what is compiled after it.
 ## Waiting Items
 
 A number is not compiled when the compiler meets it. It waits, so that the next
-word can use it. A comparison waits too. Three things can come of that:
+word can use it. A comparison waits too, and so does [the index of a
+loop](#the-index-of-a-loop). Four things can come of that:
 
 - **Folding.** `1024 4 *` compiles one number, 4096.
 - **One known operand.** `4 +` compiles one add that holds the 4, and `v @` one
   load that holds the address of `v`. There is no push and no call.
 - **A comparison and its branch.** `5 < if` compiles one compare and one jump, and
   no flag.
+- **The index taken from its registers.** `i @` compiles one load, with no push of `i`,
+  and `8 +loop` one add.
 
 If the next word can use none of it, what waits is compiled as it would have been
 at once.
@@ -565,9 +568,12 @@ value and a type:
 | `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant, the address and the length of a string | an immediate |
 | `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADRP` and `ADD` on ARM64 |
 | `WAIT_COMPARE` | a comparison or a zero test | not pushed: compiled as the flag it leaves |
+| `WAIT_INDEX` | `i` | the sum of the two registers of the innermost loop |
+
+The value of a `WAIT_INDEX` is 0.
 
 The type of a comparison also holds its `K_` code, whether its known operand is an
-address, and `WAIT_STACK` if it has none. The value is the operand. With
+address or the index, and `WAIT_STACK` if it has none. The value is the operand. With
 `WAIT_STACK` the value is the word's xt, and the type holds what the header says about
 copying it, for the case that no branch takes it.
 
@@ -585,15 +591,16 @@ have seen without a queue.
 
 | Where | What it covers |
 |---|---|
-| the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
+| the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `leave` `unloop` `j` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
 | the outer interpreter, at the end of a line | what runs between lines |
 | `compile_ref` | calls, copied primitives, values, deferred words, `does>` words that are called. Not a short word or the code after a `does>`: what it is made of comes through here itself |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
-Fourteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
+Sixteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
-write out anything else. `of` compiles `over = if drop` as if
+write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
+`i` joins the queue. `of` compiles `over = if drop` as if
 it were typed. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `case` `(` and `\`
 either add an item or have nothing to do with the code, so `5 ( five ) +` is still
 one add. While the interpreter runs one of them, `wait_direct` is true. When a program runs one
@@ -610,7 +617,8 @@ forgotten there too, since that can arrive at any instruction.
 A primitive marked `F2_PURE` (Flags2 bit 6) depends on nothing but its inputs and
 cannot trap. When all its inputs are waiting, `known_fold` puts them on the data
 stack, **calls the primitive**, and queues what it leaves. The compiler has no
-arithmetic of its own, so the answer cannot differ from what the call gives.
+arithmetic of its own, so the answer cannot differ from what the call gives. The index of a
+loop waits and is not known, so nothing is folded with one.
 
 | Group | Words |
 |---|---|
@@ -638,6 +646,8 @@ architectures. The value may be of either type.
 | `@` `c@` `w@` `l@` | a push, and a load | a push, address, load |
 | `!` `c!` `w!` `l!` | pop, store | pop, address, store |
 | `+!` | pop, one add to memory | pop, address, load, add, store |
+| `2@` | room for two, the top saved, a load and a store, a load | a push, address, `LDP`, a push of the second |
+| `2!` | pop two, two stores | address, pop two, `STP` |
 | `pick`, up to 4095 | a probe, a push, and a load | a probe, a push, and a load |
 
 The top item is in a register, so a word that only changes it needs no memory. The
@@ -647,7 +657,8 @@ fault it ends in when the item is missing (see
 [left out](#probes-left-out) if the item is known to be there.
 
 With the value known as well, `5 v !` pops nothing: it is one instruction on
-x86-64. `9 to b` compiles as `9 v !` does.
+x86-64. A 0 on ARM64 is stored from `XZR`, with no register to load. `9 to b` compiles as
+`9 v !` does.
 
 ```
 x86-64                               ARM64
@@ -755,12 +766,66 @@ These are not taken as one:
 - `within`, which is a colon word;
 - `?do`, which has a compare of its own.
 
+### The Index of a Loop
+
+The index of the innermost loop is the sum of two registers (see
+[Conditionals.md](Conditionals.md#counted-loops)), and an instruction can use such a sum
+as an address. So `i` waits, and the words with a `K_` code take it from there:
+
+```
+x86-64                               ARM64
+  sub  $8,%r15                         str  x20, [x19,#-8]!   \ i @
+  mov  %r14,(%r15)                     ldr  x20, [x27,x28]
+  mov  (%rbx,%rbp),%r14
+
+  movb $0,(%rbx,%rbp)                  strb wzr, [x27,x28]    \ 0 i c!
+
+  lea  (%rbx,%rbp),%rax                add  x10, x27, x28     \ i +, the probe left out
+  add  %rax,%r14                       add  x20, x20, x10
+```
+
+| Words | What they do with it |
+|---|---|
+| `@` `c@` `w@` `l@` `!` `c!` `w!` `l!` | the two registers are the address, in the one load or store |
+| `2@` `2!` `+!` | on x86-64 the same. ARM64 adds them up in a register first: `LDP` and `STP` take no address of two registers, and the load and the store of `+!` share it |
+| `+` `-` `*` `and` `or` `xor` | the sum in a scratch register, and the one instruction on the top item |
+| the comparisons of two items | the same, in front of a branch or as a flag |
+| `!` and its kin, with `i` for the value: `i v !`, `i to u` | the sum in a scratch register, and the store |
+
+Any other word has it written out, as the push of the sum. That goes for `lshift`, `rshift`
+and `pick`, whose short forms hold a number, and for a word of one operand such as
+`1+` or `cells`, which then works on the top item.
+
+- **It is not known.** `known_fold` leaves alone what has an index among its operands, so
+  `i 4 +` is a push of `i` and one add, as `i 4 cells +` is, where the 32 was folded.
+- **It is the index of the loop that is running there.** Everything that changes the two
+  registers, `do` `loop` `+loop` `leave` and `unloop`, has it written out first, and so have
+  a call, a branch and the end of the line, by [the rule for them
+  all](#when-items-are-written-out).
+- **The stack is touched as before,** so `i !` with nothing under it ends in `stack
+  underflow` and stores nothing.
+- **When a program runs it,** by `postpone i`, its code is laid down at once.
+
+**`+loop` takes a number that waits as its step,** and adds it to the register itself:
+
+```
+x86-64                               ARM64
+  add  $8,%rbx                         adds x27, x27, #8      \ 8 +loop
+  jno  ...                             b.vc ...
+```
+
+The immediates are those of `+` above. A negative step is added on x86-64 and subtracted on
+ARM64, and either overflows just where adding the same number from a register does. An
+address or an index is written out and comes off the stack, as does a step that a branch
+leads to.
+
 ### Adding a Type
 
 A new kind of item needs a type and a case in `compile_item`, which `wait_flush`
-calls to write each item out. `known_fold` and the `known_` routines treat every
-item as a number or an address, so a type that is neither has to be kept from them,
-as `wait_flag` does with a comparison, or handled in each.
+calls to write each item out. `known_word` has to see that `known_fold` gets none, unless it
+is a number or an address. Every `known_` routine gets the type along with the value, and
+uses it or declines, which has everything written out. `wait_flag` keeps a comparison from
+all of them.
 
 ## Tail Calls
 
@@ -856,8 +921,9 @@ well, so that a word compiled then can be called by one compiled later with the
 switch on.
 
 - A callee that is not clean, from the table above.
-- `i` with no loop open, or `j` with fewer than two: they read what is there,
-  which is a return address.
+- `j` with no loop open: it reads what is on the return stack, which is a return
+  address. With one loop open it reads what that loop saved, and `i` reads two
+  registers ([Conditionals.md](Conditionals.md), "Counted Loops").
 - **An `unloop` too many.** The compiler knows how many `do` loops are open
   (`do_depth`) and counts the `unloop`s since the last way out (`tail_unloops`).
   More `unloop`s than loops take return addresses off. So does a branch, or a

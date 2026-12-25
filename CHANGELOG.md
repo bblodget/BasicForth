@@ -1,5 +1,70 @@
 # Changelog
 
+## v0.30.0 — 2026-12-25
+
+### Changed: a counted loop keeps its index in registers
+
+`do ... loop` and `+loop` no longer keep the index and the limit on the
+return stack and take both off and put both back on every pass. The two
+are in registers while the loop runs (RBX and RBP on x86-64, X27 and X28
+on ARM64), and the end of a loop is an add and a branch.
+
+| | sieve | empty loop, a pass |
+|---|---|---|
+| Laptop, before | 26.9 ms | 0.41 ns |
+| Laptop, after | 22.5 ms | 0.20 ns |
+| Pi 400, before | 221.8 ms | 3.97 ns |
+| Pi 400, after | 191.5 ms | 1.12 ns |
+
+On the Pi `matrix`, `bubble`, `mandel` and `fcp` are 3% to 5% faster as
+well. A loop computes what it did. What a program may notice:
+
+- **`i` after a `>r`** inside a loop gives the index. It gave what `>r`
+  had put there.
+- **`r@` inside a loop** is not the index. It was, by the way loops were
+  built.
+- **`i` in a word that has no loop of its own** gives the index of the
+  loop that called it. It gave a return address.
+- **Taking a loop's two cells off the return stack by hand,** in place
+  of `unloop`, breaks the loop around it: those cells now hold that
+  loop's registers.
+- **`+loop` ends only where the index crosses the limit,** as the
+  standard has it. It also ended where the index crossed the point 2^63
+  away from the limit.
+- **`dis`** names `i`, `j` and `r@` each, and shows `i` as the sum of the
+  two registers.
+- With `BASICFORTH_OPTIMIZE=0` loops are built the same way.
+
+### Changed: `i` is used where it is, and `+loop` adds a known step
+
+`i` is no longer pushed for the word behind it to pop. `i @` is one load
+through the loop's two registers, `0 i c!` one store, `i +` an add, and
+`cell +loop` an add of 8 and a branch.
+
+| | sieve | bubble |
+|---|---|---|
+| Laptop, before | 22.8 ms | 26.8 ms |
+| Laptop, after | 12.4 ms | 18.3 ms |
+| Pi 400, before | 192.5 ms | 228.0 ms |
+| Pi 400, after | 113.4 ms | 185.5 ms |
+
+"Before" has the index in registers already. `fcp` is 4% to 5% faster on
+both machines and `matrix` 8% on the laptop.
+
+- **Which words take `i`:** `@ c@ w@ l@ 2@`, `! c! w! l! 2! +!`,
+  `+ - * and or xor`, the ten comparisons of two items, and `i` as the
+  value of a store (`i v !`, `i to x`). In front of anything else `i` is
+  pushed as before.
+- **`+loop`** takes its step from a number or a constant in front of it.
+- **`2@` and `2!`** have a short form for any known address: `pair 2@`
+  is two loads.
+- **What you can see:** `dis` marks the lines `\ i @`, `\ i c!` and so
+  on. A program computes what it did, and with `BASICFORTH_OPTIMIZE=0`
+  nothing here applies.
+- `fib` on the laptop measures 24.1 ms where it was 20.8, with the same
+  instructions at another address, as in v0.29.0. `cd16sim` on the Pi
+  measures 86.2 ms where it was 81.9.
+
 ## v0.29.0 — 2026-12-25
 
 ### Changed: a short colon word is compiled in place of a call

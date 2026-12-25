@@ -142,7 +142,7 @@ who jumped:
 
 - `execute`, and any call, leaves a return address: on the stack on x86-64, in X30 on
   ARM64. If that is in the program's own image, it was Forth.
-- `: t 5 >r ;` returns to 5, and `exit` out of a `do` loop returns to the loop's index.
+- `: t 5 >r ;` returns to 5, and `exit` out of a `do` loop returns to a number that `do` saved.
   What lies under that on the return stack may be another number. So the handler goes
   up the stack, past every cell that is the address of nothing or of the stack itself,
   to the first that is something else, and asks the same of that.

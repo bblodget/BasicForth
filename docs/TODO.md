@@ -387,12 +387,40 @@ carry no such limit and run in parallel freely.
       and reads well in `dis`.
     - The `dup` rule could be done at any time. A larger batch waits for
       step 8, which changes the code nearly every rule produces.
-  - **The loop index and limit in registers.** They are popped and
-    pushed on every pass today. A candidate for after step 8. `catch`
-    and `throw`, calls back from C, threads and nested loops would have
-    to save and restore them.
-  - **HERE and LATEST out of their registers,** which would free two
-    for the loop. A large edit: `%r13` is on about 420 lines of the
+  - **Done 2026-12-25: the loop index and limit in registers** (RBX and
+    RBP, X27 and X28), as `index - limit + 2^63` and `limit - 2^63`, so
+    a loop ends on overflow. `do` saves the pair of the loop around it
+    and every way out puts it back; `catch` saves it too. The two builds
+    in turn, three times each, medians. Pi: sieve 221.8 ms to 191.5,
+    `matrix` 15.3 to 14.7, `bubble` 236.2 to 229.9, `mandel` 42.0 to
+    39.9, `fcp` 640.8 to 623.8, the empty loop 3.97 ns to 1.12. Laptop:
+    sieve 26.8 to 22.8, `bubble` 29.9 to 26.8, `matrix` 2.01 to 1.87,
+    the empty loop 0.41 ns to 0.20. Left:
+    - **The loop rows of the bench are higher** by up to 3 ns on the Pi:
+      each has the empty loop taken off, and that is 2.85 ns less. With
+      it added back all but `i 7 / drop` and `i 7 mod drop` take the
+      same time or less, and those two take 0.3 ns more.
+  - **Done 2026-12-25: `i` waits for the word behind it** (`WAIT_INDEX`)
+    and `+loop` takes a waiting number as its step. `2@` and `2!` have a
+    short form for a known address. The two builds in turn, three times
+    each, medians in ms. Laptop: sieve 22.8 to 12.4, `bubble` 26.8 to
+    18.3, `matrix` 1.87 to 1.73, `fcp` 120.9 to 115.5. Pi: sieve 192.5
+    to 113.4, `bubble` 228.0 to 185.5, `fcp` 625.0 to 593.9. `core.fs`
+    compiles to 336 bytes less code on x86-64 and 772 less on ARM64.
+    Left:
+    - **Still pushed:** `i cells`, `i 1+`, `i 1-`, `i 2*`, `i` in front
+      of a number (`i 4 +`), a zero test, a shift, `pick`. `i cells` is
+      in the libraries 11 times and the examples 15, `i 2*` in the
+      examples 7. `j` does not wait.
+    - **`dup +loop` as one rule** took the sieve's kernel to 0.16 and
+      0.13 of the time it had before either part (branch
+      `scratch/loop-kernels`). Not decided.
+    - **`fib` on the laptop went from 20.8 ms to 24.1** with the same
+      instructions at another address: `core.fs` is shorter.
+    - **`cd16sim` on the Pi went from 81.9 ms to 86.2** (runs 85.0,
+      81.9, 81.3 before and 86.2, 85.9, 86.9 after). It has three uses
+      of `i`. Not explained; see the item on where it sits.
+  - **HERE and LATEST out of their registers.** A large edit: `%r13` is on about 420 lines of the
     x86-64 `core.s`.
   - **A C function declared with its stack comment,** as in
     `FUNCTION: read ( fd buf count -- n )`, in place of `dlsym` and
@@ -453,6 +481,12 @@ carry no such limit and run in parallel freely.
       `and if` (18 places in `core.fs`), and a comparison in front of
       `0= if` (18). `fcp` is mostly `and if`, which is why step 6 moved
       it little. `u>` in front of `if` is done (2026-12-24).
+
+- [ ] **`[ENGINE]` `-rot` as a primitive.** It is `rot rot` in
+      `core.fs`, so it is compiled in place as two `rot`s: ten
+      instructions on x86-64 and seven on ARM64 (seen 2026-12-25 in
+      `: k 0 -rot do i @ + 8 +loop ;`). One primitive would move the
+      three items once.
 
 - [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
       DONE 2026-12-22.** A number, a constant or a variable's address

@@ -70,32 +70,31 @@ and project phases.
 
 ## Status
 
-**v0.29.0** — **A short word costs no call, and a bad address no
-longer ends the session.** A colon word made of up to 8 numbers and
-words, such as `: square dup * ;`, is compiled in place where it is
-used, and the optimizer works across it: `: t 3 square ;` compiles to
-a 9. So is the code after a short `does>`, with the address of the word
-it was made for. `0 @`, `execute` of a number and recursion that never
-ends now print `invalid memory address` or `return stack overflow` and
-go back to the prompt, as a stack underflow does. In a worker thread any
-of these ends that thread, and `join` gives its code.
+**v0.30.0** — **A counted loop runs in registers.** `do ... loop` keeps
+its index and limit in two registers, where they were on the return
+stack and went off and on again on every pass, and the end of a loop is
+an add and a branch. `i` is used where it is: `i @` is one load,
+`0 i c!` one store, and `cell +loop` an add of 8.
 
-Against v0.28.0, in ms:
+Against v0.29.0, in ms:
 
-    Pi 400     mandel   55 to  42      cd16sim  168 to  84      fcp   654 to 644
-    laptop     mandel 10.4 to 8.8      cd16sim 38.6 to 14.6     fcp   126 to 123
+    Pi 400     sieve   222 to 113      bubble  236 to 185      fcp   641 to 594
+    laptop     sieve  26.8 to 12.4     bubble 29.9 to 18.3     fcp   122 to 115
 
-The other four benchmarks are as they were. Start-up is 2 ms slower on
-the Pi (48 to 50) and about 1% on the laptop.
+`matrix` is 5% faster on the Pi and 14% on the laptop, and `mandel` is
+within 4%. `cd16sim` measures 4% slower on the Pi, and `fib` 17% slower on the
+laptop with the same instructions at another address.
 
-**What a program may notice:** it computes what it did. `dis` shows the
-instructions of a short word, or of a short `does>`, where its call was.
-A word that should stay a call can have `[ ]` put in it. `catch` does
-not see the new reports, as it does not see a stack underflow, and a
-fault inside a C library still ends the process.
-[CHANGELOG.md](CHANGELOG.md) has the rules.
+**What a program may notice:** a loop computes what it did. Inside one,
+`r@` is no longer the index and `i` after a `>r` now is; `i` in a word
+with no loop of its own gives the index of the loop that called it; a
+loop's two cells on the return stack are taken off with `unloop` and not
+by hand; and `+loop` ends only where the index crosses the limit.
+[CHANGELOG.md](CHANGELOG.md) has each of these.
 
-Builds on v0.28.0, in which a definition checks for a stack item once
+Builds on v0.29.0, in which a short word and the code after a short
+`does>` are compiled in place of a call and a bad address goes back to
+the prompt, on v0.28.0, in which a definition checks for a stack item once
 and the copying words are assembly, on v0.27.0, in which the top of the
 data stack is in a register (X20 on ARM64, R14 on x86-64), on v0.26.0, in which code, headers, data
 and strings each have a region of their own (64 MB for code, 64 MB for
@@ -105,7 +104,7 @@ constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
 turns the optimizations off (`help optimizing`).
-242 unit tests, 3409 integration tests, 156 PTY tests, 35 lesson replays and
+242 unit tests, 3658 integration tests, 156 PTY tests, 35 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -115,7 +114,8 @@ What works today:
 - **Core extensions** — every word of section 6.2
 - An optimizing compiler: numbers, constants, variables and comparisons
   compile into the word that uses them, short primitives, short colon
-  words and the code after a short `does>` are compiled in place, and a call that ends a definition is a jump
+  words and the code after a short `does>` are compiled in place, a counted
+  loop keeps its index in registers, and a call that ends a definition is a jump
 - Conditional compilation: `[IF]`, `[ELSE]`, `[THEN]`, `[DEFINED]`,
   `[UNDEFINED]`, and `REFILL`
 - Interactive REPL with a full line editor: arrow-key cursor movement,

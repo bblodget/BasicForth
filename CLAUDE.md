@@ -108,10 +108,14 @@ cell in memory (`data_here`), not a register.
 ### ARM64
 - X19=DSP, X20=top of the data stack, X21=code pointer, X22=LATEST, SP=return stack
 - TOS in X20, the second item at [X19]; depth is (sp0 - X19) / 8
+- X27 and X28 hold the index of the innermost running `do` loop, as a sum:
+  X28 = limit - 2^63, X27 = index - X28. A routine that borrows one restores it
 
 ### x86-64
 - R15=DSP, R14=top of the data stack, R13=code pointer, R12=LATEST, RSP=return stack
 - TOS in R14, the second item at [R15]; depth is (sp0 - R15) / 8
+- RBX and RBP hold the index of the innermost running `do` loop, as a sum:
+  RBP = limit - 2^63, RBX = index - RBP. A routine that borrows one restores it
 
 ## Related Projects
 

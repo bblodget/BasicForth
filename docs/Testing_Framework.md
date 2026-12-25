@@ -192,6 +192,9 @@ suite runs it:
 operands on the stack, with one known and with both known, over values from the
 ends of every range, and counts how often the three disagree.
 
+`tests/loop_index.fs` does the same for `i`, which waits too. It compiles a phrase with `i`
+and again with `i [ ]`, which has the index pushed, and runs both at the same index.
+
 ## Which primitives may be copied
 
 `tests/check_copied_primitives.py` assembles both `core.s` files and reads the
@@ -212,6 +215,27 @@ prints a SKIP line. A CI runner has one, so that line is in `tests/ci-skips.txt`
 The header also says how many items a primitive needs, how many more it
 leaves, and where the load is that only looks whether they are there. The script works
 all three out from the instructions and compares them.
+
+## Which registers every routine has to keep
+
+The index of a running loop is in RBX and RBP on x86-64, and in X27 and X28 on ARM64
+([Conditionals.md](Conditionals.md), "Counted Loops"). A routine that returns with one
+of them changed breaks the loop it is called in, however far up that is, so there are
+two tests.
+
+`tests/check_kept_registers.py` disassembles a built `basicforth`, follows every path
+through every routine to its return, and says which register was not put back:
+
+    python3 tests/check_kept_registers.py src/arch/x86/basicforth
+
+With `--list` it names each routine that uses one. It needs an `objdump` for the architecture and
+exits with status 3 without it, which the suite shows as a SKIP. A new routine is checked without
+being added to any list.
+
+`tests/loop_words.fs` runs the words. Each line of it is a phrase that runs in the inner of
+two loops, with `i`, `j`, the depth and the number of passes compared after it. The phrase is run
+straight from compiled code: `evaluate` and the interpreter save the registers themselves, and
+would hide a word that does not.
 
 `tests/waiting.fs` compares each copied primitive with the primitive itself, called
 by its xt, over the same values as above. `2*`, `cells`, `cell+` and `u>` are also
