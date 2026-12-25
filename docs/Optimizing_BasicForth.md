@@ -84,7 +84,8 @@ that commit again; the others were saved when the step merged.
 | 15. Copying words as primitives | 18.7 | 27 | 2.1 | 30 | 10.7 | 45 | 154 |
 | 16. Short words in place | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
 | 18. Short colon words in place | 20.4 | 26 | 2.0 | 30 | 8.8 | 29 | 123 |
-| Of v0.24.0 | 0.20 | 0.17 | 0.07 | 0.06 | 0.11 | 0.05 | 0.07 |
+| 19. A short `does>` in place | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
+| Of v0.24.0 | 0.20 | 0.16 | 0.07 | 0.06 | 0.10 | 0.02 | 0.07 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -105,15 +106,17 @@ before step 14 there, so its row is first.
 | 14. Probes left out | 104 | 221 | 15.9 | 237 | 58 | 200 | 746 |
 | 16. Short words in place | 103 | 222 | 14.8 | 238 | 55 | 167 | 648 |
 | 18. Short colon words in place | 106 | 222 | 15.2 | 232 | 42 | 134 | 644 |
-| Of v0.24.0 | 0.36 | 0.38 | 0.30 | 0.23 | 0.24 | 0.10 | 0.17 |
+| 19. A short `does>` in place | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
+| Of v0.24.0 | 0.35 | 0.38 | 0.31 | 0.23 | 0.24 | 0.06 | 0.17 |
 
-The laptop ended at 0.05 to 0.20 of its starting times and the Pi at 0.10
+The laptop ended at 0.02 to 0.20 of its starting times and the Pi at 0.06
 to 0.38. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
 copy and fill, on both machines, and step 16 the two real programs.
 Step 18 is `mandel` and `cd16sim`; `fib` on the laptop is 2 ms slower
-after it with the same instructions at another address.
+after it with the same instructions at another address. Step 19 is
+`cd16sim` alone.
 
 ## The Techniques
 
@@ -833,11 +836,57 @@ laptop.
 - **`dis` cannot say which word a body came from.** Nothing in the code
   marks it.
 
+### 19. A Short does> in Place of a Call
+
+`cd16sim` makes its wires and masks with two defining words,
+`: w: create -1 , does> ;` and `: mask create , does> @ and ;`, and uses
+their children all through its inner words. Each use pushed the child's
+address and called the code after the `does>`. The profile put 9% of the
+program in that code.
+
+The list of step 18 is kept for the code after a `does>` as well, behind
+the header of the defining word. A reference to a child leaves the
+child's address waiting, as a `create`d word's does, and compiles the
+list after it.
+
+- **A child finds the list by its record,** which holds the address of
+  the code after the `does>`. The newest older word whose code starts at
+  or below that address is the defining word.
+- **Only what is after the `does>` has to qualify.** `>r` or `execute` in
+  front of it does not matter: that part runs when the child is made.
+- **The address folds.** A child of `w:` is its address and no more, so
+  `a @` is one load. A child of `mask` is a load and an `and`.
+- **A child in a short word** gives the list its address and the items
+  after its `does>`, so a short word built on children is laid down
+  whole where it is used.
+- **More than one `does>` in a defining word** and its children are
+  called, as before.
+
+| | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Laptop, before | 20.0 | 26.1 | 2.08 | 29.8 | 8.4 | 28.6 | 121.6 |
+| Laptop, after | 20.8 | 25.2 | 2.05 | 30.6 | 8.5 | 14.6 | 121.5 |
+| | 1.04 | 0.96 | 0.99 | 1.03 | 1.01 | 0.51 | 1.00 |
+| Pi, before | 102.4 | 222.4 | 15.4 | 235.8 | 42.8 | 131.8 | 640.2 |
+| Pi, after | 101.9 | 220.4 | 15.5 | 235.0 | 41.9 | 84.2 | 638.6 |
+| | 1.00 | 0.99 | 1.01 | 1.00 | 0.98 | 0.64 | 1.00 |
+
+Medians in ms, from three runs of each build in turn.
+Start-up did not move: 50.2 and 50.1 ms on the Pi from 200 starts of
+each in turn, 11.85 and 11.81 on the laptop from 400.
+
+- **The gain is several times the 9%.** The profile counted the time in
+  the code after the `does>`. The call and the return went too, the
+  address became part of the load, and the optimizer sees through a
+  short word to the children in it. `cd16sim` compiles to 29.4 KB of
+  code where it was 38.4.
+- **`core.fs` compiles to the same code.** Its headers are 48 bytes
+  longer.
+
 ## Still Open
 
-- **A `does>` child is still called,** and so is a short word with
-  `[char]`, a string or a local in it. `mask` and `w:` are 9% of
-  `cd16sim`.
+- **A short word with `[char]`, a string or a local in it is still
+  called,** and so is a child of a defining word with two `does>`.
 - **Start-up on the Pi is 2 ms slower after step 18.**
 - **Three probes in a byte loop helped the Pi** (step 14). A loop of that
   shape in a program may be a few percent slower there without them.
@@ -860,6 +909,7 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 15 | 18.7 | 27 | 2.1 | 30 | 10.7 | 45 | 154 |
 | BasicForth after step 16 | 17.8 | 25 | 2.1 | 29 | 10.6 | 38 | 124 |
 | BasicForth after step 18 | 20.4 | 26 | 2.0 | 30 | 8.8 | 29 | 123 |
+| BasicForth after step 19 | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -877,6 +927,7 @@ Gforth's runs spread by 2 to 8 ms.
   and `bubble` are behind by 1.25 to 1.4 times.
 - After step 18 `cd16sim` is at 29 ms to Gforth's 55 and `mandel` at 8.8
   to 24.2. The three behind are as they were.
+- After step 19 `cd16sim` is at 14.6 ms to Gforth's 55.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -895,6 +946,7 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth after steps 14 and 15 | 104 | 221 | 15.9 | 237 | 58 | 200 | 746 |
 | BasicForth after step 16 | 103 | 222 | 14.8 | 238 | 55 | 167 | 648 |
 | BasicForth after step 18 | 106 | 222 | 15.2 | 232 | 42 | 134 | 644 |
+| BasicForth after step 19 | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
@@ -910,11 +962,9 @@ result. Its runs spread by 9 to 34 ms.
 - After step 16 it is ahead on the same four, `cd16sim` by 3.8 times,
   and behind on the sieve, `bubble` and `matrix` by 1.1 to 1.6 times.
 - After step 18 `cd16sim` is ahead by 4.8 times and `mandel` by 2.2.
+- After step 19 `cd16sim` is ahead by 7.6 times.
 
 ## What Comes Next
-
-**`does>` children in place.** `mask` and `w:` in `cd16sim` are words
-made by a defining word, each a few instructions, and still called.
 
 **The loop itself.** `fib`, `bubble`, the sieve and `matrix` are one
 loop each, and nothing outside the loop is left to gain. The index and

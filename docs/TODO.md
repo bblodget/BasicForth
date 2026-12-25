@@ -316,11 +316,22 @@ carry no such limit and run in parallel freely.
       take a table the compiler keeps, one record per body (start, end,
       header), rolled back by markers and errors, and read by
       `disasm.fs`. Not decided.
-    - **A `does>` child is still called** (`mask` and `w:` are 9% of
-      `cd16sim`), and so is a word with `[char]`, `[']`, a string or a
+    - **Still called:** a word with `[char]`, `[']`, a string or a
       local in it.
     - Limits of 4 and 16 were measured on the laptop: 4 gives `mandel`
       9.5 ms where 8 gives 8.4, and 16 adds nothing clear.
+  - **Done 2026-12-25:** the code after a short `does>` is compiled in
+    place of a call to the child, behind the child's address. The list
+    is kept behind the defining word's header, and a child finds it by
+    the code address in its record. The two builds in turn, three times
+    each, medians in ms. Pi: `cd16sim` 131.8 to 84.2, the others within
+    2%. Laptop: `cd16sim` 28.6 to 14.6, the others within 4%. `core.fs`
+    compiles to the same code, with 48 more bytes of headers, and
+    `cd16sim` to 29.4 KB of code where it was 38.4. Start-up is
+    unchanged: 50.2 and 50.1 ms on the Pi (200 starts of each in turn),
+    11.85 and 11.81 on the laptop (400). Left:
+    - **A child of a defining word with more than one `does>` is
+      called.** The second `does>` ends the list.
   - **Done 2026-12-24:** `cells`, `cell+`, `2*` and `u>` are primitives
     laid down in place, `u>` joins `if`, `while` and `until`, and `of`
     and `endcase` lay down no calls. The two builds in turn, three

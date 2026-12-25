@@ -74,24 +74,26 @@ and project phases.
 longer ends the session.** A colon word made of up to 8 numbers and
 words, such as `: square dup * ;`, is compiled in place where it is
 used, and the optimizer works across it: `: t 3 square ;` compiles to
-a 9. `0 @`, `execute` of a number and recursion that never ends now
-print `invalid memory address` or `return stack overflow` and go back
-to the prompt, as a stack underflow does. In a worker thread any of
-these ends that thread, and `join` gives its code.
+a 9. So is the code after a short `does>`, with the address of the word
+it was made for. `0 @`, `execute` of a number and recursion that never
+ends now print `invalid memory address` or `return stack overflow` and
+go back to the prompt, as a stack underflow does. In a worker thread any
+of these ends that thread, and `join` gives its code.
 
 Against v0.28.0, in ms:
 
-    Pi 400     mandel   55 to  42      cd16sim  168 to 134      fcp   654 to 644
-    laptop     mandel 10.4 to 8.8      cd16sim 38.6 to 28.8     fcp   126 to 123
+    Pi 400     mandel   55 to  42      cd16sim  168 to  84      fcp   654 to 644
+    laptop     mandel 10.4 to 8.8      cd16sim 38.6 to 14.6     fcp   126 to 123
 
 The other four benchmarks are as they were. Start-up is 2 ms slower on
 the Pi (48 to 50) and about 1% on the laptop.
 
-**What a program may notice:** it computes what it did. `dis` shows a
-short word's instructions where its call was. A word that should stay a
-call can have `[ ]` put in it. `catch` does not see the new reports, as
-it does not see a stack underflow, and a fault inside a C library still
-ends the process. [CHANGELOG.md](CHANGELOG.md) has the rules.
+**What a program may notice:** it computes what it did. `dis` shows the
+instructions of a short word, or of a short `does>`, where its call was.
+A word that should stay a call can have `[ ]` put in it. `catch` does
+not see the new reports, as it does not see a stack underflow, and a
+fault inside a C library still ends the process.
+[CHANGELOG.md](CHANGELOG.md) has the rules.
 
 Builds on v0.28.0, in which a definition checks for a stack item once
 and the copying words are assembly, on v0.27.0, in which the top of the
@@ -103,7 +105,7 @@ constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
 turns the optimizations off (`help optimizing`).
-242 unit tests, 3294 integration tests, 156 PTY tests, 35 lesson replays and
+242 unit tests, 3409 integration tests, 156 PTY tests, 35 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -112,8 +114,8 @@ What works today:
 - **ANS Forth core word set** — all 133 required words from section 6.1
 - **Core extensions** — every word of section 6.2
 - An optimizing compiler: numbers, constants, variables and comparisons
-  compile into the word that uses them, short primitives and short colon
-  words are compiled in place, and a call that ends a definition is a jump
+  compile into the word that uses them, short primitives, short colon
+  words and the code after a short `does>` are compiled in place, and a call that ends a definition is a jump
 - Conditional compilation: `[IF]`, `[ELSE]`, `[THEN]`, `[DEFINED]`,
   `[UNDEFINED]`, and `REFILL`
 - Interactive REPL with a full line editor: arrow-key cursor movement,
