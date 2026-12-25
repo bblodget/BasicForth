@@ -185,7 +185,8 @@ docs/
 | X20      | Callee-saved          | The top item of the data stack    |
 | X21      | Callee-saved          | Code pointer                      |
 | X22      | Callee-saved          | LATEST pointer                    |
-| X23-X28  | Callee-saved          | Engine state (STATE, BASE, etc.)  |
+| X23-X26  | Callee-saved          | Scratch, saved by who borrows it  |
+| X27-X28  | Callee-saved          | The index of the innermost loop   |
 | X29      | Frame pointer         | Available                         |
 | X30      | Link register         | Return address (saved by BL)      |
 | SP       | Stack pointer         | Return stack                      |

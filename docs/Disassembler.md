@@ -94,8 +94,9 @@ Left Out" there), and takes the longest that matches. Some things follow from th
 
 - **Other code with the same bytes gets the name.** `1 +` compiles to what `1+` is,
   and is shown as `\ 1+`, `8 +` as `\ cell+` and `3 lshift` as `\ cells`.
-- **`i` and `r@` are the same instructions,** since the index of a loop is on top of
-  the return stack. Both are shown as `\ r@ or i`.
+- **`i` and `j` are named like a copied primitive,** though they are not on that list:
+  `i` adds the two registers of the loop, `j` the two cells on top of the return stack, and
+  `r@` copies the first of those. The code of `do`, `loop`, `leave` and `unloop` has no name.
 - **Every pop has a `drop` in it:** the load that makes the second item the top, and on
   x86-64 the `add` after it. After a `mov` of the top register (`x20`, `%r14`) to another
   one it is part of something else and has no name. The same goes for ARM64's in front of a

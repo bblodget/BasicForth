@@ -76,11 +76,14 @@ movzbl %al, %eax            # RAX = 0x00000000000000FF (explicit zero-extend)
 %r13 = code pointer                 — reserved, where the next code goes
 %r12 = LATEST pointer               — reserved, newest dictionary entry
 %rsp = Return stack                 — hardware stack
+%rbx = biased index of the loop     — index = %rbx + %rbp
+%rbp = offset of the loop           — limit - 0x8000000000000000
 ```
 
-Those five are the engine state and are held across every call. Everything
-else is scratch. `%rbx` and `%rbp` are callee-saved, and a routine that takes one
-saves it first and restores it.
+The first five are the engine state and are held across every call. `%rbx` and
+`%rbp` belong to the innermost `do` loop that is running (docs/Conditionals.md,
+"Counted Loops"). They are callee-saved: a routine that takes one saves it first
+and restores it. Everything else is scratch.
 
 ### System V AMD64 ABI Conventions
 
@@ -93,7 +96,7 @@ saves it first and restores it.
 | **Stack pointer**                  | %rsp (must be 16-byte aligned before `call`) |
 
 BasicForth uses callee-saved registers for engine state (DSP, the top item, the
-code pointer, LATEST), so C library functions won't clobber them.
+code pointer, LATEST, the index of a loop), so C library functions won't clobber them.
 
 ## Common Instructions
 

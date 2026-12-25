@@ -1232,7 +1232,7 @@ hw_check "a loop in a worker while this thread loops"  "$lp_thr"  "6228000000 62
 lp_dir="$(mktemp -d)"
 lp_forth="${FORTH/.\//$PWD/}"          # absolutize: it runs in $lp_dir
 lp_out=$(cd "$lp_dir" && BASICFORTH_PATH="$FORTH_LIB" timeout 60 $lp_forth \
-    < "$REPO_ROOT/tests/loop_words.fs" 2>&1 | grep -aE '^LOST|^[0-9]+ phrases')
+    < "$REPO_ROOT/tests/loop_words.fs" 2>&1 | grep -aE '^LOST|^[0-9]+ phrases' | tail -n 5)
 rm -rf "$lp_dir"
 hw_check "the words that are called in a loop leave its index alone"  "$lp_out"  "99 phrases, 0 lost"
 # The same asked of the machine code of every routine, on every way out of it.

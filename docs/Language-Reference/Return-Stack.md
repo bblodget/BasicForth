@@ -27,8 +27,9 @@ interactive prompt. Four rules keep the return stack safe:
   return address off with `r> drop`, and then returns to its caller's caller. It
   has to have been called for that, and it always is: a word that uses `>r`,
   `r>`, `r@` or one of the `2` forms, or calls a word that does, is never jumped to (below).
-- The loop index `i` lives on the return stack, so pair any `>r`/`r>` *within* a
-  single pass of a `do … loop`.
+- **A `do … loop` keeps two cells there,** on top of what was there before it. So pair any
+  `>r`/`r>` *within* a single pass, and fetch what you put there before the loop
+  after it. `i` works in between, `j` does not.
 
 **Calling a word last costs no return stack.** A definition that ends in a call
 ends in a jump to that word instead, so the word returns straight to the
@@ -60,7 +61,8 @@ Move the top return-stack item back to the data stack ("R-from").
 
 ## r@ ( -- x ) ( R: x -- x )
 Copy the top return-stack item to the data stack, leaving it on the return stack
-("R-fetch"). Use it to peek at a stashed value without consuming it.
+("R-fetch"). Use it to peek at a stashed value without consuming it. In a loop
+it does not give the index: that is `i`.
 
     : bar  5 >r  r@ r> + ;       \ copy 5, then bring the original back, add
     bar .                         \ 10
@@ -91,5 +93,5 @@ Copy the pair, leaving it on the return stack.
 - `help locals` — `{: a b c :}` holds values by name for the length of a
   definition. Locals live on their own stack, so they neither use nor disturb
   this one, and they need no matching `r>` to stay balanced.
-- `help loops` — `do … loop` and the index words `i`/`j`, which use the
-  return stack.
+- `help loops` — `do … loop`, which uses the return stack, and the index
+  words `i`/`j`.

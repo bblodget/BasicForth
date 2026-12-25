@@ -11,6 +11,8 @@
 #   R13 = code pointer (where the next code goes; HERE, for data, is data_here)
 #   R12 = LATEST pointer (most recent dictionary entry)
 #   RSP = Return stack
+#   RBX, RBP = the index of the innermost running loop, as a sum (see DO). A
+#         routine that borrows one restores it on every way out
 #
 # The top of the data stack is in R14 and the rest of it is in memory, the
 # second item at (R15). The first push onto an empty stack saves whatever R14
@@ -7476,7 +7478,7 @@ forth_constant:
 
     # Pop value from data stack BEFORE build_header (which parses name)
     DPOP %rax
-    push %rax                       # save value on return stack (build_header clobbers RBX)
+    push %rax                       # save value on return stack
 
     call build_header
     jc .Lconst_err                  # error → bail

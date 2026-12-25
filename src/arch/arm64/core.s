@@ -11,6 +11,8 @@
 //   X21 = code pointer (where the next code goes; HERE, for data, is data_here)
 //   X22 = LATEST pointer (most recent dictionary entry)
 //   SP  = Return stack
+//   X27, X28 = the index of the innermost running loop, as a sum (see DO). A
+//         routine that borrows one restores it on every way out
 //
 // The top of the data stack is in X20 and the rest of it is in memory, the
 // second item at [X19]. The first push onto an empty stack saves whatever X20
@@ -24,7 +26,7 @@
 // drop them. One that leaves as many as it takes has a NEED.
 //
 // X19-X28 are callee-saved in the AAPCS64 ABI,
-// so C functions won't clobber them. X23-X28 are in heavy scratch use here:
+// so C functions won't clobber them. X23-X26 are in heavy scratch use here:
 // save what you borrow.
 
 // Tunable sizes (CELL, DATA_STACK_SIZE, LOCALS_STACK_SIZE) live in one file
