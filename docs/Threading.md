@@ -69,7 +69,7 @@ reading freed memory. A failed join leaves the handle registered on purpose:
 the realistic failure is one caller joining the wrong handle, and the rightful
 owner must still be able to reclaim.
 
-Two things the trampoline has to get right that are easy to miss:
+Three things the trampoline has to get right that are easy to miss:
 
 - **It owes the C ABI its callee-saved registers.** glibc's `start_thread`
   calls it as an ordinary C function and keeps running afterwards to tear the
@@ -83,6 +83,10 @@ Two things the trampoline has to get right that are easy to miss:
   into a wild jump. For the same reason the block is laid out
   `[ data stack ][ return stack ][ context ]`, so both stacks grow *away* from
   the context and the tid `join` needs stays intact.
+- **It gives the worker's fault handler a stack.** An alternate signal stack belongs
+  to one thread, and a worker that starts has none. The C stack from glibc lies
+  unused below `thread_csp` while the Forth word runs on its own stacks, so 32 KB of
+  that serves (`platform_sigstack`), and is given up before the return to glibc.
 
 Forth-level API, as shipped (`src/forth/threads.fs`, `help concurrency`):
 
@@ -201,11 +205,14 @@ channel the prompt-peek drains; a control loop receiving setpoints).
   `sp0`, `handler`. Adding another per-thread variable is now a one-line
   change — move it into the `.tdata` block. `HERE`/`LATEST`/the `s"` buffers
   deliberately stay shared, guarded by the dictionary rule.
-- **Fault recovery is process-wide.** The guard-page/segfault machinery is
-  built around signals and one REPL. A worker that faults needs a decided
-  story — likely: kill that thread, report at the next prompt, leak its
-  stacks (v1). Signal handlers are shared; the handler must check which
-  thread it's on.
+- **A fault in a worker ends that worker.** One handler serves every thread
+  ([Error_Handling.md](Error_Handling.md)), and asks which it is on. In a worker it
+  prints the message at once and sends the thread to `forth_thread_done`, the part
+  of the trampoline after the word has returned, with a code for `join`: -4 stack
+  underflow, -3 stack or locals stack overflow, -5 return stack overflow, -9 invalid
+  memory address. As with an uncaught `throw`, a lock the worker held stays held. A
+  `catch` in the worker does not see it. A fault in C code, or in a thread that a C
+  library started, ends the process.
 - **`bye`** already uses `SYS_exit_group` (all threads die) — the SDL
   sound work paid this cost in advance. No change needed.
 - **Locals (Phase 8 sibling)**: the planned locals stack must be
@@ -227,12 +234,10 @@ channel the prompt-peek drains; a control loop receiving setpoints).
    data stack, between the two stacks, and above the return stack, via a new
    `(prot-none)` primitive. Unfenced, the two stacks were neighbors: a return
    stack that overflowed walked into the data stack, and a data stack popped
-   past empty read the return stack — wrong answers, no crash. No change to
-   the fault path was needed: the SIGSEGV handler only *recovers* faults inside
-   the main thread's own guard pages, so a worker's fence fault falls through
-   to the default handler and dumps core. A thread-aware handler is still
-   wanted for a nicer report, but it is no longer what stands between a worker
-   and silent corruption.
+   past empty read the return stack — wrong answers, no crash. The fault
+   handler finds a worker's fences from its `sp0`, `lp0` and context. The page
+   between the data and return stacks guards both: a fault there is the return
+   stack's if the stack pointer is beside it, else a data stack underflow.
 
 Chat needs none of this (docs/Sockets.md — non-blocking + poll); threading
 is its own arc with its own payoffs.

@@ -11,6 +11,8 @@
 #   return:    RAX (result or negative errno)
 #   clobbered: RCX, R11
 
+.include "../../config.inc"
+
 .equ SYS_ioctl,          16
 .equ SYS_read,           0
 .equ SYS_write,          1
@@ -858,15 +860,18 @@ platform_bye:
     jmp platform_exit
 
 # ---------- Guard Pages ----------
-# Set up SIGSEGV handler and mprotect guard pages around the data stack.
-# Must be called before platform_raw_mode (early in startup).
+# mprotect the guard pages around the data and locals stacks, and set up the
+# handler for the faults they and any other bad address cause. Must be called before platform_raw_mode (early in startup).
 
 .equ SYS_mprotect,     10
 .equ SYS_rt_sigaction, 13
 .equ SIGSEGV,          11
 .equ PROT_NONE,        0
 .equ SA_SIGINFO,       0x04
-.equ SA_NODEFER,       0x40000000
+.equ SIGBUS,           7
+.equ SA_ONSTACK,       0x08000000
+.equ SYS_sigaltstack,  131
+.equ SS_DISABLE,       2
 .equ SA_RESTORER,      0x04000000
 .equ PAGE_SIZE,        4096
 
@@ -875,11 +880,13 @@ platform_bye:
 .equ GREGS_R12,  72              # UC_MCONTEXT_GREGS + 4*8  (REG_R12=4)
 .equ GREGS_R13,  80              # UC_MCONTEXT_GREGS + 5*8  (REG_R13=5)
 .equ GREGS_R15,  96              # UC_MCONTEXT_GREGS + 7*8  (REG_R15=7)
+.equ GREGS_RDI, 104              # UC_MCONTEXT_GREGS + 8*8  (REG_RDI=8)
 .equ GREGS_RAX, 144              # UC_MCONTEXT_GREGS + 13*8 (REG_RAX=13)
 .equ GREGS_RSP, 160              # UC_MCONTEXT_GREGS + 15*8 (REG_RSP=15)
 .equ GREGS_RIP, 168              # UC_MCONTEXT_GREGS + 16*8 (REG_RIP=16)
 
-# siginfo_t offset
+# siginfo_t offsets
+.equ SI_CODE, 8                  # offset of si_code: 0 or less, sent by a kill
 .equ SI_ADDR, 16                 # offset of si_addr in siginfo_t
 
 .global platform_init_guard_pages
@@ -936,7 +943,12 @@ platform_init_guard_pages:
     test %rax, %rax
     jnz .Lguard_fail
 
-    # rt_sigaction(SIGSEGV, &sigact, NULL, 8)
+    lea alt_stack(%rip), %rdi
+    call platform_sigstack
+    test %rax, %rax
+    jnz .Lguard_fail
+
+    # rt_sigaction(SIGSEGV, &sigact, NULL, 8), and the same for SIGBUS
     # Kernel sigaction struct: [handler:8][flags:8][restorer:8][mask:128]
     lea sigact(%rip), %rbx
 
@@ -944,19 +956,17 @@ platform_init_guard_pages:
     lea sigsegv_handler(%rip), %rax
     mov %rax, (%rbx)
 
-    # Set flags: SA_SIGINFO | SA_NODEFER | SA_RESTORER
-    movq $(SA_SIGINFO | SA_NODEFER | SA_RESTORER), 8(%rbx)
+    # SA_ONSTACK: the return stack may be what is full.
+    movq $(SA_SIGINFO | SA_ONSTACK | SA_RESTORER), 8(%rbx)
 
     # Set restorer (required by kernel on x86-64)
     lea sa_restorer_trampoline(%rip), %rax
     mov %rax, 16(%rbx)
 
-    # Zero the signal mask (128 bytes at offset 24)
-    lea 24(%rbx), %rdi
-    xor %eax, %eax
-    mov $16, %rcx               # 16 qwords = 128 bytes
-    cld
-    rep stosq
+    # Block every signal while the handler runs. A Ctrl-C waits until it is
+    # done, and a second fault inside it ends the process: the kernel gives a
+    # blocked SIGSEGV its default action. fault_in_forth relies on it too.
+    movq $-1, 24(%rbx)          # mask: 8 bytes are all the kernel reads
 
     # rt_sigaction(SIGSEGV, &sigact, NULL, sizeof(sigset_t))
     mov $SYS_rt_sigaction, %rax
@@ -968,7 +978,34 @@ platform_init_guard_pages:
     test %rax, %rax
     jnz .Lguard_fail
 
+    mov $SYS_rt_sigaction, %rax
+    mov $SIGBUS, %rdi
+    mov %rbx, %rsi
+    xor %edx, %edx
+    mov $8, %r10
+    syscall
+    test %rax, %rax
+    jnz .Lguard_fail
+
     pop %rbx
+    ret
+
+# platform_sigstack ( RDI=lowest address, or 0 for none -- RAX=0 or -errno )
+# Give the calling thread ALT_STACK_SIZE bytes there for its fault handler.
+.global platform_sigstack
+platform_sigstack:
+    sub $24, %rsp                   # stack_t: sp, flags, size
+    mov %rdi, (%rsp)
+    movq $0, 8(%rsp)
+    movq $ALT_STACK_SIZE, 16(%rsp)
+    test %rdi, %rdi
+    jnz 1f
+    movq $SS_DISABLE, 8(%rsp)
+1:  mov %rsp, %rdi
+    xor %esi, %esi
+    mov $SYS_sigaltstack, %eax
+    syscall
+    add $24, %rsp
     ret
 
 .Lguard_fail:
@@ -1211,115 +1248,244 @@ platform_break_report:
     call platform_write
     ret
 
-# SIGSEGV signal handler
+# ---------- Faults ----------
+# How far from the stack pointer an instruction of ours reaches: more than the
+# largest frame any routine here makes.
+.equ RS_REACH, 1024
+# How many cells fault_in_forth looks at.
+.equ RS_LOOK, 4096
+
+# fault_in_forth ( RAX=address RBX=ucontext R8=top of the return stack -- R9 )
+# R9 = 1 if the code that faulted is Forth, 0 if it is C. Keeps RAX and R8.
+#
+# Mostly the program counter says so. It does not when the fault is a jump to a
+# bad address: then it IS that address, and what is asked is who jumped. A call,
+# or EXECUTE, which ends in a jump, left the return address on the stack. A
+# return took a cell that was no return address (`: t 5 >r ;`, or EXIT out of a
+# DO loop), and there may be more of those. So: skip what is the address of
+# nothing, or of the return stack itself, and look at the first cell that is
+# something else.
+fault_in_forth:
+    push %rax
+    push %r14
+    mov GREGS_RIP(%rbx), %rdx
+    cmp code_base(%rip), %rdx       # what the compiler wrote?
+    jb 1f
+    cmp code_limit(%rip), %rdx
+    jb .Lfif_yes
+1:  lea __executable_start(%rip), %rcx  # our own program?
+    cmp %rcx, %rdx
+    jb 2f
+    lea _etext(%rip), %rcx
+    cmp %rcx, %rdx
+    jb .Lfif_yes
+2:  cmp %rax, %rdx                  # a jump?
+    je 3f
+    shr $47, %rdx                   # an address the CPU cannot have gets here
+    jz .Lfif_no                     #   with no fault address
+3:  mov GREGS_RSP(%rbx), %r14
+    mov $RS_LOOK, %r9d
+4:  cmp %r8, %r14                   # nothing up to the top: not C, which would
+    jae .Lfif_yes                   #   have (ccall) above it
+    mov (%r14), %rsi
+    lea __executable_start(%rip), %rcx  # ours, code or data
+    cmp %rcx, %rsi
+    jb 5f
+    lea _end(%rip), %rcx
+    cmp %rcx, %rsi
+    jb .Lfif_yes
+    # Is there anything at RSI? The kernel reads 8 bytes there and says so. They
+    # name signals to block, and here every one is blocked already. For a 0 it
+    # would read nothing, and call that fine.
+5:  test %rsi, %rsi
+    jz 7f
+    cmp GREGS_RSP(%rbx), %rsi
+    jb 8f
+    cmp %r8, %rsi
+    jbe 7f
+8:  mov %rsi, %rdx                  # nor the frame pointer glibc started a
+    sub %fs:thread_csp@tpoff, %rdx  #   worker with, just above there (0 here
+    cmp $4096, %rdx                 #   on the REPL thread)
+    jb 7f
+    xor %edi, %edi                  # SIG_BLOCK
+    xor %edx, %edx
+    mov $8, %r10
+    mov $SYS_rt_sigprocmask, %eax
+    syscall
+    test %rax, %rax
+    jz .Lfif_no                     # somebody else's: C
+7:  add $8, %r14
+    dec %r9d
+    jnz 4b
+.Lfif_no:
+    xor %r9d, %r9d
+    jmp 6f
+.Lfif_yes:
+    mov $1, %r9d
+6:  pop %r14
+    pop %rax
+    ret
+
+# The handler for SIGSEGV and SIGBUS
 # Called with: RDI = signum, RSI = siginfo_t*, RDX = ucontext_t*
+#
+# It runs on the alternate stack, with every signal blocked. It sorts the fault,
+# says what it was, and goes back to the prompt, or in a worker ends the thread.
+# What it does not know, or may not unwind, gets the default action.
 sigsegv_handler:
     push %rbx
+    push %rbp
+    push %r14
     mov %rdx, %rbx              # RBX = ucontext (save before syscalls clobber RDX)
+    mov %rdi, %rbp              # RBP = signal
 
-    # Get faulting address from siginfo_t
+    cmpl $0, SI_CODE(%rsi)      # not a fault: another program sent it
+    jle .Lsig_unknown
     mov SI_ADDR(%rsi), %rax     # RAX = faulting address
 
-    # Check if fault is in underflow guard page
-    lea guard_page_underflow(%rip), %rcx
-    cmp %rcx, %rax
-    jb .Lsig_check_overflow
-    lea guard_page_underflow+PAGE_SIZE(%rip), %rcx
-    cmp %rcx, %rax
+    # Whose stacks? R8 = the top of this thread's return stack.
+    cmpq $0, %fs:is_repl@tpoff
+    je 1f
+    cmpq $0, fault_busy(%rip)   # the prompt itself faults: do not go back there
+    jne .Lsig_unknown
+    mov rp0(%rip), %r8
+    jmp 2f
+1:  mov %fs:thread_ctx@tpoff, %r8
+    test %r8, %r8               # a thread of a C library's
+    jz .Lsig_unknown
+    mov 16(%r8), %r8            # ctx.return-stack top
+2:  call fault_in_forth         # R9
+
+    # The return stack. All of it that exists can be written, and the kernel
+    # makes the REPL's longer as it is used. So a fault beside the stack
+    # pointer means there is no more to be had, wherever the end may be. Above
+    # the top it is the other end, a return stack popped too far. In a worker
+    # the pages at both ends guard another stack too, so this comes first.
+    test %r9d, %r9d
+    jz 3f
+    cmp GREGS_RIP(%rbx), %rax   # not if it was a jump there
+    je 3f
+    mov %rax, %rdx
+    sub GREGS_RSP(%rbx), %rdx
+    add $RS_REACH, %rdx
+    cmp $(2*RS_REACH), %rdx
+    jae 3f
+    cmp %r8, %rax
+    jae .Lsig_badaddr
+    jmp .Lsig_rsover
+
+    # The guard pages of the data stack, then the locals stack: a page above
+    # where it starts, and a page below its end. The locals stack's are named
+    # separately so a report says which stack went, rather than sending someone
+    # to look at the wrong one -- the whole lesson of the control-flow closer
+    # errors. On the REPL thread these count even if C ran into them.
+3:  mov %r9, %rdx
+    or %fs:is_repl@tpoff, %rdx
+    jz .Lsig_unknown
+    mov %rax, %rdx
+    sub %fs:sp0@tpoff, %rdx
+    cmp $PAGE_SIZE, %rdx
     jb .Lsig_underflow
-
-.Lsig_check_overflow:
-    # Check if fault is in overflow guard page
-    lea guard_page_overflow(%rip), %rcx
-    cmp %rcx, %rax
-    jb .Lsig_check_lunder
-    lea guard_page_overflow+PAGE_SIZE(%rip), %rcx
-    cmp %rcx, %rax
+    add $(DATA_STACK_SIZE + PAGE_SIZE), %rdx
+    cmp $PAGE_SIZE, %rdx
     jb .Lsig_overflow
-
-.Lsig_check_lunder:
-    # The locals stack's own pair. Named separately from the data stack's so a
-    # report says which stack went, rather than sending someone to look at the
-    # wrong one -- the whole lesson of the control-flow closer errors.
-    lea lguard_page_underflow(%rip), %rcx
-    cmp %rcx, %rax
-    jb .Lsig_check_lover
-    lea lguard_page_underflow+PAGE_SIZE(%rip), %rcx
-    cmp %rcx, %rax
+    mov %rax, %rdx
+    sub %fs:lp0@tpoff, %rdx
+    cmp $PAGE_SIZE, %rdx
     jb .Lsig_lunderflow
-
-.Lsig_check_lover:
-    lea lguard_page_overflow(%rip), %rcx
-    cmp %rcx, %rax
-    jb .Lsig_unknown
-    lea lguard_page_overflow+PAGE_SIZE(%rip), %rcx
-    cmp %rcx, %rax
+    add $(LOCALS_STACK_SIZE + PAGE_SIZE), %rdx
+    cmp $PAGE_SIZE, %rdx
     jb .Lsig_loverflow
 
+    test %r9d, %r9d
+    jnz .Lsig_badaddr
+    # C code. It may hold a lock or be halfway through an update, so there is
+    # no going on without it.
+
 .Lsig_unknown:
-    # Not our guard page — re-raise default SIGSEGV
+    # Not ours to recover — re-raise with the default action
     call platform_flush         # the last thing it printed may say why
     # Reset handler to SIG_DFL (0) and re-raise
     lea sigact(%rip), %rsi
     movq $0, (%rsi)             # handler = SIG_DFL
     movq $0, 8(%rsi)            # flags = 0
     mov $SYS_rt_sigaction, %rax
-    mov $SIGSEGV, %rdi
+    mov %rbp, %rdi
     xor %edx, %edx
     mov $8, %r10
     syscall
     # Return from handler — the faulting instruction re-executes,
     # this time with default handler → crash with core dump
-    pop %rbx
-    ret
+    jmp .Lsig_done
 
+    # What happened, and the code JOIN gives if it was in a worker: the one
+    # Forth 2012 has for it.
 .Lsig_underflow:
-    # Print "stack underflow\n". These two messages write with a raw syscall
-    # rather than platform_write, so they must pay the owed newline themselves
-    # or they land on the command line (`> dropstack underflow`). Safe from a
-    # signal handler: pay_and_flush only touches globals and write(2), and
-    # leaves RBX (the ucontext pointer) alone.
-    call pay_and_flush
-    mov $SYS_write, %rax
-    mov $STDOUT, %rdi
     lea msg_underflow(%rip), %rsi
-    mov $msg_underflow_len, %rdx
-    syscall
-    jmp .Lsig_recover
-
+    mov $msg_underflow_len, %edx
+    mov $-4, %r14
+    jmp .Lsig_report
 .Lsig_overflow:
-    # Print "stack overflow\n" (see the note above about the owed newline)
-    call pay_and_flush
-    mov $SYS_write, %rax
-    mov $STDOUT, %rdi
     lea msg_overflow(%rip), %rsi
-    mov $msg_overflow_len, %rdx
-    syscall
-    jmp .Lsig_recover
-
+    mov $msg_overflow_len, %edx
+    mov $-3, %r14
+    jmp .Lsig_report
 .Lsig_lunderflow:
     # LP went back above lp0: a frame was torn down that was never set up. That
     # is an engine bug, not a program one, so say so rather than implying the
     # user did something -- there is no Forth code that can cause it.
-    call pay_and_flush
-    mov $SYS_write, %rax
-    mov $STDOUT, %rdi
     lea msg_lunderflow(%rip), %rsi
-    mov $msg_lunderflow_len, %rdx
-    syscall
-    jmp .Lsig_recover
-
+    mov $msg_lunderflow_len, %edx
+    mov $-4, %r14
+    jmp .Lsig_report
 .Lsig_loverflow:
+    lea msg_loverflow(%rip), %rsi
+    mov $msg_loverflow_len, %edx
+    mov $-3, %r14
+    jmp .Lsig_report
+.Lsig_rsover:
+    lea msg_rsover(%rip), %rsi
+    mov $msg_rsover_len, %edx
+    mov $-5, %r14
+    jmp .Lsig_report
+.Lsig_badaddr:
+    lea msg_badaddr(%rip), %rsi
+    mov $msg_badaddr_len, %edx
+    mov $-9, %r14
+
+.Lsig_report:
+    # The message goes out with a raw syscall rather than platform_write, so it
+    # must pay the owed newline itself or it lands on the command line
+    # (`> dropstack underflow`). Safe from a signal handler: pay_and_flush only
+    # touches globals and write(2), and leaves RBX and R14 alone.
+    push %rsi
+    push %rdx
     call pay_and_flush
+    pop %rdx
+    pop %rsi
     mov $SYS_write, %rax
     mov $STDOUT, %rdi
-    lea msg_loverflow(%rip), %rsi
-    mov $msg_loverflow_len, %rdx
     syscall
+    cmpq $0, %fs:is_repl@tpoff
+    jne .Lsig_recover
+
+    # A worker: go on in the trampoline, where a word that is done or has
+    # thrown goes on. Its context is forgotten here, so a fault on the way out
+    # finds none and is not caught again.
+    mov %fs:thread_ctx@tpoff, %rax
+    mov %rax, GREGS_RDI(%rbx)
+    movq $0, %fs:thread_ctx@tpoff
+    mov %r14, GREGS_RAX(%rbx)
+    mov %fs:thread_csp@tpoff, %rax
+    mov %rax, GREGS_RSP(%rbx)
+    lea forth_thread_done(%rip), %rax
+    mov %rax, GREGS_RIP(%rbx)
+    jmp .Lsig_done
 
 .Lsig_recover:
     # Modify ucontext registers to resume at repl_loop with clean state
     # RBX = ucontext_t* (saved at handler entry)
+    movq $1, fault_busy(%rip)
     lea repl_loop(%rip), %rax
     mov %rax, GREGS_RIP(%rbx)           # RIP = repl_loop
 
@@ -1352,6 +1518,8 @@ sigsegv_handler:
 
 .Lsig_done:
     # Return from signal handler — kernel restores modified ucontext
+    pop %r14
+    pop %rbp
     pop %rbx
     ret
 
@@ -1371,6 +1539,10 @@ msg_loverflow:  .ascii "locals stack overflow\n"
 .equ msg_loverflow_len, . - msg_loverflow
 msg_lunderflow: .ascii "locals stack underflow (engine bug -- please report)\n"
 .equ msg_lunderflow_len, . - msg_lunderflow
+msg_rsover:     .ascii "return stack overflow\n"
+.equ msg_rsover_len, . - msg_rsover
+msg_badaddr:    .ascii "invalid memory address\n"
+.equ msg_badaddr_len, . - msg_badaddr
 msg_guard_fail: .ascii "fatal: guard page setup failed\n"
 .equ msg_guard_fail_len, . - msg_guard_fail
 
@@ -1400,6 +1572,14 @@ break_last:                         # when the last press counted, in ms
 .global break_key
 break_key:                          # a press at the prompt, not yet read
     .space 8
+# Set when a fault goes back to the prompt, cleared when the prompt has read a
+# line. A fault in between is one the prompt runs into by itself.
+.global fault_busy
+fault_busy:
+    .space 8
+.balign 16
+alt_stack:
+    .space ALT_STACK_SIZE
 in_child:                           # a child process has the terminal
     .space 8
 

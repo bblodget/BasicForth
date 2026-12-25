@@ -125,9 +125,17 @@ two cores at once: four threads ran four times slower than one, with no lock
 anywhere in sight.
 
 Those stacks are **fenced**: run off either end — too deep a recursion, or one
-`drop` too many — and the thread dies at once rather than quietly reading and
-writing its other stack. The whole process goes down with it, which is loud and
-obvious; that is the intent. Worker stacks are a fixed size and do not grow.
+`drop` too many — and the thread ends at once rather than quietly reading and
+writing its other stack. It says why, and `join` gives a code. Worker stacks are a
+fixed size and do not grow.
+
+    -3    stack overflow, or locals stack overflow
+    -4    stack underflow
+    -5    return stack overflow
+    -9    invalid memory address
+
+A `catch` in the worker does not see these. A fault inside a C function, called with
+`(ccall)`, ends the whole process.
 
     : w   hex ;
     : go  ['] w thread throw  join throw throw  base @ . ;
@@ -139,7 +147,7 @@ as shipped. `constant`s, read when `thread` allocates: they describe what a
 worker gets, and changing them is a source edit, not a `to`.
 
 Worth knowing when a worker recurses deeply, since the fence turns an overrun
-into an immediate death rather than corruption. The return stack is the larger
+into the end of the thread rather than corruption. The return stack is the larger
 of the two because that is the one recursion consumes.
 
 ## Errors come back as a value
@@ -150,6 +158,10 @@ handle, not a session you lose.
     : boom  42 throw ;
     : go    ['] boom thread throw  join drop . ;
     go                \ 42
+
+    : wild  0 @ ;
+    : go    ['] wild thread throw  join drop . ;
+    go                \ invalid memory address, then -9
 
 `catch` works normally inside a worker, so a thread can handle its own errors
 and only report what it chooses to.

@@ -908,8 +908,8 @@ emitter uses it.
   dropped.
 - **The code region is readable, writable and executable,** which
   `platform_init_guard_pages` asks of `mprotect` at startup. The data region, the
-  headers, the strings and the stack are not executable. A program that jumps into data ends as
-  any wild jump does, with a segmentation fault.
+  headers, the strings and the stack are not executable. A jump into data is
+  reported as any wild jump is, with `invalid memory address`.
 - **Code starts on a multiple of 16.** What a word does to a loop's place in the
   cache lines is then a whole step or nothing.
 - **ARM64 reach:** a `BL` from the last byte of the region to the first of `.text` has to

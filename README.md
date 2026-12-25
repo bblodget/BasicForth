@@ -222,7 +222,8 @@ What works today:
 - `WHERE <word>` prints the file a word came from, and `WORD-DEPS <word>`
   reports what that file requires
 - Integer literals (decimal, `$hex`, `%binary`, `#decimal`)
-- Guard pages catch stack overflow/underflow with clean recovery
+- Stack overflow and underflow, a full return stack and a bad memory address are
+  reported, and return to the prompt with the session intact
 - Control-flow safety: tag mismatch and balance checking
 
 What's next: a GPU backend (SDL_GPU) behind the surface API and sockets —

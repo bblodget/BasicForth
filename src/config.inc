@@ -60,6 +60,16 @@
                                    handed to it by the kernel, so there is
                                    nothing here to unify it with. */
 
+/* --- signals ------------------------------------------------------------- */
+
+.equ ALT_STACK_SIZE,    32768   /* What the fault handler runs on, because the
+                                   stack it interrupts may be the full one. The
+                                   kernel puts every register there first, which
+                                   is up to about 12 KB with the largest vector
+                                   units. The REPL's is in platform_linux.s, a
+                                   worker's is part of its C stack
+                                   (forth_thread_tramp). */
+
 /* --- regions ------------------------------------------------------------- */
 /*
  * What a program is compiled into. regions.s reserves them, and nothing else

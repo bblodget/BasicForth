@@ -445,7 +445,7 @@ alongside the saved DSP; `forth_throw`'s *caught* path restores `lp` from it.
 | `forth_quit` | `core.s` ~4919 | `QUIT`, which resets the return stack by definition |
 | `dict_full` | `main.s` ~503 | headers full, with `data_full`, `code_full` and `string_full` beside it |
 | `.Lcf_longjmp` | `core.s` ~3123 | the interpret-line error unwind |
-| `.Lsig_recover` | `platform_linux.s` ~534 | guard-page SIGSEGV — stack under/overflow |
+| `.Lsig_recover` | `platform_linux.s` ~534 | a fault: a stack under/overflow or a bad address |
 | recovery anchor | `core.s` ~2288, ~2469 | `colon_dsp`/`dict_anchor` restore |
 | REPL re-entry | `main.s` ~507 | fault or ABORT during a startup script |
 | thread start | `core.s` ~4732 | each worker gets its own locals stack |
