@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.30.0 — 2026-12-25
 
 ### Changed: a counted loop keeps its index in registers
 
