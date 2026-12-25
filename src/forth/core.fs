@@ -8,11 +8,11 @@
 \ Output helpers
 : CR    10 emit ;
 : SPACE 32 emit ;
-: BL    32 ;
+32 constant BL
 
 \ Boolean constants
-: TRUE  -1 ;
-: FALSE  0 ;
+-1 constant TRUE
+0 constant FALSE
 
 \ Arithmetic helpers
 : MOD   /mod drop ;
