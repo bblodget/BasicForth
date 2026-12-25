@@ -2423,9 +2423,9 @@ tail_judge:
 # laid down.
 #
 # Nothing has to say that it does not belong in a list. body_count is -1 except in a
-# definition that `:` began, and becomes -1 for good when a local is read, when an
-# immediate word runs other than a comment or `;`, and when the code pointer is not
-# where the last item left it (body_at): then something else has laid down code.
+# definition that `:` began, and becomes -1 for good when an immediate word runs other
+# than a comment or `;`, and when the code pointer is not where the last item left it
+# (body_at): then something else has laid down code, a local for one.
 
 # body_of — RDX = the header of a colon word, kept. EDI = what `;` left at the end of it
 # (BODY_KEPT), RCX = where its CodePtr is.
@@ -4573,7 +4573,6 @@ interpret_more:
     cmp $-1, %rax
     je .Lil_not_local
     DROPN 2                         # drop c-addr u
-    call body_none
     call wait_flush                 # keeps RAX
     call compile_local_fetch
     jmp .Lil_loop

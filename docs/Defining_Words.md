@@ -29,6 +29,7 @@ Every word in the dictionary has this layout:
 | CodePtr  | 8 bytes | Pointer to the start of compiled code              |
 | CodeLen  | 4 bytes | Length of compiled code in bytes                   |
 | source   | 8 bytes | Where the definition was read: file, length, offset |
+| Body     | 4 bytes | Whether this is a short word, and then a cell for each thing it is made of follows ([Dictionary.md](Dictionary.md#what-a-short-word-is-made-of)) |
 
 The `build_header` helper creates this structure. It is shared by `:`,
 CREATE, and CONSTANT — each calls `build_header` then compiles different code.
@@ -57,7 +58,8 @@ how to compile a reference to the word by it (`compile_word`, see
 | 6    | `T_DOES`     | the runtime half of `does>`, on the word it changes (`2constant` is one) |
 
 Each defining word sets its code when the word is complete, just before it
-clears HIDDEN. 0 is always a safe answer: it means plain code, to be called.
+clears HIDDEN. 0 is always a safe answer: it means plain code, to be called, or compiled
+in place if it is a short word.
 
 ### The `redefined` note
 

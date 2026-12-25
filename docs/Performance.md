@@ -126,8 +126,10 @@ top of the stack in a register, so `1+` is a register increment. gforth-fast pay
 dispatch for each word. We pay none. The first word in the body has one load, which sees that there is an item,
 and the others have none (docs/Compiler.md, "Probes Left Out").
 
-**A word that is called costs more.** Your own words are called, and so are the
-primitives that are too long to copy. With `BASICFORTH_OPTIMIZE=0` every word is.
+**A word that is called costs more.** The primitives that are too long to copy are
+called, and so are your own words, but for the short ones: a word made of up to eight others,
+with no `if` or loop in it, is compiled in place of the call (docs/Compiler.md, "Short Words
+Compiled in Place"). With `BASICFORTH_OPTIMIZE=0` every word is called.
 The same loop with one `1+` takes 0.98 s then, so the call and its return add about
 0.6 ns to it. That is little for a word that does some work, and several times what
 the `1+` itself costs.
@@ -259,7 +261,8 @@ the time.
 - **Use `do`/`loop` for counted loops.** It compiles with no calls and keeps the
   counter off the data stack.
 - **In a hot body, a call is what costs.** Short primitives, constants, variables
-  and values are compiled in place. A small word of your own that a hot loop runs
+  and values are compiled in place, and so is a word of your own made of up to eight of
+  them. A longer one, or one with an `if` in it, that a hot loop runs
   10^9 times is a call and a return each time.
 - **Measure before you tune.** `time` is built in:
 
@@ -280,7 +283,8 @@ the time.
   `drop` stores what the `drop` has just loaded.
 - **A branch and a call make the compiler forget what is on the stack.** After either, the
   next word that works on the top item looks again whether it is there.
-- **A colon word is always called,** however short it is.
+- **A colon word with control flow, a local or a string in it is always called,** however
+  short it is.
 - **`loop` parks index and limit on the return stack every iteration**
   solely so `i` works in the body. When the body never touches `i` or the
   return stack, they could stay in registers and the loop becomes

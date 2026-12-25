@@ -13977,8 +13977,9 @@ wx "short: the same through -session" \
     ': a 1 2 + ; : t a ; t . -session
 : a 3 4 + ; : t a ; t .'  "3 7"
 wx "short: a header region with no room for the list" \
-    ': note (header-here) 72 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 1 2 + 3 + ; (regions) 56 + !
-: t a23456789b23456789c23456789d234 4 + ; t .'  "10"
+    ': note (header-here) 72 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 1 2 + 3 + ;
+(regions) 56 + @ (header-here) - . (regions) 56 + !
+: t a23456789b23456789c23456789d234 4 + ; t .'  "0 10"
 wsm_dir="$(mktemp -d)"
 BASICFORTH_SESSION=1 wx "short: saved and loaded" ": sq dup * ; : fx sq 1+ ; : t fx ;
 save $wsm_dir/m.fs
@@ -14121,6 +14122,8 @@ wx "called: a deferred word, whatever its action" "$wsh_pre
 : s dup * ; defer e ' s is e : t e ; ' t len! ' s calls 100 + . 5 t . ' 1+ is e 5 t ."  "100 25 6"
 wx "called: a :noname, by its xt" "$wsh_pre
 :noname dup * ; constant x : t [ x compile, ] ; ' t len! x calls 100 + ."  "101"
+wx "called: a word whose header is where that of a short word was" "$wsh_pre
+marker m : s 1 2 3 ; m marker m : s [ ] 5 ; : t s ; ' t len! ' s calls 100 + . t ."  "101 5"
 wx "called: after a definition was given up" "$wsh_pre
 : bad dup nosuchword
 : s dup * ; : t s ; ' t len! ' s calls 100 + . : s if then ; : t s ; ' t len! ' s calls 100 + ."  "? nosuchword 100 101"

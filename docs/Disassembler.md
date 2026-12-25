@@ -9,25 +9,27 @@ on-demand Linux dev module:
 > : sq dup * ;
  ok
 > dis sq
-sq: 19 bytes at 0045D320 (dictionary)
-  45d320:  49 8b 07          mov    (%r15),%rax  \ dup
-  45d323:  49 83 ef 08       sub    $0x8,%r15
-  45d327:  4d 89 37          mov    %r14,(%r15)
-  45d32a:  4d 0f af 37       imul   (%r15),%r14  \ *
-  45d32e:  49 83 c7 08       add    $0x8,%r15
-  45d332:  c3                ret
+sq: 19 bytes at 00460250 (dictionary)
+  460250:  49 8b 07          mov    (%r15),%rax  \ dup
+  460253:  49 83 ef 08       sub    $0x8,%r15
+  460257:  4d 89 37          mov    %r14,(%r15)
+  46025a:  4d 0f af 37       imul   (%r15),%r14  \ *
+  46025e:  49 83 c7 08       add    $0x8,%r15
+  460262:  c3                ret
 > : cube dup sq * ;
  ok
 > dis cube
-cube: 27 bytes at 0045D340 (dictionary)
-  45d340:  49 8b 07          mov    (%r15),%rax  \ dup
-  45d343:  49 83 ef 08       sub    $0x8,%r15
-  45d347:  4d 89 37          mov    %r14,(%r15)
-  45d34a:  e8 d1 ff ff ff    call   0x45d320  \ sq
-  45d34f:  4d 0f af 37       imul   (%r15),%r14  \ *
-  45d353:  49 83 c7 08       add    $0x8,%r15
-  45d357:  49 8b 07          mov    (%r15),%rax
-  45d35a:  c3                ret
+cube: 34 bytes at 00460270 (dictionary)
+  460270:  49 8b 07          mov    (%r15),%rax  \ dup
+  460273:  49 83 ef 08       sub    $0x8,%r15
+  460277:  4d 89 37          mov    %r14,(%r15)
+  46027a:  49 83 ef 08       sub    $0x8,%r15  \ dup
+  46027e:  4d 89 37          mov    %r14,(%r15)
+  460281:  4d 0f af 37       imul   (%r15),%r14  \ *
+  460285:  49 83 c7 08       add    $0x8,%r15
+  460289:  4d 0f af 37       imul   (%r15),%r14  \ *
+  46028d:  49 83 c7 08       add    $0x8,%r15
+  460291:  c3                ret
 > dis dup
 dup: primitive at 00401B40 (in the binary)
 0000000000401b40 <forth_dup>:
@@ -78,7 +80,7 @@ line's target through the dictionary (walking the `LATEST` chain, matching
 the header `CodePtr` fields) and appends the word's name:
 
 ```
-  45e3c6:  e8 b1 ff ff ff    call   0x45e37c  \ sq
+  4602d7:  e8 c4 ff ff ff    call   0x4602a0  \ clip
 ```
 
 That turns the listing into a readable decompile of the definition.
@@ -101,6 +103,13 @@ Left Out" there), and takes the longest that matches. Some things follow from th
 - **`dup` without its probe is how every push starts.** A push that goes on to load the
   top register has no name. On x86-64 `nip` without its probe is the end of every pop, and
   that `add` has none either, right after the load of a pop.
+
+**A short word of your own is not called either.** What it is made of is compiled in its
+place (see docs/Compiler.md, "Short Words Compiled in Place"). In `cube` above the second
+`dup` and the first `*` are `sq`. Nothing says so: the compiler keeps no record of it, and
+unlike a primitive a short word has no bytes of its own to compare with, since what they are
+depends on what is around them. `see` shows the word that was typed. A word that
+has `[ ]` in it is always called, for a listing with the calls in it.
 
 **A definition may end in a jump, with no return.** A call in the last place is
 compiled as a jump to the word (see docs/Compiler.md, "Tail Calls"), and the

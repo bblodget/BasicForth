@@ -2380,9 +2380,9 @@ tail_judge:
 // laid down.
 //
 // Nothing has to say that it does not belong in a list. body_count is -1 except in a
-// definition that `:` began, and becomes -1 for good when a local is read, when an
-// immediate word runs other than a comment or `;`, and when the code pointer is not
-// where the last item left it (body_at): then something else has laid down code.
+// definition that `:` began, and becomes -1 for good when an immediate word runs other
+// than a comment or `;`, and when the code pointer is not where the last item left it
+// (body_at): then something else has laid down code, a local for one.
 
 // body_of — X1 = the header of a colon word, kept. W9 = what `;` left at the end of it
 // (BODY_KEPT), X10 = where its CodePtr is.
@@ -4947,8 +4947,7 @@ interpret_more:
     CMN X0, #1
     B.EQ .Lil_not_local
     DROPN 2                         // drop c-addr u
-    BL body_none                    // keeps X0
-    BL wait_flush                   // and so does this
+    BL wait_flush                   // keeps X0
     BL compile_local_fetch
     B .Lil_loop
 .Lil_not_local:
