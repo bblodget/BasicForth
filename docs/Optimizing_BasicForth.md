@@ -87,7 +87,8 @@ that commit again; the others were saved when the step merged.
 | 19. A short `does>` in place | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
 | 20. The loop index in registers | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
 | 21. `i` used where it is | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
-| Of v0.24.0 | 0.23 | 0.08 | 0.06 | 0.03 | 0.10 | 0.02 | 0.07 |
+| 22. `i` with a scale and an offset | 24.0 | 12.6 | 1.8 | 17 | 8.2 | 15.4 | 118 |
+| Of v0.24.0 | 0.23 | 0.08 | 0.07 | 0.03 | 0.10 | 0.02 | 0.07 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -111,9 +112,10 @@ before step 14 there, so its row is first.
 | 19. A short `does>` in place | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
 | 20. The loop index in registers | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
 | 21. `i` used where it is | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
-| Of v0.24.0 | 0.35 | 0.19 | 0.29 | 0.18 | 0.23 | 0.07 | 0.16 |
+| 22. `i` with a scale and an offset | 102 | 114 | 14.6 | 187 | 40 | 84 | 599 |
+| Of v0.24.0 | 0.35 | 0.19 | 0.29 | 0.18 | 0.23 | 0.06 | 0.16 |
 
-The laptop ended at 0.02 to 0.23 of its starting times and the Pi at 0.07
+The laptop ended at 0.02 to 0.23 of its starting times and the Pi at 0.06
 to 0.35. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
@@ -1000,9 +1002,61 @@ Medians in ms, from three runs of each build in turn.
   new one 2 to 3 ms behind at each, so it is where code sits inside a
   word, which moving whole words does not change.
 
+### 22. The Index With a Scale and an Offset
+
+After step 21, `i @` was one load, but an array is seldom read that way.
+`arr i cells + @` pushed the address of `arr`, pushed the index, shifted
+it, added, and loaded through the sum: ten instructions on x86-64. Each
+word alone had little to give, `i 1+` one instruction and `i cells`
+none. The gain was in taking the phrase as one item.
+
+- **The `i` that waits got a scale and an offset.** `cells` and `2*`
+  raise the scale, up to 8. `1+`, `1-`, `cell+`, `char+` and a number
+  added or taken off go into the offset, and so does the address of the
+  array, added on either side. None of these compiles anything.
+- **The word that uses it compiles the address.** On x86-64 the sum of
+  the two registers goes into RAX, and the instruction has the rest:
+  `mov arr(,%rax,8),%r14`. On ARM64 it is the sum, the address of the
+  array by `ADRP` and `ADD`, and `ldr x20, [x10, x11, lsl #3]`.
+- **Anything else writes it out** as the push and the arithmetic it
+  stood for.
+- **`-rot` became a primitive** in the same step. It was `rot rot`.
+
+Two hand-written kernels came first (`main3.c` on the branch
+`scratch/loop-kernels`). They said the store with a known value would
+come to about a third of its time on both machines, and that a loop
+summing the array would not move on the laptop.
+
+| A pass, in ns | `arr i cells + @ drop` | `7 arr i cells + !` |
+|---|---|---|
+| Laptop, before | 0.67 | 0.81 |
+| Laptop, after | 0.19 | 0.05 |
+| Pi, before | 1.69 | 3.89 |
+| Pi, after | 0.60 | 0.29 |
+
+Medians of three runs of each build in turn, with an empty loop of the
+same shape taken off; the two rows are new in the bench.
+
+- **The store came to less than the kernel said,** 0.06 and 0.07 of its
+  time. The kernel's 0.35 had the loop's own add and branch in it, and
+  the bench takes those off.
+- **The seven programs did not move:** every one is within its spread on
+  both machines, and on x86-64 the sieve and `matrix` compile to the
+  same instructions as before. None of them indexes an array by `i cells`
+  where its time goes.
+- **Two loop rows measure slower on the Pi:** `i dup drop drop` 0.98 ns
+  to 1.48, with the same instructions, and `i 1+ 1+ 1+ 1+ drop` 1.06 to
+  1.79, with one add where there were four. Both push a cell and pop it
+  again a few instructions later. Loops of that kind with the same
+  instructions, timed apart, took from 446 to 598 ms for 200 million
+  passes at different addresses, so the rows do not say the shorter code
+  is slower.
+- **`core.fs` compiles to 512 bytes less** on x86-64 and 304 less on
+  ARM64.
+
 ## Still Open
 
-- **`i cells`, `i 1+`, `i 2*` and `i` in front of a number** still push
+- **`i` in front of a called word, `i 3 *` and `i 3 mod`** still push
   it. `j` does not wait.
 - **A short word with `[char]`, a string or a local in it is still
   called,** and so is a child of a defining word with two `does>`.
@@ -1097,8 +1151,12 @@ result. Its runs spread by 9 to 34 ms.
 
 ## What Comes Next
 
-**`matrix`,** the one program behind Gforth on both machines. Its inner
-loop has not been looked at on its own.
+**`matrix`,** the one program behind Gforth on both machines. A pass of
+its inner loop is 35 instructions on x86-64, and 8 of them are the work:
+two loads, a multiply, an add, two pointers moved on, and the loop's add
+and branch. The other 27 move items between the top register, the data
+stack and the return stack for `over`, `swap`, `>r` and `r>`. It does
+not use `i`.
 
 **More stack items in registers.** `fib` is calls and the others are
 loops whose bodies push and pop.
