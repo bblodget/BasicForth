@@ -1,0 +1,79 @@
+> require disasm.fs ok
+> include /tmp/claude-1000/s/578293921194/scratchpad/prof/siev.fs ok
+> dis primes
+primes: 271 bytes at 0046A930 (dictionary)
+  46a930:	49 83 ef 18          	sub    $0x18,%r15
+  46a934:	4d 89 77 10          	mov    %r14,0x10(%r15)
+  46a938:	49 c7 47 08 e8 ca 85 	movq   $0x585cae8,0x8(%r15)
+  46a93f:	05 
+  46a940:	49 c7 07 fe 1f 00 00 	movq   $0x1ffe,(%r15)
+  46a947:	41 be 01 00 00 00    	mov    $0x1,%r14d
+  46a94d:	e8 1e e7 f9 ff       	call   0x409070  \ fill
+  46a952:	48 8b 35 9f 41 3f 05 	mov    0x53f419f(%rip),%rsi        # 0x585eaf8  \ eflag
+  46a959:	49 83 ef 10          	sub    $0x10,%r15
+  46a95d:	4d 89 77 08          	mov    %r14,0x8(%r15)
+  46a961:	49 c7 07 00 00 00 00 	movq   $0x0,(%r15)
+  46a968:	41 be 03 00 00 00    	mov    $0x3,%r14d
+  46a96e:	b8 e8 ca 85 05       	mov    $0x585cae8,%eax  \ flags
+  46a973:	48 3b f0             	cmp    %rax,%rsi
+  46a976:	0f 84 bb 00 00 00    	je     0x46aa37
+  46a97c:	55                   	push   %rbp
+  46a97d:	53                   	push   %rbx
+  46a97e:	48 8b ee             	mov    %rsi,%rbp
+  46a981:	48 0f ba fd 3f       	btc    $0x3f,%rbp
+  46a986:	48 8b d8             	mov    %rax,%rbx
+  46a989:	48 29 eb             	sub    %rbp,%rbx
+  46a98c:	0f b6 34 2b          	movzbl (%rbx,%rbp,1),%esi  \ i c@
+  46a990:	48 85 f6             	test   %rsi,%rsi
+  46a993:	0f 84 8b 00 00 00    	je     0x46aa24
+  46a999:	49 8b 07             	mov    (%r15),%rax
+  46a99c:	48 8d 04 2b          	lea    (%rbx,%rbp,1),%rax  \ i
+  46a9a0:	49 8b f6             	mov    %r14,%rsi
+  46a9a3:	48 03 f0             	add    %rax,%rsi
+  46a9a6:	48 8b 3d 4b 41 3f 05 	mov    0x53f414b(%rip),%rdi        # 0x585eaf8  \ eflag
+  46a9ad:	48 3b f7             	cmp    %rdi,%rsi
+  46a9b0:	4d 8d 7f f8          	lea    -0x8(%r15),%r15
+  46a9b4:	4d 89 37             	mov    %r14,(%r15)
+  46a9b7:	4c 8b f6             	mov    %rsi,%r14
+  46a9ba:	0f 8d 4f 00 00 00    	jge    0x46aa0f
+  46a9c0:	48 8b 35 31 41 3f 05 	mov    0x53f4131(%rip),%rsi        # 0x585eaf8  \ eflag
+  46a9c7:	49 8b fe             	mov    %r14,%rdi
+  46a9ca:	4d 8b 37             	mov    (%r15),%r14
+  46a9cd:	49 83 c7 08          	add    $0x8,%r15
+  46a9d1:	48 3b f7             	cmp    %rdi,%rsi
+  46a9d4:	0f 84 30 00 00 00    	je     0x46aa0a
+  46a9da:	55                   	push   %rbp
+  46a9db:	53                   	push   %rbx
+  46a9dc:	48 8b ee             	mov    %rsi,%rbp
+  46a9df:	48 0f ba fd 3f       	btc    $0x3f,%rbp
+  46a9e4:	48 8b df             	mov    %rdi,%rbx
+  46a9e7:	48 29 eb             	sub    %rbp,%rbx
+  46a9ea:	c6 04 2b 00          	movb   $0x0,(%rbx,%rbp,1)  \ i c!
+  46a9ee:	49 8b 07             	mov    (%r15),%rax
+  46a9f1:	49 83 ef 08          	sub    $0x8,%r15
+  46a9f5:	4d 89 37             	mov    %r14,(%r15)
+  46a9f8:	4c 01 f3             	add    %r14,%rbx
+  46a9fb:	4d 8b 37             	mov    (%r15),%r14
+  46a9fe:	4d 8d 7f 08          	lea    0x8(%r15),%r15
+  46aa02:	0f 81 e2 ff ff ff    	jno    0x46a9ea
+  46aa08:	5b                   	pop    %rbx
+  46aa09:	5d                   	pop    %rbp
+  46aa0a:	e9 07 00 00 00       	jmp    0x46aa16
+  46aa0f:	4d 8b 37             	mov    (%r15),%r14
+  46aa12:	49 83 c7 08          	add    $0x8,%r15
+  46aa16:	49 8b 47 08          	mov    0x8(%r15),%rax
+  46aa1a:	49 8b 37             	mov    (%r15),%rsi
+  46aa1d:	48 8d 46 01          	lea    0x1(%rsi),%rax
+  46aa21:	49 89 07             	mov    %rax,(%r15)
+  46aa24:	49 8b 07             	mov    (%r15),%rax
+  46aa27:	49 83 c6 02          	add    $0x2,%r14
+  46aa2b:	48 83 c3 01          	add    $0x1,%rbx
+  46aa2f:	0f 81 57 ff ff ff    	jno    0x46a98c
+  46aa35:	5b                   	pop    %rbx
+  46aa36:	5d                   	pop    %rbp
+  46aa37:	4d 8b 37             	mov    (%r15),%r14
+  46aa3a:	49 83 c7 08          	add    $0x8,%r15
+  46aa3e:	c3                   	ret    
+ ok
+> bye
+Goodbye!

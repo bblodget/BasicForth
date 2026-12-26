@@ -1,0 +1,67 @@
+> require disasm.fs ok
+> include siev.fs ok
+> dis primes
+primes: 240 bytes at 00478E40 (dictionary)
+  478e40:	a9bf7bfd 	stp	x29, x30, [sp, #-16]!
+  478e44:	d283ffc9 	mov	x9, #0x1ffe                	// #8190
+  478e48:	f81e8e69 	str	x9, [x19, #-24]!
+  478e4c:	90029fa9 	adrp	x9, 0x586c000
+  478e50:	912ba129 	add	x9, x9, #0xae8  \ flags
+  478e54:	a900d269 	stp	x9, x20, [x19, #8]
+  478e58:	d2800034 	mov	x20, #0x1                   	// #1
+  478e5c:	97fe4088 	bl	0x40907c  \ fill
+  478e60:	d0029faa 	adrp	x10, 0x586e000
+  478e64:	f9457d41 	ldr	x1, [x10, #2808]  \ eflag
+  478e68:	a9bf527f 	stp	xzr, x20, [x19, #-16]!
+  478e6c:	d2800074 	mov	x20, #0x3                   	// #3
+  478e70:	90029faa 	adrp	x10, 0x586c000
+  478e74:	912ba14a 	add	x10, x10, #0xae8  \ flags
+  478e78:	eb01015f 	cmp	x10, x1
+  478e7c:	54000540 	b.eq	0x478f24  // b.none
+  478e80:	a9bf73fb 	stp	x27, x28, [sp, #-16]!
+  478e84:	d241003c 	eor	x28, x1, #0x8000000000000000
+  478e88:	cb1c015b 	sub	x27, x10, x28
+  478e8c:	387c6b61 	ldrb	w1, [x27, x28]  \ i c@
+  478e90:	b4000401 	cbz	x1, 0x478f10
+  478e94:	f940027f 	ldr	xzr, [x19]
+  478e98:	8b1c036a 	add	x10, x27, x28  \ i
+  478e9c:	8b0a0281 	add	x1, x20, x10
+  478ea0:	d0029faa 	adrp	x10, 0x586e000
+  478ea4:	f9457d42 	ldr	x2, [x10, #2808]  \ eflag
+  478ea8:	eb02003f 	cmp	x1, x2
+  478eac:	f81f8e74 	str	x20, [x19, #-8]!
+  478eb0:	aa0103f4 	mov	x20, x1
+  478eb4:	5400024a 	b.ge	0x478efc  // b.tcont
+  478eb8:	d0029faa 	adrp	x10, 0x586e000
+  478ebc:	f9457d41 	ldr	x1, [x10, #2808]  \ eflag
+  478ec0:	aa1403e2 	mov	x2, x20
+  478ec4:	f8408674 	ldr	x20, [x19], #8
+  478ec8:	eb01005f 	cmp	x2, x1
+  478ecc:	54000160 	b.eq	0x478ef8  // b.none
+  478ed0:	a9bf73fb 	stp	x27, x28, [sp, #-16]!
+  478ed4:	d241003c 	eor	x28, x1, #0x8000000000000000
+  478ed8:	cb1c005b 	sub	x27, x2, x28
+  478edc:	383c6b7f 	strb	wzr, [x27, x28]  \ i c!
+  478ee0:	f940027f 	ldr	xzr, [x19]
+  478ee4:	f81f8e74 	str	x20, [x19, #-8]!
+  478ee8:	ab14037b 	adds	x27, x27, x20
+  478eec:	f8408674 	ldr	x20, [x19], #8
+  478ef0:	54ffff67 	b.vc	0x478edc
+  478ef4:	a8c173fb 	ldp	x27, x28, [sp], #16
+  478ef8:	14000002 	b	0x478f00
+  478efc:	f8408674 	ldr	x20, [x19], #8
+  478f00:	f940067f 	ldr	xzr, [x19, #8]
+  478f04:	f9400261 	ldr	x1, [x19]
+  478f08:	91000429 	add	x9, x1, #0x1
+  478f0c:	f9000269 	str	x9, [x19]
+  478f10:	f940027f 	ldr	xzr, [x19]
+  478f14:	91000a94 	add	x20, x20, #0x2
+  478f18:	b100077b 	adds	x27, x27, #0x1
+  478f1c:	54fffb87 	b.vc	0x478e8c
+  478f20:	a8c173fb 	ldp	x27, x28, [sp], #16
+  478f24:	f8408674 	ldr	x20, [x19], #8
+  478f28:	a8c17bfd 	ldp	x29, x30, [sp], #16
+  478f2c:	d65f03c0 	ret
+ ok
+> bye
+Goodbye!

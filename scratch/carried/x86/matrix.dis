@@ -1,0 +1,43 @@
+> require disasm.fs ok
+> include /tmp/claude-1000/s/578293921194/scratchpad/prof/matrix.fs
+/tmp/claude-1000/s/578293921194/scratchpad/prof/matrix.fs:1: redefined cell (was in core.fs)
+/tmp/claude-1000/s/578293921194/scratchpad/prof/matrix.fs:14: redefined seed (was built in)
+/tmp/claude-1000/s/578293921194/scratchpad/prof/matrix.fs:17: redefined random (was in core.fs)
+ ok
+> dis innerproduct
+innerproduct: 114 bytes at 0046AAF0 (dictionary)
+  46aaf0:	49 83 ef 08          	sub    $0x8,%r15
+  46aaf4:	4d 89 37             	mov    %r14,(%r15)
+  46aaf7:	41 be 00 00 00 00    	mov    $0x0,%r14d
+  46aafd:	ba 64 00 00 00       	mov    $0x64,%edx
+  46ab02:	b8 00 00 00 00       	mov    $0x0,%eax
+  46ab07:	48 3b d0             	cmp    %rax,%rdx
+  46ab0a:	0f 84 46 00 00 00    	je     0x46ab56
+  46ab10:	55                   	push   %rbp
+  46ab11:	53                   	push   %rbx
+  46ab12:	48 8b ea             	mov    %rdx,%rbp
+  46ab15:	48 0f ba fd 3f       	btc    $0x3f,%rbp
+  46ab1a:	48 8b d8             	mov    %rax,%rbx
+  46ab1d:	48 29 eb             	sub    %rbp,%rbx
+  46ab20:	49 8b 37             	mov    (%r15),%rsi
+  46ab23:	49 8b 47 10          	mov    0x10(%r15),%rax
+  46ab27:	49 8b 7f 08          	mov    0x8(%r15),%rdi
+  46ab2b:	4c 8b 07             	mov    (%rdi),%r8
+  46ab2e:	4c 8b 0e             	mov    (%rsi),%r9
+  46ab31:	4d 0f af c1          	imul   %r9,%r8
+  46ab35:	4d 03 f0             	add    %r8,%r14
+  46ab38:	48 8d 47 08          	lea    0x8(%rdi),%rax
+  46ab3c:	49 89 47 08          	mov    %rax,0x8(%r15)
+  46ab40:	48 8d 86 20 03 00 00 	lea    0x320(%rsi),%rax
+  46ab47:	49 89 07             	mov    %rax,(%r15)
+  46ab4a:	48 83 c3 01          	add    $0x1,%rbx
+  46ab4e:	0f 81 cc ff ff ff    	jno    0x46ab20
+  46ab54:	5b                   	pop    %rbx
+  46ab55:	5d                   	pop    %rbp
+  46ab56:	49 8b 37             	mov    (%r15),%rsi
+  46ab59:	49 8b 77 10          	mov    0x10(%r15),%rsi
+  46ab5d:	49 83 c7 10          	add    $0x10,%r15
+  46ab61:	c3                   	ret    
+ ok
+> bye
+Goodbye!

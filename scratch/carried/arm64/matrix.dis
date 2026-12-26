@@ -1,0 +1,38 @@
+> require disasm.fs ok
+> include matrix.fs
+matrix.fs:1: redefined cell (was in core.fs)
+matrix.fs:14: redefined seed (was built in)
+matrix.fs:17: redefined random (was in core.fs)
+ ok
+> dis innerproduct
+innerproduct: 108 bytes at 00479020 (dictionary)
+  479020:	a9bf7bfd 	stp	x29, x30, [sp, #-16]!
+  479024:	f81f8e74 	str	x20, [x19, #-8]!
+  479028:	d2800014 	mov	x20, #0x0                   	// #0
+  47902c:	d2800c8b 	mov	x11, #0x64                  	// #100
+  479030:	eb0b03ff 	cmp	xzr, x11
+  479034:	54000240 	b.eq	0x47907c  // b.none
+  479038:	a9bf73fb 	stp	x27, x28, [sp, #-16]!
+  47903c:	d241017c 	eor	x28, x11, #0x8000000000000000
+  479040:	cb1c03fb 	neg	x27, x28
+  479044:	f9400261 	ldr	x1, [x19]
+  479048:	f9400a7f 	ldr	xzr, [x19, #16]
+  47904c:	f9400662 	ldr	x2, [x19, #8]
+  479050:	f9400043 	ldr	x3, [x2]
+  479054:	f9400024 	ldr	x4, [x1]
+  479058:	9b047c63 	mul	x3, x3, x4
+  47905c:	8b140074 	add	x20, x3, x20
+  479060:	910c8029 	add	x9, x1, #0x320
+  479064:	f9000269 	str	x9, [x19]
+  479068:	91002049 	add	x9, x2, #0x8
+  47906c:	f9000669 	str	x9, [x19, #8]
+  479070:	b100077b 	adds	x27, x27, #0x1
+  479074:	54fffe87 	b.vc	0x479044
+  479078:	a8c173fb 	ldp	x27, x28, [sp], #16
+  47907c:	f9400261 	ldr	x1, [x19]
+  479080:	f8410e61 	ldr	x1, [x19, #16]!
+  479084:	a8c17bfd 	ldp	x29, x30, [sp], #16
+  479088:	d65f03c0 	ret
+ ok
+> bye
+Goodbye!
