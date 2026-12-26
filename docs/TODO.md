@@ -531,6 +531,19 @@ carry no such limit and run in parallel freely.
       (79136 now) and 69232 on ARM64 (73692).
     - The hot words of `matrix`, `mandel`, `fib` and `bubble` are at
       the instruction counts of their kernels after step 2.
+  - **Seen 2026-12-26 in `dis` while testing v0.31.0, not built:**
+    - `10 0 do` compiles the compare and the branch that skip an empty
+      loop though both bounds are numbers: two instructions on the way
+      in, none in a pass. With two known bounds the compiler can decide
+      it, and can load the loop's two registers with their values
+      directly.
+    - A probe inside a loop runs on every pass: in
+      `: sum 0 10 0 do arr i cells + @ + loop ;` the probe of `+` is
+      one of the six instructions of a pass on x86-64 and of the seven
+      on ARM64.
+    - On ARM64 `: mix >r 1+ r> + ;` keeps its frame (`stp` and `ldp`)
+      though the item `>r` holds is never pushed and nothing is called.
+      Why was not looked into.
   - The idea came from a talk at SVFIG, November 2026, on Machine
     Forth for RISC-V, sent by the papers session on 2026-12-23; static
     stack caching, as in the 2005 paper by Ertl and Gregg.

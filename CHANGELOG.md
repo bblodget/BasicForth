@@ -169,7 +169,7 @@ well. A loop computes what it did. What a program may notice:
 
 `i` is no longer pushed for the word behind it to pop. `i @` is one load
 through the loop's two registers, `0 i c!` one store, `i +` an add, and
-`cell +loop` an add of 8 and a branch.
+`1 cells +loop` an add of 8 and a branch.
 
 | | sieve | bubble |
 |---|---|---|
