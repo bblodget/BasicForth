@@ -94,8 +94,7 @@ that commit again; the others were saved when the step merged.
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
-before step 14 there, so its row is first. Step 24 is built for x86-64
-only so far, so it has no row here yet.
+before step 14 there, so its row is first.
 
 | After | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
@@ -117,7 +116,8 @@ only so far, so it has no row here yet.
 | 21. `i` used where it is | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
 | 22. `i` with a scale and an offset | 102 | 114 | 14.6 | 187 | 40 | 84 | 599 |
 | 23. Items in registers in a block | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
-| Of v0.24.0 | 0.27 | 0.18 | 0.21 | 0.09 | 0.16 | 0.05 | 0.12 |
+| 24. `>r`, `pick` and loop bounds in a block | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
+| Of v0.24.0 | 0.27 | 0.16 | 0.08 | 0.10 | 0.13 | 0.05 | 0.11 |
 
 The laptop ended at 0.02 to 0.16 of its starting times and the Pi at 0.05
 to 0.27. Step 7 did most of it on the laptop and step 13 on the Pi. On
@@ -1154,7 +1154,8 @@ After step 23 a pass of the inner loop of `matrix` was 28 instructions
 on x86-64 where the kernel written by hand had 13. Its body is
 `>r over @ over @ * r> + ...`, and `>r` and `r>` each wrote everything
 out. `step` of `mandel` was 47 where the kernel had 31, for `pick`.
-This step is built for x86-64; ARM64 comes next.
+On ARM64 the two were 22 for 13 and 41 for 33. x86-64 went in first and
+ARM64 the same day.
 
 - **`>r` holds its item beside the model,** up to four of them, and
   `r>` and `r@` take it from there. Nothing is compiled for the three.
@@ -1175,6 +1176,17 @@ This step is built for x86-64; ARM64 comes next.
   end one. The worker that built the step added this; it was not in the
   plan, and every figure here was measured with it in.
 
+Where ARM64 differs:
+
+- **A held item is pushed with 16 bytes,** `str x1, [sp, #-16]!`, as
+  `>r` does there to keep SP aligned.
+- **`abs` is `cmp` and `cneg`, `min` and `max` `cmp` and `csel`,** and a
+  shift by a count in a register one instruction.
+- **`pick` deeper than 3900 items** writes everything out first, so the
+  offset always fits the load.
+- **The load of the new top that `>r` makes** is taken back when nothing
+  needs it.
+
 | Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
 | Before | 20.0 | 11.2 | 1.37 | 9.8 | 5.6 | 12.9 | 93 |
@@ -1183,18 +1195,33 @@ This step is built for x86-64; ARM64 comes next.
 | Of the time before step 23 | 0.72 | 0.78 | 0.38 | 0.60 | 0.45 | 0.82 | 0.76 |
 | The kernel said | 0.85 | | 0.35 | 0.67 | 0.43 | | |
 
-Medians of three runs of each build in turn. `bubble` measured 9.8 ms
-for both builds that day, where it was 11.5 the day before; its three
-runs went from 8.1 to 11.1.
+| Pi 400, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 78 | 109 | 10.5 | 100 | 27 | 64 | 450 |
+| After | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
+| Ratio | 1.03 | 0.88 | 0.39 | 1.02 | 0.82 | 0.99 | 0.90 |
+| Of the time before step 23 | 0.77 | 0.84 | 0.28 | 0.55 | 0.55 | 0.74 | 0.68 |
+| The kernel said | 0.75 | | 0.34 | 0.56 | 0.57 | | |
 
-- **`matrix` came to its kernel:** the inner loop is the kernel's 13
-  instructions, and the program runs in 0.38 of its time before step
-  23, where the kernel said 0.35. `mandel` is at 0.45 where its kernel
-  said 0.43, and `step` is 30 instructions where the kernel has 31.
-- **`fib` is faster with the same 19 instructions.** Its code sits at
-  another address. That was not looked into.
-- **Start-up measured 11.1 ms before and 10.6 after.** `core.fs`
-  compiles to 79136 bytes of code where it was 82639.
+Medians of three runs of each build in turn. `bubble` on the laptop
+measured 9.8 ms for both builds that day, where it was 11.5 the day
+before; its three runs went from 8.1 to 11.1.
+
+- **`matrix` came to its kernel on both:** the inner loop is the
+  kernel's 13 instructions. On the laptop the program runs in 0.38 of
+  its time before step 23, where the kernel said 0.35, and on the Pi in
+  0.28, where it said 0.34.
+- **`mandel` did too:** 0.45 on the laptop where its kernel said 0.43,
+  and 0.55 on the Pi for 0.57. `step` is 30 instructions on x86-64
+  where the kernel has 31, and the kernel's 33 on ARM64.
+- **`fib` has the same instructions as before at another address.** It
+  is 3 ms faster on the laptop and 2 ms slower on the Pi, where each of
+  the three runs after was slower than each before. That was not looked
+  into.
+- **The sieve gained 12% on the Pi and `fcp` 10%.**
+- **Start-up measured 11.1 ms before and 10.6 after on the laptop,** and
+  49.9 and 50.2 on the Pi. `core.fs` compiles to 79136 bytes of code on
+  x86-64 where it was 82639, and to 73692 on ARM64 where it was 75632.
 - **`?dup` still ends a block:** how many items it leaves is not known
   when compiling. `2>r`, `2r>` and `2r@` were not tried.
 - **`dis` names fewer words again:** `>r`, `negate`, `invert`, `abs`,
@@ -1205,14 +1232,11 @@ row, a loop between `>r` and `r>`, bounds and shift counts that are
 computed) and ran 247,000 definitions on the x86-64 build with the
 optimizations on and off and on the build before; the half without
 faults was loaded as a file as well as typed. No difference. On the Pi
-10,000 ran the same three ways, since the ARM64 compiler got the new
-word codes: no difference, and `core.fs` is the same 75632 bytes.
+103,000 ran the same ways on the ARM64 build: no difference.
 
 ## Still Open
 
-- **On ARM64 `>r`, `r>`, `pick`, `negate`, `invert`, `abs`, `min`,
-  `max` and `2/` end a block.** On x86-64 `?dup`, `2>r`, `2r>` and
-  `2r@` do.
+- **`?dup`, `2>r`, `2r>` and `2r@` end a block.**
 - **`i` in front of a called word, `i 3 *` and `i 3 mod`** still push
   it. `j` does not wait.
 - **A short word with `[char]`, a string or a local in it is still
@@ -1293,6 +1317,7 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth after step 20 | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
 | BasicForth after step 21 | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
 | BasicForth after step 23 | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
+| BasicForth after step 24 | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
@@ -1316,12 +1341,11 @@ result. Its runs spread by 9 to 34 ms.
 - After step 23 `bubble` is ahead by 1.9 times, and `matrix` is behind
   by 1.15 times, 10.6 ms to 9.2. The other five are ahead by 1.9 to 10
   times.
+- After step 24 `matrix` is at 4.1 ms to Gforth's 9.2, and all seven
+  are ahead: by 1.8 times on `bubble`, 2.1 to 2.3 on the sieve, `fib`,
+  `matrix` and `fcp`, 4.2 on `mandel` and 10 on `cd16sim`.
 
 ## What Comes Next
-
-**Step 24 on ARM64.** A pass of the inner loop of `matrix` is 22
-instructions there where the kernel has 13, and `matrix` on the Pi is
-the one program still behind Gforth.
 
 **Probes that a read already covers,** and the last move at a block's
 end.
