@@ -2,18 +2,19 @@
 
 ## Unreleased
 
-### Changed: on x86-64 the top of the stack stays in registers between two boundaries
+### Changed: the top of the stack stays in registers between two boundaries
 
 Between one call or branch and the next, the compiler keeps track of
 where each item is: a register, a cell already on the stack, a number,
 or the loop's index. A word takes its operands from where they are. At
 every call, branch, place a branch lands, `;` and line end the items are
-written out, and the stack is as it was before: the top in R14, the rest
-in memory. ARM64 compiles as before; it is next.
+written out, and the stack is as it was before: the top in R14 or X20,
+the rest in memory. Both architectures do this.
 
 - **Nothing is compiled for** `dup drop swap over rot -rot nip tuck 2dup
   2drop`. `2swap`, `2over` and `char+` are made of these and gain with
-  them. `: square dup * ;` is a probe and `imul %r14,%r14`.
+  them. `: square dup * ;` is a probe and one multiply: `imul %r14,%r14`
+  or `mul x20, x20, x20`.
 - **These take their operands where they are:** `+ - * and or xor`,
   `1+ 1- cell+ cells 2*`, a shift by a known count, the loads and
   stores, `+!`, `2@ 2!`, the comparisons, and a comparison in front of
@@ -25,22 +26,28 @@ in memory. ARM64 compiles as before; it is next.
 - **These still end a block:** `>r r> r@`, `pick`, `negate invert abs
   min max 2/`, division, and any word that is called.
 
-| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+| ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
-| Before | 23.5 | 12.9 | 1.74 | 16.4 | 8.3 | 14.7 | 114 |
-| After | 20.8 | 10.7 | 1.31 | 11.5 | 5.8 | 12.6 | 92 |
+| Laptop, before | 23.5 | 12.9 | 1.74 | 16.4 | 8.3 | 14.7 | 114 |
+| Laptop, after | 20.8 | 10.7 | 1.31 | 11.5 | 5.8 | 12.6 | 92 |
+| Pi 400, before | 104 | 114 | 14.5 | 185 | 41 | 86 | 599 |
+| Pi 400, after | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
 
 Medians of three runs of each build in turn. Start-up measured 11.1 ms
-before and 10.5 after. `core.fs` compiles to 82639 bytes of code where
-it was 103001.
+before and 10.5 after on the laptop, and 49.6 and 50.8 on the Pi, inside
+the spread of its runs. `core.fs` compiles to 82639 bytes of code on
+x86-64 where it was 103001, and to 75632 on ARM64 where it was 89332.
 
-What a program or a reader may notice, on x86-64:
+What a program or a reader may notice:
 
 - **`dis` names fewer words.** `dup`, `+`, `@` and the others above have
   no instructions of their own to put a name beside. A copied primitive
-  such as `negate` is still named. `tutorial Machine-Code` shows the new
-  listing.
+  such as `negate` is still named, and so are an address and `i`.
+  `tutorial Machine-Code` shows the new listing.
 - **`code space full` is reported with up to 640 bytes still free.**
+- **On ARM64 a store by itself is one instruction longer,** and `drop
+  drop drop` is four where it was three: the probe is an instruction of
+  its own now.
 - With `BASICFORTH_OPTIMIZE=0` nothing here applies.
 
 ### Changed: an array indexed by `i` is one load or one store

@@ -476,14 +476,22 @@ carry no such limit and run in parallel freely.
       1.31, `bubble` 16.4 to 11.5, `mandel` 8.3 to 5.8, `cd16sim` 14.7
       to 12.6, `fcp` 114 to 92. Start-up did not grow, and `core.fs` is
       82639 bytes of code, from 103001.
-    - **ARM64 is next,** by the same design: items in the scratch
-      registers, the same boundaries, the same tests
-      (`tests/block_cases.py`).
-    - `matrix` is at 28 instructions a pass where the kernel has 13,
-      and `step` of `mandel` at 47 where it has 31: both still write
-      out at `>r`, `r>` and `pick`, which is step 2.
-    - Not done: `dis` on x86-64 names no word for an instruction that
-      came from several. A label with the phrase, as an index has,
+    - **Done 2026-12-26 on ARM64.** Pi 400, before to after in ms:
+      `fib` 104 to 78, the sieve 114 to 107, `matrix` 14.5 to 10.6,
+      `bubble` 185 to 97, `mandel` 41 to 28, `cd16sim` 86 to 64, `fcp`
+      599 to 449. Start-up 49.6 to 50.8, inside its spread. `core.fs`
+      is 75632 bytes of code, from 89332. Items are in X1 to X8.
+    - On ARM64 a store by itself is one instruction longer than before
+      and `drop drop drop` is four for three, since a probe is its own
+      instruction now. Step 3 is where that goes.
+    - One rule has no test: items that wait when Ctrl-C arrives are
+      forgotten.
+    - `matrix` is at 28 instructions a pass on x86-64 where the kernel
+      has 13 (22 and 13 on ARM64), and `step` of `mandel` at 47 where
+      it has 31 (41 and 33): both still write out at `>r`, `r>` and
+      `pick`, which is step 2.
+    - Not done: `dis` names no word for an instruction that came from
+      several. A label with the phrase, as an index has,
       would say where a line came from.
   - **Step 2:** `>r` and `r>` in one block, `pick`, shifts and the
     other common words.
