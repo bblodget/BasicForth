@@ -127,8 +127,8 @@ loop of `matrix` is 13 instructions on both.
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.
 
-`carried-laptop.json` is the laptop with a counted loop's stack items in registers from round to
-round, saved on 2026-12-26, the first of three runs. ARM64 compiles those loops as before, so the Pi has no file for it.
+`carried-laptop.json` and `carried-pi400.json` are the laptop and the Pi with a counted loop's stack items in registers
+from round to round, saved on 2026-12-26, each the first of three runs.
 
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the

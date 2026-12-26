@@ -572,22 +572,22 @@ carry no such limit and run in parallel freely.
       from 17.0 ms to 20.3 and `mandel` from 3.7 to 3.1, with the same
       instructions.
   - **Next, agreed 2026-12-26, in this order:**
-    1. **Items in registers across a loop's branch back.** x86-64
-       merged 2026-12-26; ARM64 is next, from the design in
-       `docs/Compiler.md`, "Items Carried Round a Loop". A `do` or `?do`
-       loop whose body is one block loads its items in front of the
-       loop and stores the changed ones behind it; `+loop` takes a step
-       that is an item from where it is. On the laptop the sieve runs
-       in 0.87 of its time and `matrix` in 0.70; the kernels (branch
-       `scratch/carried-kernels`) said 0.76 and 0.81 there, and 0.78
-       and 0.53 on the Pi. Left open on x86-64:
-       - Four guards that no test catches when broken: the depth
-         comparison at the loop's end, the code-pointer comparison, the
-         clear when a primitive is copied in place, and the skipped
-         reload for `drop` and `>r` the second time.
+    1. **Items in registers across a loop's branch back.** Done on both
+       architectures, 2026-12-26 (`docs/Compiler.md`, "Items Carried
+       Round a Loop"). The sieve runs in 0.87 of its time on the laptop
+       and 0.75 on the Pi, `matrix` in 0.70 and 0.45; the kernels
+       (branch `scratch/carried-kernels`) said 0.76 and 0.81, and 0.78
+       and 0.53. Left open:
+       - Two guards have no test and are argued, not proven, to be out
+         of any program's reach: the second of the two depth
+         comparisons at the loop's end, and the code-pointer comparison
+         in `carry_loop`. On ARM64 the clear of `lay_cell_at` at the
+         head is a third.
        - The two Ctrl-C tests were not run against a broken build.
        - `dup +loop` on a data stack that is exactly full no longer
          overflows; reasoned from the code, not tested.
+       - When two results change places in a round (`over + swap`),
+         three `mov`s stay in it.
        - `begin` loops carry nothing.
     2. **The hashed dictionary** ("Dictionary lookup is most of load
        time", below).

@@ -8,18 +8,18 @@
 gives it. It is not in the standard. `cell +loop` steps a loop over an
 array of cells and compiles to an add of 8 (`help cell`).
 
-### Changed: on x86-64 a counted loop keeps its stack items in registers
+### Changed: a counted loop keeps its stack items in registers
 
 A `do` or `?do` loop whose body has no call and no branch in it loads
 the stack items it works on once, in front of the loop, keeps them in
 registers from round to round, and stores those it changed once, behind
-the loop. `+loop` takes a step that is a stack item from where it is.
-ARM64 compiles these loops as before.
+the loop. `+loop` takes a step that is a stack item from where it is. Both
+architectures do this.
 
 - **What it does to code:** the inner loop of a sieve,
-  `do 0 i c! dup +loop`, is three instructions a round where it was
-  eight, and the inner loop of a matrix product eight where it was
-  thirteen.
+  `do 0 i c! dup +loop`, is three instructions a round, where it was
+  eight on x86-64 and six on ARM64, and the inner loop of a matrix
+  product eight where it was thirteen.
 - **Results are the same,** and so are the message and the stores made
   before a stack underflow or a bad address. A loop that has no round
   touches nothing.
