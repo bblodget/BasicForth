@@ -8,6 +8,31 @@
 gives it. It is not in the standard. `cell +loop` steps a loop over an
 array of cells and compiles to an add of 8 (`help cell`).
 
+### Changed: on x86-64 a counted loop keeps its stack items in registers
+
+A `do` or `?do` loop whose body has no call and no branch in it loads
+the stack items it works on once, in front of the loop, keeps them in
+registers from round to round, and stores those it changed once, behind
+the loop. `+loop` takes a step that is a stack item from where it is.
+ARM64 compiles these loops as before.
+
+- **What it does to code:** the inner loop of a sieve,
+  `do 0 i c! dup +loop`, is three instructions a round where it was
+  eight, and the inner loop of a matrix product eight where it was
+  thirteen.
+- **Results are the same,** and so are the message and the stores made
+  before a stack underflow or a bad address. A loop that has no round
+  touches nothing.
+- **A caught Ctrl-C can see a difference.** `catch` gives back the depth
+  as before. The cells under the -28 hold what the stack had before the
+  loop, where they held the items of some round.
+- **A step made by `dup` or `over` is not pushed** in such a loop, so the
+  loop needs one cell of stack less.
+- **Which loops:** the body must leave the stack as deep as it found it,
+  and work no deeper than six cells down. A loop with a call, a branch,
+  `leave`, `unloop`, a local or `j` in its body compiles as before, and
+  so does every loop with `BASICFORTH_OPTIMIZE=0`.
+
 ## v0.31.0 — 2026-12-26
 
 ### Changed: `>r`, `r>`, `pick` and the bounds of a loop stay in registers

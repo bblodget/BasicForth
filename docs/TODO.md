@@ -549,7 +549,7 @@ carry no such limit and run in parallel freely.
     words by their headers and to instructions by `dis`), on the code of
     v0.31.0.
     - The sieve: about half the samples are in the inner loop
-      `do 0 i c! dup +loop`, 7 instructions a pass on x86-64 and 6 on
+      `do 0 i c! dup +loop`, 8 instructions a pass on x86-64 and 6 on
       ARM64. `dup` is written to the stack and `+loop` reads it back.
     - `matrix`: 84% in the loop of `innerproduct`. Four of its 13
       instructions load two addresses from the stack and store them
@@ -572,14 +572,23 @@ carry no such limit and run in parallel freely.
       from 17.0 ms to 20.3 and `mandel` from 3.7 to 3.1, with the same
       instructions.
   - **Next, agreed 2026-12-26, in this order:**
-    1. **Items in registers across a loop's branch back.** Not started.
-       In a loop whose body has no branch and no call, an item the body
-       reads from the stack is loaded before the loop, stays in its
-       register, and is written once after it; `+loop` takes a step that
-       is an item from where it is. Kernels on branch
-       `scratch/carried-kernels`, ratio to today's code: the sieve 0.76
-       on the laptop and 0.78 on the Pi, `matrix` 0.81 and 0.53. A probe
-       left in the pass costs nothing in the kernel.
+    1. **Items in registers across a loop's branch back.** x86-64
+       merged 2026-12-26; ARM64 is next, from the design in
+       `docs/Compiler.md`, "Items Carried Round a Loop". A `do` or `?do`
+       loop whose body is one block loads its items in front of the
+       loop and stores the changed ones behind it; `+loop` takes a step
+       that is an item from where it is. On the laptop the sieve runs
+       in 0.87 of its time and `matrix` in 0.70; the kernels (branch
+       `scratch/carried-kernels`) said 0.76 and 0.81 there, and 0.78
+       and 0.53 on the Pi. Left open on x86-64:
+       - Four guards that no test catches when broken: the depth
+         comparison at the loop's end, the code-pointer comparison, the
+         clear when a primitive is copied in place, and the skipped
+         reload for `drop` and `>r` the second time.
+       - The two Ctrl-C tests were not run against a broken build.
+       - `dup +loop` on a data stack that is exactly full no longer
+         overflows; reasoned from the code, not tested.
+       - `begin` loops carry nothing.
     2. **The hashed dictionary** ("Dictionary lookup is most of load
        time", below).
     3. **Locals in the register model.** Added 2026-12-26. Timed on the

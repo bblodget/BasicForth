@@ -90,7 +90,8 @@ that commit again; the others were saved when the step merged.
 | 22. `i` with a scale and an offset | 24.0 | 12.6 | 1.8 | 17 | 8.2 | 15.4 | 118 |
 | 23. Items in registers in a block | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
 | 24. `>r`, `pick` and loop bounds in a block | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
-| Of v0.24.0 | 0.16 | 0.06 | 0.02 | 0.02 | 0.05 | 0.02 | 0.05 |
+| 25. Items carried round a loop (x86-64) | 19.7 | 8.3 | 0.49 | 10.5 | 3.6 | 11.4 | 89 |
+| Of v0.24.0 | 0.19 | 0.05 | 0.02 | 0.02 | 0.04 | 0.02 | 0.05 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -119,8 +120,10 @@ before step 14 there, so its row is first.
 | 24. `>r`, `pick` and loop bounds in a block | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
 | Of v0.24.0 | 0.27 | 0.16 | 0.08 | 0.10 | 0.13 | 0.05 | 0.11 |
 
-The laptop ended at 0.02 to 0.16 of its starting times and the Pi at 0.05
-to 0.27. Step 7 did most of it on the laptop and step 13 on the Pi. On
+The laptop ended at 0.02 to 0.19 of its starting times and the Pi at 0.05
+to 0.27. `fib` on the laptop has had the same instructions since step
+24; it measured 20 ms on the day of step 25, before and after it, with
+the code at another address. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
 copy and fill, on both machines, and step 16 the two real programs.
@@ -1233,6 +1236,80 @@ computed) and ran 247,000 definitions on the x86-64 build with the
 optimizations on and off and on the build before; the half without
 faults was loaded as a file as well as typed. No difference. On the Pi
 103,000 ran the same ways on the ARM64 build: no difference.
+
+### 25. Items Carried Round a Loop
+
+After step 24 a profile of both machines put half of the sieve in its
+inner loop, `do 0 i c! dup +loop`, and 84% of `matrix` in the loop of
+`innerproduct`. Both bodies are one block, and each wrote its items to
+the stack at the branch back and read them again at the head: eight
+instructions a round for the sieve on x86-64 and thirteen for `matrix`,
+four of those loads and stores of two addresses. Kernels written by hand
+with the items left in registers ran in 0.76 of the time for the sieve
+and 0.81 for `matrix` on the laptop, and 0.78 and 0.53 on the Pi.
+
+x86-64 went in first. ARM64 compiles these loops as before, and is next.
+
+- **The body is compiled twice.** Which cells it reads and changes is
+  not known before its end. So it is compiled as any other code first,
+  and each item and primitive that comes into the block is noted. At
+  `loop` or `+loop` the code pointer goes back to the head, a load is
+  laid down for each cell the body reads or changes, and what was noted
+  is compiled again with those items in registers from the start.
+  Nothing is parsed twice and no code is moved.
+- **At the branch back each item goes to the register it had at the
+  head,** in an order in which nothing is written that is still to be
+  read. Behind the loop comes one store for each cell that changed.
+- **`+loop` takes a step that is an item from where it is.** The `dup`
+  of `dup +loop` compiles nothing.
+- **A load moves in front of the loop only if the item is known to be
+  there** before anything a program can see: known before `do`, or
+  needed by the body before its first load or store at an address. So
+  the message and the stores before an underflow are the same. The
+  loads are behind the test for equal bounds, so a loop with no round
+  touches nothing.
+- **Any other loop is compiled as before:** a call, a branch, `leave`,
+  a local or `j` in the body, a stack that is deeper or less deep after
+  a round, a cell more than six down, more than five cells to load.
+- **If the second time runs out of registers,** what was noted is
+  compiled a third time as plain code, the same bytes as the first.
+
+The inner loop of the sieve is three instructions a round, and that of
+`matrix` the kernel's eight:
+
+    movb $0x0,(%rbx,%rbp,1)      \ 0 i c!
+    add  %r14,%rbx               \ dup +loop
+    jno  head
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 20.2 | 9.5 | 0.69 | 10.3 | 3.1 | 11.9 | 87 |
+| After | 19.7 | 8.3 | 0.49 | 10.5 | 3.6 | 11.4 | 89 |
+| Ratio | 0.97 | 0.87 | 0.70 | 1.02 | 1.13 | 0.96 | 1.02 |
+| The kernel said | | 0.76 | 0.81 | | | | |
+
+Medians of three runs of each build in turn.
+
+- **The sieve and `matrix` are the two that changed.** `matrix` gained
+  more than its kernel said and the sieve less. The three runs of
+  `matrix` went from 0.65 to 0.69 before and from 0.48 to 0.64 after.
+- **`mandel` has the same instructions at the same addresses in both
+  builds.** Run 200 times in one process it took 3.5 ms a run in each,
+  and one process of six took 3.8. The 3.1 and 3.6 of the table are
+  that spread between processes.
+- **`core.fs` compiles to 79156 bytes of code, as before:** one of its
+  30 loops is compiled this way. The compiler itself is 2088 bytes
+  longer.
+- **A caught Ctrl-C finds other items under its -28:** those from
+  before the loop, where it found those of some round.
+- **`begin` loops carry nothing.**
+
+The generator got two new kinds, loops whose body is one block and the
+same with too few items or a bad address. The worker ran 1.4 million
+definitions with the optimizations on and off, and the conductor
+840,000 more with other seeds, 600,000 of them the two new kinds. No
+difference. Four guards in the new code are caught by no test when they
+are broken on purpose (`docs/TODO.md`).
 
 ## Still Open
 
