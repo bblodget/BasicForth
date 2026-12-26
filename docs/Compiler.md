@@ -623,7 +623,7 @@ it. A line that is typed, and the text of an `evaluate`, end with it.
 Eighteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
-On x86-64 `loop` and `+loop` first see if [the loop can keep its items in
+`loop` and `+loop` first see if [the loop can keep its items in
 registers](#items-carried-round-a-loop), and then nothing is written out until it is over.
 `do` and `?do` [take the limit and the start](#the-bounds-of-a-loop), and write out the rest.
 `i` joins the queue. `of` compiles `over = if drop` as if
@@ -1070,7 +1070,7 @@ of these. Every other word has all of it written out first.
 - **Nothing is remembered about memory.** The second `i 2@` in
   `i 2@ > if i 2@ swap i 2! then` loads again.
 - **Nothing is kept across a boundary** but what the stack convention gives. The branch back of
-  a counted loop [can be an exception on x86-64](#items-carried-round-a-loop).
+  a counted loop [can be an exception](#items-carried-round-a-loop).
 - **On x86-64 the last load waits** (`wait_late`) for the next thing that lays down code. If that
   is the writing out, and the item is the top, the load goes to R14 itself. So `v @ foo` is a
   push, a load and a call.
@@ -1171,8 +1171,8 @@ number for a longer run.
 
 #### Items Carried Round a Loop
 
-**On x86-64 a `do` or `?do` loop whose body is one block keeps its items in registers from one
-round to the next.** They are loaded once in front of the loop and stored once behind it:
+**A `do` or `?do` loop whose body is one block keeps its items in registers from one
+round to the next.** They are loaded once in front of the loop and stored once behind it. On x86-64:
 
 ```
 : turn ( a b n -- b' a' )  0 do swap 1+ loop ;
@@ -1190,35 +1190,53 @@ head:
   pop  %rbp
 ```
 
-DSP is the same all the way round, and the top is in R14 at the head and at the end, as at any other
-boundary. `+loop` takes its step from where that is: in a register, a cell, a number or the index.
+and on ARM64:
+
+```
+  ...                          \ the bounds, `b.eq` past it all if they are equal, the index
+  ldr  xzr, [x19, #8]          \ the probe, for two items
+  ldr  x1, [x19]               \ the item under the top
+head:
+  mov  x12, x1                 \ swap 1+: the two change registers
+  mov  x1, x20
+  add  x20, x12, #0x1
+  adds x27, x27, #0x1
+  b.vc head
+  str  x1, [x19]               \ stored once
+  ldp  x27, x28, [sp], #16
+```
+
+DSP is the same all the way round, and the top is in R14 or X20 at the head and at the end, as at any
+other boundary. `+loop` takes its step from where that is: in a register, a cell, a number or the index.
 The inner loop of a sieve, `do 0 i c! dup +loop`, is a store, an addition and a branch, and there is
 nothing of the `dup`:
 
 ```
-head:
-  movb $0x0,(%rbx,%rbp,1)      \ 0 i c!
-  add  %r14,%rbx               \ dup +loop
-  jno  head
+x86-64                               ARM64
+head:                                head:
+  movb $0x0,(%rbx,%rbp,1)              strb wzr, [x27, x28]    \ 0 i c!
+  add  %r14,%rbx                       adds x27, x27, x20      \ dup +loop
+  jno  head                            b.vc head
 ```
 
 That of a matrix product, in a file and with `row-byte-size` 800:
 
 ```
 0 row-size 0 do  >r over @ over @ * r> + >r  swap cell+ swap row-byte-size +  r> loop
-  mov  0x10(%r15),%rax         \ the probe
-  mov  0x8(%r15),%rsi          \ the two addresses
+x86-64                               ARM64
+  mov  0x10(%r15),%rax                 ldr  xzr, [x19, #16]    \ the probe
+  mov  0x8(%r15),%rsi                  ldp  x2, x1, [x19]      \ the two addresses
   mov  (%r15),%rdi
-head:
-  mov  (%rsi),%r8
-  mov  (%rdi),%r9
-  imul %r9,%r8
-  add  %r8,%r14
-  add  $0x8,%rsi
-  add  $0x320,%rdi
-  add  $0x1,%rbx
-  jno  head
-  mov  %rsi,0x8(%r15)
+head:                                head:
+  mov  (%rsi),%r8                      ldr  x3, [x1]
+  mov  (%rdi),%r9                      ldr  x4, [x2]
+  imul %r9,%r8                         mul  x3, x3, x4
+  add  %r8,%r14                        add  x20, x3, x20
+  add  $0x8,%rsi                       add  x1, x1, #0x8
+  add  $0x320,%rdi                     add  x2, x2, #0x320
+  add  $0x1,%rbx                       adds x27, x27, #0x1
+  jno  head                            b.vc head
+  mov  %rsi,0x8(%r15)                  stp  x2, x1, [x19]
   mov  %rdi,(%r15)
 ```
 
@@ -1250,15 +1268,29 @@ moved.
    before. An item in a register has no cell to be read from, so the instructions are the ones for
    registers.
 5. **At the branch back** the step is left where it is, unless something is about to go to that register:
-   then it goes to RCX. Each item goes to the register it had at the head (`carry_back`), in an
+   then it goes to RCX, or X10. Each item goes to the register it had at the head (`carry_back`), in an
    order in which nothing is written that is still to be read. If they go round in a circle, one of
-   them goes by way of RDX. Then come the addition, the `jno`, a store for each cell that is changed,
-   and the two `pop`s.
+   them goes by way of RDX, or X12. Then come the addition, the branch, a store for each cell that is
+   changed, and the registers of the loop around it.
 
 If the second time runs out of registers, so that `wait_write` runs (which clears `carry_on`), or the
 queue is not as long as it was, the code pointer goes back to the head once more and what was noted
 is compiled as it was the first time (`.Lcl_undo`). That gives the same code, byte for byte, since it
 starts from the same state.
+
+**What ARM64 does its own way:**
+
+- **`lay_cell` makes one `LDP` of two loads side by side,** and one `STP` of two stores. That goes for
+  the ones in front of the loop and behind it. `lay_cell_at` is cleared at the head, so a load in
+  the body never becomes one with a load in front of it.
+- **A cell that the body only reads from memory in each round** goes to a register there, and is
+  noted in `carry_reads` where that is laid down (`item_reg`, `probe_top`). x86-64 notes it where the
+  cell becomes a memory operand (`lay_val`, `lay_mem`).
+- **The step is an operand of `ADDS`,** a register or an immediate of 12 bits (`lay_arith`, as for
+  `8 +loop`). Any other number, an address, an index and a cell are made in X10.
+- **There are eight registers for items that are not the top,** two more than on x86-64, but a
+  word wants three free if six items wait or are held (`wait_ready`). So five cells to load is the
+  limit there too.
 
 ##### Which Loops
 
@@ -1299,7 +1331,7 @@ only read, and is not one of those, stays in memory, and is read from there in e
 of the body that are not covered stay where they are, as the one in `do 0 i c! dup +loop`
 does behind the store.
 
-All of it is behind the `je` for equal bounds, so a loop that has no round touches nothing.
+All of it is behind the branch for equal bounds, so a loop that has no round touches nothing.
 
 ##### What Can Be Seen
 

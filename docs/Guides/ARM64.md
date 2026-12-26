@@ -380,6 +380,15 @@ These are `i @`, `0 i c!` and `8 +loop`:
     adds x27, x27, #0x8        // the step is in the instruction
     b.vc 0x467d30
 
+If a loop has no call and no branch in its body, its stack items may stay in registers all the way
+round. This is `do 0 i c! dup +loop`, where the step is on the stack:
+
+    strb wzr, [x27, x28]       // 0 i c!
+    adds x27, x27, x20         // dup +loop
+    b.vc 0x478e64
+
+What is under the top is loaded in front of such a loop, and stored behind it.
+
 What is done to the index on the way to an address is in the address as well. With an
 array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
 
