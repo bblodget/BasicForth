@@ -1158,8 +1158,14 @@ and branch. The other 27 move items between the top register, the data
 stack and the return stack for `over`, `swap`, `>r` and `r>`. It does
 not use `i`.
 
-**More stack items in registers.** `fib` is calls and the others are
-loops whose bodies push and pop.
+**Stack items in registers inside a block,** decided 2026-12-25. Four
+benchmarks' hot words were written by hand that way, with the stack as
+it is today at every branch and call (`scratch/stack/RESULTS.md` on the
+branch `scratch/stack-kernels`). Against today's code they took 0.35 of
+the time for `matrix` on the laptop and 0.34 on the Pi, 0.67 and 0.56
+for `bubble`, 0.43 and 0.57 for `mandel`, and 0.85 and 0.75 for `fib`.
+With the top three items in registers across calls too, only `matrix`
+gained more (0.26 and 0.18).
 
 **Other words that loop over bytes in Forth.** `compare` and
 `-trailing` are colon words that go a byte at a time.

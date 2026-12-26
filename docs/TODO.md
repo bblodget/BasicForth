@@ -456,11 +456,28 @@ carry no such limit and run in parallel freely.
     the split. What it suggests for the split is in
     `docs/Engine_Plan.md`, "Relocation and macOS".
 
-- [ ] **`[ENGINE]` After step 8, an idea: several stack items in
-      registers. Not decided.** From a talk at SVFIG, November 2026, on
-      Machine Forth for RISC-V, sent by the papers session on
-      2026-12-23; static stack caching, as in the 2005 paper by Ertl
-      and Gregg. Nothing was tried.
+- [ ] **`[ENGINE]` Stack items in registers inside a block. Decided
+      2026-12-25, in three steps.** Between branches and calls an item
+      stays where it was computed, or is read from its cell when it is
+      used, and the stack pointer moves once; at every branch, branch
+      target, call and return the stack is as it is today. Kernels
+      written by hand first (branch `scratch/stack-kernels`,
+      `scratch/stack/RESULTS.md`) came to 0.35 of today's time for
+      `matrix` on the laptop and 0.34 on the Pi, 0.67 and 0.56 for
+      `bubble`, 0.43 and 0.57 for `mandel`, 0.85 and 0.75 for `fib`.
+      The top three items in registers across calls as well added only
+      on `matrix` (0.26 and 0.18) and is not planned.
+  - **Step 1:** the model, two new kinds of waiting item (a value in a
+    scratch register, a cell already on the stack), the write-out at
+    every boundary, the stack words, and the words that have a short
+    form today. x86-64 first, then ARM64.
+  - **Step 2:** `>r` and `r>` in one block, `pick`, shifts and the
+    other common words.
+  - **Step 3:** probes that a read already covers, and the last move
+    at a block's end.
+  - The idea came from a talk at SVFIG, November 2026, on Machine
+    Forth for RISC-V, sent by the papers session on 2026-12-23; static
+    stack caching, as in the 2005 paper by Ertl and Gregg.
   - While compiling, the compiler tracks which register holds which
     stack item. `swap` then compiles to nothing, and `+`, `dup` and
     `over` are one instruction each. Everything is back in memory at
