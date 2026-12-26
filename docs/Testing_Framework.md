@@ -259,7 +259,7 @@ integration suite runs all of its groups. To run one by hand:
 
 ## Do the words of a block add up?
 
-On x86-64 the compiler keeps the top of the stack in registers between two calls or branches
+The compiler keeps the top of the stack in registers between two calls or branches
 ("Items in Registers" in [Compiler.md](Compiler.md)). `tests/block_cases.py` writes random
 phrases of the words that take part, and has each compiled with optimizations and without. Both
 are run on the same stack and the same memory, and what they leave has to be the same. It makes

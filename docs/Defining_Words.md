@@ -244,7 +244,7 @@ LDP X29, X30, [SP], #16     ; defining word epilog
 RET                           ; end of defining word's normal path
 ; ---- does-body starts here ----
 STP X29, X30, [SP, #-16]!   ; does-body prolog
-LDR XZR, [X19]              ; @, copied in place: its probe...
+LDR XZR, [X19]              ; @, compiled in place: its probe...
 LDR X20, [X20]              ; ...and the fetch
 LDP X29, X30, [SP], #16     ; does-body epilog
 RET

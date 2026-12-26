@@ -94,17 +94,17 @@ names: 10 bytes at 0046C070 (dictionary)
   46c079:  c3        ret
 ```
 
-**On x86-64 that is only for the words whose copy is laid down as it is.** `dup` `swap` `+`
+**That is only for the words whose copy is laid down as it is.** `dup` `swap` `+`
 `*` `@` `<` and the others that work on items in registers (see "Items in Registers" there)
 have no code of their own to look for: what they compile to depends on where their operands
 are, and a stack word mostly compiles to nothing. So `sq` above is a probe and a multiply of the
-top register by itself, with no name. On ARM64 `dup` and `*` are copied there, and named.
+top register by itself, with no name.
 
 Some things follow from the way names are found:
 
-- **Other code with the same bytes gets the name.** On ARM64 `1 +` compiles to what `1+` is,
-  and is shown as `\ 1+`, `8 +` as `\ cell+` and `3 lshift` as `\ cells`. On x86-64 a
-  `swap -` with its result in the top register ends in a `neg`, which is shown as `\ negate`.
+- **Other code with the same bytes gets the name.** `0 swap -` compiles to a `neg` on ARM64,
+  and a `swap -` with its result in the top register ends in one on x86-64. Both are shown as
+  `\ negate`.
 - **`i` and `j` are named like a copied primitive,** though they are not on that list:
   `i` adds the two registers of the loop, `j` the two cells on top of the return stack, and
   `r@` copies the first of those. The code of `do`, `loop`, `leave` and `unloop` has no name.
@@ -116,10 +116,9 @@ Some things follow from the way names are found:
 - **A line that adds the index up in a scratch register** for an instruction further on says
   what is in the register: `\ i`, `\ i cells`, `\ i cells arr +`. What is then done with it
   has no name, such as the `add` of `i +`, unless it is a load or a store.
-- **On ARM64 every pop has a `drop` in it:** the load that makes the second item the top. After
-  a `mov` of `x20` to another register, or in front of a conditional branch, it is part of
-  something else and has no name. `dup` without its probe is how every push starts, and a push
-  that goes on to load the top register has no name either.
+- **On ARM64 an address takes two instructions,** and the name is beside the one that completes
+  it. There may be others between the two. `dis` follows what each register holds from line to
+  line, for this and for the index, as far as the next branch or place where one lands.
 
 In this loop `i @` loads into a register that is free, and what is added to is in `%r14` all
 along. The last two are `8 +loop`:
@@ -261,7 +260,7 @@ and the byte right behind a body may be the next word's cell, and is then named 
 
 **A primitive may leave neither a call nor a copy.** With a number or an address in front of
 it, it is compiled as the instructions that do its work (see "Waiting Items" in
-docs/Compiler.md), and there is no name to show for it. What it works on is named. (On x86-64 what
+docs/Compiler.md), and there is no name to show for it. What it works on is named. (What
 is worked out waits in a register, and the pushes for `4 +` and `v @` come together, at the last
 place that needs them.)
 

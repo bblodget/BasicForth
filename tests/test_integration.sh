@@ -9117,55 +9117,56 @@ dis two" | grep -F '\ ')
     dis_names() { run_forth "$dis_pre
 create v 16 allot : q [ ] ; : t $1 ;
 dis t" | sed '/^> /d' | grep -o '[\] .*' | tr '\n' ' '; }
-    # On x86-64 the words that work on items in registers are not, and have no name.
+    # The words that work on items in registers are not, and have no name.
     dis_arm=0; run_forth "$dis_pre
 dis dup" | grep -q 'x20' && dis_arm=1
-    dis_a() { if [ "$dis_arm" = 1 ] || [ "$OPT_MODE" = "off" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+    dis_a() { if [ "$dis_arm" = 1 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+    dis_o() { if [ "$OPT_MODE" = "off" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
     hw_check "dis names each primitive that was copied" \
         "$(dis_names "negate invert q abs s>d >r r> 2/ v")"  \
         '\ negate \ invert \ q \ abs \ s>d \ >r \ r> \ 2/ \ v '
-    hw_check "dis names the stack words where they are copied" \
+    hw_check "dis names the stack words where they are called" \
         "$(dis_names "dup swap over nip q rot 2drop @ * + 1+ = drop v")"  \
-        "$(dis_a '\ q \ v ' '\ dup \ swap \ over \ nip \ q \ rot \ 2drop \ @ \ * \ + \ 1+ \ = \ drop \ v ')"
-    # A `dup` with no probe is one store, and that is how every push starts.
-    if [ "$OPT_MODE" != "off" ]; then hw_check "dis tells a dup with no probe from a push" \
+        "$(dis_o '\ q \ v ' '\ dup \ swap \ over \ nip \ q \ rot \ 2drop \ @ \ * \ + \ 1+ \ = \ drop \ v ')"
+    # What waits is written out with stores, and none of those is a `dup`.
+    if [ "$OPT_MODE" != "off" ]; then hw_check "dis takes no push for a dup" \
         "$(dis_names "1+ dup 10 and dup v + dup v ! dup 5 v ! v @ 20 v 3 + @ 5000000000")"  \
-        "$(dis_a '\ v \ v \ v \ v \ v \ v \ v ' '\ 1+ \ dup \ dup \ v \ dup \ v \ dup \ v \ v \ v + 3 ')"; fi
+        "$(dis_a '\ v \ v \ v \ v \ v \ v \ v ' '\ v \ v \ v \ v \ v ')"; fi
     # The index of a loop is in registers, and j and r@ read the return stack.
     hw_check "dis tells i, j and r@ apart" \
         "$(dis_names "3 0 do 4 0 do i j r@ + + drop i dup +loop loop")"  \
-        "$(dis_a '\ i \ j \ r@ \ i \ i ' '\ i \ j \ r@ \ + \ + \ drop \ i \ dup ')"
+        "$(dis_o "$(dis_a '\ i \ j \ r@ \ i \ i ' '\ i \ j \ r@ \ i ')" '\ i \ j \ r@ \ + \ + \ drop \ i \ dup ')"
     # A word that takes i from its registers itself is on the line that has them. What
     # follows a push there is no `dup`.
     if [ "$OPT_MODE" != "off" ]; then
         # ARM64 may add the index up in a line of its own first, and that is named too.
         hw_check "dis names what a load or a store through i is" \
-            "$(dis_names "do i @ i c@ i w@ i l@ $(dis_a '2drop 2drop' "") i 2@ i ! i c! i w! i l! i 2! i +! 5 i ! 0 i c! 5 i w! 5 i l! 5 i +! 500 i +! loop")"  \
+            "$(dis_names "do i @ i c@ i w@ i l@ 2drop 2drop i 2@ i ! i c! i w! i l! i 2! i +! 5 i ! 0 i c! 5 i w! 5 i l! 5 i +! 500 i +! loop")"  \
             "$(dis_a '\ i @ \ i c@ \ i w@ \ i l@ \ i 8 + @ \ i @ \ i ! \ i c! \ i w! \ i l! \ i ! \ i 8 + ! \ i +! \ i ! \ i c! \ i w! \ i l! \ i +! \ i +! ' \
                 '\ i @ \ i c@ \ i w@ \ i l@ \ i \ i 2@ \ i ! \ i c! \ i w! \ i l! \ i \ i 2! \ i \ i +! \ i ! \ i c! \ i w! \ i l! \ i \ i +! \ i \ i +! ')"
         hw_check "dis names i where another instruction works with it" \
             "$(dis_names "do i + i i ! i < if dup i xor then dup i 2@ dup i @ v i + 1 +loop")"  \
             "$(dis_a '\ i \ i \ i ! \ i \ i \ i 8 + @ \ i @ \ i @ \ v \ i ' \
-                '\ i \ i \ i ! \ i \ dup \ i \ dup \ i \ i 2@ \ dup \ i @ \ v \ i v + ')"
+                '\ i \ i \ i ! \ i \ i \ i \ i 2@ \ i @ \ v \ i ')"
         # With a scale and an offset the line shows the whole of it.
         hw_check "dis names what a load or a store through i cells arr + is" \
             "$(dis_names "do i cells v + @ i cells v + ! 5 v i cells + ! i 2* v + w@ i 4 + @ i 4 - c! dup i 3 + c@ loop")"  \
             "$(dis_a '\ i \ i cells v + @ \ i \ i cells v + ! \ i \ i cells v + ! \ i \ i 2* v + w@ \ i 4 + @ \ i 4 - c! \ i 3 + c@ ' \
-                '\ i \ v \ i cells v + @ \ i \ v \ i cells v + ! \ i \ v \ i cells v + ! \ i \ v \ i 2* v + w@ \ i \ i 4 + @ \ i \ i 4 - c! \ dup \ i \ i 3 + c@ ')"
+                '\ i \ v \ i cells v + @ \ i \ v \ i cells v + ! \ i \ v \ i cells v + ! \ i \ v \ i 2* v + w@ \ i \ i 4 + @ \ i \ i 4 - c! \ i \ i 3 + c@ ')"
         hw_check "dis names what a two-cell word or a sum with i is" \
             "$(dis_names "do i 8 + 2@ v 3 + i cells + 2! i 2* 2* 8 + + i cells i cells ! i v + 5000000000 v i + ! i cells 5000000000 + c@ 5 i 8 + +! i 2* 2* + loop")"  \
             "$(dis_a '\ i 16 + @ \ i 8 + @ \ i \ i cells v + 3 + ! \ i cells v + 11 + ! \ i \ i 2* 2* 8 + \ i \ i cells \ i \ i cells ! \ i v + ! \ i cells 5000000000 + c@ \ i 8 + +! \ i \ i 2* 2* \ i v + ' \
-                '\ i \ i 8 + \ i 8 + 2@ \ v + 3 \ i cells v + 3 + \ i cells v + 3 + 2! \ i \ i 2* 2* \ i 2* 2* 8 + \ i \ i cells \ i \ i cells \ i cells ! \ v \ i v + \ i \ v \ i v + ! \ i cells 5000000000 + \ i cells 5000000000 + c@ \ i \ i 8 + \ i 8 + +! \ i \ i 2* 2* ')"
+                '\ i \ i 8 + 2@ \ v + 3 \ i cells v + 3 + \ i cells v + 3 + 2! \ i \ i 2* 2* \ i 2* 2* 8 + \ i \ i cells \ i cells ! \ v \ i v + \ i v + ! \ i cells 5000000000 + \ i cells 5000000000 + c@ \ i \ i 8 + +! \ i \ i 2* 2* ')"
         hw_check "dis: a push of i, and what works on that" \
             "$(dis_names "do i cells dup i + drop i begin 1+ dup until i 8 + q i cells cells loop")"  \
             "$(dis_a '\ i \ i \ i cells \ i \ i cells \ i \ i 8 + \ q \ i \ i cells ' \
-                '\ i \ cells \ dup \ i \ drop \ i \ 1+ \ dup \ i \ cell+ \ q \ i \ cells \ cells ')"
+                '\ i \ i \ i cells \ i \ i \ i 8 + \ q \ i \ i cells ')"
         # What ARM64's registers hold is followed from line to line, up to a branch. The second
         # word has no branch, so the store there is named.
         [ "$dis_arm" = 1 ] && hw_check "dis forgets at a branch what the registers held" \
             "$(dis_names 'do i 4 + @ [ $14000001 4 (code,) $F9000149 4 (code,) ] loop')$(dis_names 'do i 4 + @ [ $F9000149 4 (code,) ] loop')"  \
             '\ i \ i 4 + @ \ i \ i 4 + @ \ i ! '
-        hw_check "dis names -rot" "$(dis_names "-rot 1 2 rot")"  "$(dis_a '' '\ -rot \ rot ')"
+        hw_check "dis names -rot" "$(dis_names "-rot 1 2 rot")"  ""
     fi
     # The end of a loop: one add, and a branch back to it if that is all there is.
     hw_check "dis shows the two instructions that a loop goes round" \
@@ -13100,13 +13101,14 @@ section "Tail Calls: What Gets Compiled"
 # architectures. The words p and r are clean and not clean. (A comparison in front
 # of an if would change the size as well, and so would a primitive that is copied
 # in place, so there are none here: iv, du, mi and dr are words that call them. The
-# `[ ]` in each keeps it from being compiled in place itself. On x86-64 two numbers in
-# a row are pushed in 5 bytes less than one by one, which is allowed for: tj_push2.)
+# `[ ]` in each keeps it from being compiled in place itself. Two numbers in a row are
+# pushed in 5 bytes less than one by one on x86-64, and on ARM64 in one instruction less,
+# which is allowed for: tj_push2.)
 case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
-tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=0
+tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=1
 tj_pre=': p [ ] 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : iv [ ] invert ; : du [ ] dup ; : mi [ ] 1- ; : dr [ ] drop ;
 : mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
@@ -13779,7 +13781,7 @@ lsz 'i !'           14 12
 lsz 'i c!'          14 12
 lsz 'i w!'          15 12
 lsz 'i l!'          14 12
-lsz 'i 2!'          24 16
+lsz 'i 2!'          24 20
 lsz 'i +!'          14 24
 lsz '0 i !'          8  4
 lsz '0 i c!'         4  4
@@ -13830,7 +13832,7 @@ lsz '7 v i + c!'     8 20
 lsz 'i v i cells + !'  16 20
 lsz 'i 1+ v i cells + !'  17 24
 lsz '7 v i cells + +!'  13 28
-lsz 'v i cells + 2!'  35 28
+lsz 'v i cells + 2!'  35 32
 lsz 'i cells +'     14 16
 lsz 'i 1+ ='        22 20
 lsz 'i i !'          8  8
@@ -13841,7 +13843,7 @@ lsz 'i -'           10 12
 lsz 'i and'         10 12
 lsz 'i *'           11 12
 lsz 'i ='           21 16
-lsz 'i i +'         17 16
+lsz 'i i +'         17 12
 lsz 'i dup'         19 12
 lsz 'i negate'      14 12
 wx "a known step: what +loop adds"  "$wz_pre
@@ -13851,7 +13853,7 @@ wx "a known step: what +loop adds"  "$wz_pre
     "$([ $wk_arch = arm64 ] && echo '100 100 100 112' || echo '100 103 100 109')"
 wx "2@ and 2! with a known address: what is compiled"  "$wz_pre
 : a v 2@ ; (code-here) ' a - empty - 100 + . : b v 2! ; (code-here) ' b - empty - 100 + ." \
-    "$([ $wk_arch = arm64 ] && echo '120 120' || echo '125 129')"
+    "$([ $wk_arch = arm64 ] && echo '120 124' || echo '125 129')"
 wx "with the switch off i does not wait"  "$wz_pre
 0 (optimize) ! : e do loop ; (code-here) ' e - constant e#
 : a do i loop ; (code-here) ' a - e# - : b do dup loop ; (code-here) ' b - e# - : c do i @ loop ; (code-here) ' c - e# -
@@ -14037,46 +14039,44 @@ wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecim
 # for the opposite of what the word asks.
 for w in '= 85 1' '<> 84 0' '< 8d a' '> 8e d' '<= 8f c' '>= 8c b' 'u< 83 2' 'u<= 87 8' 'u>= 82 3' 'u> 86 9'; do
     set -- $w
-    wcode "$1 if then"        "4d3937 4d8b7708 4d8d7f10 0f${2}00000000"   "aa1403ea a8c15269 eb0a013f 5400002$3"
+    wcode "$1 if then"        "4d3937 4d8b7708 4d8d7f10 0f${2}00000000"   "f9400261 eb14003f a8c1527f 5400002$3"
     wcode "5 $1 if then"      "4983fe05 4d8b37 4d8d7f08 0f${2}00000000"          "f100169f f8408674 5400002$3"
 done
-wcode '0= if then'            "4d85f6 4d8b37 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
-wcode '0<> if then'           "4d85f6 4d8b37 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
+wcode '0= if then'            "4d85f6 4d8b37 4d8d7f08 0f8500000000"            "f100029f f8408674 54000021"
+wcode '0<> if then'           "4d85f6 4d8b37 4d8d7f08 0f8400000000"            "f100029f f8408674 54000020"
 wcode '0< if then'            "4d85f6 4d8b37 4d8d7f08 0f8d00000000"            "f100029f f8408674 5400002a"
 wcode '0> if then'            "4d85f6 4d8b37 4d8d7f08 0f8e00000000"            "f100029f f8408674 5400002d"
-wcode '0 = if then'           "4d85f6 4d8b37 4d8d7f08 0f8500000000"            "aa1403e9 f8408674 b5000029"
-wcode '0 <> if then'          "4d85f6 4d8b37 4d8d7f08 0f8400000000"            "aa1403e9 f8408674 b4000029"
+wcode '0 = if then'           "4d85f6 4d8b37 4d8d7f08 0f8500000000"            "f100029f f8408674 54000021"
+wcode '0 <> if then'          "4d85f6 4d8b37 4d8d7f08 0f8400000000"            "f100029f f8408674 54000020"
 wcode '0 u< if then'          "4d85f6 4d8b37 4d8d7f08 0f8300000000"            "f100029f f8408674 54000022"
 wcode '-5 < if then'          "4983fefb 4d8b37 4d8d7f08 0f8d00000000"            "b100169f f8408674 5400002a"
 wcode '1000 < if then'        "4981fee8030000 4d8b37 4d8d7f08 0f8d00000000"      "f10fa29f f8408674 5400002a"
 wcode '5000 < if then'        "4981fe88130000 4d8b37 4d8d7f08 0f8d00000000"      "d282710a eb0a029f f8408674 5400002a"
 wcode '$123456789 < if then'  "48b98967452301000000 4c3bf1 4d8b37 4d8d7f08 0f8d00000000"  "d28cf12a f2a468aa f2c0002a eb0a029f f8408674 5400002a"
-wcode 'begin < while repeat'  "4d3937 4d8b7708 4d8d7f10 0f8d05000000 e9eaffffff"   "aa1403ea a8c15269 eb0a013f 5400004a 17fffffc"
+wcode 'begin < while repeat'  "4d3937 4d8b7708 4d8d7f10 0f8d05000000 e9eaffffff"   "f9400261 eb14003f a8c1527f 5400004a 17fffffc"
 wcode 'begin 5 < while repeat' "4983fe05 4d8b37 4d8d7f08 0f8d05000000 e9eaffffff"         "f100169f f8408674 5400004a 17fffffd"
-wcode 'begin 0= while repeat' "4d85f6 4d8b37 4d8d7f08 0f8505000000 e9ebffffff"          "aa1403e9 f8408674 b5000049 17fffffd"
-wcode 'begin < until'         "4d3937 4d8b7708 4d8d7f10 0f8defffffff"     "aa1403ea a8c15269 eb0a013f 54ffffaa"
+wcode 'begin 0= while repeat' "4d85f6 4d8b37 4d8d7f08 0f8505000000 e9ebffffff"          "f100029f f8408674 54000041 17fffffd"
+wcode 'begin < until'         "4d3937 4d8b7708 4d8d7f10 0f8defffffff"     "f9400261 eb14003f a8c1527f 54ffffaa"
 wcode 'begin 5 < until'       "4983fe05 4d8b37 4d8d7f08 0f8defffffff"            "f100169f f8408674 54ffffca"
-wcode 'begin 0= until'        "4d85f6 4d8b37 4d8d7f08 0f85f0ffffff"            "aa1403e9 f8408674 b5ffffc9"
+wcode 'begin 0= until'        "4d85f6 4d8b37 4d8d7f08 0f85f0ffffff"            "f100029f f8408674 54ffffc1"
 wcode '5 < ( so ) if then'    "4983fe05 4d8b37 4d8d7f08 0f8d00000000"            "f100169f f8408674 5400002a"
 # A plain flag, and a comparison with something in between, are what they were.
-wcode 'if then'               "4d85f6 4d8b37 4d8d7f08 0f8400000000"       "aa1403e9 f8408674 b4000029"
+wcode 'if then'               "4d85f6 4d8b37 4d8d7f08 0f8400000000"       "f100029f f8408674 54000020"
 wcode '5 < [ ] if then'       "498b07 4983fe05 410f9cc6 450fb6f6 49f7de 4d85f6 4d8b37 4d8d7f08 0f8400000000" \
-                              "f940027f f100169f da9fa3f4 aa1403e9 f8408674 b4000029"
+                              "f940027f f100169f da9fa3f4 f100029f f8408674 54000020"
 # `of` is `over = if drop`, with a drop and a compare and branch laid down in place.
 wcode 'case of endof endcase' \
     "498b4708 4d3b37 4d8b37 4d8d7f08 0f850c000000 4d8b37 4983c708 e907000000 4d8b37 4983c708" \
-    "f940067f f81f8e74 f9400674 aa1403ea a8c15269 eb0a013f 54000061 f8408674 14000002 f8408674"
+    "f940067f f9400261 eb01029f f8408674 54000061 f8408674 14000002 f8408674"
 wsame() { wx "the same code: $1"  "$wc_pre
 : t1 $1 ; (code-here) ' t1 - constant #1 : t2 $2 ; (code-here) ' t2 - constant #2 ' t1 #1 ' t2 #2 compare . #1 0<> ."  "0 -1"; }
 wsame 'case 1 of 10 endof endcase'       '1 over = if drop 10 else drop then'
 wsame 'case 1 of 10 endof 2 of 20 endof negate endcase' \
       '1 over = if drop 10 else 2 over = if drop 20 else negate drop then then'
-# x86-64 writes what waits out in front of endcase, as it does at a `[`, and ARM64 has
-# nothing to write out there.
-w='[ ]'; [ $wk_arch = arm64 ] && w=
-wsame 'dup case 1 of 1+ endof 1+ endcase'  "dup 1 over = if drop 1+ else 1+ $w drop then"
+# What waits is written out in front of endcase, as it is at a `[`.
+wsame 'dup case 1 of 1+ endof 1+ endcase'  'dup 1 over = if drop 1+ else 1+ [ ] drop then'
 wsame '1+ 5 case of negate endof endcase' '1+ 5 over = if drop negate else drop then'
-wsame '5 case 5 of 1 endof 2 swap endcase' "5 5 over = if drop 1 else 2 swap $w drop then"
+wsame '5 case 5 of 1 endof 2 swap endcase' '5 5 over = if drop 1 else 2 swap [ ] drop then'
 # A program that runs `of` may have a branch land in front of it, so there it goes by
 # nothing that is known. A word of a program's that ends in front of it does the same.
 wx "the same code: of, run by a program"  "$wc_pre
@@ -14084,7 +14084,7 @@ wx "the same code: of, run by a program"  "$wc_pre
 : m2 5 postpone literal 6 postpone literal ; immediate
 : t1 case m1 endof endcase ; (code-here) ' t1 - constant #1 : t2 case m2 of endof endcase ; (code-here) ' t2 - constant #2 ' t1 #1 ' t2 #2 compare . #1 0<> ."  "0 -1"
 # The sizes x86-64 and ARM64 come to, less those of an empty definition.
-wsz 'case 5 of endof endcase'   32 48
+wsz 'case 5 of endof endcase'   32 24
 wsz '5 < depth'                 22 12
 # A call that a branch lands behind stays a call, and one that exit or the end
 # follows directly is a jump.
@@ -14259,17 +14259,19 @@ hw_check "the code space is full in the middle of a copy, at 33 places" \
 section "Copied Primitives: What Gets Compiled"
 # =========================================================================
 # The code of a definition that holds one of them is the primitive's, byte for
-# byte, and this long: x86-64 first, then ARM64. On x86-64 some are not: the return stack
-# words, whose first instructions differ for want of a return address, and most of the words
-# that take their operands from registers (docs/Compiler.md), which have a shape of their own.
-wcp=('dup 10 8' 'drop 7 4' 'swap 13 16' 'over 15 12' '+ 11 12' '- 14 12' 'negate 6 8' '@ 6 8' '! 18 12' '+! 18 20'
-     '2! 26 16' '2@ 17 12' 'c@ 7 8' 'c! 18 12' '* 12 12' '1+ 7 8' '1- 7 8' 'abs 14 12' 'min 20 16' 'max 20 16'
+# byte, and this long: x86-64 first, then ARM64. Some are not: most of the words that
+# take their operands from registers (docs/Compiler.md), which have a shape of their own, and
+# on x86-64 the return stack words, whose first instructions differ for want of a return
+# address.
+wcp=('dup 10 8' 'drop 7 4' 'swap 13 16' 'over 15 12' '+ 11 12' '- 14 12' 'negate 6 8' '@ 6 8' '! 18 16' '+! 18 24'
+     '2! 26 20' '2@ 17 12' 'c@ 7 8' 'c! 18 16' '* 12 12' '1+ 7 8' '1- 7 8' 'abs 14 12' 'min 20 16' 'max 20 16'
      '= 22 16' '<> 22 16' '< 22 16' '> 22 16' '<= 22 16' '>= 22 16' '0= 10 12' '0<> 13 12' '0< 7 8' '0> 17 12'
-     'and 11 12' 'or 11 12' 'xor 11 12' 'invert 6 8' 'rot 21 16' '-rot 21 16' 'nip 8 4' 'tuck 19 16' '2dup 19 12' '2drop 8 4'
+     'and 11 12' 'or 11 12' 'xor 11 12' 'invert 6 8' 'rot 21 16' '-rot 21 16' 'nip 8 4' 'tuck 19 12' '2dup 19 12' '2drop 8 4'
      'pick 12 16' 's>d 14 12' 'um* 16 20' 'm* 16 20' 'lshift 16 12' 'rshift 16 12' '2/ 6 8' '2* 6 8' 'cells 7 8' 'cell+ 7 8'
-     'u< 14 16' 'u<= 22 16' 'u>= 17 16' 'u> 22 16' 'w@ 7 8' 'w! 19 12' 'l@ 6 8' 'l! 18 12'
+     'u< 14 16' 'u<= 22 16' 'u>= 17 16' 'u> 22 16' 'w@ 7 8' 'w! 19 16' 'l@ 6 8' 'l! 18 16'
      '>r 9 8' 'r> 9 8' 'r@ 11 8' '2>r 13 16' '2r> 14 16' '2r@ 20 16')
 wcp_own=' + - ! +! 2! c! * = <> < > <= >= 0= 0<> 0> and or xor rot -rot tuck 2dup u< u<= u>= u> w! l! swap 2@ '
+[ $wk_arch = arm64 ] && wcp_own=' + - ! +! 2! c! * = <> < > <= >= and or xor rot -rot tuck u< u<= u>= u> w! l! swap 2@ '
 wcp_src="$wk_pre
 true (optimize) !"
 for w in "${wcp[@]}"; do wcp_src="$wcp_src
@@ -14277,20 +14279,20 @@ s\" ${w%% *}\" copied?"; done
 wcp_out=$(run_forth "$wcp_src" | sed '/^> /d')
 for w in "${wcp[@]}"; do
     read -r w wcp_n wcp_arm <<< "$w"
-    wcp_as=same; [[ $wk_arch = x86 && ( $w =~ ^2?(\>r|r[\>@])$ || $wcp_own = *" $w "* ) ]] && wcp_as=DIFFERS
+    wcp_as=same; [[ $wcp_own = *" $w "* || ( $wk_arch = x86 && $w =~ ^2?(\>r|r[\>@])$ ) ]] && wcp_as=DIFFERS
     [ $wk_arch = arm64 ] && wcp_n=$wcp_arm
     hw_check "copied, not called: $w"  "$(awk -v w="$w:" 'index($0, w) == 1' <<< "$wcp_out")"  "$w:$wcp_n $wcp_as"
 done
 # Beside other things: the sizes add up, less those of an empty definition.
-wsz 'dup *'                     7 16
-wsz 'dup * dup'                 14 20
-wsz '5 swap'                    14 24
+wsz 'dup *'                     7 8
+wsz 'dup * dup'                 14 12
+wsz '5 swap'                    14 12
 wsz '4 + dup'                   14 12
 wsz 'dup 4 +'                   14 12
-wsz 'dup v !'                   10 24
+wsz 'dup v !'                   10 12
 wsz '= drop'                    26 20
 wsz '= 0= drop'                 33 28
-wsz 'dup if drop then'          19 24
+wsz 'dup if drop then'          19 12
 wsz 'dup exit dup'              21 24
 wsz 'recurse dup'               15 12
 wsz '[ '\'' dup compile, ] dup' 15 12
@@ -14395,13 +14397,13 @@ wkn "a number compiled by a program"  'l 1+'                        20 16
 wkn "no code by hand"                 'dup [ 0 0 (code,) ] 1+'      17 16
 wkn "the end of a typed line"         'dup
 1+'                                                                     17 16
-wkn "after if"                        'dup if 1+ then'              16 24
-wkn "after if, and then"              'dup if 1+ then 1+'           23 32
-wkn "after a comparison and if"       '2dup < if + then'            20 36
-wkn "after while"                     'begin dup while 1- repeat'   21 28
-wkn "after until"                     'begin dup until 1-'          16 24
-wkn "in a loop, with i"               '0 do i 1+ drop loop'         64 64
-wkn "in a loop, with i written out"   '0 do i [ ] 1+ drop loop'     85 68
+wkn "after if"                        'dup if 1+ then'              16 12
+wkn "after if, and then"              'dup if 1+ then 1+'           23 20
+wkn "after a comparison and if"       '2dup < if + then'            20 24
+wkn "after while"                     'begin dup while 1- repeat'   21 16
+wkn "after until"                     'begin dup until 1-'          16 12
+wkn "in a loop, with i"               '0 do i 1+ drop loop'         64 48
+wkn "in a loop, with i written out"   '0 do i [ ] 1+ drop loop'     85 64
 wkn_dir="$(mktemp -d)"
 printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "$wkn_dir/lines.fs"
 wx "is dup known to 1+: the end of a line of a file"  "$wz_pre
@@ -14411,9 +14413,9 @@ rm -rf "$wkn_dir"
 # =========================================================================
 section "Stack Items In Registers"
 # =========================================================================
-# On x86-64 the compiler knows where the items on top of the stack are, and has them in
+# The compiler knows where the items on top of the stack are, and has them in
 # registers between two boundaries (docs/Compiler.md, "Items In Registers"). What a program
-# sees of that is nothing, on either architecture and with the switch off.
+# sees of that is nothing, and the switch turned off changes nothing.
 
 # --- random phrases, with optimizations and without ---
 # tests/block_cases.py says what is in them. The seeds are fixed.
@@ -14452,6 +14454,25 @@ stm 'w @ rot w @ -rot w @'      11 '1 2 3 4 5 6 8 9 9 7 9'
 # --- in the middle of a block ---
 stx() { wx "in the middle of a block: $1" "variable v 40 v !
 $2"  "$3"; }
+stx "a result that is tested, and stays"  ': t 2dup - dup if 1+ else 1- then ; 4 4 t . . . 5 4 t . . .'  "-1 4 4 2 4 5"
+stx "a result that is tested, and wanted with something added, twice" \
+    ': t 2dup + dup 1+ dup rot if 5 else 6 then ; 3 -3 t . . . . .'  "6 1 1 -3 3"
+stx "answers of two items, with the queue full" \
+    ': t 1 2 3 4 5 6 7 8 s>d s>d s>d s>d s>d s>d s>d s>d ; t . . . . . . . . . . . depth .'  "0 0 0 0 0 0 0 0 8 7 6 5"
+# So many are off the stack that no pair of cells can be reached, and then no cell at all.
+stx "80 drops"                ': many 0 do i loop ; : d8 2drop 2drop 2drop 2drop 2drop 2drop 2drop 2drop ;
+: t d8 d8 d8 d8 d8 - ; 100 many t . . depth .'  "-1 17 17"
+stx "80 drops, and rot"       ': many 0 do i loop ; : d8 2drop 2drop 2drop 2drop 2drop 2drop 2drop 2drop ;
+: t d8 d8 d8 d8 d8 rot ; 100 many t . . . . depth .'  "17 19 18 16 16"
+stx "640 drops"               ': many 0 do i loop ; : d8 2drop 2drop 2drop 2drop 2drop 2drop 2drop 2drop ;
+: t d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 d8 - ;
+700 many t . . depth .'  "-1 57 57"
+stx "drops behind the last load, all known to be there" \
+    ': many 0 do i loop ; : d8 2drop 2drop 2drop 2drop 2drop 2drop 2drop 2drop ;
+: t 40 pick + v ! d8 d8 2drop 5 ; 50 many t . . . v @ . depth .'  "5 14 13 58 13"
+stx "drops behind a branch on a copy, all known to be there" \
+    ': t over 5 < if drop drop 7 then ; 1 2 3 t . . depth . 1 9 3 t . . . depth .'  "7 1 0 3 9 1 0"
+stx "a comparison with what is under it from the stack"  ': t dup * = if 5 then ; 1 7 9 3 t . . 7 8 3 t . depth .'  "5 7 7 1"
 stx "depth"                   ': t 5 v @ swap depth . . . ; t'  "2 5 40"
 stx ".s"                      ': t 5 v @ over + swap .s 2drop ; t'  "<2> 45 5"
 stx "a fault, with a store in front of it and one behind" \
@@ -14485,39 +14506,65 @@ t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
 hw_check "a worker and this thread run the same block"  "$st_thr"  "-1 -1"
 
 # --- what gets compiled ---
-if [ $wk_arch = x86 ]; then
-    # `over +` is a probe and an ADD with a cell, and so on.
-    wcode 'over +'                    "498b4708 4d0337"  ""
-    wcode 'swap -'                    "498b4708 4d2b37 4983c708"  ""
-    wcode 'dup *'                     "498b07 4d0faff6"  ""
-    wcode 'over over < if swap then'  "498b4708 4d3937 0f8d09000000 498b17 4d8937 4c8bf2"  ""
-    wcode 'swap drop'                 "498b4708 4983c708"  ""
-    wcode 'dup drop'                  "498b07"  ""
-    wcode 'drop 1'                    "4d8b37 41be01000000"  ""
-    wcode 'rot + swap'                "498b4710 4d037708 4d897708 4d8b37 4983c708"  ""
-    # ADD and MOV: a sum that two items share is worked out once.
-    wcode '1+ dup'                    "498b07 4983ef08 4983c601 4d8937"  ""
-    # Each a compare with the operand where it is: a cell with a register, and a number.
-    wcode '1 = if then'               "4983fe01 4d8b37 4d8d7f08 0f8500000000"  ""
-    wcode 'swap 5 < if then'          "498b4708 49833f05 4d8d7f08 0f8d00000000"  ""
-    # Nothing is pushed in front of a compare that only looks, and the two ways out of FIB are
-    # one MOV and one SUB.
-    wcode 'dup 2 < if drop 1 else dup 1- recurse swap 2 - recurse + then' \
-        "498b07 4983fe02 0f8d0b000000 41be01000000 e931000000
-         498b07 4983ef08 4d8937 4983ee01 e8d5ffffff
-         498b4708 498b37 4d8937 4c8d76fe e8c2ffffff 498b4708 4d0337 4983c708"  ""
-    # The inner loop of a bubble sort: six instructions round it, and ten if it swaps.
-    wcode 'do i 2@ > if i 2@ swap i 2! then 8 +loop' \
-        "4c89f0 498b17 4d8b7708 4983c710 4839c2 0f8440000000 55 53 4889d5 480fbafd3f 4889c3 4829eb
-         488b742b08 488b3c2b 483bf7 0f8e12000000
-         488b742b08 488b3c2b 4889342b 48897c2b08
-         4883c308 0f81d2ffffff 5b 5d"  ""
-    # Two squares that are added and compared: the first is worked out in %r14.
-    wcode '$4000000000000 + 14 rshift $1000000000 - swap dup * + 65536 >' \
-        "498b07 48b80000000000000400 4c03f0 49c1ee0e 48b80000000010000000 4c2bf0
-         498b4708 498b37 480faff6 4c03f6 4981fe00000100 410f9fc6 450fb6f6 49f7de 4983c708"  ""
-fi
-
+# `over +` is a probe and an ADD with a cell, and so on. ARM64 loads the cell first.
+wcode 'over +'                    "498b4708 4d0337"  "f940067f f9400261 8b010294"
+wcode 'swap -'                    "498b4708 4d2b37 4983c708"  "f940067f f8408661 cb010294"
+wcode 'dup *'                     "498b07 4d0faff6"  "f940027f 9b147e94"
+wcode 'over over < if swap then'  "498b4708 4d3937 0f8d09000000 498b17 4d8937 4c8bf2" \
+    "f940067f f9400261 eb14003f 5400008a f940026c f9000274 aa0c03f4"
+# X19 goes along with the last instruction that has to do with a cell, if that can be.
+wcode 'swap drop'                 "498b4708 4983c708"  "f8408e7f"
+wcode 'dup drop'                  "498b07"  "f940027f"
+wcode 'drop 1'                    "4d8b37 41be01000000"  "f9400274 d2800034"
+wcode 'drop drop'                 "4d8b37 4d8b7708 4983c710"  "f9400274 a8c1527f"
+wcode 'drop drop drop'            "4d8b37 4d8b7708 4d8b7710 4983c718"  "f9400274 f9400674 f9400a74 91006273"
+wcode 'rot + swap'                "498b4710 4d037708 4d897708 4d8b37 4983c708" \
+    "f9400a7f f9400661 8b010294 f9000674 f8408674"
+# ADD and MOV: a sum that two items share is worked out once.
+wcode '1+ dup'                    "498b07 4983ef08 4983c601 4d8937"  "f940027f 91000694 f81f8e74"
+# Each a compare with the operand where it is: a cell with a register, and a number.
+wcode '1 = if then'               "4983fe01 4d8b37 4d8d7f08 0f8500000000"  "f100069f f8408674 54000021"
+wcode 'swap 5 < if then'          "498b4708 49833f05 4d8d7f08 0f8d00000000"  "f940067f f8408661 f100143f 5400002a"
+# On ARM64 a branch tests a register itself, if that is not written over in front of it.
+wcode 'dup 0= if 1+ then'         "498b07 4d85f6 0f8504000000 4983c601"  "f940027f b5000054 91000694"
+wcode '2dup - if drop then'       "498b4708 498b37 492bf6 4885f6 0f8407000000 4d8b37 4983c708" \
+    "f940067f f9400261 cb140021 b4000041 f8408674"
+wcode '2dup * dup if 1+ then'     "498b4708 498b37 490faff6 4885f6 4d8d7ff8 4d8937 4c8bf6 0f8404000000 4983c601" \
+    "f940067f f9400261 9b147c21 f81f8e74 aa0103f4 b4000041 91000694"
+# Fewer than three registers are free for the last one. Everything is written out in front of it.
+wcode 'tuck * 2dup + 2dup + 2dup + 2dup + over @ 1+' \
+    "498b4708 498b37 490faff6 498bfe 4803fe 4c8bc6 4c03c7 4c8bcf 4d03c8 4983ef18 4d897718 49897710 49897f08 4d8907 4d8bf1 498b37 4903f6 498b3e 4983ef10 4d897708 498937 4c8d7701" \
+    "f940067f f9400261 9b147c21 8b010282 8b020023 8b030044 8b040065 a9bd9265 a9010a63 a9025261 f9400094 91000694"
+# Two cells beside each other are loaded or stored by one instruction there.
+wcode '2dup'                      "498b4708 4983ef10 4d897708 498b4710 498907"  "f940067f f9400269 a9bf5269"
+wcode '2dup 5'                    "498b4708 4983ef18 4d897710 498b4718 49894708 4d8937 41be05000000" \
+    "f940067f f81e8e74 f9400e69 a900d269 d28000b4"
+# Nothing is pushed in front of a compare that only looks, and the two ways out of FIB are
+# one MOV and one SUB.
+wcode 'dup 2 < if drop 1 else dup 1- recurse swap 2 - recurse + then' \
+    "498b07 4983fe02 0f8d0b000000 41be01000000 e931000000
+     498b07 4983ef08 4d8937 4983ee01 e8d5ffffff
+     498b4708 498b37 4d8937 4c8d76fe e8c2ffffff 498b4708 4d0337 4983c708" \
+    "f940027f f1000a9f 5400006a d2800034 1400000d
+     f940027f f81f8e74 d1000694 97fffff7
+     f940067f f9400261 f9000274 d1000834 97fffff2 f940067f f8408661 8b140034"
+# The inner loop of a bubble sort: six instructions round it, and ten if it swaps. ARM64
+# adds the index up for each pair, and that makes six and ten too.
+wcode 'do i 2@ > if i 2@ swap i 2! then 8 +loop' \
+    "4c89f0 498b17 4d8b7708 4983c710 4839c2 0f8440000000 55 53 4889d5 480fbafd3f 4889c3 4829eb
+     488b742b08 488b3c2b 483bf7 0f8e12000000
+     488b742b08 488b3c2b 4889342b 48897c2b08
+     4883c308 0f81d2ffffff 5b 5d" \
+    "aa1403e9 a8c1526a eb0a013f 540001e0 a9bf73fb d241015c cb1c013b
+     8b1c036b a9400961 eb01005f 540000ad
+     8b1c036b a9400961 8b1c036b a9000562
+     b100237b 54fffee7 a8c173fb"
+# Two squares that are added and compared: the first is worked out in the top's register.
+wcode '$4000000000000 + 14 rshift $1000000000 - swap dup * + 65536 >' \
+    "498b07 48b80000000000000400 4c03f0 49c1ee0e 48b80000000010000000 4c2bf0
+     498b4708 498b37 480faff6 4c03f6 4981fe00000100 410f9fc6 450fb6f6 49f7de 4983c708" \
+    "f940027f d2e0008a 8b0a0294 d34efe94 d2c0020a cb0a0294
+     f940067f f8408661 9b017c21 8b010294 f140429f da9fd3f4"
 # =========================================================================
 section "Short Words: Results"
 # =========================================================================

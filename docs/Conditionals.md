@@ -441,20 +441,14 @@ OF compiles what `over = if drop` does:
 2. a compare and a branch forward, as one — skip to after ENDOF if there is no match
 3. `drop` — on match, remove the selector
 
-There is no call and no flag. `case 5 of endof endcase` in full. On x86-64 the `over` and the 5
+There is no call and no flag. `case 5 of endof endcase` in full. The `over` and the 5
 are no more than what the compare works on:
 
 ```
 x86-64                               ARM64
-  mov  (%r15),%rax                     str  x20, [x19,#-8]!     \ 5
-  cmp  $5,%r14                         mov  x20, #5
-  jne  1f                              ldr  xzr, [x19,#8]       \ of: over
-                                       str  x20, [x19,#-8]!
-                                       ldr  x20, [x19,#8]
-                                       mov  x10, x20            \     = if
-                                       ldp  x9, x20, [x19], #16
-                                       cmp  x9, x10
-                                       b.ne 1f
+  mov  (%r15),%rax                     ldr  xzr, [x19]          \ 5 of
+  cmp  $5,%r14                         cmp  x20, #5
+  jne  1f                              b.ne 1f
   mov  (%r15),%r14                     ldr  x20, [x19], #8      \     drop
   add  $8,%r15
   jmp  2f                              b    2f                  \ endof

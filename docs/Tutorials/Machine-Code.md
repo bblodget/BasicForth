@@ -39,9 +39,9 @@ listing, one machine instruction to a line. It is a short one.
 
 On x86-64 it is normally two instructions that do the work and a `ret`. The first only sees
 that there is a number on the stack. The second is `imul %r14,%r14`: the top number, times
-itself. On ARM64 it is four, with a `nop` before and after them (in a longer word an `stp`
-and an `ldp` there save the return address and restore it), and `\ dup` and `\ *` stand
-beside the first of each word's.
+itself. On ARM64 it is the same two, and the second is `mul x20, x20, x20`. There is a `nop`
+before and after them: in a longer word an `stp` and an `ldp` there save the return address
+and restore it.
 
 That's the whole word. `next`.
 
@@ -52,11 +52,10 @@ going to them and coming back would cost more than the work they do, so it
 put the instructions that do their work into `sq`. Your definition *is* a
 machine-code subroutine, run by the CPU directly.
 
-On ARM64 those are the instructions of `dup` and then of `*`. On x86-64 the compiler goes a
-step further. It knows that a `dup` only says *the same number once more*, so it lays down
+The compiler goes a step further. It knows that a `dup` only says *the same number once more*, so it lays down
 nothing for it, and lets the multiply use that number twice.
 
-Try one whose instructions are a plain copy on both:
+Try one whose instructions are a plain copy:
 
     : flip  negate invert ;
     dis flip
