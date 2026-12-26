@@ -14425,7 +14425,7 @@ section "Stack Items In Registers"
 
 # --- random phrases, with optimizations and without ---
 # tests/block_cases.py says what is in them. The seeds are fixed.
-for w in 'results 1500' 'deep 300' 'moves 700' 'faults 800'; do
+for w in 'results 1500' 'deep 300' 'moves 700' 'faults 800' 'loops 1000' 'loopfaults 1000'; do
     # shellcheck disable=SC2086
     st_src=$(python3 "$REPO_ROOT/tests/block_cases.py" source $w)
     # shellcheck disable=SC2086
@@ -14718,8 +14718,8 @@ wcode '2dup do loop' \
     "f940067f f9400261 aa1403e2 eb01005f 540000e0 a9bf73fb d241003c cb1c005b b100077b 54ffffe7 a8c173fb"
 # In the loop the registers of the two are free again.
 wcode '2dup do over + swap 1+ swap loop' \
-    "498b4708 498b37 498bfe 483bf7 0f842d000000 55 53 488bee 480fbafd3f 488bdf 4829eb
-     498b4708 4d0337 498b37 488d4601 498907 4883c301 0f81e5ffffff 5b 5d" \
+    "498b4708 498b37 498bfe 483bf7 0f8429000000 55 53 488bee 480fbafd3f 488bdf 4829eb
+     498b37 4c03f6 4883c601 4883c301 0f81efffffff 498937 5b 5d" \
     "f940067f f9400261 aa1403e2 eb01005f 54000180 a9bf73fb d241003c cb1c005b
      f940067f f9400261 8b010294 91000429 f9000269 b100077b 54ffff47 a8c173fb"
 # The inner loop of a bubble sort: six instructions round it, and ten if it swaps. ARM64
@@ -14739,6 +14739,177 @@ wcode '$4000000000000 + 14 rshift $1000000000 - swap dup * + 65536 >' \
      498b4708 498b37 480faff6 4c03f6 4981fe00000100 410f9fc6 450fb6f6 49f7de 4983c708" \
     "f940027f d2e0008a 8b0a0294 d34efe94 d2c0020a cb0a0294
      f940067f f8408661 9b017c21 8b010294 f140429f da9fd3f4"
+# =========================================================================
+section "Items Carried Round a Loop"
+# =========================================================================
+# A counted loop whose body is one block has its items in registers from one round to the
+# next (docs/Compiler.md, "Items Carried Round a Loop"). What a program gives is the same.
+wca() { wx "carried: $1" "variable v variable w 9 w ! 5 value u : called 1 drop ; : m ; immediate
+create a 11 , 22 , 33 , 44 , 55 ,
+$2"  "$3"; }
+wca "one below the top"              ': t 5 0 do swap 1+ swap loop ; 10 20 t . .'                "20 15"
+wca "two that change places"         ': t 5 0 do swap loop ; : u 4 0 do swap loop ; 1 2 t . . 1 2 u . .'  "1 2 2 1"
+wca "three in a circle"              ': t 0 do rot loop ; 1 2 3 1 t . . . 1 2 3 2 t . . . 1 2 3 3 t . . .'  "1 3 2 2 1 3 3 2 1"
+wca "two circles, and one that stays" ': t 3 0 do 2swap swap 2swap swap loop ; 9 1 2 3 4 t .s'  "<5> 9 2 1 4 3"
+wca "four, two and two"              ': t 3 0 do 2swap swap 2swap swap loop ; 1 2 3 4 t .s'      "<4> 2 1 4 3"
+wca "four, by twos"                  ': t 3 0 do 2swap loop ; 1 2 3 4 t .s'                       "<4> 3 4 1 2"
+wca "a circle with a sum on the way" ': t 3 0 do 1+ rot 10 + loop ; 100 200 300 t .s'             "<3> 111 211 311"
+wca "one item in two places"         ': t 3 0 do nip dup 1+ loop ; 1 2 t . .'                    "5 4"
+wca "fibonacci"                      ': t 0 1 rot 0 do over + swap loop drop ; 10 t . 50 t .'     "55 12586269025"
+wca "the index in a cell"            ': t 5 0 do nip i swap loop ; 7 8 t . .'                     "8 4"
+wca "the index on top"               ': t 5 0 do drop i cells 3 + loop ; 7 8 t . .'               "35 7"
+wca "an index too wide for an offset" ': t 3 0 do 2drop i 5000000000 + i 7000000000 + loop ; 7 8 t . .'  "7000000002 5000000002"
+wca "numbers in both"                ': t 3 0 do 2drop 5000000000 -7 loop ; 7 8 t . .'            "-7 5000000000"
+wca "an address in a cell"           ': t 3 0 do nip a cell+ swap loop ; 7 8 t . @ .'             "8 22"
+wca "a flag in a cell"               ': t 3 0 do nip i 2 = swap loop ; 7 8 t . . : u 2 0 do 1+ dup 9 = loop ; 7 u . . .'  "8 -1 0 1 8"
+wca "a comparison left at the end"   ': t 2 0 do drop i 1 < loop ; 7 t . : u 2 0 do drop i 1 = loop ; 7 u .'  "0 -1"
+wca "a load left at the end"         ': t 5 0 do drop a i cells + @ loop ; 7 t . : u 5 0 do nip a i cells + @ swap loop ; 7 8 u . .'  "55 8 55"
+wca "addresses that go up"           ': t 0 5 0 do >r over @ over @ * r> + >r swap cell+ swap cell+ r> loop nip nip ; a a t .'  "6655"
+wca "a list that is followed"        'create c 3 , create b c , create d b , : t 3 0 do @ loop ; d t . : u 2 0 do swap @ swap loop ; d 1 u . @ .'  "3 1 3"
+wca "deep, by pick"                  ': t 3 0 do 4 pick + loop ; 1 2 3 4 5 t .s'                  "<5> 1 2 3 4 8"
+wca "a deep one read and changed"    ': t 3 0 do 3 pick + 2swap 1+ 2swap loop ; 1 2 3 4 t .s'     "<4> 1 5 3 7"
+wca "more than there are registers"  ': t 2 0 do 1+ 2swap 1+ 2swap 5 pick + 6 pick + swap 7 pick + swap loop ; 1 2 3 4 5 6 7 8 t .s'  "<8> 1 2 3 4 5 8 9 20"
+wca "a register too few the second time"  ': t 5 0 do 2drop >r 1+ 2drop r> 1+ w @ dup 1+ dup 1+ 5 loop ; 11 12 13 14 15 16 17 18 t .s'  "<8> 11 12 13 11 9 10 11 5"
+wca "a pair on the return stack"     ': t 3 0 do >r 1+ r@ + r> 1+ loop ; 1 2 t . .'               "5 13"
+wca "to a value, and from it"        ': t 3 0 do u + to u 1 loop drop ; 1 2 3 t . u .'            "2 10"
+wca "short words in the body"        ': sq dup * ; : add + ; : t 0 4 0 do i sq add loop ; t .'    "14"
+wca "over lines"                     ': t 0 4 0 do
+i +
+loop ; t .'                                                                                        "6"
+wca "in a loop with a branch"        ': t 0 3 0 do 0 4 0 do i + loop i 1 = if drop 100 then + loop ; t .'  "112"
+wca "a loop in a loop"               ': t 0 0 3 0 do 4 0 do swap 1+ swap i + loop loop ; t . .'   "18 12"
+wca "last before ;"                  ': t 3 0 do swap 1+ swap loop ; : u t t ; 1 2 u . .'         "2 7"
+wca "with locals"                    ': t {: x y :} x y 3 0 do swap 1+ swap loop x + 2 0 do y + loop ; 1 2 t . .'  "7 4"
+wca "with recurse"                   ': t dup if 1- 3 0 do swap 1+ swap loop recurse then ; 0 4 t . .'  "0 12"
+wca "with recurse in the body"       ': t dup if 2 0 do 1- swap 1+ swap dup 0> if recurse then loop then ; 0 3 t . .'  "-3 6"
+wca "with leave"                     ': t 9 0 do swap 1+ swap i 3 = if leave then loop ; 1 2 t . .'  "2 5"
+wca "with unloop and exit"           ': t 9 0 do swap 1+ swap i 3 = if unloop exit then loop ; 1 2 t . .'  "2 5"
+wca "with j"                         ': t 0 3 0 do 2 0 do j + loop loop ; t .'                    "6"
+wca "a deeper stack each round"      ': t 3 0 do dup 1+ loop ; 1 t .s'                            "<4> 1 2 3 4"
+wca "fewer items each round"         ': t 3 0 do + loop ; 1 2 3 4 t .s'                           "<1> 10"
+wca "after a does>"                  ': mk create , does> @ 3 0 do swap 1+ swap loop ; 7 mk x 1 x . .'  "7 4"
+wca "written by a macro"             ': rounds postpone do postpone 1+ postpone loop ; immediate : t 3 0 rounds ; 1 t .'  "4"
+wca "a loop that a macro ends"       ': over-again postpone loop ; immediate : t 3 0 do swap 1+ swap over-again ; 1 2 t . .'  "2 4"
+
+# --- what else can come first in the body ---
+wca "a call first"                   ': c v @ 1+ v ! [ ] ; : t 3 0 do c swap 1+ swap loop ; 1 2 t . . v @ .'  "2 4 3"
+wca "a branch first"                 ': t 3 0 do dup 3 > if 1- then swap 1+ swap loop ; 1 5 t . .'  "3 4"
+wca "a begin first"                  ': t 3 0 do begin 1+ dup 3 and 0= until swap 1+ swap loop ; 1 5 t . .'  "16 4"
+wca "a loop first"                   ': t 3 0 do 2 0 do 1+ loop swap 1+ swap loop ; 1 5 t . .'    "11 4"
+wca "j first"                        ': t 0 0 3 0 do 2 0 do j + swap 1+ swap loop loop ; t . .'   "6 6"
+wca "a local first"                  ': t {: x :} 0 0 3 0 do x + swap 1+ swap loop ; 5 t . .'     "15 3"
+wca "a copied primitive first"       ': t 3 0 do 2>r 2r> swap 1+ swap loop ; 1 5 t . .'           "5 4"
+
+# --- the step ---
+# `note` keeps the index, with no call in the body.
+wcs() { wx "carried: $1" "create log 512 allot variable p log p ! : .log p @ log ?do i @ . cell +loop log p ! ; : note p @ ! cell p +! ;
+create a 11 , 22 , variable w 9 w !
+$2"  "$3"; }
+wcs "the step is the top"            ': t 2 9 0 do i note dup +loop . ; t .log'                   "2 0 2 4 6 8"
+wcs "the step is under the top"      ': t 3 7 9 0 do i note over +loop . . ; t .log'              "7 3 0 3 6"
+wcs "the step is deep"               ': t 4 1 2 3 9 0 do i note 3 pick +loop . . . . ; t .log'    "3 2 1 4 0 4 8"
+wcs "a step that changes"            ': t 1 100 0 do i note dup 2* swap +loop . ; t .log'         "128 0 1 3 7 15 31 63"
+wcs "a step that changes, below the top" ': t 1 7 100 0 do i note over 2* rot +loop . . ; t .log' "112 16 0 1 8 10 24 28 56 64"
+wcs "a step that changes its sign"   ': t 5 5 8 do i note 2 - dup +loop . ; t .log'               "-5 8 11 12 11 8"
+wcs "a step that changes places"     ': t 1 3 9 0 do i note swap over +loop . . ; t .log'         "1 3 0 3 4 7 8"
+wcs "a step that is what was the top" ': t 1 2 20 0 do i note dup 1+ swap +loop . . ; t .log'     "7 1 0 2 5 9 14"
+wcs "a step down"                    ': t -3 0 9 do i note dup +loop . ; t .log'                  "-3 9 6 3 0"
+wcs "a step worked out"              ': t 9 0 do i note i 1+ +loop 20 0 do i note i 2* 3 + +loop ; t .log'  "0 1 3 7 0 3 12"
+wcs "a step from memory"             ': t 1 5 20 0 do i note swap 1+ swap w @ +loop . . ; t .log' "5 4 0 9 18"
+wcs "a step with something added"    ': t 1 9 0 do i note dup 2 + +loop . ; t .log'               "1 0 3 6"
+wcs "a step that is an address"      ': t 1 a a do 1+ a +loop ; : u 1 a cell+ a do 1+ a +loop ; t . u .'  "1 2"
+wcs "a flag for a step"              ': t -5 0 do i note i 9 < +loop ; t .log'                    "0 -1 -2 -3 -4 -5"
+wcs "a step that comes off"          ': t 4 7 2 3 9 0 do i note +loop . ; t .log'                 "4 0 3 5"
+wcs "a known step, down"             ': t 1 2 0 9 do i note swap 1+ swap -3 +loop . . ; t .log'   "2 5 9 6 3 0"
+wcs "a wide step"                    ': t 1 2 15000000000 0 do swap 1+ swap 5000000000 +loop . . ; t'  "2 4"
+wcs "the ends of the numbers"        ': t do swap 1+ swap dup +loop ; 0 4 $7FFFFFFFFFFFFFFF dup 6 - t . . 0 -4 $8000000000000000 dup 6 + t . .'  "4 2 -4 2"
+wcs "?do with equal bounds"          ': t ?do swap 1+ swap dup +loop ; 1 2 5 5 t . . : u do swap 1+ swap loop ; 1 2 5 5 u . .'  "2 1 2 1"
+
+# --- what is missing or bad is found where it was, behind the same stores ---
+# A load is in front of the loop only if the items are known to be there, or are found missing
+# before the body does anything else that shows.
+wcf() { wx "carried, a fault: $1" "variable v variable w create a 64 allot : show depth . v @ . w @ . a c@ . ;
+$2
+show"  "$3"; }
+wcf "the store comes first"          ': t a 3 + a do 7 i c! dup +loop ; t'                        "stack underflow 0 0 0 7"
+wcf "the store comes first, one below the top"  ': t 3 0 do 7 v ! swap 1+ swap loop ; 1 t'        "stack underflow 0 7 0 0"
+wcf "the store comes first, and there is nothing"  ': t 3 0 do 7 v ! swap 1+ swap loop ; t'     "stack underflow 0 7 0 0"
+wcf "the store comes last"           ': t 3 0 do swap 1+ swap 7 v ! loop ; 1 t'                   "stack underflow 0 0 0 0"
+wcf "one probe before the store and one after"  ': t 3 0 do swap 1+ swap 7 v ! rot 1+ -rot loop ; 1 2 t'  "stack underflow 0 7 0 0"
+wcf "pick, behind a store"           ': t 3 0 do 7 v ! 2 pick + loop ; 1 2 t'                     "stack underflow 0 7 0 0"
+wcf "drop, behind a store"           ': t 3 0 do 7 v ! drop 5 loop ; t'                           "stack underflow 0 7 0 0"
+wcf "2drop, behind a store"          ': t 3 0 do 7 v ! 2drop 5 6 loop ; 1 t'                      "stack underflow 0 7 0 0"
+wcf ">r, behind a store"             ': t 3 0 do 7 v ! >r 1+ r> loop ; 1 t'                       "stack underflow 0 7 0 0"
+wcf "a bad address comes first"      ': t 3 0 do 0 @ drop swap 1+ swap loop ; 1 t'                "invalid memory address 0 0 0 0"
+wcf "a bad address comes last"       ': t 3 0 do swap 1+ swap 0 @ drop loop ; 1 t'                "stack underflow 0 0 0 0"
+wcf "a load of a variable comes first" ': t 3 0 do v @ drop swap 1+ swap loop ; 1 t'              "stack underflow 0 0 0 0"
+wcf "a bad store in a later round"   ': t 3 0 do swap 1+ swap 1 v +! i 2 = 0= a and c@ drop loop ; 5 6 t'  "invalid memory address 0 3 0 0"
+wcf "no round at all"                ': t 3 3 do swap 1+ swap dup +loop ; t : u ?do rot 1+ -rot loop ; 4 4 u'  "0 0 0 0"
+wcf "just enough"                    ': t 3 0 do 7 v ! swap 1+ swap loop ; 1 2 t . w !'           "2 0 7 4 0"
+wcf "in a comparison"                ': t 3 0 do 7 v ! < 1 swap loop ; 1 t'                       "stack underflow 0 7 0 0"
+
+# --- how long a round is on x86-64, in bytes ---
+# ARM64 loads and stores its items in every round.
+if [ $wk_arch = x86 ]; then
+wcr() { wx "carried, a round of: $1" "true (optimize) ! variable v variable w 5 value u : foo [ ] ; : m ; immediate : md postpone do ; immediate
+: round (code-here) 6 - swap ?do i w@ \$810F = if i 2 + l@ \$FFFFFFFF xor 1+ 6 - . then loop ;
+: t $1 ; ' t round"  "$2"; }
+# The inner loop of the sieve, with the probe and without, and the one of a matrix product.
+wcode '0 do 0 i c! dup +loop' \
+    "498bf6 4d8b37 4983c708 b800000000 483bf0 0f8422000000 55 53 488bee 480fbafd3f 488bd8 4829eb
+     c6042b00 498b07 4903de 0f81f0ffffff 5b 5d"  ""
+wcode '2dup do 0 i c! dup +loop' \
+    "498b4708 498b37 498bfe 483bf7 0f841f000000 55 53 488bee 480fbafd3f 488bdf 4829eb
+     c6042b00 4903de 0f81f3ffffff 5b 5d"  ""
+wcode '3 0 do >r over @ over @ * r> + >r swap cell+ swap 800 + r> loop' \
+    "ba03000000 b800000000 483bd0 0f8446000000 55 53 488bea 480fbafd3f 488bd8 4829eb
+     498b4710 498b7708 498b3f
+     4c8b06 4c8b0f 4d0fafc1 4d03f0 4883c608 4881c720030000 4883c301 0f81deffffff
+     49897708 49893f 5b 5d"  ""
+# A circle, by way of RDX.
+wcode '2dup do swap loop' \
+    "498b4708 498b37 498bfe 483bf7 0f842b000000 55 53 488bee 480fbafd3f 488bdf 4829eb
+     498b37 488bd6 498bf6 4c8bf2 4883c301 0f81edffffff 498937 5b 5d"  ""
+wcr '0 do + loop'                                       15      # not as many at the end
+wcr '0 do i + loop'                                     11
+wcr '0 do swap 1+ swap loop'                            8
+wcr '0 do nip i swap loop'                              8
+wcr '0 do swap 1+ swap >r r@ r> drop loop'              8
+wcr '0 do 4 pick + 5 pick xor swap 1+ swap loop'        14
+wcr '0 do i 1+ +loop'                                   8
+wcr '0 do dup 2* swap +loop'                            15
+wcr '0 do w @ +loop'                                    10
+wcr '0 do v @ + swap 1+ swap loop'                      18      # that cannot fault
+wcr '0 do swap 1+ swap u + to u 1 loop'                 31
+wcr '2over 2over 0 do 7 v ! swap 1+ swap loop'          19      # known in front of the loop
+# These are as they were.
+wcr '0 do 7 v ! swap 1+ swap loop'                      29
+wcr '0 do 0 @ + swap 1+ swap loop'                      31
+wcr '0 do dup if 1+ then loop'                          20
+wcr '0 do swap 1+ swap foo loop'                        23
+wcr '0 do swap 1+ swap um* loop'                        30
+wcr '0 do swap 1+ swap depth drop loop'                 30
+wcr '0 do swap 1+ swap j drop loop'                     41
+wcr '0 do swap 1+ swap i 3 = if leave then loop'        39
+wcr '0 do swap 1+ swap r@ drop loop'                    36
+wcr '0 do swap 1+ swap [ ] loop'                        18
+wcr '0 do swap 1+ swap m loop'                          18
+wcr '0 do [ ] swap 1+ swap loop'                        18
+wcr '0 do m swap 1+ swap loop'                          18
+wcr '0 md swap 1+ swap loop'                            18
+wcr '0 do foo swap 1+ swap loop'                        23
+wcr '0 do 2>r 2r> swap 1+ swap loop'                    41
+wcr '0 do swap 1+ dup >r swap loop'                     23
+wcr '0 do 7 v ! drop 5 loop'                            24
+wcr '0 do swap 1+ swap 1 loop'                          32
+wcr '0 do swap 1+ swap drop loop'                       19
+wcr '0 do
+swap 1+ swap loop'                                      18      # a typed line ends
+wcr '0 do 5 pick 5 pick + 5 pick + 5 pick + 5 pick + + loop'  31      # too few registers
+wcr '0 do 1+ swap 1+ rot 1+ 2swap rot loop'             67
+wcr "0 do $(printf '1+ %.0s' $(seq 65)) swap 1+ swap loop"  25      # more words than are noted
+fi
+
 # =========================================================================
 section "Short Words: Results"
 # =========================================================================

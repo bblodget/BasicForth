@@ -131,13 +131,12 @@ along. The last two are `8 +loop`:
 > : total ( addr u -- n )  cells over + 0 -rot swap do i @ + 8 +loop ;
  ok
 > dis total
-total: 95 bytes at 0046BC00 (dictionary)
+total: 75 bytes at 0046A940 (dictionary)
   ...
-  46bc48:  48 8b 34 2b        mov    (%rbx,%rbp,1),%rsi  \ i @
-  46bc4c:  49 8b 07           mov    (%r15),%rax
-  46bc4f:  4c 03 f6           add    %rsi,%r14
-  46bc52:  48 83 c3 08        add    $0x8,%rbx
-  46bc56:  0f 81 ec ff ff ff  jno    0x46bc48
+  46a977:  48 8b 34 2b        mov    (%rbx,%rbp,1),%rsi  \ i @
+  46a97b:  4c 03 f6           add    %rsi,%r14
+  46a97e:  48 83 c3 08        add    $0x8,%rbx
+  46a982:  0f 81 ef ff ff ff  jno    0x46a977
   ...
 ```
 
@@ -149,15 +148,14 @@ With an array the load has its address as well, and the index is added up first:
 > : sum ( -- n )  0 100 0 do arr i cells + @ + loop ;
  ok
 > dis sum
-sum: 99 bytes at 0046BC80 (dictionary)
+sum: 76 bytes at 0046A9B0 (dictionary)
   ...
-  46bcc4:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
-  46bcc8:  48 8b 34 c5 d0 ca 85  mov    0x585cad0(,%rax,8),%rsi  \ i cells arr + @
-  46bccf:  05
-  46bcd0:  49 8b 07              mov    (%r15),%rax
-  46bcd3:  4c 03 f6              add    %rsi,%r14
-  46bcd6:  48 83 c3 01           add    $0x1,%rbx
-  46bcda:  0f 81 e4 ff ff ff     jno    0x46bcc4
+  46a9e0:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
+  46a9e4:  48 8b 34 c5 10 cb 85  mov    0x585cb10(,%rax,8),%rsi  \ i cells arr + @
+  46a9eb:  05
+  46a9ec:  4c 03 f6              add    %rsi,%r14
+  46a9ef:  48 83 c3 01           add    $0x1,%rbx
+  46a9f3:  0f 81 e7 ff ff ff     jno    0x46a9e0
   ...
 ```
 

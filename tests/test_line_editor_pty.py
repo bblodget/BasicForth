@@ -597,6 +597,19 @@ for i in range(12):
     held = t.stop(want + b" ok\r\n> ", 0.05 + 0.017 * i) and held
     t.run(b"empty")
 report("a caught ctrl-c gives back the stack, wherever it lands", held, t.last)
+# A counted loop has its items in registers while it runs. The depth is as it was, and
+# with nothing to catch it the stack is empty.
+t.run(b": turning  1 0 do rot 1+ -rot swap 1+ swap 1+ 0 +loop ;")
+t.run(b": held2  ['] turning catch . depth . ;")
+held = True
+for i in range(5):
+    t.keys(b"5 6 7 held2\r")
+    held = t.stop(b"-28 3  ok\r\n> ", 0.05 + 0.017 * i) and held
+    t.run(b"empty")
+report("a caught ctrl-c gives back the depth in a counted loop", held, t.last)
+t.keys(b"5 6 7 turning\r")
+report("ctrl-c stops a counted loop, and empties the stack",
+       t.stop() and t.alive(b"depth 7500 + .", b"7500  ok"), t.last)
 # Nearly all of the time here goes by inside FILL, in this program's own code.
 t.run(b"40000000 allocate drop constant big")
 t.run(b": filler  begin big 40000000 7 fill again ;")

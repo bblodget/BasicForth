@@ -623,6 +623,8 @@ it. A line that is typed, and the text of an `evaluate`, end with it.
 Eighteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
+On x86-64 `loop` and `+loop` first see if [the loop can keep its items in
+registers](#items-carried-round-a-loop), and then nothing is written out until it is over.
 `do` and `?do` [take the limit and the start](#the-bounds-of-a-loop), and write out the rest.
 `i` joins the queue. `of` compiles `over = if drop` as if
 it were typed. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `case` `(` and `\`
@@ -928,7 +930,8 @@ x86-64                               ARM64
 The immediates are those of `+` above. A negative step is added on x86-64 and subtracted on
 ARM64, and either overflows just where adding the same number from a register does. An
 address or an index is written out and comes off the stack, as does a step that a branch
-leads to.
+leads to. In a loop that [keeps its items in registers](#items-carried-round-a-loop) any step is
+taken from where it is.
 
 #### The Bounds of a Loop
 
@@ -1066,7 +1069,8 @@ of these. Every other word has all of it written out first.
   before the one after it, also when what it loads is dropped.
 - **Nothing is remembered about memory.** The second `i 2@` in
   `i 2@ > if i 2@ swap i 2! then` loads again.
-- **Nothing is kept across a boundary** but what the stack convention gives.
+- **Nothing is kept across a boundary** but what the stack convention gives. The branch back of
+  a counted loop [can be an exception on x86-64](#items-carried-round-a-loop).
 - **On x86-64 the last load waits** (`wait_late`) for the next thing that lays down code. If that
   is the writing out, and the item is the top, the load goes to R14 itself. So `v @ foo` is a
   push, a load and a call.
@@ -1164,6 +1168,148 @@ known when compiling, and the queue has to know it.
 `tests/block_cases.py` compiles random phrases with optimizations and without, runs both and
 compares the stacks and the memory. The integration suite has a few thousand, and it takes a
 number for a longer run.
+
+#### Items Carried Round a Loop
+
+**On x86-64 a `do` or `?do` loop whose body is one block keeps its items in registers from one
+round to the next.** They are loaded once in front of the loop and stored once behind it:
+
+```
+: turn ( a b n -- b' a' )  0 do swap 1+ loop ;
+  ...                          \ the bounds, `je` past it all if they are equal, the index
+  mov  0x8(%r15),%rax          \ the probe, for two items
+  mov  (%r15),%rsi             \ the item under the top
+head:
+  mov  %rsi,%rdx               \ swap 1+: the two change registers
+  mov  %r14,%rsi
+  lea  0x1(%rdx),%r14
+  add  $0x1,%rbx
+  jno  head
+  mov  %rsi,(%r15)             \ stored once
+  pop  %rbx
+  pop  %rbp
+```
+
+DSP is the same all the way round, and the top is in R14 at the head and at the end, as at any other
+boundary. `+loop` takes its step from where that is: in a register, a cell, a number or the index.
+The inner loop of a sieve, `do 0 i c! dup +loop`, is a store, an addition and a branch, and there is
+nothing of the `dup`:
+
+```
+head:
+  movb $0x0,(%rbx,%rbp,1)      \ 0 i c!
+  add  %r14,%rbx               \ dup +loop
+  jno  head
+```
+
+That of a matrix product, in a file and with `row-byte-size` 800:
+
+```
+0 row-size 0 do  >r over @ over @ * r> + >r  swap cell+ swap row-byte-size +  r> loop
+  mov  0x10(%r15),%rax         \ the probe
+  mov  0x8(%r15),%rsi          \ the two addresses
+  mov  (%r15),%rdi
+head:
+  mov  (%rsi),%r8
+  mov  (%rdi),%r9
+  imul %r9,%r8
+  add  %r8,%r14
+  add  $0x8,%rsi
+  add  $0x320,%rdi
+  add  $0x1,%rbx
+  jno  head
+  mov  %rsi,0x8(%r15)
+  mov  %rdi,(%r15)
+```
+
+**The body is compiled twice.** Which cells it reads and changes is not known before its end, and
+which registers it has room for depends on that. So the first time it is compiled as any other code,
+and what comes into the block is noted. At the end of the loop the code pointer goes back to the head,
+the loads are laid down, and what was noted is compiled again with those items in registers from the
+start. Nothing is parsed or run again, since what is noted is values and primitives, and no code is
+moved.
+
+1. **`do`** (`carry_begin`) starts the list behind the code of `compile_do`: `carry_head` is
+   the code pointer there. In front of its own code `carry_before` has put the number of items that
+   are [known to be there](#probes-left-out), less its two, in `carry_sure`.
+2. **While the body is compiled** (`carry_on` = `CARRY_NOTE`) `wait_push` notes each item that joins
+   the queue, a value and a type, and `known_word` each primitive, by its xt and header. A short
+   word comes through there a word at a time, and so do constants, `i`, strings and values.
+   `carry_reads` has a bit for each cell that an instruction has read, but for probes.
+   `carry_at` follows the code pointer: if the next word finds it elsewhere, something else has
+   laid down code.
+3. **`loop` and `+loop`** (`carry_loop`) look at the queue. With the step left out it has to have
+   as many items as were taken from the stack. An item that is not in its place is a cell that is
+   *changed* (`carry_scan`). The cells that are changed or read are the ones to load. If one that is
+   changed [may not be loaded in front](#which-loads-move), or there is nothing on the stack that the
+   loop has to do with, the loop stays as it is.
+4. **The second time** (`CARRY_LAY`) starts from an empty queue at `carry_head`. The probe is laid
+   down if there has to be one, then a load for each cell, the deepest first, and the queue is what it
+   would be if the body had pulled those items itself, but in registers. `carry_homes` has the
+   register of each. What was noted goes through `lay_known_word` and `push_item`, as it did
+   before. An item in a register has no cell to be read from, so the instructions are the ones for
+   registers.
+5. **At the branch back** the step is left where it is, unless something is about to go to that register:
+   then it goes to RCX. Each item goes to the register it had at the head (`carry_back`), in an
+   order in which nothing is written that is still to be read. If they go round in a circle, one of
+   them goes by way of RDX. Then come the addition, the `jno`, a store for each cell that is changed,
+   and the two `pop`s.
+
+If the second time runs out of registers, so that `wait_write` runs (which clears `carry_on`), or the
+queue is not as long as it was, the code pointer goes back to the head once more and what was noted
+is compiled as it was the first time (`.Lcl_undo`). That gives the same code, byte for byte, since it
+starts from the same state.
+
+##### Which Loops
+
+The loop is compiled as it would be without all this if
+
+- anything ends the block before its end: a branch, a call, a copied primitive, a local, `j`,
+  `leave`, `unloop`, `r>` of what is on the return stack, any immediate word that does not
+  [wait](#when-items-are-written-out), or the end of a line that is typed;
+- the stack is deeper or less deep after a round, or something that `>r` took is still held;
+- it reads or changes a cell more than 6 deep (`CARRY_DEEP`), has more than five cells to load, or
+  runs out of registers;
+- the body has more than 64 items and words in it (`CARRY_MAX`);
+- a program runs `do` or `loop`, as `postpone do` has it, or optimizations are off.
+
+So in a nest of loops it is the innermost that may have its items carried. `loop` is an immediate word without
+`F2_WAITS`, and the interpreter lets it find the queue as it is all the same.
+
+##### Which Loads Move
+
+A load in front of the loop finds out about a stack that is too short before the first round. The
+body would find that out too, but it may have stored something by then, or have run into an address
+that cannot be read. **So a cell is loaded in front only if it is known that a stack without that item
+is found out before anything else can be seen.** That is so for as many items as `carry_sure` says:
+
+- those that are known to be there in front of `do`, less its two, and
+- those that the body is known to need before its first load or store at an address, with the
+  probe of that word itself (`carry_access`). A load from the data region at an address that is
+  known, such as `v @`, cannot fault, and does not count.
+
+| Loop | Under the top |
+|---|---|
+| `do swap 1+ swap 7 v ! loop` | loaded in front: the probe of the first `swap` comes before the store |
+| `do 7 v ! swap 1+ swap loop` | as it was: with one item on the stack `v` is 7 when the underflow is found |
+| `over over do 7 v ! swap 1+ swap loop` | loaded in front: `over` has seen to it |
+
+A probe for that many is laid down in front of the loop, unless they are known already. A cell that is
+only read, and is not one of those, stays in memory, and is read from there in each round. The probes
+of the body that are not covered stay where they are, as the one in `do 0 i c! dup +loop`
+does behind the store.
+
+All of it is behind the `je` for equal bounds, so a loop that has no round touches nothing.
+
+##### What Can Be Seen
+
+- **A fault in the loop** empties the stack, and its message and the stores before it are the same.
+- **Ctrl-C** at the prompt empties the stack. Caught by `catch`, it gives back the depth.
+  What is in the cells under the -28 is what was in memory when it came: in a loop like this the
+  items from before the loop, and in any other those from some round of it. A `throw` is a call, so no
+  loop that has one is compiled like this.
+
+`tests/block_cases.py` has two kinds for loops, `loops` and `loopfaults`.
 
 #### Adding a Word
 
@@ -1560,6 +1706,10 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `wait_late`, `wait_late_reg`, `wait_late_item`, `lay_flags` | x86-64: the load that waits, its opcode, where to, and where from, and that the flags are kept while items are written out |
 | `lay_cell_at`, `lay_result_at`, `lay_result_reg`, `lay_keep` | ARM64: the last instruction that has to do with a cell, the end of the last result and its register, and which registers are still wanted when all is written out, a bit each |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
+| `carry_on`, `carry_head`, `carry_at` | x86-64: whether the body of a loop is being noted or compiled again, where it begins, and where the code pointer was after the last word of it |
+| `carry_count`, `carry_items` | x86-64: what is noted, at most 64 (`CARRY_MAX`), each a value and a type or an xt and a header |
+| `carry_sure`, `carry_under`, `carry_seen` | x86-64: how many items may be loaded in front of the loop, how many are known in front of `do`, and whether the body has used an address |
+| `carry_reads`, `carry_changed`, `carry_homes` | x86-64: the cells that the body reads and changes, a bit each, and the register of each at the head |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
@@ -1620,6 +1770,7 @@ internally:
 | `body_ref`, `body_number` | nothing | nothing     | Add a word or a number to the list of what the definition is made of |
 | `body_keep`       | nothing       | nothing       | At `;`: keep that list behind the header |
 | `known_word`      | what it takes | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operands where they are |
+| `carry_loop`      | the body and the end of the loop | n/a | At `loop` and `+loop`: compile the body again with its items in registers |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at the code pointer |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |
 | `tail_judge`      | nothing       | nothing       | Decide that for a word, from its header |
