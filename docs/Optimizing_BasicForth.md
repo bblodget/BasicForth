@@ -972,7 +972,7 @@ registers.
   push and one add.
 - **It is written out, as the push it was, before anything that could
   tell:** a call, a branch, `do`, `loop`, `leave`, the end of a line.
-- **`+loop` takes a number that waits** as its step. `cell +loop` is an
+- **`+loop` takes a number that waits** as its step. `1 cells +loop` is an
   add of 8 to one register and the branch.
 - **`2@` and `2!` got a short form** for a known address, for `i 2@` in
   `bubble`, and `pair 2@` has it too.
