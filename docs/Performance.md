@@ -118,7 +118,7 @@ How much is that? Grow the body and measure the slope, once with `1+ 1-` pairs a
 Per added word that is **0.2 ns for `negate` and `invert`, 0.45 ns for gforth-fast, and nothing
 for `1+` and `1-`.** The first word is free: the processor does its work in the same cycle as
 the addition of the loop. Each `negate` or `invert` after it has to wait for the result of the
-one before. Any number of `1+` and `1-` in a row are one addition on x86-64, since the compiler
+one before. Any number of `1+` and `1-` in a row are one addition, since the compiler
 adds them up. Both systems keep the top of the stack in a register. gforth-fast pays a
 dispatch for each word, and we pay none.
 
@@ -273,7 +273,7 @@ the time.
 
 ## Known limits, and what is planned
 
-- **A call or a branch puts everything back on the stack.** On x86-64 the items that a run of
+- **A call or a branch puts everything back on the stack.** The items that a run of
   words works on are in registers, and in front of a call, a branch, `>r`, `r>` or a primitive that
   is copied as it is, they go where the stack convention has them.
 - **A branch and a call make the compiler forget what is on the stack.** After either, the

@@ -25,7 +25,7 @@ x86-64:                     ARM64:
 Not everything is a call. A word that only holds data is
 [compiled in place](#words-compiled-in-place), and so is a short primitive such
 as `negate` or `+`. Its own instructions are
-[copied into the definition](#primitives-copied-in-place), or, for most on x86-64, the compiler
+[copied into the definition](#primitives-copied-in-place), or, for most, the compiler
 lays down what does its work on [items in registers](#items-in-registers). A colon word made of a few
 others is compiled as [what it is made of](#short-words-compiled-in-place).
 
@@ -233,8 +233,8 @@ x86-64                               ARM64
   sar  %r14                            asr x20, x20, #1       \ 2/
 ```
 
-On x86-64 most of the words below take their operands from
-[registers](#items-in-registers) and have a shape that depends on where those are. There a
+Most of the words below take their operands from
+[registers](#items-in-registers) and have a shape that depends on where those are. A
 copy is what `negate` `invert` `abs` `min` `max` `2/` `s>d` `um*` `m*` and the six words of
 the return stack are, and `lshift` `rshift` and `pick` when the number on top is not known.
 
@@ -299,7 +299,7 @@ follows `COPY` is for
 [leaving out the probe](#probes-left-out).
 
 **A copy is the last resort.** A primitive is folded if all its operands are known.
-It takes its [short form](#one-known-operand) if the top one is, or, on x86-64, works on
+If it has a [`K_` code](#one-known-operand) it works on
 [items in registers](#items-in-registers), and a comparison
 [waits for a branch](#a-comparison-and-its-branch). Only what would then be a
 call is copied, and what waits is written out in front of it.
@@ -368,9 +368,9 @@ without. The probe is left out if `known` was no less than `need` already.
 | `if`, `while`, `until`, where they do not jump | one less, or two less with a comparison of two items |
 | `of`, where it does not jump | two less |
 
-**On x86-64 a probe is laid down where its word stands,** also when the items of a block are
+**A probe is laid down where its word stands,** also when the items of a block are
 in registers and the word itself lays down nothing. It reads the cell that the deepest item
-needed is in, by where `%r15` is at that place. In front of an `if` that takes the only item
+needed is in, by where DSP is at that place. In front of an `if` that takes the only item
 that waits, and for a `drop` with nothing on top of it, the load of the new top is that read.
 
 A place where a branch lands is a fresh start, also when both ways there have the items.
@@ -423,8 +423,8 @@ it is made of is compiled where the call would be, as if it had been typed there
 
 area on x86-64                       area on ARM64, between the two NOPs
   mov  8(%r15),%rax                    ldr xzr, [x19, #8]     \ *
-  imul (%r15),%r14                     ldr x9, [x19], #8
-                                       mul x20, x9, x20
+  imul (%r15),%r14                     ldr x1, [x19], #8
+                                       mul x20, x1, x20
   shr  $12,%r14                        lsr x20, x20, #12      \ 12 rshift
   add  $1,%r14                         add x20, x20, #1       \ 1+
   add  $8,%r15
@@ -495,12 +495,10 @@ waits, as that of a `create`d word does, and what the code is made of follows it
 : low? ( n -- f )  &lo 5 < ;
 
 low? on x86-64, up to the compare    low? on ARM64, behind the NOP
-  mov  0x53f0e19(%rip),%rsi            str  x20, [x19, #-8]!    \ &lo
-                                       adrp x10, 0x585c000
-                                       ldr  x20, [x10, #2000]
-  mov  (%r15),%rax                     ldr  xzr, [x19, #8]      \ and
-  and  %rsi,%r14                       ldr  x9, [x19], #8
-                                       and  x20, x9, x20
+  mov  0x53f0e19(%rip),%rsi            adrp x10, 0x585c000      \ &lo
+                                       ldr  x1, [x10, #2000]
+  mov  (%r15),%rax                     ldr  xzr, [x19]          \ and
+  and  %rsi,%r14                       and  x20, x20, x1
 ```
 
 The address went into the load that `@` is. It goes into whatever can take it, so for
@@ -557,10 +555,9 @@ leaves it on. A change while running applies to what is compiled after it.
 
 A number is not compiled when the compiler meets it. It waits, so that the next
 word can use it. A comparison waits too, and so does [the index of a
-loop](#the-index-of-a-loop). On x86-64 the items that were on the stack already, and the
+loop](#the-index-of-a-loop). The items that were on the stack already, and the
 results of the words that work on them, are in the same queue: see
-[Items in Registers](#items-in-registers). Four things can come of that on both
-architectures:
+[Items in Registers](#items-in-registers). Four things can come of that beside:
 
 - **Folding.** `1024 4 *` compiles one number, 4096.
 - **One known operand.** `4 +` compiles one add that holds the 4, and `v @` one
@@ -581,19 +578,14 @@ value and a type:
 |---|---|---|
 | `WAIT_NUMBER` | a number, `[char]`, `literal`, a constant, the address and the length of a string | an immediate |
 | `WAIT_ADDRESS` | a `create`d word or variable, the cell that `to` or `is` writes | an immediate on x86-64, `ADRP` and `ADD` on ARM64 |
-| `WAIT_COMPARE`, on ARM64 | a comparison or a zero test | not pushed: compiled as the flag it leaves |
-| `WAIT_REG`, on x86-64 | what a word worked out, or the old top of the stack | the register, and what is to be added to it |
-| `WAIT_CELL`, on x86-64 | an item that was on the stack in front of all of them | the cell |
+| `WAIT_REG` | what a word worked out, or the old top of the stack | the register, and what is to be added to it |
+| `WAIT_CELL` | an item that was on the stack in front of all of them | the cell |
 | `WAIT_INDEX` | `i`, and `i` with a [scale and an offset](#a-scale-and-an-offset) | the sum of the two registers of the innermost loop, times the scale, plus the offset |
 
 The value of a `WAIT_INDEX` is its offset. Its type has the scale in bits 4 and 5, as a
 power of 2, and bit 0 set if the offset is an address. For a plain `i` all of that is 0.
 
-On ARM64 the type of a comparison also holds its `K_` code, the type of its known operand, a
-number, an address or an index, and `WAIT_STACK` if it has none. The value is that of the
-operand. With
-`WAIT_STACK` the value is the word's xt, and the type holds what the header says about
-copying it, for the case that no branch takes it. On x86-64 a comparison is no item. Its code
+A comparison is no item. Its `K_` code
 is in `wait_compare`, and its operands are the newest one or two items in the queue.
 
 The answer to a fold is an address if one of its inputs was and the answer is
@@ -601,11 +593,11 @@ still inside the dictionary, so `buf 16 +` is an address and `end buf -` a numbe
 
 ### When Items Are Written Out
 
-`wait_flush` writes out everything that waits. On ARM64 that is a push for each, oldest
-first, and on x86-64 [each item goes to its place](#writing-out). **It runs before
+`wait_flush` writes out everything that waits: [each item goes to its
+place](#writing-out). **It runs before
 anything that could tell the difference:** a call, a branch, a place where a branch
 lands, a local, a deferred word, any immediate word, and the end of
-the line. A value is one of them on ARM64, and on x86-64 it is the `@` of its cell. The queue is
+the line. A value is none of them: it is the `@` of its cell. The queue is
 empty whenever anything but the interpreter's own loop runs, so a program that looks at the
 code pointer, or lays down code, sees what it would have seen without a queue.
 
@@ -614,7 +606,7 @@ code pointer, or lays down code, sees what it would have seen without a queue.
 | the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `leave` `unloop` `j` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
 | the outer interpreter, at the end of a line | what runs between lines |
-| `compile_ref` | calls, copied primitives, values on ARM64, deferred words, `does>` words that are called. Not a short word or the code after a `does>`: what it is made of comes through here itself |
+| `compile_ref` | calls, copied primitives, deferred words, `does>` words that are called. Not a short word or the code after a `does>`: what it is made of comes through here itself |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
 Sixteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
@@ -656,12 +648,9 @@ are.
 
 A primitive with a `K_` code has a short form for when its top operand is known.
 `known_table` holds a routine for each code, and the codes are the same on both
-architectures. The value may be of either type. On x86-64 the same routines take operands of
+architectures. The same routines take operands of
 [every kind](#items-in-registers), and the table shows what they come to with the other
-operands on the stack.
-
-The codes from `K_DUP` on are those of the stack words, which have a routine on x86-64. On
-ARM64 theirs is `known_not`, which declines.
+operands on the stack. The codes from `K_DUP` on are those of the stack words.
 
 | Words | x86-64 | ARM64 |
 |---|---|---|
@@ -669,11 +658,11 @@ ARM64 theirs is `known_not`, which declines.
 | `*` | a probe, and `imul` | a probe, `MOV` and `MUL` |
 | `lshift` `rshift` | a probe, and one shift, the count modulo 64 | a probe, and one shift |
 | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=`, when the flag is kept | a probe, compare, `setcc`, `movzbl`, `neg` | a probe, `CMP` and `CSETM` |
-| `@` `c@` `w@` `l@` | a push, and a load | a push, address, load |
-| `!` `c!` `w!` `l!` | store, pop | pop, address, store |
-| `+!` | one add to memory, pop | pop, address, load, add, store |
-| `2@` | two loads, a push of both | a push, address, `LDP`, a push of the second |
-| `2!` | a load of the second, two stores, pop two | address, pop two, `STP` |
+| `@` `c@` `w@` `l@` | a push, and a load | address, a push, load |
+| `!` `c!` `w!` `l!` | a probe, store, pop | a probe, address, store, pop |
+| `+!` | a probe, one add to memory, pop | a probe, address, load, add, store, pop |
+| `2@` | two loads, a push of both | address, `LDP`, a push of both |
+| `2!` | a probe, a load of the second, two stores, pop two | a probe, a load of the second, address, `STP`, pop two |
 | `pick`, up to 4095 | a probe, a push, and a load | a probe, a push, and a load |
 
 The top item is in a register, so a word that only changes it needs no memory. The
@@ -691,8 +680,8 @@ x86-64                               ARM64
   mov  (%r15),%rax                     ldr xzr, [x19]         \ 4 +
   add  $4,%r14                         add x20, x20, #4
 
-  sub  $8,%r15                         str  x20, [x19,#-8]!   \ v @
-  mov  %r14,(%r15)                     adrp x10, v's page
+  sub  $8,%r15                         adrp x10, v's page     \ v @
+  mov  %r14,(%r15)                     str  x20, [x19,#-8]!
   mov  v(%rip),%r14                    ldr  x20, [x10,#offset]
 
   movq $5,v(%rip)                      mov  x9, #5            \ 5 v !
@@ -740,14 +729,18 @@ x86-64                               ARM64
   lea  8(%r15),%r15                    b.ge ...
   jge  ...
 
-  cmp  %r14,(%r15)                     mov x10, x20           \ < if
-  mov  8(%r15),%r14                    ldp x9, x20, [x19], #16
-  lea  16(%r15),%r15                   cmp x9, x10
+  cmp  %r14,(%r15)                     ldr x1, [x19]          \ < if
+  mov  8(%r15),%r14                    cmp x1, x20
+  lea  16(%r15),%r15                   ldp xzr, x20, [x19], #16
   jge  ...                             b.ge ...
 
-  test %r14,%r14                       mov x9, x20            \ 0= if
+  test %r14,%r14                       cmp x20, #0            \ 0= if
   mov  (%r15),%r14                     ldr x20, [x19], #8
-  lea  8(%r15),%r15                    cbnz x9, ...
+  lea  8(%r15),%r15                    b.ne ...
+  jne  ...
+
+  mov  (%r15),%rax                     ldr xzr, [x19]         \ dup 0= if
+  test %r14,%r14                       cbnz x20, ...
   jne  ...
 ```
 
@@ -763,7 +756,12 @@ x86-64                               ARM64
   compare with 0 is a `test`.
 - **Known operands** take the immediates and registers given above.
 - **On x86-64 the stack pointer moves by `lea`** after the compare, since `add`
-  would change the flags. ARM64's loads move it.
+  would change the flags. No load, store or `ADD` that ARM64 writes out with does that.
+- **ARM64 has `CBZ` and `CBNZ`,** which test a register for 0 and need no compare. They come
+  last, so the register has to have in it still what is tested when all else is written out.
+  That is so for X1 to X8, which `lay_keep` keeps from being changed, and for X20 if what was
+  in it stays the top. A flag that comes off the stack is in X20 and is replaced, so
+  that takes a `CMP`.
 - **The stack is touched as before,** so too few items still end in `stack
   underflow`.
 - **It is the same branch to everything else.** `compile_test` returns the address
@@ -774,13 +772,11 @@ x86-64                               ARM64
   architectures: `definition too long`. `TBNZ`, which would test a sign in one instruction,
   reaches 32 KB and is not used.
 
-**Only one comparison waits.** On ARM64 what was under it is written out when it joins the
-queue. Anything that joins after it, and any primitive, has it made a flag
-first (`wait_flag`). So `known_fold` and the `known_` routines never meet one.
+**Only one comparison waits.** Anything that joins the queue after it, and any primitive, has
+it made a flag first (`wait_flag`). So `known_fold` and the `known_` routines never meet one.
 
-**A comparison that no branch takes is compiled as its flag.** On ARM64 that is a copy of the
-primitive if its operands are on the stack, or the short form with its operand
-built in. On x86-64 the flag is an item in a register, and `u<` `u>=` `0=` `0<>` get it from
+**A comparison that no branch takes is compiled as its flag,** an item in a register. On
+ARM64 that is a `CSETM`, and on x86-64 `u<` `u>=` `0=` `0<>` get it from
 the carry with an `sbb`. `5 < 0= if` makes a flag of `5 <` and one compare and jump of
 `0= if`.
 
@@ -819,10 +815,10 @@ x86-64                               ARM64
 | the comparisons of two items | the same, in front of a branch or as a flag |
 | `!` and its kin, with `i` for the value: `i v !`, `i to u` | the sum in a scratch register, and the store |
 
-Any other word has it written out, as the push of the sum. That goes for `pick`, whose short
-form holds a number, and for a word such as `negate`, which then works on the top item. On
-ARM64 it goes for `lshift` `rshift` and the stack words too. On x86-64 `dup` and the others
+`dup` and the other stack words
 move or copy the item as it is, and a shift has the sum made in a register.
+Any other word has it written out, as the push of the sum. That goes for `pick`, whose short
+form holds a number, and for a word such as `negate`, which then works on the top item.
 
 - **It is not known.** `known_fold` leaves alone what has an index among its operands.
 - **It is the index of the loop that is running there.** Everything that changes the two
@@ -846,8 +842,8 @@ number or an address. These words change the two and compile nothing:
 | `+` with the index on top, and a number or an address waiting under it: `arr i cells +`, `4 i +` | the offset |
 
 So `i 1+ cells` is `i * 8 + 8`, and `arr i cells +` and `i cells arr +` are the same item. The
-offset wraps around as the addition would. The item is written out, and the word compiled as
-usual, or on x86-64 the sum is made in a register and the word works on that, when
+offset wraps around as the addition would. The sum is made in a register, and the word works
+on that, when
 
 - the scale would be more than 8: `i cells cells`;
 - `cells` or `2*` meets an offset that is an address;
@@ -864,8 +860,8 @@ x86-64                               ARM64
                                        add  x10, x10, #offset
                                        str  x9, [x10,x11,lsl #3]
 
-  sub  $8,%r15                         str  x20, [x19,#-8]!   \ i 4 + @
-  mov  %r14,(%r15)                     add  x10, x27, x28
+  sub  $8,%r15                         add  x10, x27, x28     \ i 4 + @
+  mov  %r14,(%r15)                     str  x20, [x19,#-8]!
   mov  4(%rbx,%rbp),%r14               ldur x20, [x10,#4]
 
   lea  (%rbx,%rbp),%rax                add  x10, x27, x28     \ i cells 8 + +
@@ -898,10 +894,10 @@ second load may come after RAX has been used, and for an index that is the value
 
 The sum (`lay_sum`) is an `ADD` of the two registers, an `LSL` for a scale and an `ADD` or `SUB`
 of the offset. If the offset is an address or does not fit, it is built in the register
-first, and X27 and X28 are added to it, each shifted by the scale. `2@`, `2!` and `+!` always
-have the sum in a register.
+first, and X27 and X28 are added to it, each shifted by the scale. `2@`, `2!` and `+!` have the
+sum in a register, and only the offset in the instruction if that has room for it.
 
-**Written out,** the item is that sum, made in the top register, or on x86-64 in RAX for one
+**Written out,** the item is that sum, made in the top register, or in RAX or X9 for one
 that goes to a cell.
 
 #### The Step of a Loop
@@ -921,9 +917,9 @@ leads to.
 
 ### Items in Registers
 
-On x86-64 the queue is a model of the top of the stack. Between two boundaries the compiler
-knows where each item is, and works on it there. The stack in memory, R14 and R15 are made
-what they should be at the next boundary, all at once:
+The queue is a model of the top of the stack. Between two boundaries the compiler
+knows where each item is, and works on it there. The stack in memory, the top register and DSP
+are made what they should be at the next boundary, all at once. On x86-64:
 
 ```
 : a over + ;                         : s swap 2 - ;
@@ -944,16 +940,40 @@ what they should be at the next boundary, all at once:
 1:
 ```
 
-**Two kinds of item** join the [four that wait](#waiting-items) on both architectures:
+and the same on ARM64, between the two NOPs:
+
+```
+: a over + ;                         : s swap 2 - ;
+  ldr xzr, [x19, #8]   \ probe         ldr xzr, [x19, #8]   \ probe
+  ldr x1, [x19]                        ldr x1, [x19]
+  add x20, x20, x1                     str x20, [x19]
+                                       sub x20, x1, #2
+: c dup * ;
+  ldr xzr, [x19]       \ probe
+  mul x20, x20, x20
+
+: d over over < if swap then ;
+  ldr xzr, [x19, #8]   \ probe
+  ldr x1, [x19]        \ over over <
+  cmp x1, x20
+  b.ge 1f
+  ldr x12, [x19]       \ swap
+  str x20, [x19]
+  mov x20, x12
+1:
+```
+
+**Two kinds of item** are there for that:
 
 | Type | Where it is | Value |
 |---|---|---|
-| `WAIT_REG` | in a register, whose number is in bits 8 to 11 of the type | what is still to be added to it, 32 bits |
-| `WAIT_CELL` | in the cell `8*(value-1)(%r15)` | which item it is, counted down from the top as it was |
+| `WAIT_REG` | in a register, whose number is in the type from bit 8 on | what is still to be added to it: 32 bits on x86-64, and on ARM64 what an `ADD` or `SUB` can hold |
+| `WAIT_CELL` | in the cell at `DSP + 8*(value-1)` | which item it is, counted down from the top as it was |
 
-What was the top when the block began is a `WAIT_REG` in R14. A cell is not loaded until
-something needs its value, and most instructions can have it as their memory operand. When it
-has been loaded, bits 8 to 11 of the type have the register, and every item that is that cell
+What was the top when the block began is a `WAIT_REG` in the top register. A cell is not
+loaded until something needs its value. On x86-64 most instructions can have it as their memory
+operand. On ARM64 it goes to a register first, and is still the cell as well. When it
+has been loaded, the type has the register, and every item that is that cell
 has it from there.
 
 **The queue lies on the stack.** `wait_taken` is how many items of the stack are in the queue,
@@ -961,10 +981,18 @@ or were and have been used up. A word that needs more operands than there are in
 pulls the next ones off the stack (`wait_pull`): they join at the bottom, with no code laid
 down.
 
-**The registers.** An item can be in R14, once the top has been taken, and in RSI, RDI, R8, R9,
-R10 and R11. RAX, RCX and RDX hold nothing from one word to the next but the address of a
-load that waits. RBX and RBP are [the index](#the-index-of-a-loop). A result goes to R14 if that is free,
-since what is worked out last is mostly the top.
+**The registers.** A result goes to the top register if that is free, since what is worked out
+last is mostly the top. It is free once the top has been taken.
+
+| | x86-64 | ARM64 |
+|---|---|---|
+| items | R14, RSI, RDI, R8 to R11 | X20, X1 to X8 |
+| within one word | RAX, RCX, RDX | X9 to X15 |
+| [the index](#the-index-of-a-loop) | RBX, RBP | X27, X28 |
+
+RAX, RCX and RDX hold nothing from one word to the next but the address of a
+load that waits. X1 to X8 are what neither the copied primitives nor the other emitters have a
+use for. X0 is left out so that 0 in a type can say that there is no register.
 
 **What a word does** (`model_word`):
 
@@ -972,14 +1000,14 @@ since what is worked out last is mostly the top.
 |---|---|
 | `dup` `drop` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `2drop` | move, copy or take away items, and lay down nothing |
 | `+` `-` with a number or an address, `1+` `1-` `cell+` | add it to the value of the item |
-| `+` `-` `*` `and` `or` `xor` | one instruction on the register of an operand that nothing else is in, or on a copy |
+| `+` `-` `*` `and` `or` `xor` | on x86-64 one instruction on the register of an operand that nothing else is in, or on a copy. On ARM64 one that has its result in a register of its own |
 | `cells` `2*`, `lshift` `rshift` by a number | a shift there |
 | `@` `c@` `w@` `l@` `2@` | a load, into the register of the address if nothing else is in that |
 | `!` `c!` `w!` `l!` `+!` `2!` | the store, with a number in the instruction |
 | the comparisons | [wait for a branch](#a-comparison-and-its-branch) with their operands where they are |
 
 `2swap`, `2over`, `char+` and the like are [short words](#short-words-compiled-in-place) made
-of these. Every other word has all of it written out, and is compiled as it is on ARM64.
+of these. Every other word has all of it written out first.
 
 - **Loads, stores and probes are laid down where their word stands.** Only pushes, pops and
   the moves of stack words are put off. A `0 @` faults behind the store in front of it and
@@ -987,9 +1015,12 @@ of these. Every other word has all of it written out, and is compiled as it is o
 - **Nothing is remembered about memory.** The second `i 2@` in
   `i 2@ > if i 2@ swap i 2! then` loads again.
 - **Nothing is kept across a boundary** but what the stack convention gives.
-- **The last load waits** (`wait_late`) for the next thing that lays down code. If that is the
-  writing out, and the item is the top, the load goes to R14 itself. So `v @ foo` is a push,
-  a load and a call.
+- **On x86-64 the last load waits** (`wait_late`) for the next thing that lays down code. If that
+  is the writing out, and the item is the top, the load goes to R14 itself. So `v @ foo` is a
+  push, a load and a call.
+- **On ARM64 the last result is taken back** (`lay_result_at`). If the last instruction before
+  the writing out worked out what is now the top, and nothing else has a use for the register,
+  it is laid down again at the end, with X20 for its result.
 - **A fault ends the block with nothing on the stack,** as a stack underflow does, so what was
   not written out yet cannot be seen.
 - **A program that reaches into the stack by address** sees what is written out, and that is
@@ -998,20 +1029,38 @@ of these. Every other word has all of it written out, and is compiled as it is o
 #### Writing Out
 
 `wait_write` makes the stack what it would be without a queue. It knows the place of each
-item from how many there are: the newest goes to R14 and the one under it to the cell above
-the others. An item that is in its place already is left alone, so in `over +` nothing is
+item from how many there are: the newest goes to the top register and the one under it to the
+cell above the others. An item that is in its place already is left alone, so in `over +` nothing is
 stored.
 
-1. The comparison that waits is made a flag, and the load that waits is laid down.
-2. If there are more items than were taken, R15 moves down. If there are fewer, it moves up at the
+1. The comparison that waits is made a flag. On x86-64 the load that waits is laid down, and
+   on ARM64 the last result is taken back if it can be.
+2. If there are more items than were taken, DSP moves down. If there are fewer, it moves up at the
    end, so nothing is ever below it.
 3. Each item goes to its place as soon as no other is still to be read from there. A cell goes
-   to a cell by way of RAX.
-4. If all that are left wait for each other, they go round in a circle, as in `swap`. One of
-   them is loaded into RDX, and then its place is free.
+   to a cell by way of RAX or X9.
+4. If all that are left wait for each other, they go round in a circle, as in `swap`. On x86-64
+   one of them is loaded into RDX, and then its place is free. On ARM64 up to four are
+   loaded into X12 to X15.
 
 In front of a branch the compare has set the flags, so R15 is moved by `lea`, and sums are made
 by it (`lay_flags`).
+
+**ARM64 moves X19 in an instruction that is there anyway.** Going down that is the first
+store, to the lowest cell: `str x9, [x19, #-24]!`. Going up it is the last instruction that
+has to do with a cell (`lay_shrink`), which gets a form that moves X19 as well:
+
+| It is | For n cells it becomes |
+|---|---|
+| `ldr x1, [x19]`, `ldp x1, x2, [x19]` | the same with `[x19], #8*n` |
+| a load or a store at `[x19, #8*n]` | the same with `[x19, #8*n]!` |
+| `ldr x1, [x19, #8]` | `ldp xzr, x1, [x19], #8*n` |
+| any other, or none | as it was, and `add x19, x19, #8*n` at the end |
+
+No cell is read or written after it, so nothing that is laid down counts from the old X19.
+
+**Two loads or two stores of cells side by side are one** `LDP` or `STP` (`lay_cell`), if
+nothing is laid down between them. A probe stays by itself.
 
 **What ends a block:** all that is in [the table above](#when-items-are-written-out): a call,
 a copied primitive, a branch and a place where one lands, an immediate word but for the
@@ -1020,7 +1069,8 @@ sixteen, a local, and the end of a line. Besides those
 - `if` `while` and `until` write out what is under their operands, between the compare and the
   jump;
 - a word has everything written out first if eight items wait, or if fewer than three of the
-  registers for items are free (`wait_ready`).
+  registers for items are free (`wait_ready`). On ARM64 that goes for 128 items that have come
+  off the stack too, since an instruction has only so much room for how far away a cell is.
 
 `tests/block_cases.py` compiles random phrases with optimizations and without, runs both and
 compares the stacks and the memory. The integration suite has a few thousand, and it takes a
@@ -1030,15 +1080,15 @@ number for a longer run.
 
 A word that works on items has a `K_` code in its `DEFWORD`, on both architectures, and a row
 in `known_table`: the routine, and a value that sets it apart from others with the same
-routine. On ARM64 the row may be `known_not`. `model_word` calls the routine with a probe laid
-down in front of it if one is needed, with that value in RBP, and with the queue neither full
-nor short of registers. RBX is free too. The routine
+routine. `model_word` calls the routine with a probe laid
+down in front of it if one is needed, with that value in RBP or X24, and with the queue neither
+full nor short of registers. The routine
 
-1. calls `operands` with the number of operands in ECX. RBX is where the deepest of them is, and
-   each is 16 bytes, a value and a type;
+1. calls `operands` with the number of operands in ECX or X2. RBX or X23 is where the deepest of
+   them is, and each is 16 bytes, a value and a type;
 2. lays down its code, with these to help it:
 
-| Routine | What it does with the item at RSI |
+| x86-64 | What it does with the item at RSI |
 |---|---|
 | `own` | has it in a register that nothing else is in, R9, to be written |
 | `item_reg` | has it in a register, which others may be in as well |
@@ -1047,22 +1097,29 @@ nor short of registers. RBX is free too. The routine
 | `item_in` | says that it is now in R9 |
 | `lay_val`, `lay_mem` | an instruction with an item for its operand, or with what the item is the address of |
 
+| ARM64 | What it does with the item at X3 |
+|---|---|
+| `item_reg` | has it in a register, X2, which others may be in as well |
+| `item_rm`, `item_rn` | X2 = a register with it for an operand: the one it is in, or X4 with a number, an address or an index made there. `item_rm` gives XZR for a 0 |
+| `reg_new` | X2 = a register that is free |
+| `item_in` | says that it is now in X2 |
+| `lay_over` | the instruction in W5, but for the register of its result. That is a new one, and an item in place of the X6 newest |
+| `lay_mem`, `lay_base` | the load or store in W4 at what the item is the address of, or a register and an offset for that |
+
 3. leaves the results in the queue, and `wait_count` to match.
 
 A word that needs three new registers at once, or lays down more than `WAIT_ROOM` bytes with
-the writing out, has to say so in `wait_ready` or `wait_room`. `tests/check_kept_registers.py`
-has a list of the routines that use RBX and RBP without keeping them, `INNER`, and a new
-routine goes there.
+the writing out, has to say so in `wait_ready` or `wait_room`. On x86-64
+`tests/check_kept_registers.py` has a list of the routines that use RBX and RBP without keeping
+them, `INNER`, and a new routine goes there. On ARM64 these routines hand each other nothing in
+X27 and X28.
 
 ### Adding a Type
 
-A new kind of item needs a type and a way to write it out: a case in `compile_item` on ARM64, and
-in `lay_to` on x86-64, which brings any item to a register. `known_word` has to see that `known_fold` gets none, unless it
-is a number or an address. On ARM64 every `known_` routine gets the type along with the value, and
-uses it or declines, which has everything written out. One that changes the item and lays
-down nothing leaves by `known_kept`, which does not touch the count of
-[known items](#probes-left-out). `wait_flag` keeps a comparison from
-all of them.
+A new kind of item needs a type and a way to write it out: a case in `lay_to` on x86-64 and in
+`item_to` on ARM64, which bring any item to a register. `known_word` has to see that
+`known_fold` gets none, unless it is a number or an address. `wait_flag` keeps a comparison
+from all of them.
 
 ## Tail Calls
 
@@ -1406,10 +1463,11 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `tail_by_hand`       | true once code has been laid down by hand        |
 | `tail_self_count`, `tail_self_sites` | each `recurse exit` in the definition, at most 16 (`MAX_SELF_EXITS`) |
 | `wait_count`, `wait_items` | what is waiting to be compiled: at most 8 (`MAX_WAITING`), each a value and a type |
-| `wait_taken`         | x86-64: how many items of the stack are in the queue, or used up |
-| `wait_compare`, `wait_need` | x86-64: the `K_` code of the comparison that waits, and how many items it has to probe for |
-| `wait_late`, `wait_late_reg`, `wait_late_item` | x86-64: the load that waits: its opcode, where to, and where from |
-| `lay_bias`, `lay_flags` | x86-64: while items are written out, how far R15 has moved, and that the flags are kept |
+| `wait_taken`         | how many items of the stack are in the queue, or used up |
+| `wait_compare`, `wait_need` | the `K_` code of the comparison that waits, and how many items it has to probe for |
+| `lay_bias`           | while items are written out, how far DSP has moved |
+| `wait_late`, `wait_late_reg`, `wait_late_item`, `lay_flags` | x86-64: the load that waits, its opcode, where to, and where from, and that the flags are kept while items are written out |
+| `lay_cell_at`, `lay_result_at`, `lay_result_reg`, `lay_keep` | ARM64: the last instruction that has to do with a cell, the end of the last result and its register, and a register that is still to be tested |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |

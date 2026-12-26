@@ -106,7 +106,7 @@ room 2! | | 2 | -2
 far 2@ | | 0 | 2
 far 2! | | 2 | -2
 """
-# Several words at once. x86-64 keeps the items in registers from one to the next, and only
+# Several words at once. The compiler keeps the items in registers from one to the next, and only
 # the last may find that there are too few.
 BLOCKS = """
 swap drop | | 2 | -1
