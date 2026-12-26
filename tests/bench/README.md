@@ -120,8 +120,9 @@ the `empty loop` that every other row has taken off is smaller.
 the first with the two rows for a table.
 `stackmodel-laptop.json` and `stackmodel-pi400.json` are the laptop and the Pi with the top of the stack in registers between two calls or branches, saved that night and the next. There `i dup drop drop` compiles
 nothing, and `i 1+ 1+ 1+ 1+ drop` and `i 4 + drop` compile nothing either.
-`stackmodel2-laptop.json` is the laptop with `>r`, `r>`, `r@`, `pick`, `negate` and its kin, and the bounds of a loop
-in those registers too, saved on 2026-12-26, the last of three runs. The inner loop of `matrix` is 13 instructions there.
+`stackmodel2-laptop.json` and `stackmodel2-pi400.json` are the laptop and the Pi with `>r`, `r>`, `r@`, `pick`, `negate`
+and its kin, and the bounds of a loop in those registers too, saved on 2026-12-26, each the last of three runs. The inner
+loop of `matrix` is 13 instructions on both.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.

@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-### Changed: on x86-64 `>r`, `r>`, `pick` and the bounds of a loop stay in registers
+### Changed: `>r`, `r>`, `pick` and the bounds of a loop stay in registers
 
 More words work on the items where they are, as in the entry below, and
-no longer end a block. This is x86-64 so far; ARM64 compiles what it did.
+no longer end a block. Both architectures do this.
 
 - **`>r` holds its item, and `r>` and `r@` take it from there.** Up to
   four are held. At a call, a branch or any other boundary they are
@@ -24,21 +24,26 @@ no longer end a block. This is x86-64 so far; ARM64 compiles what it did.
 - **These still end a block:** `?dup`, `2>r 2r> 2r@`, division, and any
   word that is called.
 
-| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+| ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
-| Before | 20.0 | 11.2 | 1.37 | 9.8 | 5.6 | 12.9 | 93 |
-| After | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| Laptop, before | 20.0 | 11.2 | 1.37 | 9.8 | 5.6 | 12.9 | 93 |
+| Laptop, after | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| Pi 400, before | 78 | 109 | 10.5 | 100 | 27 | 64 | 450 |
+| Pi 400, after | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
 
 Medians of three runs of each build in turn. Start-up measured 11.1 ms
-before and 10.6 after. `core.fs` compiles to 79136 bytes of code where
-it was 82639. A pass of the inner loop of `matrix` is 13 instructions
-where it was 28.
+before and 10.6 after on the laptop, and 49.9 and 50.2 on the Pi.
+`core.fs` compiles to 79136 bytes of code on x86-64 where it was 82639,
+and to 73692 on ARM64 where it was 75632. A pass of the inner loop of
+`matrix` is 13 instructions on both, where it was 28 and 22. `fib` on
+the Pi is the same instructions at another address, and its three runs
+were 1 to 4 ms slower.
 
 What a program or a reader may notice:
 
-- **`dis` on x86-64 no longer names** `>r`, `negate`, `invert`, `abs`,
-  `2/`, `min` and `max`. `tutorial Machine-Code` uses `m*` and `s>d` for
-  its examples of a named primitive.
+- **`dis` no longer names** `>r`, `negate`, `invert`, `abs`, `2/`,
+  `min` and `max`. `tutorial Machine-Code` uses `m*` and `s>d` for its
+  examples of a named primitive.
 - With `BASICFORTH_OPTIMIZE=0` nothing here applies.
 
 ### Changed: the top of the stack stays in registers between two boundaries
@@ -62,9 +67,6 @@ the rest in memory. Both architectures do this.
   probe stay where their word stands. A program computes what it did,
   with the same message and the same stores done when it runs out of
   items or reads a bad address.
-- **These still end a block on ARM64:** `>r r> r@`, `pick`, `negate
-  invert abs min max 2/`, division, and any word that is called. For
-  x86-64 see the entry above.
 
 | ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
@@ -82,7 +84,7 @@ What a program or a reader may notice:
 
 - **`dis` names fewer words.** `dup`, `+`, `@` and the others above have
   no instructions of their own to put a name beside. A copied primitive
-  such as `negate` is still named, and so are an address and `i`.
+  such as `s>d` is still named, and so are an address and `i`.
   `tutorial Machine-Code` shows the new listing.
 - **`code space full` is reported with up to 640 bytes still free.**
 - **On ARM64 a store by itself is one instruction longer,** and `drop

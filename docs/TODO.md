@@ -505,12 +505,20 @@ carry no such limit and run in parallel freely.
       `cd16sim` 12.9 to 12.0, `fcp` 93 to 87. `core.fs` is 79136 bytes
       of code, from 82639. The inner loop of `matrix` is the kernel's 13
       instructions and `step` of `mandel` 30 where the kernel has 31.
-    - **ARM64 is next.** Its compiler got the new word codes and
-      compiles what it did: `core.fs` is still 75632 bytes there.
+    - **Done 2026-12-26 on ARM64,** the same forms. Pi 400, before to
+      after in ms: `fib` 78 to 80, the sieve 109 to 96, `matrix` 10.5 to
+      4.1, `bubble` 100 to 102, `mandel` 27 to 22, `cd16sim` 64 to 64,
+      `fcp` 450 to 405. `core.fs` is 73692 bytes of code, from 75632.
+      The inner loop of `matrix` is the kernel's 13 instructions and
+      `step` of `mandel` the kernel's 33.
+    - No test covers Ctrl-C or a full code space while `>r` holds an
+      item, and on ARM64 three guards in `cell_take_back` are in no
+      test: no case was found that needs them.
     - Left as boundaries: `?dup`, since how many items it leaves is not
       known when compiling, and `2>r 2r> 2r@`, not tried.
-    - `fib` has the same 19 instructions as before and measured 3 ms
-      faster. Where its code sits was not looked into.
+    - `fib` has the same instructions as before on both and measured
+      3 ms faster on the laptop and 2 ms slower on the Pi. Where its
+      code sits was not looked into.
   - **Step 3:** probes that a read already covers, and the last move
     at a block's end.
   - The idea came from a talk at SVFIG, November 2026, on Machine
