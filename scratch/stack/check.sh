@@ -27,8 +27,9 @@ if (cd "$t/b" && ./build.sh $a >/dev/null 2>&1); then echo "FAIL: build.sh passe
 # with no temporary directory to be had, each stops before it does anything
 mkdir "$t/shim" && printf '#!/bin/sh\nexit 1\n' > "$t/shim/mktemp" && chmod +x "$t/shim/mktemp"
 fresh notemp
-for c in "./convert.sh $t/notemp $a" "./build.sh $a"; do
-    (PATH="$t/shim:$PATH" $c >/dev/null 2>&1)
-    [ $? = 2 ] || { echo "FAIL: $c went on without a temporary file"; bad=1; }
-done
+(PATH="$t/shim:$PATH" ./convert.sh "$t/notemp" $a >/dev/null 2>&1)
+[ $? = 2 ] || { echo "FAIL: convert.sh went on without a temporary file"; bad=1; }
+mkdir "$t/b2" && cp -r main.c build.sh $a "$t/b2/"
+(cd "$t/b2" && PATH="$t/shim:$PATH" ./build.sh $a >/dev/null 2>&1)
+[ $? = 2 ] || { echo "FAIL: build.sh went on without a temporary file"; bad=1; }
 [ $bad = 0 ] && echo "ok"; exit $bad
