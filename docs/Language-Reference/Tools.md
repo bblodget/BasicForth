@@ -144,15 +144,19 @@ docs/Disassembler.md.
 
     require disasm.fs
     : clip dup 100 > if drop 100 then ;
-    : up2 negate clip negate clip ;
+    : up2 s>d clip s>d clip ;
     dis up2
-    \ up2: 22 bytes at 0046BC00 (dictionary)
-    \   46bc00:  49 8b 07         mov  (%r15),%rax  \ negate
-    \   46bc03:  49 f7 de         neg  %r14
-    \   46bc06:  e8 d5 ff ff ff   call 0x46bbe0     \ clip
-    \   46bc0b:  49 8b 07         mov  (%r15),%rax  \ negate
-    \   46bc0e:  49 f7 de         neg  %r14
-    \   46bc11:  e9 ca ff ff ff   jmp  0x46bbe0     \ clip
+    \ up2: 38 bytes at 0046A970 (dictionary)
+    \   46a970:  49 8b 07        mov    (%r15),%rax  \ s>d
+    \   46a973:  49 83 ef 08     sub    $0x8,%r15
+    \   46a977:  4d 89 37        mov    %r14,(%r15)
+    \   46a97a:  49 c1 fe 3f     sar    $0x3f,%r14
+    \   46a97e:  e8 cd ff ff ff  call   0x46a950     \ clip
+    \   46a983:  49 8b 07        mov    (%r15),%rax  \ s>d
+    \   46a986:  49 83 ef 08     sub    $0x8,%r15
+    \   46a98a:  4d 89 37        mov    %r14,(%r15)
+    \   46a98d:  49 c1 fe 3f     sar    $0x3f,%r14
+    \   46a991:  e9 ba ff ff ff  jmp    0x46a950     \ clip
 
 ## time ( "name" -- )
 The benchmarking front door: run `<name>` and print how long it took, as

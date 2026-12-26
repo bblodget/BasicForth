@@ -84,18 +84,24 @@ beside it, and the rest of it follows with none. The compiler keeps no record of
 probe and without (see "Probes Left Out" there), and takes the longest that matches:
 
 ```
-> : names negate invert ;
+> : names s>d um* ;
  ok
 > dis names
-names: 10 bytes at 0046C070 (dictionary)
-  46c070:  49 8b 07  mov    (%r15),%rax  \ negate
-  46c073:  49 f7 de  neg    %r14
-  46c076:  49 f7 d6  not    %r14  \ invert
-  46c079:  c3        ret
+names: 27 bytes at 0046A9A0 (dictionary)
+  46a9a0:  49 8b 07     mov    (%r15),%rax  \ s>d
+  46a9a3:  49 83 ef 08  sub    $0x8,%r15
+  46a9a7:  4d 89 37     mov    %r14,(%r15)
+  46a9aa:  49 c1 fe 3f  sar    $0x3f,%r14
+  46a9ae:  4c 89 f0     mov    %r14,%rax    \ um*
+  46a9b1:  49 f7 27     mulq   (%r15)
+  46a9b4:  49 89 07     mov    %rax,(%r15)
+  46a9b7:  49 89 d6     mov    %rdx,%r14
+  46a9ba:  c3           ret
 ```
 
 **That is only for the words whose copy is laid down as it is.** `dup` `swap` `+`
-`*` `@` `<` and the others that work on items in registers (see "Items in Registers" there)
+`*` `@` `<` and the others that work on items in registers (see "Items in Registers" there),
+which on x86-64 are `negate` `abs` `min` `2/` `>r` and their like as well,
 have no code of their own to look for: what they compile to depends on where their operands
 are, and a stack word mostly compiles to nothing. So `sq` above is a probe and a multiply of the
 top register by itself, with no name.
@@ -103,8 +109,7 @@ top register by itself, with no name.
 Some things follow from the way names are found:
 
 - **Other code with the same bytes gets the name.** `0 swap -` compiles to a `neg` on ARM64,
-  and a `swap -` with its result in the top register ends in one on x86-64. Both are shown as
-  `\ negate`.
+  and is shown as `\ negate`.
 - **`i` and `j` are named like a copied primitive,** though they are not on that list:
   `i` adds the two registers of the loop, `j` the two cells on top of the return stack, and
   `r@` copies the first of those. The code of `do`, `loop`, `leave` and `unloop` has no name.
