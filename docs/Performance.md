@@ -52,31 +52,25 @@ keeps its counter in memory. Both facts come straight out of the compiled code.
     : b1 1000000000 0 do loop ;
     dis b1
 
-    b1: 73 bytes at 0046BEB0 (dictionary)
-      46beb0:  49 83 ef 10           sub    $0x10,%r15     \ push the limit
-      46beb4:  4d 89 77 08           mov    %r14,0x8(%r15) \  and the start
-      46beb8:  49 c7 07 00 ca 9a 3b  movq   $0x3b9aca00,(%r15)
-      46bebf:  41 be 00 00 00 00     mov    $0x0,%r14d
-      46bec5:  4c 89 f0              mov    %r14,%rax      \ DO: pop index
-      46bec8:  49 8b 17              mov    (%r15),%rdx    \     and limit
-      46becb:  4d 8b 77 08           mov    0x8(%r15),%r14
-      46becf:  49 83 c7 10           add    $0x10,%r15
-      46bed3:  48 39 c2              cmp    %rax,%rdx      \ zero-trip check
-      46bed6:  0f 84 1c 00 00 00     je     0x46bef8
-      46bedc:  55                    push   %rbp           \ save the registers
-      46bedd:  53                    push   %rbx           \  of a loop around it
-      46bede:  48 89 d5              mov    %rdx,%rbp      \ and load them
-      46bee1:  48 0f ba fd 3f        btc    $0x3f,%rbp
-      46bee6:  48 89 c3              mov    %rax,%rbx
-      46bee9:  48 29 eb              sub    %rbp,%rbx
-      46beec:  48 83 c3 01           add    $0x1,%rbx      \ LOOP: index+1
-      46bef0:  0f 81 f6 ff ff ff     jno    0x46beec       \  round again
-      46bef6:  5b                    pop    %rbx           \ put them back
-      46bef7:  5d                    pop    %rbp
-      46bef8:  c3                    ret
+    b1: 48 bytes at 0046A9D0 (dictionary)
+      46a9d0:  ba 00 ca 9a 3b     mov    $0x3b9aca00,%edx  \ the limit
+      46a9d5:  b8 00 00 00 00     mov    $0x0,%eax         \ the start
+      46a9da:  48 3b d0           cmp    %rax,%rdx         \ DO: zero-trip check
+      46a9dd:  0f 84 1c 00 00 00  je     0x46a9ff
+      46a9e3:  55                 push   %rbp              \ save the registers
+      46a9e4:  53                 push   %rbx              \  of a loop around it
+      46a9e5:  48 8b ea           mov    %rdx,%rbp         \ and load them
+      46a9e8:  48 0f ba fd 3f     btc    $0x3f,%rbp
+      46a9ed:  48 8b d8           mov    %rax,%rbx
+      46a9f0:  48 29 eb           sub    %rbp,%rbx
+      46a9f3:  48 83 c3 01        add    $0x1,%rbx         \ LOOP: index+1
+      46a9f7:  0f 81 f6 ff ff ff  jno    0x46a9f3          \  round again
+      46a9fd:  5b                 pop    %rbx              \ put them back
+      46a9fe:  5d                 pop    %rbp
+      46a9ff:  c3                 ret
 
 The two bounds are built straight into instructions and run once, at entry.
-The loop itself is the two instructions at `46beec` and `46bef0`. The index is
+The loop itself is the two instructions at `46a9f3` and `46a9f7`. The index is
 in two registers, as a sum, chosen so that adding 1 overflows just when the limit
 is reached (docs/Conditionals.md, "Counted Loops"). So there is no compare, the
 loop touches no memory, and **nothing in it is a subroutine call**. That is the whole
@@ -274,8 +268,9 @@ the time.
 ## Known limits, and what is planned
 
 - **A call or a branch puts everything back on the stack.** The items that a run of
-  words works on are in registers, and in front of a call, a branch, `>r`, `r>` or a primitive that
-  is copied as it is, they go where the stack convention has them.
+  words works on are in registers, and in front of a call, a branch or a primitive that
+  is copied as it is, they go where the stack convention has them. On ARM64 that goes for `>r` and
+  `r>` too. On x86-64 a `>r` and an `r>` with neither between them cost nothing.
 - **A branch and a call make the compiler forget what is on the stack.** After either, the
   next word that works on the top item looks again whether it is there.
 - **A colon word with control flow, a local or a string in it is always called,** however

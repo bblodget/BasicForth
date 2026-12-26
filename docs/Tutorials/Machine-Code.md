@@ -55,14 +55,15 @@ machine-code subroutine, run by the CPU directly.
 The compiler goes a step further. It knows that a `dup` only says *the same number once more*, so it lays down
 nothing for it, and lets the multiply use that number twice.
 
-Try one whose instructions are a plain copy:
+Try one with a built-in word whose instructions are a plain copy. `m*` multiplies two
+numbers into an answer two cells wide:
 
-    : flip  negate invert ;
-    dis flip
+    : wide-sq  dup m* ;
+    dis wide-sq
 
-The names in the margin are `dis` helping you: a raw listing only shows
+The name in the margin is `dis` helping you: a raw listing only shows
 instructions, so `dis` recognizes the ones that came from a built-in word and
-writes the word's name beside them. (Started with `BASICFORTH_OPTIMIZE=0`,
+writes the word's name beside the first. (Started with `BASICFORTH_OPTIMIZE=0`,
 BasicForth copies nothing: `sq` is then a `call` to `dup`, a `call` to `*` and a
 `ret`.) `next`.
 

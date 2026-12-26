@@ -295,20 +295,20 @@ variable (d-newer)
 \ and there is no call to name. Nothing records it, but the bytes are the
 \ primitive's own: where an instruction starts, look for the longest one that is
 \ laid down there. Its header says how long it is.
-\ The words that work on items in registers are never copied, but for the
-\ shifts and PICK. A number in the header says which they are.
+\ The words that work on items in registers are never copied. A number in the header says
+\ which they are. PICK, R> and R@ (32, 57 and 58) can be copied all the same, and on ARM64 so
+\ can the shifts (7 and 8), >R (56) and the six from NEGATE to 2/ (40 to 45).
 variable (d-lim)                            \ the listed word's end
 variable (d-past)                           \ lines before this are named already
 variable (d-best)
 : (d-kept?) ( xtf -- f )                   \ does it work on items in registers?
-    16 + c@  dup 0<>  over 7 9 within 0= and  swap 32 <> and ;
+    16 + c@  dup 0= over 32 = or over 57 59 within or if drop false exit then
+    (d-x86?) if drop true exit then
+    dup 7 9 within over 40 46 within or swap 56 = or 0= ;
 : (nt>copy) ( nt -- u )                     \ bytes a reference copies, or 0
     (nt>xtf) dup 12 + w@ $FFFF <>  over (d-kept?) or if drop 0 else 18 + c@ then ;
 : (nt>form) ( nt -- addr )                  \ where the bytes to copy start
     dup (nt>xt) swap (nt>xtf) 19 + c@ + ;
-\ The `neg` that makes a flag of a 1 on x86-64 is no `negate`.
-: (d-flag?) ( addr -- f )
-    (d-x86?) if 4 - l@ $F6B60F45 = else drop false then ;       \ movzbl %r14b, %r14d
 \ The copy has no probe where the compiler knew that the items were there. The header
 \ has how many bytes of one there are at the start, and at the end.
 : (nt>probe) ( nt -- u1 u2 )
@@ -317,7 +317,6 @@ variable (d-best)
     >r over r@ + (d-lim) @ > if 2drop r> drop false exit then
     r@ swap r> compare 0= ;
 : (d-copy#) ( addr nt -- u )                \ bytes of this primitive laid down here
-    over (d-flag?) if 2drop 0 exit then
     dup (nt>copy) 0= if 2drop 0 exit then
     2dup dup (nt>form) swap (nt>copy) (d-same?) if nip (nt>copy) exit then
     dup (nt>probe) 2dup or 0= if 2drop 2drop 0 exit then        ( addr nt u1 u2 )
