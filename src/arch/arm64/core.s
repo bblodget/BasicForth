@@ -215,6 +215,8 @@
     STR XZR, [X16]
     ADR X16, depth_at
     STR XZR, [X16]
+    ADR X16, carry_on
+    STR XZR, [X16]
     ADR X16, body_kind              // and body_count
     MOV X17, #-1
     STP XZR, X17, [X16]
@@ -237,6 +239,8 @@
 .macro TAIL_FLOW
     ADR X16, depth_at
     STR XZR, [X16]
+    ADR X16, carry_on
+    STR XZR, [X16]
     ADR X16, tail_unloops
     LDR X16, [X16]
     CBZ X16, 771f
@@ -250,6 +254,8 @@
 // judge.  Changes X16, X17.
 .macro TAIL_BY_HAND
     ADR X16, depth_at
+    STR XZR, [X16]
+    ADR X16, carry_on
     STR XZR, [X16]
     LDRB W16, [X22, #8]
     TST W16, #F_HIDDEN
@@ -2280,6 +2286,8 @@ compile_call:
 compile_word:
     ADR X9, depth_at                // the program may have a branch land here
     STR XZR, [X9]
+    ADR X9, carry_on                //   and it may look at the code pointer
+    STR XZR, [X9]
     STP X29, X30, [SP, #-16]!
     BL compile_ref
     LDP X29, X30, [SP], #16
@@ -3007,6 +3015,14 @@ compile_number:
 // written out first.  Clobbers X9-X11, X16, X17.
 wait_push:
     STP X29, X30, [SP, #-16]!
+    BL carry_note
+    BL push_item
+    ADR X9, carry_at
+    STR X21, [X9]
+    LDP X29, X30, [SP], #16
+    RET
+push_item:
+    STP X29, X30, [SP, #-16]!
     BL wait_flag
     ADR X9, wait_count
     LDR X9, [X9]
@@ -3044,6 +3060,8 @@ wait_forget:
     STP XZR, XZR, [X16, #48]
     STP XZR, XZR, [X16, #64]
     ADR X16, wait_held
+    STR XZR, [X16]
+    ADR X16, carry_on
     STR XZR, [X16]
     RET
 
@@ -3176,6 +3194,8 @@ wait_less:
 // back, or 0. X26 = is the count of items (depth_step) good?
 wait_write:
     STP X29, X30, [SP, #-16]!
+    ADR X9, carry_on                // the block ends here, and it was not a whole loop
+    STR XZR, [X9]
     ADR X9, wait_compare
     LDR X9, [X9]
     CBZ X9, 1f
@@ -3647,6 +3667,7 @@ item_reg:
     STP X29, X30, [SP, #-16]!
     BL reg_new
     STP X0, X1, [SP, #-16]!
+    BL carry_read                   // keeps X0
     MOV X1, X0
     LDR W0, lay_get_tmpl
     ORR W0, W0, W2
@@ -4369,6 +4390,14 @@ depth_step:
 // In: X0 = xt, X1 = header, X12 as for compile_plain_ref.
 known_word:
     STP X29, X30, [SP, #-16]!
+    BL carry_note
+    BL lay_known_word
+    ADR X9, carry_at
+    STR X21, [X9]
+    LDP X29, X30, [SP], #16
+    RET
+lay_known_word:
+    STP X29, X30, [SP, #-16]!
     BL wait_flag                    // keeps X0, X1 and X12
     MOV X10, X1
     BL meta_from_entry              // clobbers X11
@@ -4412,6 +4441,8 @@ known_word:
     B known_pick
 .Lkw_none:
     BL wait_flush                   // no comparison: wait_flag saw to that
+    ADR X9, carry_on                // that may have had nothing to write out
+    STR XZR, [X9]
     LDP X29, X30, [SP], #16
     MOV X2, X15
     B copy_word
@@ -4459,6 +4490,7 @@ model_word:
     BL wait_ready
     UBFX X16, X15, #16, #4          // need
     MOV X26, X16
+    BL carry_access
     UBFX X17, X15, #20, #4
     SUB X17, X17, #8                // net
     BL depth_step
@@ -4466,13 +4498,17 @@ model_word:
     SUB X9, X25, #K_EQ              // a comparison has its probe when it is laid down
     CMP X9, #(K_ZGT - K_EQ)
     B.LS 2f
+    ADR X9, carry_on
+    LDR X9, [X9]
+    CMP X9, #CARRY_LAY              // the new top is in the queue already
+    B.EQ 3f
     CMP X25, #K_DROP                // so have these: it can be the load of the new top
     B.EQ 2f
     CMP X25, #K_TWO_DROP
     B.EQ 2f
     CMP X25, #K_TO_R
     B.EQ 2f
-    MOV X0, X26
+3:  MOV X0, X26
     BL lay_probe
 1:  MOV X26, #0
 2:  ADR X9, known_table - 16
@@ -4849,6 +4885,8 @@ probe_top:
     LDR X10, [X9]
     ADD X10, X10, #1
     STR X10, [X9]
+    MOV X0, X1
+    BL carry_read                   // what comes next may want it
     BL reg_new
     LDR X1, [SP]
     LDR W0, lay_get_tmpl
@@ -7011,6 +7049,12 @@ interpret_more:
     LDRB W9, [X1, #9]               // X1 = header, from forth_find
     TST W9, #F2_WAITS
     B.NE 1f
+    ADRP X9, dict_loop              // LOOP sees to the waiting too (carry_loop)
+    ADD X9, X9, :lo12:dict_loop
+    CMP X1, X9
+    B.EQ 4f
+    ADR X9, carry_on
+    STR XZR, [X9]
     BL body_flush                   // keeps X1
     ADRP X9, dict_semicolon
     ADD X9, X9, :lo12:dict_semicolon
@@ -7032,7 +7076,7 @@ interpret_more:
     ADD X9, X9, :lo12:dict_backslash
     CMP X1, X9
     B.EQ 3f
-    BL body_none
+4:  BL body_none
 3:  ADR X9, wait_direct
     MOV X10, #1
     STR X10, [X9]
@@ -7159,6 +7203,8 @@ interpret_more:
 .Lil_done:
     LDR X9, [SP, #16]
     CBZ X9, 1f
+    ADR X9, carry_on
+    STR XZR, [X9]
     BL body_flush                   // what runs next may look at the code pointer
 1:  // End of line — drop 0 0 from PARSE-WORD
     DROPN 2
@@ -12159,11 +12205,607 @@ loop_back_tmpl:
 unloop_tmpl:
     LDP X27, X28, [SP], #16
 
+// ---------- Items carried round a loop ----------
+// A loop whose body is one block has its items in registers from one round to the next. The
+// body is compiled twice. While it is compiled as any other code, what comes into the block
+// is noted (carry_note): each item that joins the queue and each primitive. At the end of
+// the loop the queue says which cells it leaves changed, and carry_reads which ones it has
+// read. Then carry_loop goes back to the head, lays down a load for each of those cells, and
+// compiles what is noted again, with those items in registers to begin with. Behind that each
+// is put back in the register it had, and what has changed is stored once the loop is over:
+//
+//   <DO>                            up to the STP: a loop with no round is past by now
+//   LDR XZR, [X19, #n]              the probe, if it is not known that the items are there
+//   LDR X1, [X19, #n]               each item that the body reads or changes, two by LDP
+// head:
+//   <the body>
+//   MOV X1, X2                      where the body has left it elsewhere
+//   ADDS X27, X27, step ; B.VC head
+//   STR X1, [X19, #n]               each that it changes, two by STP
+//   LDP X27, X28, [SP], #16
+//
+// A load in front of the loop may find too few items on the stack. So may the body, but it
+// can have stored something by then, or have run into a bad address. So a cell is loaded in
+// front only if the items down to it are known to be there, before DO or in the body before
+// its first load or store at an address (carry_access). If a cell that is changed is not one
+// of those, or anything else does not fit, the loop stays as it was compiled first.
+//
+// carry_on is cleared by all that ends a block or has a program's code run: wait_write,
+// TAIL_FLOW, an immediate word, the end of a typed line, copy_word. Code that something else
+// lays down moves the code pointer away from carry_at.
+.equ CARRY_NOTE, 1                  // the body is being noted
+.equ CARRY_LAY,  2                  // it is compiled again, with items in registers
+.equ CARRY_MAX,  64                 // more than this in a body, and it is not noted
+.equ CARRY_DEEP, 6                  // the deepest cell that is carried: the queue has room
+                                    //   for one more
+.equ CARRY_CELLS, (2 << CARRY_DEEP) - 2     // the bits of cells 1 to CARRY_DEEP
+
+// carry_note — X0, X1: a primitive's xt and header, or an item's value and type.
+// Clobbers X9-X11.
+carry_note:
+    ADR X9, carry_on
+    LDR X10, [X9]
+    CMP X10, #CARRY_NOTE
+    B.NE 9f
+    ADR X10, carry_at
+    LDR X10, [X10]
+    CMP X10, X21
+    B.NE 8f
+    ADR X10, carry_count
+    LDR X11, [X10]
+    CMP X11, #CARRY_MAX
+    B.HS 8f
+    ADR X9, carry_items
+    ADD X9, X9, X11, LSL #4
+    STP X0, X1, [X9]
+    ADD X11, X11, #1
+    STR X11, [X10]
+9:  RET
+8:  STR XZR, [X9]
+    RET
+
+// carry_read — the body reads cell X0.  Clobbers X9-X11.
+carry_read:
+    CMP X0, #64
+    B.HS 1f
+    ADR X9, carry_reads
+    LDR X10, [X9]
+    MOV X11, #1
+    LSL X11, X11, X0
+    ORR X10, X10, X11
+    STR X10, [X9]
+1:  RET
+
+// carry_known — X9 = how many of the items that were there at the head of the loop are known
+// to be, if the next word needs X16.  Clobbers X10, X11.
+carry_known:
+    MOV X9, X16
+    ADR X10, depth_known
+    LDP X11, X10, [X10]             // and depth_at
+    CMP X10, X21
+    B.NE 1f
+    CMP X11, X9
+    CSEL X9, X11, X9, HI
+1:  ADR X10, wait_count
+    LDR X11, [X10, #16]             // wait_taken
+    ADD X9, X9, X11
+    LDR X11, [X10]
+    SUB X9, X9, X11
+    RET
+
+// carry_access — X25 = the K_ code of a word that needs X16 items. If it is the first in the
+// body to use an address, note what is known by then: its own probe comes before that. A load
+// from the data region cannot fault, and does not count.  Clobbers X9-X11.
+carry_access:
+    ADR X9, carry_on
+    LDR X9, [X9]
+    CMP X9, #CARRY_NOTE
+    B.NE 9f
+    ADR X9, carry_seen
+    LDR X9, [X9]
+    CBNZ X9, 9f
+    CMP X25, #K_FETCH
+    B.LO 9f
+    CMP X25, #K_TWO_STORE
+    B.HI 9f
+    STP X29, X30, [SP, #-16]!
+    CMP X25, #K_LFETCH
+    B.LS 1f
+    CMP X25, #K_TWO_FETCH
+    B.NE 2f
+1:  BL known_top                    // X9, and X10 = its type
+    B.HS 2f
+    CMP X10, #WAIT_ADDRESS
+    B.NE 2f
+    ADR X10, data_base
+    LDR X10, [X10]
+    CMP X9, X10
+    B.LO 2f
+    ADD X9, X9, #2*CELL
+    ADR X10, data_limit
+    LDR X10, [X10]
+    CMP X9, X10
+    B.LS 3f
+2:  ADR X9, carry_seen
+    MOV X10, #1
+    STR X10, [X9]
+    BL carry_surer
+3:  LDP X29, X30, [SP], #16
+9:  RET
+
+// carry_surer — carry_sure is what carry_known says, if that is more.  Clobbers X9-X11.
+carry_surer:
+    STP X29, X30, [SP, #-16]!
+    BL carry_known
+    ADR X10, carry_sure
+    LDR X11, [X10]
+    CMP X9, X11
+    CSEL X9, X9, X11, GT
+    STR X9, [X10]
+    LDP X29, X30, [SP], #16
+    RET
+
+// carry_before — in front of DO: carry_sure = how many items are known to be under its two.
+// carry_begin — behind it: the body begins here. Keeps X0.  Both clobber X9-X11, X16, X17.
+carry_before:
+    STP X29, X30, [SP, #-16]!
+    BL wait_flag
+    ADR X9, depth_known
+    LDP X9, X10, [X9]               // and depth_at
+    CMP X10, X21
+    CSEL X9, X9, XZR, EQ
+    SUBS X9, X9, #2
+    CSEL X9, X9, XZR, GE
+    ADR X10, carry_sure
+    STR X9, [X10]
+    ADR X10, carry_under
+    STR X9, [X10]
+    LDP X29, X30, [SP], #16
+    RET
+carry_begin:
+    ADR X9, carry_on
+    STR XZR, [X9]
+    ADR X10, optimize
+    LDR X10, [X10]
+    CBZ X10, 1f
+    ADR X10, wait_direct            // a program runs it, and lays down the rest
+    LDR X10, [X10]
+    CBZ X10, 1f
+    MOV X10, #CARRY_NOTE
+    STR X10, [X9]
+    ADR X9, carry_head
+    STP X21, X21, [X9]              // and carry_at
+    ADR X9, carry_seen
+    STP XZR, XZR, [X9]              // and carry_reads
+    ADR X9, carry_count
+    STR XZR, [X9]
+1:  RET
+
+// carry_replay — compile again what is noted.  Clobbers X0-X17.
+carry_replay:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    ADR X23, carry_items
+    ADR X24, carry_count
+    LDR X24, [X24]
+1:  SUBS X24, X24, #1
+    B.LO 3f
+    LDP X0, X1, [X23], #16
+    CMP X1, #(1 << (WAIT_REG_AT + 5))       // a type, or the address of a header?
+    B.LO 2f
+    MOV X12, XZR
+    BL lay_known_word
+    B 1b
+2:  BL push_item
+    B 1b
+3:  LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+
+// carry_scan — what the body leaves of the X2 cells and the top that it has taken: X3 = the
+// item behind those, X4 = the cells that hold another item than before, and in carry_reads
+// the ones whose item is somewhere else.  Clobbers X0, X1, X5, X9-X11.
+carry_scan:
+    STP X29, X30, [SP, #-16]!
+    ADR X3, wait_items
+    MOV X4, XZR
+    MOV X5, X2                      // the oldest is the deepest
+1:  SUBS X5, X5, #1
+    B.LO 4f
+    LDP X0, X1, [X3], #16
+    TBZ X1, #WAIT_CELL_BIT, 2f
+    CMP X0, X5
+    B.EQ 1b
+    BL carry_read
+2:  CBZ X5, 1b                      // the top has X20, whatever it is
+    MOV X9, #1
+    LSL X9, X9, X5
+    ORR X4, X4, X9
+    B 1b
+4:  LDP X29, X30, [SP], #16
+    RET
+
+// carry_home — X6 = the register that item X4 of the queue has at the head of the loop, or 0
+// if it stays in its cell.  Clobbers X9.
+carry_home:
+    ADR X9, wait_count
+    LDR X9, [X9]
+    SUB X9, X9, X4
+    MOV X6, #20
+    SUBS X9, X9, #1
+    B.EQ 1f
+    ADR X6, carry_homes
+    LDRB W6, [X6, X9]
+1:  RET
+
+// carry_wanted — NE if an item of those in X5, but not number X4, is in register X6.
+// Clobbers X9-X12.
+carry_wanted:
+    ADR X12, wait_count
+    LDR X12, [X12]
+    ADR X10, wait_items
+    MOV X9, XZR
+1:  CMP X9, X12
+    B.EQ 3f                         // EQ
+    LDR X11, [X10, #8]
+    ADD X10, X10, #16
+    CMP X9, X4
+    B.EQ 2f
+    CMP X6, X11, LSR #WAIT_REG_AT
+    B.NE 2f
+    LSR X11, X5, X9
+    TBNZ X11, #0, 4f
+2:  ADD X9, X9, #1
+    B 1b
+4:  CMP SP, #0                      // NE
+3:  RET
+
+// carry_back — each item goes to the register it had at the head of the loop. What others are
+// still to be read from is not written. If that holds up all that are left they go round in
+// circles: then the register that one of them goes to is copied to X12, for those that want it.
+// NE if one has to go to a cell.  Clobbers X0-X14.
+//
+// X4 = the number of an item, X5 = those that are still to go, a bit each, X6 = where it goes.
+carry_back:
+    STP X29, X30, [SP, #-16]!
+    ADR X7, wait_items
+    MOV X5, XZR
+    MOV X4, XZR
+1:  ADR X9, wait_count
+    LDR X9, [X9]
+    CMP X4, X9
+    B.HS 4f
+    LDP X0, X1, [X7]
+    BL carry_home
+    CBNZ X6, 2f
+    TBZ X1, #WAIT_CELL_BIT, 9f
+    ADR X9, wait_count
+    LDR X9, [X9]
+    SUB X9, X9, X4
+    SUB X9, X9, #1                  // the cell
+    CMP X0, X9
+    B.NE 9f
+    B 3f
+2:  MOV X9, #WAIT_REG
+    ORR X9, X9, X6, LSL #WAIT_REG_AT
+    CMP X1, X9
+    CCMP X0, #0, #0, EQ
+    B.EQ 3f                         // it is there
+    MOV X9, #1
+    LSL X9, X9, X4
+    ORR X5, X5, X9
+3:  ADD X7, X7, #16
+    ADD X4, X4, #1
+    B 1b
+
+4:  CMP X5, #0
+    B.EQ 10f
+    MOV X8, X5
+    MOV X4, XZR
+5:  LSR X9, X5, X4
+    CBZ X9, 7f                      // none from here on
+    TBZ X9, #0, 6f
+    BL carry_home
+    BL carry_wanted
+    B.NE 6f
+    ADR X3, wait_items
+    ADD X3, X3, X4, LSL #4
+    MOV X2, X6
+    BL item_to
+    MOV X9, #1
+    LSL X9, X9, X4
+    BIC X5, X5, X9
+6:  ADD X4, X4, #1
+    B 5b
+7:  CMP X5, X8
+    B.NE 4b
+    RBIT X4, X5
+    CLZ X4, X4
+    BL carry_home
+    LDR W9, lay_mov_tmpl            // MOV X12, reg
+    ORR W9, W9, W6, LSL #16
+    ORR W9, W9, #12
+    STR W9, [X21], #4
+    ADR X3, wait_items
+    MOV X9, X5
+8:  CBZ X9, 4b
+    LDR X10, [X3, #8]
+    TBZ X9, #0, 7f
+    CMP X6, X10, LSR #WAIT_REG_AT
+    B.NE 7f
+    MOV X11, #12
+    BFI X10, X11, #WAIT_REG_AT, #5
+    STR X10, [X3, #8]
+7:  ADD X3, X3, #16
+    LSR X9, X9, #1
+    B 8b
+9:  CMP SP, #0                      // NE
+10: LDP X29, X30, [SP], #16
+    RET
+
+// carry_loop — at LOOP, or with X0 = 1 at +LOOP: if the body is one block that has as many
+// items at its end as at its start, compile it again as said above, with the end of the loop.
+// Returns X2 = -1 if it did. If not, X2 = 0 and all is as it was, but a comparison that
+// waited is a flag.  Clobbers X0-X17.
+//
+// X23 = how many items to begin with, X24 = the cells to load, X26 = is there a step on top of
+// the others? After that X23 and X24 are the step, as an item, and X25 = the changed cells.
+carry_loop:
+    STP X29, X30, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    STP X25, X26, [SP, #-16]!
+    MOV X26, X0
+    ADR X9, carry_on
+    LDR X9, [X9]
+    CMP X9, #CARRY_NOTE
+    B.NE .Lcl_no
+    ADR X9, wait_direct
+    LDR X9, [X9]
+    CBZ X9, .Lcl_no
+    ADR X9, carry_head
+    LDP X9, X10, [X9]               // and carry_at
+    CMP X10, X21
+    B.NE .Lcl_no
+    LDR X10, [X19]                  // what DO left for LOOP
+    CMP X9, X10
+    B.NE .Lcl_no
+    CMP X20, #CF_DEST
+    B.NE .Lcl_no
+    BL wait_flag
+    ADR X9, wait_held
+    LDR X9, [X9]
+    CBNZ X9, .Lcl_no
+    ADR X9, wait_count
+    LDR X10, [X9]
+    LDR X11, [X9, #16]              // wait_taken
+    SUBS X23, X10, X26
+    B.MI .Lcl_no
+    CMP X23, X11
+    B.NE .Lcl_no
+    MOV X2, X23
+    BL carry_scan                   // X4 = what is changed
+    CBZ X26, 2f
+    LDP X0, X1, [X3]
+    CMP X1, #WAIT_CELL              // the step may be from a cell
+    B.NE 1f
+    BL carry_read
+1:  CBNZ X1, 3f                     // WAIT_NUMBER
+2:  CBZ X23, .Lcl_no                // nothing on the stack has to do with it
+3:  ADR X9, carry_seen
+    LDR X9, [X9]
+    CBNZ X9, 4f
+    MOV X16, XZR
+    BL carry_surer
+4:  ADR X9, carry_sure              // X12 = the cells that may be loaded in front
+    LDR X9, [X9]
+    MOV X12, #CARRY_CELLS
+    CMP X9, #CARRY_DEEP
+    B.HS 5f
+    MOV X12, #2
+    LSL X12, X12, X9
+    SUB X12, X12, #2
+5:  BICS XZR, X4, X12
+    B.NE .Lcl_no
+    ADR X9, carry_changed
+    STR X4, [X9]
+    ADR X9, carry_reads
+    LDR X9, [X9]
+    AND X12, X12, X9
+    ORR X24, X12, X4
+    CMP X24, #CARRY_CELLS           // so many registers are there, but one
+    B.EQ .Lcl_no
+    CBZ X24, 6f
+    CLZ X9, X24
+    MOV X10, #64
+    SUB X9, X10, X9
+    CMP X23, X9
+    CSEL X23, X23, X9, HI
+6:  CMP X23, #(CARRY_DEEP + 1)
+    B.HI .Lcl_no
+
+    BL wait_forget
+    ADR X9, carry_head
+    LDR X21, [X9]
+    BL wait_room
+    ADR X9, carry_on
+    MOV X10, #CARRY_LAY
+    STR X10, [X9]
+    ADR X9, carry_homes
+    STP XZR, XZR, [X9]
+    BL carry_probe
+    MOV X25, #ITEM_REGS             // those that are free
+1:  SUBS X23, X23, #1
+    B.LO 4f
+    MOV X1, #WAIT_TOP
+    MOV X0, XZR
+    B.EQ 2f
+    MOV X1, #WAIT_CELL
+    MOV X0, X23
+    LSR X9, X24, X23
+    TBZ X9, #0, 2f
+    RBIT X2, X25
+    CLZ X2, X2
+    SUB X9, X25, #1
+    AND X25, X25, X9
+    ADR X9, carry_homes
+    STRB W2, [X9, X23]
+    LDR W0, lay_get_tmpl
+    ORR W0, W0, W2
+    MOV X1, X23
+    BL lay_cell                     // keeps X2
+    MOV X0, XZR
+    MOV X1, #WAIT_REG
+    ORR X1, X1, X2, LSL #WAIT_REG_AT
+2:  BL wait_append
+    ADR X9, wait_taken
+    LDR X10, [X9]
+    ADD X10, X10, #1
+    STR X10, [X9]
+    B 1b
+4:  ADR X9, lay_cell_at             // no load in the body is to become one with these
+    STR XZR, [X9]
+    ADR X9, carry_sure
+    LDR X10, [X9]
+    ADR X9, depth_known
+    STR X10, [X9]
+    DEPTH_MARK
+    ADR X9, carry_at                // where the loop goes back to
+    STR X21, [X9]
+    BL carry_replay
+    BL wait_flag
+    BL wait_room
+    ADR X9, wait_count
+    LDR X10, [X9]
+    LDR X11, [X9, #16]              // wait_taken
+    SUB X10, X10, X26
+    CMP X10, X11
+    B.NE .Lcl_undo
+    ADR X11, carry_on               // was it written out on the way, for want of registers?
+    LDR X11, [X11]
+    CMP X11, #CARRY_LAY
+    B.NE .Lcl_undo
+    STR X10, [X9]
+
+    // The step stays where it is if nothing is written there, or goes to X10. LOOP has a
+    // step of 1
+    MOV X23, #1
+    MOV X24, #WAIT_NUMBER
+    CBZ X26, 3f
+    ADR X3, wait_items
+    ADD X3, X3, X10, LSL #4
+    LDP X23, X24, [X3]
+    TST X24, #WAIT_REG + WAIT_CELL
+    B.EQ 3f                         // lay_arith makes it, after the others
+    TBNZ X24, #WAIT_CELL_BIT, 1f
+    CBNZ X23, 2f
+1:  LSR X6, X24, #WAIT_REG_AT
+    CBZ X6, 2f
+    BL carry_kept
+    B.EQ 3f
+2:  MOV X2, #10
+    BL item_to
+    MOV X24, #(WAIT_REG + (10 << WAIT_REG_AT))
+3:  BL carry_back
+    B.NE .Lcl_undo
+    TST X24, #WAIT_REG + WAIT_CELL
+    B.EQ 1f
+    LSR X10, X24, #WAIT_REG_AT
+    LDR W9, step_tmpl + 8           // ADDS X27, X27, step
+    BFI W9, W10, #16, #5
+    STR W9, [X21], #4
+    B 2f
+1:  ADR X26, step_tmpl
+    BL lay_arith
+2:  ADR X9, carry_at
+    LDR X9, [X9]
+    SUB X10, X9, X21                // B.VC back to the body
+    ASR X10, X10, #2
+    LDR W9, loop_back_tmpl
+    BFI W9, W10, #5, #19
+    STR W9, [X21], #4
+    ADR X25, carry_changed
+    LDR X25, [X25]
+3:  CBZ X25, 4f
+    CLZ X9, X25
+    MOV X1, #63
+    SUB X1, X1, X9
+    MOV X9, #1
+    LSL X9, X9, X1
+    BIC X25, X25, X9
+    ADR X9, carry_homes
+    LDRB W9, [X9, X1]
+    LDR W0, lay_put_tmpl
+    ORR W0, W0, W9
+    BL lay_cell
+    B 3b
+4:  LAY unloop_tmpl
+    BL wait_forget
+    MOV X2, #-1
+    B .Lcl_out
+
+.Lcl_undo:                          // as it was: the same again, from the same start
+    BL wait_forget
+    ADR X9, depth_at
+    STR XZR, [X9]
+    ADR X9, carry_head
+    LDR X21, [X9]
+    BL carry_replay
+    BL wait_flag
+.Lcl_no:
+    ADR X9, carry_on
+    STR XZR, [X9]
+    MOV X2, XZR
+.Lcl_out:
+    LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+
+// carry_probe — X24 = the cells that get loaded: a probe for as many items as carry_sure says, if
+// they were not known to be there in front of the loop and no load does it.
+// Clobbers X0, X1, X9-X13.
+carry_probe:
+    ADR X9, carry_sure
+    LDP X0, X9, [X9]                // and carry_under
+    CMP X0, X9
+    B.LE 1f
+    CMP X0, #63
+    B.HI lay_probe
+    LSR X9, X24, X0
+    TBZ X9, #0, lay_probe
+1:  RET
+
+// carry_kept — EQ if register X6 is as it is now when all the items are back in theirs.
+// Clobbers X0, X1, X4, X6, X7, X9.
+carry_kept:
+    STP X29, X30, [SP, #-16]!
+    MOV X7, X6
+    MOV X4, XZR
+1:  ADR X9, wait_count
+    LDR X9, [X9]
+    CMP X4, X9
+    B.EQ 2f                         // EQ
+    BL carry_home
+    CMP X6, X7
+    ADD X4, X4, #1
+    B.NE 1b
+    ADR X9, wait_items - 2*CELL
+    ADD X9, X9, X4, LSL #4
+    LDP X0, X1, [X9]
+    MOV X9, #WAIT_REG
+    ORR X9, X9, X6, LSL #WAIT_REG_AT
+    CMP X1, X9
+    CCMP X0, #0, #0, EQ
+2:  LDP X29, X30, [SP], #16
+    RET
+
 // DO ( limit index -- ) (R: -- x1 x2)  IMMEDIATE, COMPILE_ONLY
 .global forth_do
 forth_do:
     STP X29, X30, [SP, #-16]!
+    BL carry_before
     BL compile_do                   // X0 = B.EQ patch address
+    BL carry_begin                  // keeps X0
     // Track nesting for LEAVE validation
     ADR X9, do_depth
     LDR X10, [X9]
@@ -12188,18 +12830,27 @@ forth_do:
 // LOOP ( -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 .global forth_loop
 forth_loop:
+    STP X29, X30, [SP, #-16]!
+    MOV X0, XZR
+    BL carry_loop
+    TBNZ X2, #63, 1f
+    BL wait_flush
     ADR X1, loop_tmpl
     MOV X2, #1
+1:  LDP X29, X30, [SP], #16
     B close_loop
 
 // +LOOP ( n -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 // A number that waits is the step, and then none comes off the stack.
 .global forth_plus_loop
 forth_plus_loop:
+    STP X29, X30, [SP, #-16]!
+    MOV X0, #1
+    BL carry_loop
+    TBNZ X2, #63, 1b
     ADR X9, wait_count
     LDR X10, [X9]
     LDR X9, [X9, #24]               // wait_compare
-    STP X29, X30, [SP, #-16]!
     CBNZ X9, 3f
     CBZ X10, 3f
     BL known_top
@@ -12216,13 +12867,14 @@ forth_plus_loop:
     B close_loop
 3:  BL wait_flush
     LDP X29, X30, [SP], #16
-1:  ADR X1, plus_loop_tmpl
+    ADR X1, plus_loop_tmpl
     MOV X2, #2
     // fall through
 
 // close_loop — the rest of LOOP and +LOOP: X1 = the instructions that add to the
 // index (loop_tmpl or plus_loop_tmpl), X2 = how many. With X2 = 0 it is a +LOOP by
-// the known step X1, and ADDS or SUBS adds that. The overflow is the same.
+// the known step X1, and ADDS or SUBS adds that. The overflow is the same. With X2 = -1
+// carry_loop has laid down the end already.
 // Compiles 12 bytes for LOOP and 16 for +LOOP, or with a known step 12 to 28.
 close_loop:
     STP X29, X30, [SP, #-16]!
@@ -12241,6 +12893,7 @@ close_loop:
     MOV X0, #CF_ORIG
     BL cf_check_tag
     DROPN 1                         // drop tag
+    TBNZ X26, #63, 3f
     CHECK_CODE 28
     CBNZ X26, 1f
     STP X23, X25, [SP, #-16]!
@@ -12260,7 +12913,7 @@ close_loop:
     BFI W9, W10, #5, #19
     STR W9, [X21], #4
     LAY unloop_tmpl
-    POP X0                          // skip-patch address
+3:  POP X0                          // skip-patch address
     BL patch_forward
     // Patch all LEAVEs for this loop
     ADR X26, leave_count
@@ -12984,6 +13637,30 @@ wait_held:                          // how many items >R has taken and R> has no
 .global wait_items
 wait_items:                         // each its value and its type, oldest first
     .space (MAX_WAITING + 4) * 16   //   and room for what one word adds or pulls
+// The body of the loop that is open, if it is one block so far (carry_loop). Some of these are
+// used in pairs, in this order.
+carry_on:                           // 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears it
+    .space 8
+carry_head:                         // where the body begins
+    .space 8
+carry_at:                           // the code pointer behind the last thing noted
+    .space 8
+carry_sure:                         // how many items are known to be there before the loop
+    .space 8                        //   does anything that can be seen
+carry_under:                        // ...and before DO
+    .space 8
+carry_seen:                         // true: it has done something that can
+    .space 8
+carry_reads:                        // bit n set: the body reads cell n
+    .space 8
+carry_changed:                      // bit n set: it leaves another item there
+    .space 8
+carry_homes:                        // the register of cell n between two rounds, or 0
+    .space MAX_WAITING + 8
+carry_count:                        // how many things are noted
+    .space 8
+carry_items:                        // a primitive's xt and its header, or an item that
+    .space CARRY_MAX * 16           //   joined the queue: its value and its type
 // What the definition is made of so far, for `;` to keep if it is short (body_ref).
 // TAIL_RESET forgets it. These five are used in this order.
 .global body_kind

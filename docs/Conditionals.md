@@ -245,7 +245,7 @@ Compile: emit inline code to add 1 to the biased index and branch back to the
 loop body if that did not overflow, and behind it the code that restores the
 two registers. Patches DO's skip-if-equal forward branch and all LEAVE forward
 branches to land after that. Restores the leave count for nesting.
-On x86-64 a loop whose body has no call or branch in it is compiled with its stack items in
+A loop whose body has no call or branch in it is compiled with its stack items in
 registers all the way round, if it can be: they are loaded in front of the loop and stored behind
 it (see [Compiler.md](Compiler.md#items-carried-round-a-loop)).
 Runtime: increment and test counted loop.
@@ -314,9 +314,9 @@ x86-64:                          ARM64:
 from below the limit to the limit or above, and a step down when it goes from
 the limit or above to below it, which is where a loop has to end. The step is
 popped by instructions that leave the flags alone, `mov` and `lea` on x86-64
-and `ldr` on ARM64. On x86-64 a loop [that has its items in
+and `ldr` on ARM64. A loop [that has its items in
 registers](Compiler.md#items-carried-round-a-loop) adds the step from the register it is in, and
-`DO 0 I C! DUP +LOOP` is three instructions a round. A step that is known when compiling is in the addition itself:
+`DO 0 I C! DUP +LOOP` is three instructions a round, or four if the item has to be probed for. A step that is known when compiling is in the addition itself:
 `8 +LOOP` is `add $8,%rbx` and `jno`, or `adds x27, x27, #8` and `b.vc`. All of it is arithmetic that wraps, so a loop may run up to the largest
 number or start at the smallest.
 

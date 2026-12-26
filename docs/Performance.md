@@ -247,7 +247,7 @@ the time.
 
 - **Use `do`/`loop` for counted loops.** It compiles with no calls and keeps the
   counter in registers of its own, whatever the body does with the stack.
-- **An inner loop with no call and no branch in its body is the fastest.** On x86-64 its stack items
+- **An inner loop with no call and no branch in its body is the fastest.** Its stack items
   stay in registers from round to round. They are loaded once in front of the loop and stored once
   behind it, so `do 0 i c! dup +loop` is three instructions a round (docs/Compiler.md, "Items
   Carried Round a Loop").

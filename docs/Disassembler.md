@@ -140,6 +140,15 @@ total: 75 bytes at 0046A940 (dictionary)
   ...
 ```
 
+On ARM64 the same four are
+
+```
+  478ee4:	f87c6b61 	ldr	x1, [x27, x28]  \ i @
+  478ee8:	8b010294 	add	x20, x20, x1
+  478eec:	b100237b 	adds	x27, x27, #0x8
+  478ef0:	54ffffa7 	b.vc	0x478ee4
+```
+
 With an array the load has its address as well, and the index is added up first:
 
 ```

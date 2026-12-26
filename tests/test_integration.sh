@@ -14720,8 +14720,8 @@ wcode '2dup do loop' \
 wcode '2dup do over + swap 1+ swap loop' \
     "498b4708 498b37 498bfe 483bf7 0f8429000000 55 53 488bee 480fbafd3f 488bdf 4829eb
      498b37 4c03f6 4883c601 4883c301 0f81efffffff 498937 5b 5d" \
-    "f940067f f9400261 aa1403e2 eb01005f 54000180 a9bf73fb d241003c cb1c005b
-     f940067f f9400261 8b010294 91000429 f9000269 b100077b 54ffff47 a8c173fb"
+    "f940067f f9400261 aa1403e2 eb01005f 54000160 a9bf73fb d241003c cb1c005b
+     f9400261 8b010294 91000421 b100077b 54ffffa7 f9000261 a8c173fb"
 # The inner loop of a bubble sort: six instructions round it, and ten if it swaps. ARM64
 # adds the index up for each pair, and that makes six and ten too.
 wcode 'do i 2@ > if i 2@ swap i 2! then 8 +loop' \
@@ -14798,6 +14798,7 @@ wca "a begin first"                  ': t 3 0 do begin 1+ dup 3 and 0= until swa
 wca "a loop first"                   ': t 3 0 do 2 0 do 1+ loop swap 1+ swap loop ; 1 5 t . .'    "11 4"
 wca "j first"                        ': t 0 0 3 0 do 2 0 do j + swap 1+ swap loop loop ; t . .'   "6 6"
 wca "a local first"                  ': t {: x :} 0 0 3 0 do x + swap 1+ swap loop ; 5 t . .'     "15 3"
+wca "a copied primitive that adds items first"  ': t 3 0 do 2r@ i 1+ +loop ; t depth .'  "4"
 wca "a copied primitive first"       ': t 3 0 do 2>r 2r> swap 1+ swap loop ; 1 5 t . .'           "5 4"
 
 # --- the step ---
@@ -14848,67 +14849,83 @@ wcf "no round at all"                ': t 3 3 do swap 1+ swap dup +loop ; t : u 
 wcf "just enough"                    ': t 3 0 do 7 v ! swap 1+ swap loop ; 1 2 t . w !'           "2 0 7 4 0"
 wcf "in a comparison"                ': t 3 0 do 7 v ! < 1 swap loop ; 1 t'                       "stack underflow 0 7 0 0"
 
-# --- how long a round is on x86-64, in bytes ---
-# ARM64 loads and stores its items in every round.
-if [ $wk_arch = x86 ]; then
-wcr() { wx "carried, a round of: $1" "true (optimize) ! variable v variable w 5 value u : foo [ ] ; : m ; immediate : md postpone do ; immediate
-: round (code-here) 6 - swap ?do i w@ \$810F = if i 2 + l@ \$FFFFFFFF xor 1+ 6 - . then loop ;
-: t $1 ; ' t round"  "$2"; }
+# --- how long a round is ---
+# In bytes on x86-64, without the jno. In instructions on ARM64, with the b.vc.
+wcr_round=': round (code-here) 6 - swap ?do i w@ $810F = if i 2 + l@ $FFFFFFFF xor 1+ 6 - . then loop ;'
+[ $wk_arch = arm64 ] && wcr_round=': round (code-here) swap ?do i l@ dup $FF00001F and $54000007 =
+if 5 rshift $7FFFF and $80000 swap - 1+ . else drop then 4 +loop ;'
+wcr() {  # <body> <x86-64 bytes> <ARM64 instructions>
+    local want="$2"; [ $wk_arch = arm64 ] && want="$3"
+    wx "carried, a round of: $1" "true (optimize) ! variable v variable w 5 value u : foo [ ] ; : m ; immediate : md postpone do ; immediate
+$wcr_round
+: t $1 ; ' t round"  "$want"; }
 # The inner loop of the sieve, with the probe and without, and the one of a matrix product.
 wcode '0 do 0 i c! dup +loop' \
     "498bf6 4d8b37 4983c708 b800000000 483bf0 0f8422000000 55 53 488bee 480fbafd3f 488bd8 4829eb
-     c6042b00 498b07 4903de 0f81f0ffffff 5b 5d"  ""
+     c6042b00 498b07 4903de 0f81f0ffffff 5b 5d" \
+    "aa1403e1 f8408674 eb0103ff 54000120 a9bf73fb d241003c cb1c03fb
+     383c6b7f f940027f ab14037b 54ffffa7 a8c173fb"
 wcode '2dup do 0 i c! dup +loop' \
     "498b4708 498b37 498bfe 483bf7 0f841f000000 55 53 488bee 480fbafd3f 488bdf 4829eb
-     c6042b00 4903de 0f81f3ffffff 5b 5d"  ""
+     c6042b00 4903de 0f81f3ffffff 5b 5d" \
+    "f940067f f9400261 aa1403e2 eb01005f 54000100 a9bf73fb d241003c cb1c005b
+     383c6b7f ab14037b 54ffffc7 a8c173fb"
 wcode '3 0 do >r over @ over @ * r> + >r swap cell+ swap 800 + r> loop' \
     "ba03000000 b800000000 483bd0 0f8446000000 55 53 488bea 480fbafd3f 488bd8 4829eb
      498b4710 498b7708 498b3f
      4c8b06 4c8b0f 4d0fafc1 4d03f0 4883c608 4881c720030000 4883c301 0f81deffffff
-     49897708 49893f 5b 5d"  ""
-# A circle, by way of RDX.
+     49897708 49893f 5b 5d" \
+    "d280006b eb0b03ff 54000200 a9bf73fb d241017c cb1c03fb f9400a7f a9400662
+     f9400023 f9400044 9b047c63 8b140074 91002021 910c8042 b100077b 54ffff27
+     a9000662 a8c173fb"
+# A circle, by way of RDX or X12.
 wcode '2dup do swap loop' \
     "498b4708 498b37 498bfe 483bf7 0f842b000000 55 53 488bee 480fbafd3f 488bdf 4829eb
-     498b37 488bd6 498bf6 4c8bf2 4883c301 0f81edffffff 498937 5b 5d"  ""
-wcr '0 do + loop'                                       15      # not as many at the end
-wcr '0 do i + loop'                                     11
-wcr '0 do swap 1+ swap loop'                            8
-wcr '0 do nip i swap loop'                              8
-wcr '0 do swap 1+ swap >r r@ r> drop loop'              8
-wcr '0 do 4 pick + 5 pick xor swap 1+ swap loop'        14
-wcr '0 do i 1+ +loop'                                   8
-wcr '0 do dup 2* swap +loop'                            15
-wcr '0 do w @ +loop'                                    10
-wcr '0 do v @ + swap 1+ swap loop'                      18      # that cannot fault
-wcr '0 do swap 1+ swap u + to u 1 loop'                 31
-wcr '2over 2over 0 do 7 v ! swap 1+ swap loop'          19      # known in front of the loop
+     498b37 488bd6 498bf6 4c8bf2 4883c301 0f81edffffff 498937 5b 5d" \
+    "f940067f f9400261 aa1403e2 eb01005f 54000180 a9bf73fb d241003c cb1c005b
+     f9400261 aa0103ec aa1403e1 aa0c03f4 b100077b 54ffff87 f9000261 a8c173fb"
+wcr '0 do + loop'                                       15      5      # not as many at the end
+wcr '0 do i + loop'                                     11      4
+wcr '0 do swap 1+ swap loop'                            8       3
+wcr '0 do nip i swap loop'                              8       3
+wcr '0 do swap 1+ swap >r r@ r> drop loop'              8       3
+wcr '0 do 4 pick + 5 pick xor swap 1+ swap loop'        14      5
+# The items that drop and >r may find missing are in the queue from the start.
+wcr '0 do swap 1+ swap 7 v ! 2drop drop 1 2 3 loop'     35      9
+wcr '0 do swap 1+ swap 7 v ! 2drop >r r> 1 2 loop'      30      8
+wcr '0 do i 1+ +loop'                                   8       4
+wcr '0 do dup 2* swap +loop'                            15      5
+wcr '0 do w @ +loop'                                    10      4
+wcr '0 do v @ + swap 1+ swap loop'                      18      6      # that cannot fault
+wcr '0 do swap 1+ swap u + to u 1 loop'                 31      9
+wcr '2over 2over 0 do 7 v ! swap 1+ swap loop'          19      6      # known in front of the loop
 # These are as they were.
-wcr '0 do 7 v ! swap 1+ swap loop'                      29
-wcr '0 do 0 @ + swap 1+ swap loop'                      31
-wcr '0 do dup if 1+ then loop'                          20
-wcr '0 do swap 1+ swap foo loop'                        23
-wcr '0 do swap 1+ swap um* loop'                        30
-wcr '0 do swap 1+ swap depth drop loop'                 30
-wcr '0 do swap 1+ swap j drop loop'                     41
-wcr '0 do swap 1+ swap i 3 = if leave then loop'        39
-wcr '0 do swap 1+ swap r@ drop loop'                    36
-wcr '0 do swap 1+ swap [ ] loop'                        18
-wcr '0 do swap 1+ swap m loop'                          18
-wcr '0 do [ ] swap 1+ swap loop'                        18
-wcr '0 do m swap 1+ swap loop'                          18
-wcr '0 md swap 1+ swap loop'                            18
-wcr '0 do foo swap 1+ swap loop'                        23
-wcr '0 do 2>r 2r> swap 1+ swap loop'                    41
-wcr '0 do swap 1+ dup >r swap loop'                     23
-wcr '0 do 7 v ! drop 5 loop'                            24
-wcr '0 do swap 1+ swap 1 loop'                          32
-wcr '0 do swap 1+ swap drop loop'                       19
+wcr '0 do 7 v ! swap 1+ swap loop'                      29      9
+wcr '0 do 0 @ + swap 1+ swap loop'                      31      10
+wcr '0 do dup if 1+ then loop'                          20      5
+wcr '0 do swap 1+ swap foo loop'                        23      7
+wcr '0 do swap 1+ swap um* loop'                        30      10
+wcr '0 do swap 1+ swap depth drop loop'                 30      8
+wcr '0 do swap 1+ swap j drop loop'                     41      10
+wcr '0 do swap 1+ swap i 3 = if leave then loop'        39      11
+wcr '0 do swap 1+ swap r@ drop loop'                    36      9
+wcr '0 do swap 1+ swap [ ] loop'                        18      6
+wcr '0 do swap 1+ swap m loop'                          18      6
+wcr '0 do [ ] swap 1+ swap loop'                        18      6
+wcr '0 do m swap 1+ swap loop'                          18      6
+wcr '0 md swap 1+ swap loop'                            18      6
+wcr '0 do foo swap 1+ swap loop'                        23      7
+wcr '0 do 2r@ i 1+ +loop'                               42      10
+wcr '0 do 2>r 2r> swap 1+ swap loop'                    41      13
+wcr '0 do swap 1+ dup >r swap loop'                     23      8
+wcr '0 do 7 v ! drop 5 loop'                            24      7
+wcr '0 do swap 1+ swap 1 loop'                          32      8
+wcr '0 do swap 1+ swap drop loop'                       19      5
 wcr '0 do
-swap 1+ swap loop'                                      18      # a typed line ends
-wcr '0 do 5 pick 5 pick + 5 pick + 5 pick + 5 pick + + loop'  31      # too few registers
-wcr '0 do 1+ swap 1+ rot 1+ 2swap rot loop'             67
-wcr "0 do $(printf '1+ %.0s' $(seq 65)) swap 1+ swap loop"  25      # more words than are noted
-fi
+swap 1+ swap loop'                                      18      6      # a typed line ends
+wcr '0 do 5 pick 5 pick + 5 pick + 5 pick + 5 pick + + loop'  31      12      # too few registers
+wcr '0 do 1+ swap 1+ rot 1+ 2swap rot loop'             67      17
+wcr "0 do $(printf '1+ %.0s' $(seq 65)) swap 1+ swap loop"  25      8       # more words than are noted
 
 # =========================================================================
 section "Short Words: Results"
