@@ -488,13 +488,29 @@ carry no such limit and run in parallel freely.
       forgotten.
     - `matrix` is at 28 instructions a pass on x86-64 where the kernel
       has 13 (22 and 13 on ARM64), and `step` of `mandel` at 47 where
-      it has 31 (41 and 33): both still write out at `>r`, `r>` and
+      it has 31 (41 and 33): both wrote out at `>r`, `r>` and
       `pick`, which is step 2.
     - Not done: `dis` names no word for an instruction that came from
       several. A label with the phrase, as an index has,
       would say where a line came from.
   - **Step 2:** `>r` and `r>` in one block, `pick`, shifts and the
     other common words.
+    - **Done 2026-12-26 on x86-64.** `>r` holds up to four items for
+      `r>` and `r@`; `pick` with a number in front, `negate invert abs
+      min max 2/` and a shift by a count on the stack take their
+      operands in place; `do` and `?do` take their bounds from where
+      they are; the end of a line of a file ends no block. Laptop,
+      before to after in ms: `fib` 20.0 to 17.0, the sieve 11.2 to 10.0,
+      `matrix` 1.37 to 0.66, `bubble` 9.8 to 9.8, `mandel` 5.6 to 3.7,
+      `cd16sim` 12.9 to 12.0, `fcp` 93 to 87. `core.fs` is 79136 bytes
+      of code, from 82639. The inner loop of `matrix` is the kernel's 13
+      instructions and `step` of `mandel` 30 where the kernel has 31.
+    - **ARM64 is next.** Its compiler got the new word codes and
+      compiles what it did: `core.fs` is still 75632 bytes there.
+    - Left as boundaries: `?dup`, since how many items it leaves is not
+      known when compiling, and `2>r 2r> 2r@`, not tried.
+    - `fib` has the same 19 instructions as before and measured 3 ms
+      faster. Where its code sits was not looked into.
   - **Step 3:** probes that a read already covers, and the last move
     at a block's end.
   - The idea came from a talk at SVFIG, November 2026, on Machine

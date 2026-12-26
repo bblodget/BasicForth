@@ -89,11 +89,13 @@ that commit again; the others were saved when the step merged.
 | 21. `i` used where it is | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
 | 22. `i` with a scale and an offset | 24.0 | 12.6 | 1.8 | 17 | 8.2 | 15.4 | 118 |
 | 23. Items in registers in a block | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
-| Of v0.24.0 | 0.20 | 0.07 | 0.05 | 0.02 | 0.07 | 0.02 | 0.05 |
+| 24. `>r`, `pick` and loop bounds in a block | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| Of v0.24.0 | 0.16 | 0.06 | 0.02 | 0.02 | 0.05 | 0.02 | 0.05 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
-before step 14 there, so its row is first.
+before step 14 there, so its row is first. Step 24 is built for x86-64
+only so far, so it has no row here yet.
 
 | After | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
@@ -117,7 +119,7 @@ before step 14 there, so its row is first.
 | 23. Items in registers in a block | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
 | Of v0.24.0 | 0.27 | 0.18 | 0.21 | 0.09 | 0.16 | 0.05 | 0.12 |
 
-The laptop ended at 0.02 to 0.20 of its starting times and the Pi at 0.05
+The laptop ended at 0.02 to 0.16 of its starting times and the Pi at 0.05
 to 0.27. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
@@ -1146,10 +1148,71 @@ loops, calls, `>r` and faults in its definitions, ran 110,000 of them on
 the x86-64 build with the optimizations on and off and on the build
 before, and 90,000 the same three ways on the Pi: no difference.
 
+### 24. The Return Stack, pick and Loop Bounds Inside a Block
+
+After step 23 a pass of the inner loop of `matrix` was 28 instructions
+on x86-64 where the kernel written by hand had 13. Its body is
+`>r over @ over @ * r> + ...`, and `>r` and `r>` each wrote everything
+out. `step` of `mandel` was 47 where the kernel had 31, for `pick`.
+This step is built for x86-64; ARM64 comes next.
+
+- **`>r` holds its item beside the model,** up to four of them, and
+  `r>` and `r@` take it from there. Nothing is compiled for the three.
+  At a boundary the held items are pushed, the oldest first, before
+  anything else is written out, so the return stack is what a called
+  word, `exit`, `catch` or `j` expects. With nothing held, `r>` and `r@`
+  are the copied primitives as before.
+- **`pick` with a number in front of it** is one more item, the same as
+  the one it names, as `over` is.
+- **`negate invert abs min max 2/`** work on a register: `neg`, `not`,
+  a `cmp` and a `cmov` for `min` and `max`. A shift by a count that is
+  on the stack moves the count to RCX.
+- **`do` and `?do` take the limit and the start from the model.** They
+  were written to the stack and read back.
+- **The end of a line of a file ends no block.** Nothing of the program
+  runs between two lines of a file, so what waits at the end of one
+  waits on. A line typed at the prompt, and a line of `evaluate`, still
+  end one. The worker that built the step added this; it was not in the
+  plan, and every figure here was measured with it in.
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 20.0 | 11.2 | 1.37 | 9.8 | 5.6 | 12.9 | 93 |
+| After | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| Ratio | 0.85 | 0.89 | 0.48 | 1.00 | 0.66 | 0.93 | 0.94 |
+| Of the time before step 23 | 0.72 | 0.78 | 0.38 | 0.60 | 0.45 | 0.82 | 0.76 |
+| The kernel said | 0.85 | | 0.35 | 0.67 | 0.43 | | |
+
+Medians of three runs of each build in turn. `bubble` measured 9.8 ms
+for both builds that day, where it was 11.5 the day before; its three
+runs went from 8.1 to 11.1.
+
+- **`matrix` came to its kernel:** the inner loop is the kernel's 13
+  instructions, and the program runs in 0.38 of its time before step
+  23, where the kernel said 0.35. `mandel` is at 0.45 where its kernel
+  said 0.43, and `step` is 30 instructions where the kernel has 31.
+- **`fib` is faster with the same 19 instructions.** Its code sits at
+  another address. That was not looked into.
+- **Start-up measured 11.1 ms before and 10.6 after.** `core.fs`
+  compiles to 79136 bytes of code where it was 82639.
+- **`?dup` still ends a block:** how many items it leaves is not known
+  when compiling. `2>r`, `2r>` and `2r@` were not tried.
+- **`dis` names fewer words again:** `>r`, `negate`, `invert`, `abs`,
+  `2/`, `min` and `max` have no line of their own.
+
+The second generator from step 23 got the new forms (several `>r` in a
+row, a loop between `>r` and `r>`, bounds and shift counts that are
+computed) and ran 247,000 definitions on the x86-64 build with the
+optimizations on and off and on the build before; the half without
+faults was loaded as a file as well as typed. No difference. On the Pi
+10,000 ran the same three ways, since the ARM64 compiler got the new
+word codes: no difference, and `core.fs` is the same 75632 bytes.
+
 ## Still Open
 
-- **`>r`, `r>`, `pick`, `negate`, `invert`, `abs`, `min`, `max` and
-  `2/` end a block.**
+- **On ARM64 `>r`, `r>`, `pick`, `negate`, `invert`, `abs`, `min`,
+  `max` and `2/` end a block.** On x86-64 `?dup`, `2>r`, `2r>` and
+  `2r@` do.
 - **`i` in front of a called word, `i 3 *` and `i 3 mod`** still push
   it. `j` does not wait.
 - **A short word with `[char]`, a string or a local in it is still
@@ -1180,6 +1243,7 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 20 | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
 | BasicForth after step 21 | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
 | BasicForth after step 23 | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
+| BasicForth after step 24 | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -1205,6 +1269,8 @@ Gforth's runs spread by 2 to 8 ms.
 - After step 23 `matrix` is at 1.3 ms to Gforth's 1.5, and all seven
   are ahead: by 1.1 times on `matrix`, 1.4 on `fib`, 1.5 on `fcp`, about
   2 on the sieve and `bubble`, and about 4 on `mandel` and `cd16sim`.
+- After step 24 `matrix` is at 0.66 ms to Gforth's 1.5, ahead by 2.3
+  times. The seven are ahead by 1.6 times (`fcp`) to 6.5 (`mandel`).
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -1253,10 +1319,9 @@ result. Its runs spread by 9 to 34 ms.
 
 ## What Comes Next
 
-**`>r`, `r>` and `pick` inside a block,** and the other common words
-that still end one. A pass of the inner loop of `matrix` is 28
-instructions on x86-64 and 22 on ARM64 where the kernels have 13, and
-`matrix` on the Pi is the one program still behind Gforth.
+**Step 24 on ARM64.** A pass of the inner loop of `matrix` is 22
+instructions there where the kernel has 13, and `matrix` on the Pi is
+the one program still behind Gforth.
 
 **Probes that a read already covers,** and the last move at a block's
 end.
