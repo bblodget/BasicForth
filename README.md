@@ -70,30 +70,33 @@ and project phases.
 
 ## Status
 
-**v0.30.0** — **A counted loop runs in registers.** `do ... loop` keeps
-its index and limit in two registers, where they were on the return
-stack and went off and on again on every pass, and the end of a loop is
-an add and a branch. `i` is used where it is: `i @` is one load,
-`0 i c!` one store, and `cell +loop` an add of 8.
+**v0.31.0** — **Stack items stay in registers.** Between one call or
+branch and the next, the compiler keeps track of where each item is: a
+register, a cell already on the stack, a number, or the loop's index. A
+word takes its operands from where they are, so nothing is compiled for
+`dup drop swap over rot nip tuck`, and `: square dup * ;` is a probe and
+one multiply. `>r`, `r>`, `pick` and the bounds of a loop work the same
+way, and `arr i cells + @` is an add and a load.
 
-Against v0.29.0, in ms:
+Against v0.30.0, in ms:
 
-    Pi 400     sieve   222 to 113      bubble  236 to 185      fcp   641 to 594
-    laptop     sieve  26.8 to 12.4     bubble 29.9 to 18.3     fcp   122 to 115
+    Pi 400     fib     104 to 80       sieve   113 to 96       matrix  14.5 to 4.1
+               bubble  185 to 102      mandel   40 to 22       cd16sim   86 to 64
+               fcp     594 to 405
+    laptop     fib    24.1 to 17.0     sieve  12.4 to 10.0     matrix   1.7 to 0.66
+               bubble   18 to 9.8      mandel  8.6 to 3.7      cd16sim 15.2 to 12.0
+               fcp     115 to 87
 
-`matrix` is 5% faster on the Pi and 14% on the laptop, and `mandel` is
-within 4%. `cd16sim` measures 4% slower on the Pi, and `fib` 17% slower on the
-laptop with the same instructions at another address.
-
-**What a program may notice:** a loop computes what it did. Inside one,
-`r@` is no longer the index and `i` after a `>r` now is; `i` in a word
-with no loop of its own gives the index of the loop that called it; a
-loop's two cells on the return stack are taken off with `unloop` and not
-by hand; and `+loop` ends only where the index crosses the limit.
+**What a program may notice:** a program computes what it did. `dis`
+shows the registers and no longer names the words that became part of
+another instruction (`dup`, `swap`, `>r`, `negate`, `min` and the like);
+a full stack is reported only when an item is written to it; and `-rot`
+is a primitive. `BASICFORTH_OPTIMIZE=0` turns the optimizations off.
 [CHANGELOG.md](CHANGELOG.md) has each of these.
 
-Builds on v0.29.0, in which a short word and the code after a short
-`does>` are compiled in place of a call and a bad address goes back to
+Builds on v0.30.0, in which a counted loop keeps its index in registers
+and `i` is used where it is, on v0.29.0, in which a short word and the
+code after a short `does>` are compiled in place of a call and a bad address goes back to
 the prompt, on v0.28.0, in which a definition checks for a stack item once
 and the copying words are assembly, on v0.27.0, in which the top of the
 data stack is in a register (X20 on ARM64, R14 on x86-64), on v0.26.0, in which code, headers, data
@@ -104,7 +107,7 @@ constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
 turns the optimizations off (`help optimizing`).
-242 unit tests, 3658 integration tests, 156 PTY tests, 35 lesson replays and
+242 unit tests, 4325 integration tests, 156 PTY tests, 35 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -114,7 +117,8 @@ What works today:
 - **Core extensions** — every word of section 6.2
 - An optimizing compiler: numbers, constants, variables and comparisons
   compile into the word that uses them, short primitives, short colon
-  words and the code after a short `does>` are compiled in place, a counted
+  words and the code after a short `does>` are compiled in place, stack
+  items stay in registers between one call or branch and the next, a counted
   loop keeps its index in registers, and a call that ends a definition is a jump
 - Conditional compilation: `[IF]`, `[ELSE]`, `[THEN]`, `[DEFINED]`,
   `[UNDEFINED]`, and `REFILL`
