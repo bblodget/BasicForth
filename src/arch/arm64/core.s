@@ -1826,7 +1826,15 @@ forth_number:
 // An assembly caller also gets the header it matched in X1, 0 on a miss.
 .global forth_find
 forth_find:
-    STP X29, X30, [SP, #-16]!
+    // The zeros are for a word that leaves something on the return stack: `5 >r ;`.
+    // `>r` writes half of its 16 bytes, and that word returns to what the other
+    // half held before. The interpreter runs the word right after this, at the same
+    // SP. So it has to be no address of code here, but one that is reported.
+    SUB SP, SP, #64
+    STP XZR, XZR, [SP]
+    STP XZR, XZR, [SP, #16]
+    STP XZR, XZR, [SP, #32]
+    STP X29, X30, [SP, #48]
 
     // Pop args: top = u (length), second = c-addr
     POP X13                    // X13 = search length (top)
@@ -1863,7 +1871,8 @@ forth_find:
     MOV X9, #-1                 // normal
 .Lfind_flag:
     PUSH X9
-    LDP X29, X30, [SP], #16
+    LDP X29, X30, [SP, #48]
+    ADD SP, SP, #64
     RET
 
 .Lfind_not_found:
@@ -1872,7 +1881,8 @@ forth_find:
     PUSH X13                    // push u
     PUSH XZR                    // push 0
     MOV X1, #0                  // no header
-    LDP X29, X30, [SP], #16
+    LDP X29, X30, [SP, #48]
+    ADD SP, SP, #64
     RET
 
 // (find-nt) ( c-addr u -- nt | 0 )  The header FIND goes by, for tools. An empty
@@ -1923,9 +1933,9 @@ name_chain:
 
 // name_lookup: X12 = a name, X13 = its length -> X1 = the newest header with
 // that name that is not hidden, or 0. The case of A to Z does not matter.
-// Keeps X12 and X13.  Clobbers X9-X11, X14, X15.
+// Keeps X12 and X13.  Clobbers X9-X11, X14, X15. It has no frame: forth_find says why.
 name_lookup:
-    STP X29, X30, [SP, #-16]!
+    MOV X15, X30
     MOV X1, #0
     CMP X13, #F_LENMASK             // no header has a longer one
     B.HI .Lnl_done
@@ -1944,19 +1954,18 @@ name_lookup:
     CBZ X11, .Lnl_done              // all the same
     SUB X11, X11, #1
     LDRB W14, [X12, X11]
-    LDRB W15, [X10, X11]
     SUB W9, W14, #'A'
     CMP W9, #'Z'-'A'
     B.HI 1f
     ADD W14, W14, #0x20
-1:  CMP W14, W15
+1:  LDRB W9, [X10, X11]
+    CMP W14, W9
     B.EQ .Lnl_char
 .Lnl_next:
     LDUR X1, [X1, #-CELL]
     B .Lnl_entry
 .Lnl_done:
-    LDP X29, X30, [SP], #16
-    RET
+    RET X15
 
 // chains_init: the first set of chains, filled from the list at LATEST. Called once,
 // when LATEST has been set to the last of the built-in words.
