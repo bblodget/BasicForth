@@ -6,7 +6,7 @@
 #   so does one whose result cannot be put in place
 #   build.sh says so when the compiler does
 a=${1:-x86}; cd "$(dirname "$0")" || exit 2; bad=0
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+t=$(mktemp -d) || exit 2; trap 'rm -rf "$t"' EXIT
 fresh() { rm -rf "$t/$1"; mkdir "$t/$1" && cp $a/*.dis $a/*.s "$t/$1/"; }
 
 fresh again
@@ -24,4 +24,11 @@ if ./convert.sh "$t/noplace" $a 2>/dev/null; then echo "FAIL: convert.sh passed 
 
 mkdir "$t/b" && cp -r main.c build.sh $a "$t/b/" && echo "this is not assembler" >> "$t/b/$a/hand.s"
 if (cd "$t/b" && ./build.sh $a >/dev/null 2>&1); then echo "FAIL: build.sh passed with a source that does not assemble"; bad=1; fi
+# with no temporary directory to be had, each stops before it does anything
+mkdir "$t/shim" && printf '#!/bin/sh\nexit 1\n' > "$t/shim/mktemp" && chmod +x "$t/shim/mktemp"
+fresh notemp
+for c in "./convert.sh $t/notemp $a" "./build.sh $a"; do
+    (PATH="$t/shim:$PATH" $c >/dev/null 2>&1)
+    [ $? = 2 ] || { echo "FAIL: $c went on without a temporary file"; bad=1; }
+done
 [ $bad = 0 ] && echo "ok"; exit $bad
