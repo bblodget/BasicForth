@@ -82,6 +82,12 @@
 .equ HEADER_SPACE_SIZE, 0x1000000 /* 16 MB: the headers of words */
 .equ DATA_SPACE_SIZE,   0x4000000 /* 64 MB: what HERE , and ALLOT work on */
 
+/* --- the dictionary ------------------------------------------------------ */
+
+.equ CHAINS,            256     /* FIND looks through one of this many chains of
+                                   headers, and the name says which. A power of
+                                   two. */
+
 /* --- the compiler -------------------------------------------------------- */
 
 .equ MAX_DEFINITION,    0x100000 /* The most code one definition may have. A

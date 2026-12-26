@@ -1743,12 +1743,13 @@ static void test_find(void)
     test_find_not_found("FIND: drops",    "drops");
     test_find_not_found("FIND: empty",    "");
 
-    /* :NONAME leaves a header whose name is empty: link, flags and length,
-     * a pad byte, then the code pointer on the next cell. */
-    static struct { void *link; uint8_t flags_len; void *code; } noname;
+    /* :NONAME leaves a header whose name is empty: the chain link, and then what
+     * its address is that of: link, flags and length, a pad byte, then the code
+     * pointer on the next cell. */
+    static struct { void *chain; void *link; uint8_t flags_len; void *code; } noname;
     noname.link = &dict_include;
     noname.code = (void *)forth_dup;
-    init_engine((int64_t)&noname);
+    init_engine((int64_t)&noname.link);
     test_find_not_found("FIND: empty, past a :noname header", "");
     test_find_ok("FIND: the words behind a :noname header", "swap", forth_swap, -1);
     init_engine((int64_t)&dict_include);
@@ -2415,10 +2416,10 @@ static void test_type_codes(void)
         { "type code: does> 6",
           ": mk create does> ; mk w (latest@) 9 + c@", 6 },
         /* A header is in a region of its own. HERE is for data. */
-        { "header: a colon word's is 40 bytes",
-          "(header-here) : w [ ] 1 ; (header-here) swap -", 40 },
+        { "header: a colon word's is 48 bytes",
+          "(header-here) : w [ ] 1 ; (header-here) swap -", 48 },
         { "header: ...and a short one's has a cell for each number and word in it",
-          "(header-here) : w 1 2 + ( a ) ; (header-here) swap -", 64 },
+          "(header-here) : w 1 2 + ( a ) ; (header-here) swap -", 72 },
         { "header: ...and it does not move HERE", "here : w 1 ; here swap -", 0 },
         { "header: a created word's does not move HERE, its record does",
           "here create w here swap -", 16 },

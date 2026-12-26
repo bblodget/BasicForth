@@ -753,7 +753,7 @@ create (dir-rec) 3 cells allot          \ scratch: one record being built
     (dir-rec) 3 cells (dir) (buf-append) ;  \ append the 24-byte record
 
 \ (dir-add-group): index EVERY word newly defined in this group, not just the
-\ last. Walk the dictionary link chain (link is the first cell of each header)
+\ last. Walk the list of the dictionary (link is the first cell of each header)
 \ from the new LATEST back to the group's baseline, adding a SEE record — sharing
 \ this group's log span — for each new header. Without this, a line that defines
 \ several words (": a ;  : b ;") would index only the final one, so SEE would
@@ -2838,8 +2838,8 @@ defer (step-val?)                          \ ( a u -- n true | false ) value-nam
 \ ===== .MODULE : the words in your module =====
 \ WORDS dumps the whole dictionary (~330 built-ins); .MODULE shows just what YOU
 \ added on top of core.fs — your module — the BASIC "LIST": "what have I built?".
-\ It walks the dictionary chain (newest-first: link at offset 0, flags+len at
-\ offset 8 with the length in the low 5 bits, name at offset 9) from LATEST back
+\ It walks the dictionary list (newest-first: link at offset 0, flags+len at
+\ offset 8 with the length in the low 5 bits, name at offset 10) from LATEST back
 \ to (sw-mark) — the dictionary head captured when core.fs finished loading.
 \
 \ A word past that mark is yours if you typed it or if it is in the module's own
@@ -3064,16 +3064,7 @@ variable (uh-xt)  variable (uh-off)  variable (uh-len)  variable (uh-srcid)
 \ uninitialized / bound to a named word / set by a logged assignment line.
 
 : (nt-by-name) ( c-addr u -- nt true | false )   \ in-force header for a name
-    (latest@)
-    begin dup while                          ( c-addr u nt )
-        dup 8 + c@ 64 and 0= if              \ skip hidden entries
-            dup (sw-name)  4 pick 4 pick (ci=) if
-                nip nip  true exit
-            then
-        then
-        @
-    repeat
-    drop 2drop  false ;
+    (find-nt)  dup if  true  then ;
 
 \ (step-val?) real body: fetch a VALUE's contents by name, for the optional
 \ step argument of tutorial/step. Only type-2 (value) words execute — a value

@@ -1530,7 +1530,8 @@ When `:` executes, it:
    - Where the source is (8 bytes)
    - 0 (4 bytes): not a short word, so far
 5. On ARM64: compiles the prolog (`STP X29, X30, [SP, #-16]!`)
-6. Updates LATEST to the new entry
+6. Updates LATEST to the new entry, and puts the entry at the start of its
+   [chain](Dictionary.md#the-chains)
 7. Starts the list of what the word is made of (see
    [Short Words](#short-words-compiled-in-place))
 8. Sets STATE = compiling
@@ -1653,6 +1654,14 @@ two and to nothing that calls them. In Forth they are `(dict-save) ( a -- )` and
 The anchor moves on at every prompt, so in a definition of several lines it is in
 the middle. `dict_open` stays at the start. `drop_partial_header` runs on every
 route that abandons a definition, and gives back all it took.
+
+`dict_restore` also takes the headers that go out of the [chains](Dictionary.md#the-chains)
+that FIND walks. Headers are built at rising addresses and a chain has its newest
+first, so for each chain it drops entries from the start until one is below
+the record's `DR_HEADERS`. It does so before it moves any pointer, as the next header is
+built over the ones that went. A record can also be ahead of where the dictionary
+is: `-session` does not move the anchor, so a fault later on its line brings the forgotten words back.
+Then the chains are filled anew from the list.
 
 `dict_restore` writes LATEST last. A Ctrl-C can land between any two of its
 instructions, and until LATEST has moved the definition is still seen to be open

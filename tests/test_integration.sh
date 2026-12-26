@@ -13274,7 +13274,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 266 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 267 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -14999,7 +14999,7 @@ wx "short: the same through -session" \
     ': a 1 2 + ; : t a ; t . -session
 : a 3 4 + ; : t a ; t .'  "3 7"
 wx "short: a header region with no room for the list" \
-    ': note (header-here) 72 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 1 2 + 3 + ;
+    ': note (header-here) 80 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 1 2 + 3 + ;
 (regions) 56 + @ (header-here) - . (regions) 56 + !
 : t a23456789b23456789c23456789d234 4 + ; t .'  "0 10"
 wsm_dir="$(mktemp -d)"
@@ -15216,7 +15216,7 @@ wx "does>: a definition given up behind its does> leaves nothing for the next" \
     ': mk create does> >r nosuchword
 : s 5 ; : t s ; t . : mk create , does> @ ; 6 mk x : t x ; t .'  "? nosuchword 5 6"
 wx "does>: a header region with no room for the list" \
-    ': note (header-here) 72 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 create , does> @ 1+ ;
+    ': note (header-here) 80 + (regions) 56 + ! ; (regions) 56 + @ note : a23456789b23456789c23456789d234 create , does> @ 1+ ;
 (regions) 56 + @ (header-here) - . (regions) 56 + !
 5 a23456789b23456789c23456789d234 x : t x ; t .'  "0 6"
 wda_dir="$(mktemp -d)"
@@ -15554,10 +15554,10 @@ room"
 sr "the data space full"                  "$str_l [ unused 1+ allot ] ;"
 sr "...on a later line"                   "$str_l
 [ unused 1+ allot ] ;"
-sr "the header space full"                "(header-here) 71 + hlim !
+sr "the header space full"                "(header-here) 79 + hlim !
 $str_l ;
 hroom"
-sr "...for a :noname"                     "(header-here) 71 + hlim !
+sr "...for a :noname"                     "(header-here) 79 + hlim !
 :noname s\" lost\" ;
 hroom"
 sr "the string space full"                "$str_l [ 5000000 (str-room) ] ;"
@@ -15655,12 +15655,12 @@ rg "the same inside a definition, which is none the longer" \
     ': e 7 ; : t [ (code-here) here 1 , 2 c, 8 allot here swap - . (code-here) = . ] 7 ;
 : len ( xt -- u ) (xt>nt) drop (nt>code) nip ; '\'' e len '\'' t len = . t .'  "17 -1  ok
 -1 7"
-# A header is its name, padded, and 24 bytes more: 40 with a name of up to 6
+# A header is its name, padded, and 32 bytes more: 48 with a name of up to 6
 # characters, or with none.
 rg "a definition moves (header-here) and not here, on a cell boundary or off it" \
     'align here (header-here) : ab 1 2 3 + + . ; (header-here) swap - . here = .
-1 c, here (header-here) :noname 5 ; drop (header-here) swap - . here = .'  "40 -1  ok
-40 -1"
+1 c, here (header-here) :noname 5 ; drop (header-here) swap - . here = .'  "48 -1  ok
+48 -1"
 # From a cell boundary, and with a byte in front, which takes 7 more to come to one.
 rg_moves() {  # <word>  -> how far it moves here, and then (header-here)
     printf '%s' "align here (header-here) $1 w1 (header-here) swap - swap here swap - . .
@@ -15670,13 +15670,13 @@ for rg_w in "5 constant:16" "5 value:16" "defer:16" "create:16" "variable:24" "5
     rg_n=${rg_w##*:}; rg_w=${rg_w%:*}
     rg "$rg_w moves here by its record and its body, $rg_n bytes" \
         ": mk create , does> @ ;
-$(rg_moves "$rg_w")"  "$rg_n 40  ok
-$((rg_n + 8)) 40"
+$(rg_moves "$rg_w")"  "$rg_n 48  ok
+$((rg_n + 8)) 48"
 done
 rg "a header with a name of 31 characters, and with one of more" \
     '(header-here) : a23456789b23456789c23456789d234 ; (header-here) swap - .
-(header-here) : a23456789b23456789c23456789d234xyz ; (header-here) swap - .'  "72  ok
-72"
+(header-here) : a23456789b23456789c23456789d234xyz ; (header-here) swap - .'  "80  ok
+80"
 rg "(code,) lays the low bytes of a number, the lowest first" \
     '(code-here) $1122334455667788 5 (code,) dup (code-here) swap - . hex dup l@ . 4 + c@ .'  "5 55667788 44"
 
@@ -15689,7 +15689,7 @@ rg "the code and the data of a word of each kind" \
 
 # Every word there is, from the newest down: its header is in the header region, its
 # record and body in the data region and its code in the code region. Each header
-# starts where the one before it ends, so the region holds nothing but headers, and
+# starts, with its chain link, where the one before it ends, so the region holds nothing but headers, and
 # behind that of a short word what the word is made of, or the code after its does>. The
 # code region holds nothing but code.
 # What is between two words is what brings the second to a multiple of 16, and a
@@ -15701,7 +15701,7 @@ rg_walk='variable bad  variable upper  variable hupper
 : hsize ( nt -- u )  dup hbody swap  8 + c@ 31 and 10 + 7 + -8 and 24 + + ;
 : no ( f nt -- )  swap if drop else 1 bad +! ." bad: " dup 10 + swap 8 + c@ 31 and type space then ;
 : one ( nt -- )
-    dup in-head? over no  dup dup hsize + hupper @ = over no  dup hupper !
+    dup in-head? over no  dup dup hsize + hupper @ = over no  dup 8 - hupper !
     dup (xt-of) in-code? over no
     dup (nt>code) over + upper @ swap - 0 16 within 2 pick no                ( nt xt )
     over (nt-type) dup 0<> swap 3 <> and if
@@ -15783,16 +15783,16 @@ rf "bytes"              ': t ['       '1 c, 2 c, 3 c, 4 c,'                    d
 rf "room"               ': t ['       '7 allot'                 dset  "data space full"  190
 # A word that makes a header, and one that needs data, from no room at all up to a
 # byte too little. A header is refused if it might not fit: room for the longest is
-# 72 bytes. A record is refused if 24 bytes are not there.
+# 80 bytes. A record is refused if 24 bytes are not there.
 for rf_w in ':' ':noname' 'marker' '5 constant' '5 value' 'variable' 'create' 'defer' '5 mk'; do
     rf_n=a23456789b23456789c23456789d234; [ "$rf_w" = ':noname' ] && rf_n=''
-    rf "the header of: $rf_w"  "$rf_w $rf_n"  'dup'  hset  "dictionary full"  0  72
+    rf "the header of: $rf_w"  "$rf_w $rf_n"  'dup'  hset  "dictionary full"  0  80
 done
 for rf_w in 'marker' '5 constant' '5 value' 'variable' 'create' 'defer' '5 mk'; do
     rf "the record of: $rf_w"  "$rf_w a"  'dup'  dset  "data space full"  0  24
 done
-rg "the longest header fits in 72 bytes, exactly" \
-    '(header-here) 72 + dup head> ! 64 $5A fill
+rg "the longest header fits in 80 bytes, exactly" \
+    '(header-here) 80 + dup head> ! 64 $5A fill
 : a23456789b23456789c23456789d234 5 . ; head> @ (header-here) - . a23456789b23456789c23456789d234 head> @ c@ .
 : b ;'  "0 5 90  ok
 dictionary full"
@@ -15881,6 +15881,116 @@ hw_check "regions: one of more is refused, and leaves nothing behind"  "$rg_out"
 -1 -1 5 6  ok
 definition too long: ;
 7  ok"
+
+# =========================================================================
+section "Finding A Word"
+# =========================================================================
+# FIND walks one of 256 chains of headers, which one by a hash of the name, and WORDS
+# and the rest walk the list from LATEST. Both have to hold the same headers, whatever
+# has been defined, given up or forgotten (docs/Dictionary.md). The ninth cell of the
+# region table points to where the chains start.
+#
+# `same?` counts the headers of the chains that are in the list too, each older than
+# the one before it, and says whether that is all of the list and nothing more.
+# `chain` is the number of the chain that a word is in. dog and moon are in one, and
+# so are cow, blue and pear: the tests that need that check it.
+fd_pre=': starts ( -- a )  (regions) 64 + @ ;
+: in-list? ( nt -- f )  (latest@) begin dup while 2dup = if 2drop true exit then @ repeat nip ;
+: listed ( -- n )  0 (latest@) begin dup while swap 1+ swap @ repeat drop ;
+: older ( nt -- nt2 | 0 )  dup 8 - @ tuck u> 0= if drop 0 then ;
+: chained ( -- n )  0 256 0 do starts i cells + @
+    begin dup while dup in-list? if 1 else 100000 then rot + swap older repeat drop loop ;
+: same? ( -- )  chained listed = . ;
+: holds? ( nt i -- f )  cells starts + @ begin dup while 2dup = if 2drop true exit then older repeat nip ;
+: chain ( "name" -- i )  parse-word (find-nt) 256 0 do dup i holds? if drop i unloop exit then loop drop -1 ;
+create nb 64 allot  \ the text of c-addr u, a w and the number: for 5, w5
+: named ( n c-addr u -- c-addr2 u2 )  dup >r nb swap move  s>d <# #s [char] w hold #>  nb r@ + swap dup r> + >r move  nb r> ;'
+fd() {  # <name> <input> <what it prints, without ok, `redefined x` and the echo>
+    hw_check "find: $1"  "[$(run_forth "$fd_pre
+$2" | sed '/^> /d; /^\.\.\. /d; s/redefined [^ ]* //g; /^\.\.\. /d; s/ *ok$//' | tr -s '\n ' ' ' | sed 's/^ //; s/ $//')]"  "[$3]"
+}
+fd "the chains hold what the list holds"  'same?'  "-1"
+fd "...with the libraries loaded"  "$(printf 'require %s.fs\n' disasm ffi fontcore font-vga-8x8 pkg shellutil threads voice)
+same?"  "-1"
+fd "...after words of every kind"  ': a ; :noname 5 ; drop :noname ; drop 5 constant b 6 value c variable d create e defer f
+: mk create , does> @ ; 7 mk g marker m
+same?'  "-1"
+fd "of words with one name the newest is found, with others of the chain between"  'chain dog drop
+: dog 1 ; : moon 2 ; chain dog chain moon = . : dog 3 ; : moon 4 ; : dog 5 ; dog . moon . same?'  "-1 5 4 -1"
+fd "...and with other chains between"  ': dog 1 ; : cat 2 ; : dog 3 ; : cow 4 ; : cat 5 ; chain dog chain cat = . dog . cat . cow .'  "0 3 5 4"
+fd "after a marker the older ones are found again"  ': dog 1 ; : moon 2 ; marker m
+: dog 3 ; : moon 4 ; : dog 5 ; dog . moon . m dog . moon . same?'  "5 4 1 2 -1"
+fd "...and a name from after it is not"  'marker m : dog 1 ; : moon 2 ; m : moon 3 ; moon . same?
+dog'  "3 -1 ? dog"
+fd "a word built where a forgotten one was"  'marker m : dog 1 ; m marker m : dog 2 ; dog . m
+: dog 3 ; dog . same?
+moon'  "2 3 -1 ? moon"
+fd "a marker inside another"  ': dog 0 ; marker m1 : dog 1 ; : moon 11 ; marker m2 : dog 2 ; : moon 12 ;
+dog . moon . m2 dog . moon . same? m1 dog . same?
+moon'  "2 12 1 11 -1 0 -1 ? moon"
+fd "600 words, in most of the chains, and a marker"  ': w7 -1 ; : w300 -2 ;  marker m0
+: defs ( -- )  600 0 do i s" : " named evaluate i postpone literal postpone ; loop ;
+: sum ( -- n )  0 600 0 do i s" " named evaluate + loop ;
+marker m defs same? sum . m same? w7 . w300 . defs sum . same? m0 same? w7 .
+w8'  "-1 179700 -1 -1 -2 179700 -1 -1 -1 ? w8"
+fd "...and the end of a session"  ': dog 1 ; : moon 2 ; -session (regions) 64 + @ 0<> .
+dog
+moon
+: dog 3 ; dog .'  "-1 ? dog ? moon 3"
+fd "...which leaves the chains whole"  '(session-mark!) : dog 1 ; : moon 2 ; : a ; : b ; : c ; (session-restore) same? : dog 3 ; same? dog .
+moon'  "-1 -1 3 ? moon"
+# A fault goes back to the last prompt, and there these words were still defined.
+fd "a fault right after the end of a session brings its words back"  '(session-mark!)
+: dog 1 ; : moon 2 ; : dog 3 ;
+(session-restore) same? 0 @
+dog . moon . same?'  "-1 invalid memory address 3 2 -1"
+fd "a definition that is given up"  ': dog 1 ;
+: dog 2 nosuch ;
+dog . same?
+: moon nosuch ;
+moon
+same?'  "? nosuch 1 -1 ? nosuch ? moon -1"
+fd "...on a later line"  ': dog 1 ;
+: dog 2
+nosuch ;
+dog . same? : moon 5 ; moon .'  "? nosuch 1 -1 5"
+fd "...by a throw, by a fault and by an if with no then"  ': dog 1 ;
+: dog [ 5 throw ] ;
+dog .
+: dog [ 0 @ ] ;
+dog .
+: dog if ;
+dog . same?'  "uncaught exception: 5 1 invalid memory address 1 unresolved control flow: dog 1 -1"
+fd "a word that is being defined finds the older one"  ': dog 1 ; : dog dog 10 + ; : dog dog 100 + ; dog .'  "111"
+fd "...and not itself"  ': dog dog ;
+dog'  "? dog ? dog"
+fd "...while it is in its chain already"  ': dog 1 ; : dog [ same? s" dog" find drop execute . ] 2 ; dog .'  "-1 1 2"
+fd "the case of a letter does not matter"  ': DoG 1 ; : mOOn 2 ; dog . DOG . Moon . MOON . 5 DUP + . 5 dUp + . chain DOG chain moon = .'  "1 1 2 2 10 10 -1"
+fd "only that of A to Z: the hash takes [ and { for one, and FIND does not"  ': a[ 1 ; : a{ 2 ; a[ . A{ . chain a[ chain a{ = . : b[ 3 ;
+b{'  "1 2 -1 ? b{"
+fd "a name in a chain with others, and it is not there"  ': cow 1 ; : blue 2 ; chain cow chain blue = .
+pear
+cow . blue .'  "-1 ? pear 1 2"
+fd "2000 names that are no words"  ': t 0 2000 0 do i s" ~" named find 0= if 2drop 1+ else drop then loop . ; t'  "2000"
+fd "a name of 31 characters, and a longer one, which is kept as 31"  ': a23456789b23456789c23456789d234xyz 5 ; a23456789b23456789c23456789d234 .
+a23456789b23456789c23456789d234xyz'  "5 ? a23456789b23456789c23456789d234xyz"
+fd "no name is longer than that, so FIND does not look at one"  '0 5000 find . . . 0 -1 find . . .'  "0 5000 0 0 -1 0"
+fd "an empty name is no word, though a :noname has one"  ':noname 5 ; drop s" " find . 2drop s" " (find-meta) . 2drop 2drop s" " (find-nt) (latest@) = .'  "0 -1 -1"
+fd "what takes a name goes by the same word, before a marker and after it"  '5 value v defer d : one 1 ; marker m
+: one 2 ; 6 value v defer d
+: all  s" one" find drop execute . s" '"'"' one execute ." evaluate s" : t ['"'"'] one execute . ; t : p postpone one ; immediate : t p . ; t" evaluate
+    s" '"'"' one is d action-of d execute . 7 to v v ." evaluate ; all
+m
+v . '"'"' one execute . : t ['"'"'] one execute . ; t : p postpone one ; immediate : t p . ; t
+'"'"' one is d d . 8 to v v . s" one" find . execute .'  "2 2 2 2 2 7 5 1 1 1 1 8 -1 1"
+fd_words=$(run_forth ': zz1 ; : zz2 ; : zz1 ; :noname ; drop : ZZ3 ;
+words' | sed -n '/^zz3/s/ *ok$//p')
+hw_check "find: words lists the newest first, the shadowed ones too"  "[${fd_words:0:29}]"  "[zz3 zz1 zz2 zz1 (mod-src1!) w]"
+fd_names=$(run_forth ': zz1 ; : zz2 ; : zz1 ; :noname ; drop : ZZ3 ; marker m
+: names ( nt -- )  begin dup while dup 8 + c@ 31 and ?dup if over 10 + swap type space then @ repeat drop ;
+(latest@) @ @ names' | sed -n '/^zz3/s/ *ok$//p')
+hw_check "find: ...and that is what the list from LATEST holds, all of it" \
+    "$([ "$fd_words" = "$fd_names" ] && echo same) $([ "$(wc -w <<< "$fd_words")" -gt 1000 ] && echo long)"  "same long"
 
 # =========================================================================
 section "Data Stack: Too Few Items"

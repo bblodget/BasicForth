@@ -35,7 +35,8 @@
 .include "stack.inc"
 
 // ---------- Dictionary Entry Layout ----------
-// [Link:8] [Flags+Len:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4] [SrcId:2] [Len:2] [Off:4]
+// [Chain:8] [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8]
+// [CodeLen:4] [SrcId:2] [Len:2] [Off:4], and the entry's address is that of Link
 //
 // The trailing 8-byte source-metadata block records where a word's source came
 // from, for SEE — see docs/See_Metadata.md. It sits *after* CodePtr, so FIND and
@@ -48,6 +49,8 @@
 // Flags byte: bit 7 = IMMEDIATE, bit 6 = HIDDEN, bits 0-5 = name length
 .equ F_IMMEDIATE,   0x80
 .equ F_HIDDEN,      0x40
+.equ F_HIDDEN_BIT,  6
+.equ F_IMMEDIATE_BIT, 7
 .equ F_COMPILE_ONLY,0x20
 .equ F_LENMASK,     0x1F
 // Second flags byte (Flags2) at entry+9: low nibble = word-type code, high
@@ -289,7 +292,7 @@
 .equ SRC_META_BYTES, 8
 // The most a header takes (build_header has the layout): the fixed part and a name
 // of F_LENMASK characters.
-.equ HEADER_MAX, ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
+.equ HEADER_MAX, CELL + ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
 .equ PRIM_SRCID,     0xFFFF
 
 // Source table: maps a source-id (>=1) to the absolute path of a file loaded by
@@ -351,6 +354,7 @@
 .macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0, copy=0, need=0, net=0, probe=0
 .section .data
 .balign 8
+    .quad 0                         // the chain link (chains_fill)
 \entry:
     .quad \link
 \entry\()_flags:
@@ -1822,122 +1826,172 @@ forth_number:
 // An assembly caller also gets the header it matched in X1, 0 on a miss.
 .global forth_find
 forth_find:
-
-
     STP X29, X30, [SP, #-16]!
-    STP X23, X24, [SP, #-16]!
-    STP X25, X26, [SP, #-16]!
-    STP X27, X28, [SP, #-16]!
 
     // Pop args: top = u (length), second = c-addr
-    POP X24                    // X24 = search length (top)
-    POP X23                    // X23 = search c-addr (second)
+    POP X13                    // X13 = search length (top)
+    POP X12                    // X12 = search c-addr (second)
 
-    CBZ X24, .Lfind_not_found
+    CBZ X13, .Lfind_not_found
+    BL name_lookup             // X1 = the entry
+    CBZ X1, .Lfind_not_found
 
-    MOV X25, X22                // X25 = current entry (start at LATEST)
-
-.Lfind_loop:
-    CBZ X25, .Lfind_not_found
-
-    // Check HIDDEN flag
-    LDRB W9, [X25, #8]          // flags+len byte (offset 8 past link)
-    TST W9, #F_HIDDEN
-    B.NE .Lfind_next
-
-    // Save flags byte for IMMEDIATE check on match
-    MOV W26, W9                  // W26 = flags+len byte
-
-    // Compare lengths
-    AND W10, W9, #F_LENMASK     // W10 = entry name length
-    CMP X10, X24
-    B.NE .Lfind_next
-
-    // Lengths match — compare names case-insensitively
-    ADD X11, X25, #10            // X11 = entry name ptr
-    MOV X12, X23                 // X12 = search name ptr
-    MOV X13, X24                 // X13 = remaining count
-
-.Lfind_cmp:
-    CBZ X13, .Lfind_match
-
-    LDRB W14, [X12], #1         // search char (post-increment)
-    CMP W14, #'A'
-    B.LO .Lfind_s_done
-    CMP W14, #'Z'
-    B.HI .Lfind_s_done
-    ADD W14, W14, #32
-.Lfind_s_done:
-
-    LDRB W15, [X11], #1         // entry char (post-increment)
-    CMP W15, #'A'
-    B.LO .Lfind_e_done
-    CMP W15, #'Z'
-    B.HI .Lfind_e_done
-    ADD W15, W15, #32
-.Lfind_e_done:
-
-    CMP W14, W15
-    B.NE .Lfind_next
-
-    SUB X13, X13, #1
-    B .Lfind_cmp
-
-.Lfind_match:
     ADR X10, found_entry          // record the entry for TO/IS's type check
-    STR X25, [X10]
-    MOV X1, X25                 // and hand it to an assembly caller
+    STR X1, [X10]
     // CodePtr is at offset align8(10 + name_len) from entry start
-    ADD X9, X24, #(10 + 7)      // 10 + len + 7
+    ADD X9, X13, #(10 + 7)      // 10 + len + 7
     AND X9, X9, #~7             // round down to 8-byte boundary
     // Push xt and flag
-    LDR X9, [X25, X9]           // X9 = xt
+    LDR X9, [X1, X9]            // X9 = xt
     PUSH X9                     // push xt
     // Check flags: IMMEDIATE, COMPILE_ONLY, or normal
     // Flag encoding:  1 = IMMEDIATE
     //                -1 = normal
     //                -2 = COMPILE_ONLY (non-immediate)
     //                 2 = IMMEDIATE + COMPILE_ONLY
-    MOV W27, #(F_IMMEDIATE | F_COMPILE_ONLY)
-    AND W28, W26, W27
-    CMP W28, W27
-    B.EQ .Lfind_imm_co
-    TST W26, #F_IMMEDIATE
-    B.NE .Lfind_immediate
-    TST W26, #F_COMPILE_ONLY
-    B.NE .Lfind_compile_only
-    MOV X9, #-1
-    PUSH X9                     // push -1 (normal)
-    B .Lfind_done
-.Lfind_immediate:
-    MOV X9, #1
-    PUSH X9                     // push 1 (immediate)
-    B .Lfind_done
-.Lfind_compile_only:
-    MOV X9, #-2
-    PUSH X9                     // push -2 (compile-only)
-    B .Lfind_done
-.Lfind_imm_co:
-    MOV X9, #2
-    PUSH X9                     // push 2 (immediate + compile-only)
-    B .Lfind_done
-
-.Lfind_next:
-    LDR X25, [X25]              // follow link
-    B .Lfind_loop
+    LDRB W10, [X1, #8]
+    MOV W11, #(F_IMMEDIATE | F_COMPILE_ONLY)
+    AND W12, W10, W11
+    CMP W12, W11
+    MOV X9, #2                  // immediate + compile-only
+    B.EQ .Lfind_flag
+    MOV X9, #1                  // immediate
+    TBNZ W10, #F_IMMEDIATE_BIT, .Lfind_flag
+    MOV X9, #-2                 // compile-only
+    TST W10, #F_COMPILE_ONLY
+    B.NE .Lfind_flag
+    MOV X9, #-1                 // normal
+.Lfind_flag:
+    PUSH X9
+    LDP X29, X30, [SP], #16
+    RET
 
 .Lfind_not_found:
     // Return original c-addr u 0
-    PUSH X23                    // push c-addr
-    PUSH X24                    // push u
+    PUSH X12                    // push c-addr
+    PUSH X13                    // push u
     PUSH XZR                    // push 0
     MOV X1, #0                  // no header
-
-.Lfind_done:
-    LDP X27, X28, [SP], #16
-    LDP X25, X26, [SP], #16
-    LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
+    RET
+
+// (find-nt) ( c-addr u -- nt | 0 )  The header FIND goes by, for tools. An empty
+// name finds the newest :NONAME, as it does for (find-meta).
+.global forth_find_nt
+forth_find_nt:
+    NEED 2
+    STP X29, X30, [SP, #-16]!
+    MOV X13, X20
+    LDR X12, [X19], #CELL
+    BL name_lookup
+    MOV X20, X1
+    LDP X29, X30, [SP], #16
+    RET
+
+// ---------- The chains ----------
+// FIND does not walk the list that starts at LATEST. Each header is in one of
+// CHAINS chains as well, which one by its name, and a chain has its newest header
+// first, as the list has. The link of a header in its chain is the cell in front of it;
+// the first cell of the header stays the link of the list. A header is
+// in its chain from build_header on, hidden or not, and dict_restore takes
+// out what it takes off the list. So the two always hold the same headers.
+//
+// dict_chains points to the first cells of the chains, and everything gets at them
+// through it: another set of chains is another block of CHAINS cells.
+
+// name_chain: X12 = a name, X13 = its length -> X9 = the cell that starts its chain.
+// The hash starts as the length, and for each character it is 33 times what it was, plus
+// the character with bit 5 set. That bit is what folds the case of a letter; that it
+// makes [ and { one character too does no harm, since name_lookup compares.
+// Clobbers X10, X11.
+name_chain:
+    MOV W9, W13
+    MOV X10, #0
+1:  CMP X10, X13
+    B.HS 2f
+    LDRB W11, [X12, X10]
+    ORR W11, W11, #0x20
+    ADD W9, W9, W9, LSL #5
+    ADD W9, W9, W11
+    ADD X10, X10, #1
+    B 1b
+2:  AND W9, W9, #CHAINS-1
+    ADR X10, dict_chains
+    LDR X10, [X10]
+    ADD X9, X10, X9, LSL #3
+    RET
+
+// name_lookup: X12 = a name, X13 = its length -> X1 = the newest header with
+// that name that is not hidden, or 0. The case of A to Z does not matter.
+// Keeps X12 and X13.  Clobbers X9-X11, X14, X15.
+name_lookup:
+    STP X29, X30, [SP, #-16]!
+    MOV X1, #0
+    CMP X13, #F_LENMASK             // no header has a longer one
+    B.HI .Lnl_done
+    BL name_chain
+    LDR X1, [X9]
+.Lnl_entry:
+    CBZ X1, .Lnl_done
+    LDRB W9, [X1, #8]
+    TBNZ W9, #F_HIDDEN_BIT, .Lnl_next
+    AND W9, W9, #F_LENMASK
+    CMP W9, W13
+    B.NE .Lnl_next
+    ADD X10, X1, #10                // its name, which is in lower case
+    MOV X11, X13
+.Lnl_char:                          // from the last character to the first
+    CBZ X11, .Lnl_done              // all the same
+    SUB X11, X11, #1
+    LDRB W14, [X12, X11]
+    LDRB W15, [X10, X11]
+    SUB W9, W14, #'A'
+    CMP W9, #'Z'-'A'
+    B.HI 1f
+    ADD W14, W14, #0x20
+1:  CMP W14, W15
+    B.EQ .Lnl_char
+.Lnl_next:
+    LDUR X1, [X1, #-CELL]
+    B .Lnl_entry
+.Lnl_done:
+    LDP X29, X30, [SP], #16
+    RET
+
+// chains_init: the first set of chains, filled from the list at LATEST. Called once,
+// when LATEST has been set to the last of the built-in words.
+// chains_fill: the chains hold what the list at LATEST has, and nothing else. The list
+// is walked from its newest header, so each goes at the end of its chain.
+// Both clobber X9-X14.
+.global chains_init
+chains_init:
+    ADRP X9, chain_heads
+    ADD X9, X9, :lo12:chain_heads
+    ADR X10, dict_chains
+    STR X9, [X10]
+chains_fill:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, dict_chains
+    LDR X9, [X9]
+    ADD X10, X9, #CHAINS*CELL
+1:  STP XZR, XZR, [X9], #16
+    CMP X9, X10
+    B.NE 1b
+    MOV X14, X22
+1:  CBZ X14, 4f
+    STUR XZR, [X14, #-CELL]
+    LDRB W13, [X14, #8]
+    AND W13, W13, #F_LENMASK
+    ADD X12, X14, #10
+    BL name_chain
+2:  LDR X10, [X9]                   // to the cell at the end of the chain
+    CBZ X10, 3f
+    SUB X9, X10, #CELL
+    B 2b
+3:  STR X14, [X9]
+    LDR X14, [X14]
+    B 1b
+4:  LDP X29, X30, [SP], #16
     RET
 
 // ---------- PARSE-WORD (Forth-level) ----------
@@ -6128,36 +6182,11 @@ forth_cur_src:
 .global forth_find_meta
 forth_find_meta:
     STP X29, X30, [SP, #-16]!      // meta_from_entry is reached via BL
-    MOV X1, X20                    // X1 = u (name length)
-    LDP X0, X20, [X19], #2*CELL    // X0 = c-addr
-    MOV X9, X22                    // X9 = walk pointer = LATEST
-.Lfm_loop:
-    CBZ X9, .Lfm_notfound
-    LDRB W10, [X9, #8]
-    TST W10, #F_HIDDEN
-    B.NE .Lfm_next                // hidden -> skip
-    AND W10, W10, #F_LENMASK
-    CMP X10, X1
-    B.NE .Lfm_next                // length differs
-    ADD X11, X9, #10              // entry name start (already lowercase)
-    MOV X12, X0                    // input ptr
-    MOV X13, X1                    // count
-    CBZ X13, .Lfm_match
-.Lfm_cmp:
-    LDRB W14, [X12], #1          // input char
-    CMP W14, #'A'
-    B.LO .Lfm_nolc
-    CMP W14, #'Z'
-    B.HI .Lfm_nolc
-    ADD W14, W14, #0x20         // lowercase the input char
-.Lfm_nolc:
-    LDRB W15, [X11], #1
-    CMP W14, W15
-    B.NE .Lfm_next
-    SUB X13, X13, #1
-    CBNZ X13, .Lfm_cmp
-.Lfm_match:
-    MOV X10, X9
+    MOV X13, X20                   // X13 = u (name length)
+    LDP X12, X20, [X19], #2*CELL   // X12 = c-addr
+    BL name_lookup                 // X1 = the entry
+    CBZ X1, .Lfm_notfound
+    MOV X10, X1
     BL meta_from_entry            // X10 = meta (clobbers X11)
     LDUR X9, [X10, #-12]         // xt = CodePtr value (meta - 12)
     PUSH X9                       // xt
@@ -6171,9 +6200,6 @@ forth_find_meta:
     PUSH X9                       // flag = found
     LDP X29, X30, [SP], #16
     RET
-.Lfm_next:
-    LDR X9, [X9]                  // follow link
-    B .Lfm_loop
 .Lfm_notfound:
     PUSH XZR                      // xt
     PUSH XZR                      // off
@@ -6223,14 +6249,43 @@ dict_save:
     RET
 
 // dict_restore — put the dictionary back to the record at X16, or for
-// dict_anchor_restore to the anchor.  LATEST goes last: until it does, an open
+// dict_anchor_restore to the anchor. The headers above the record's go out of the chains
+// first, while everything still says that they are there: the next word is built
+// over them. They were added in the order of their addresses, so in each chain
+// they are the first ones. A built-in word is below the header region.
+// LATEST goes last: until it does, an open
 // definition is still seen to be open. Clobbers X10, X17, and the second X16.
 // The fault handler calls it too, and moves X21 and X22 on to where they resume.
+//
+// A record can also be ahead: a fault right after (session-restore) goes back to the
+// anchor of the prompt, and what was forgotten is there again. Then the chains are
+// made anew from the list.
 .global dict_anchor_restore
 dict_anchor_restore:
     ADR X16, dict_anchor
 dict_restore:
-    ADR X17, string_here
+    STP X29, X30, [SP, #-64]!
+    STP X9, X11, [SP, #16]
+    STP X12, X13, [SP, #32]
+    STR X14, [SP, #48]
+    LDR X17, [X16, #DR_HEADERS]
+    ADR X9, header_here
+    LDR X9, [X9]
+    CMP X17, X9
+    CSET W12, HI                    // X12 = the record is ahead
+    CBNZ X12, 4f
+    ADR X9, dict_chains
+    LDR X9, [X9]
+    ADD X11, X9, #CHAINS*CELL
+1:  LDR X10, [X9]
+2:  CMP X10, X17
+    B.LO 3f                         // it stays, or that is the end of the chain
+    LDUR X10, [X10, #-CELL]
+    B 2b
+3:  STR X10, [X9], #CELL
+    CMP X9, X11
+    B.NE 1b
+4:  ADR X17, string_here
     LDR X10, [X16, #DR_STRINGS]
     STR X10, [X17]
     ADR X17, data_here
@@ -6241,6 +6296,12 @@ dict_restore:
     STR X10, [X17]
     LDR X21, [X16, #DR_CODE]
     LDR X22, [X16, #DR_LATEST]
+    CBZ X12, 5f
+    BL chains_fill
+5:  LDR X14, [SP, #48]
+    LDP X12, X13, [SP, #32]
+    LDP X9, X11, [SP, #16]
+    LDP X29, X30, [SP], #64
     RET
 
 // ---------- build_header (internal helper) ----------
@@ -6252,7 +6313,9 @@ dict_restore:
 // Uses X23-X26 internally (caller must save if needed).
 // Returns: X0=0 on success, X0=1 on error (empty name). A full region does not return.
 //
-// Dictionary entry layout:
+// Dictionary entry layout. The entry's address is that of Link, and the chain link
+// is in front of it:
+//   [Chain:8]
 //   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
 //   [SrcId:2] [Len:2] [Off:4] [Body:4]
 // and behind that, for a short colon word, what it is made of (body_keep).
@@ -6531,6 +6594,7 @@ build_header_anon:
     // X10 is header_here until all of the header is written.
     ADR X10, header_here
     LDR X10, [X10]
+    ADD X10, X10, #CELL             // the chain link is written last
 
     // Write link pointer
     MOV X25, X10                    // X25 = new entry address
@@ -6589,8 +6653,17 @@ build_header_anon:
     ADR X9, header_here
     STR X10, [X9]
 
-    // Update LATEST
+    // Update LATEST, and put it at the start of its chain. That store comes last:
+    // another thread can find the header from there on, and before header_here is
+    // past it a Ctrl-C would leave it where the next one is built. The release is for
+    // that thread: whoever gets the address sees what is in the header.
+    ADD X12, X25, #10
+    MOV X13, X24
+    BL name_chain                  // X9 = the cell that starts it
+    LDR X10, [X9]
+    STUR X10, [X25, #-CELL]
     MOV X22, X25                   // LATEST = new entry (still HIDDEN)
+    STLR X25, [X9]
 
     MOV X0, #0                     // success
     LDP X29, X30, [SP], #16
@@ -12009,7 +12082,7 @@ forth_code_comma:
     B platform_flush_icache
 
 // (regions) ( -- addr )  The region table, for tools and tests: eight cells, the
-// start and the end of code, strings, data and headers.
+// start and the end of code, strings, data and headers. The ninth is dict_chains.
 .global forth_regions
 forth_regions:
     ADR X9, code_base
@@ -13348,7 +13421,8 @@ DEFWORD dict_hook_store,  "(hook!)",      forth_hook_store,  dict_included_ior
 DEFWORD dict_source_path, "(source-path)", forth_source_path, dict_hook_store
 DEFWORD dict_cur_src,     "(cur-src)",    forth_cur_src,     dict_source_path
 DEFWORD dict_find_meta,   "(find-meta)",  forth_find_meta,   dict_cur_src
-DEFWORD dict_version_str, "(version-str)", forth_version_str, dict_find_meta
+DEFWORD dict_find_nt,     "(find-nt)",    forth_find_nt,     dict_find_meta
+DEFWORD dict_version_str, "(version-str)", forth_version_str, dict_find_nt
 DEFWORD dict_defer,       "defer",        forth_defer,       dict_version_str
 DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_assign_query,"(assign?)",    forth_assign_query, dict_is
@@ -13444,6 +13518,11 @@ DEFWORD dict_fill,        "fill",         forth_fill,        dict_move
 //   data_stack_bottom     page-aligned
 //   guard_page_overflow   4096 bytes — mprotect PROT_NONE at startup
 .bss
+// The chains FIND walks (name_chain): the newest header of each, or 0.
+.align 4
+chain_heads:
+    .space CHAINS*CELL
+
 // Scratch buffer for BASICFORTH_PATH/filename concatenation
 .align 3
 incl_path_buf:
@@ -13850,6 +13929,8 @@ data_limit:
 header_base:                        // the headers of words
     .quad 0
 header_limit:
+    .quad 0
+dict_chains:                        // where the chains that FIND walks start (name_chain)
     .quad 0
 .global rp0
 rp0:                                // Return stack pointer at repl_loop entry

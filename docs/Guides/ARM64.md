@@ -53,7 +53,7 @@ Five registers carry engine state, and they hold it across every call:
 | `X19`      | DSP, the data stack pointer | Points **at** the second item          |
 | `X20`      | The top of the data stack   | The item itself, not its address   |
 | `X21`      | The code pointer            | Where the next compiled byte lands |
-| `X22`      | LATEST, newest dict entry   | Head of the chain `find` walks       |
+| `X22`      | LATEST, newest dict entry   | Head of the list `words` walks       |
 | `SP`       | The return stack            | The machine stack, used as Forth's |
 
 All five are **callee-saved** in the AAPCS64 ABI, and that is the whole
