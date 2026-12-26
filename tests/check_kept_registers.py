@@ -19,6 +19,10 @@ is taken to keep them, since what is called is a routine as well. A routine that
 loads the stack pointer unwinds to somewhere else, which restores the pair itself
 or never goes back to a loop; those are listed.
 
+A few routines of the x86-64 compiler hand each other the operands of a word in the
+pair (INNER). They are no words. A call to one, or through known_table, is taken to
+lose both, so whoever makes it has to have saved them.
+
 Prints one line per routine that loses one, then the count, and exits 1 if there
 are any. Exits 3 if there is no objdump for the binary's architecture.
 """
@@ -35,6 +39,11 @@ ENDS = ("repl_loop",)
 # compiler copies: the start of the program, and where a thread that faulted goes on
 # in the middle of the trampoline.
 INSIDE = ("_start", "forth_thread_done")
+INNER = ("operands", "wait_write", "lay_flag", "add_known", "alu_items", "known_drop",
+         "known_step", "known_add", "known_sub", "known_mul", "known_alu", "known_compare",
+         "known_two_fetch", "known_plus_store", "known_two_store", "known_swap", "known_rot",
+         "known_minus_rot", "known_nip", "known_scale", "known_shift", "known_fetch",
+         "known_store", "known_tuck", "known_to_r", "known_unary", "known_two_div", "known_abs")
 
 
 def disassemble(path):
@@ -240,6 +249,7 @@ def main():
         if re.match(r"(call|bl) ", line) and target(line) in index:
             routines.add(target(line))
     ends = {at for at, n in names.items() if n in ENDS}
+    inner = {at for at, n in names.items() if n in INNER and not arm}
     routines -= ends
 
     lost, borrow, unwind = {}, set(), set()
@@ -253,13 +263,18 @@ def main():
                 seen.add((at, state[0], state[2]))
                 line = code[index[at]][1]
                 state, to = step(line, state)
+                if not arm and line.startswith("call ") and \
+                        (target(line) in inner or re.match(r"call \*\(%rax,%rdi", line)):
+                    state = ((None, None),) + state[1:]
                 if state[0] != (0, 1):
                     borrow.add(start)
-                if to in ("return", "through"):
+                if to in ("return", "through") and start not in inner:
                     for i in 0, 1:
                         if state[0][i] != i:
                             lost.setdefault(start, "loses %s at %s (%s)" %
                                             (pair[i], name(at), line))
+                    break
+                if to in ("return", "through"):
                     break
                 if to == "unwind":
                     unwind.add(start)
@@ -268,7 +283,7 @@ def main():
                     break
                 if to == "jump":
                     at = target(line)
-                    if at in routines and state[0] == (0, 1) and not state[2]:
+                    if at in routines - inner and state[0] == (0, 1) and not state[2]:
                         break               # it is checked by itself
                     continue
                 if to == "branch":

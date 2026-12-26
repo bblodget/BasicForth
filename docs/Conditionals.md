@@ -232,7 +232,9 @@ Runtime: call self recursively.
 ### DO ( limit index -- ) (R: -- loop-sys )
 Compile: emit inline code to pop limit and index from the data stack,
 compare, skip the loop if equal, save the two loop registers on the return
-stack and load them (see [Counted Loops](#counted-loops)).
+stack and load them (see [Counted Loops](#counted-loops)). A limit or an index that
+the words in front of it have in a register, or a number, is taken from there and never pushed
+(see [Compiler.md](Compiler.md#the-bounds-of-a-loop)).
 Pushes three pairs to the compile-time stack: (skip-patch, CF_ORIG),
 (saved-leave-count, CF_LEAVE), (body-addr, CF_DEST).
 Runtime: set up counted loop. If limit == index, skip the body entirely.
@@ -255,8 +257,10 @@ it, in either direction, so a step need not land on the limit:
 
 ### I ( -- index )
 Compile: leave the index waiting, for the next word to take it from the two loop
-registers: `i @` is one load (see [Compiler.md](Compiler.md#the-index-of-a-loop)). If that
-word has no use for it, emit inline code to add the two registers and push the sum.
+registers: `i @` is one load (see [Compiler.md](Compiler.md#the-index-of-a-loop)). What
+`cells`, `1+` or `arr +` does to it waits along with it, so the address in `arr i cells + @` is
+all in the load. If the next word has no use for it, emit inline code to add the two
+registers and push the sum.
 Runtime: push current loop index.
 
 ### J ( -- index )
@@ -435,24 +439,17 @@ ENDCASE   pops and patches all addresses until 0 sentinel
 ### Compiled Code
 
 OF compiles what `over = if drop` does:
-1. a copy of `over` — duplicate the selector value
+1. `over` — duplicate the selector value
 2. a compare and a branch forward, as one — skip to after ENDOF if there is no match
-3. a copy of `drop` — on match, remove the selector
+3. `drop` — on match, remove the selector
 
-There is no call and no flag. `case 5 of endof endcase` in full:
+There is no call and no flag. `case 5 of endof endcase` in full. The `over` and the 5
+are no more than what the compare works on:
 
 ```
 x86-64                               ARM64
-  sub  $8,%r15                         str  x20, [x19,#-8]!     \ 5
-  mov  %r14,(%r15)                     mov  x20, #5
-  mov  $5,%r14d
-  mov  8(%r15),%rax                    ldr  xzr, [x19,#8]       \ of: over
-  sub  $8,%r15                         str  x20, [x19,#-8]!
-  mov  %r14,(%r15)                     ldr  x20, [x19,#8]
-  mov  8(%r15),%r14
-  cmp  %r14,(%r15)                     mov  x10, x20            \     = if
-  mov  8(%r15),%r14                    ldp  x9, x20, [x19], #16
-  lea  16(%r15),%r15                   cmp  x9, x10
+  mov  (%r15),%rax                     ldr  xzr, [x19]          \ 5 of
+  cmp  $5,%r14                         cmp  x20, #5
   jne  1f                              b.ne 1f
   mov  (%r15),%r14                     ldr  x20, [x19], #8      \     drop
   add  $8,%r15

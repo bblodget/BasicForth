@@ -139,7 +139,7 @@ A region cannot borrow from another. A full one is an error, `code space full`,
 `string space full`, `dictionary full` for headers or `data space full`, and what was
 being defined is dropped. (Only the list of a short word is no error: with no room for it,
 the word, or the child of one with a `does>`, is called like any other.) `unused` reports what is left for data. `core.fs` takes about
-111 KB of code on x86-64 and 98 KB on ARM64, 7 KB of strings, 39 KB of headers and 45 KB of data.
+90 KB of code on x86-64 and 83 KB on ARM64, 7 KB of strings, 39 KB of headers and 45 KB of data.
 
 **A header takes `align8(10 + N) + 24` bytes** for a name of N characters: 40 for one
 of up to 6, or for a `:noname`, and 72 for the longest, 31. A short word, or one with short code after its `does>`, takes 8 more for
@@ -226,7 +226,7 @@ chained newest-first via DEFWORD macros in core.s. The chain starts
 at `dict_dup` (tail, link=0) and ends at the last DEFWORD entry
 (head, pointed to by LATEST). Categories include:
 
-- **Stack**: dup, drop, swap, over, rot, nip, tuck, 2dup, 2drop, depth, ?dup, pick
+- **Stack**: dup, drop, swap, over, rot, -rot, nip, tuck, 2dup, 2drop, depth, ?dup, pick
 - **Arithmetic**: +, -, negate, *, /mod, 1+, 1-, abs, min, max
 - **Comparison**: =, <, >, 0=, 0<
 - **Logic**: and, or, xor, invert

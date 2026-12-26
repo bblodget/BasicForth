@@ -69,7 +69,12 @@ MICRO = ["nop", "tail3", "5 drop", "con drop", "var drop", "val drop", "cr8 drop
          "xnop @ execute", "xcon @ execute drop", "xvar @ execute drop",
          "xval @ execute drop", "xcr8 @ execute drop", "xdfr @ execute",
          "dcon drop", "dvar drop", "dval drop", "dcr8 drop", "ddfr"]
-MICRO_SETUP = """
+# The same for loops over a table: a pass is one of the CELLS cells of `arr`, and there
+# are ten times as many, since some take a fraction of a nanosecond.
+TABLE = ["arr i cells + @ drop", "7 arr i cells + !"]
+CELLS = 1000
+MICRO_SETUP = f"""
+create arr {CELLS} cells allot
 : nop ;
 : tail1 nop ; : tail2 tail1 ; : tail3 tail2 ;
 7 constant con
@@ -217,10 +222,13 @@ def main():
                 continue
             failed |= not whole(name, reps, want, folder)
 
-        def micro(body):
+        def micro(body, cells=1):
+            if cells > 1:
+                body = f"{cells} 0 do {body} loop"
             source("m.fs", MICRO_SETUP + f": go 0 ?do {body} loop {FINISH} ;\n")
-            t, spread = timed(forth, "include m.fs", a.loops, a.runs, tmp)
-            return t / a.loops * 1e9, spread / a.loops * 1e9
+            rounds = a.loops if cells == 1 else max(1, a.loops * 10 // cells)
+            t, spread = timed(forth, "include m.fs", rounds, a.runs, tmp)
+            return t / (rounds * cells) * 1e9, spread / (rounds * cells) * 1e9
 
         try:
             # `empty` still holds startup and loading: taking it from a row
@@ -231,9 +239,11 @@ def main():
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             print(f"{'empty loop':22}FAILED: {e}")
             failed, empty = True, None
-        for body in MICRO if empty is not None else ():
+        for body in MICRO + TABLE if empty is not None else ():
             try:
-                t, spread = micro(body)
+                if body == TABLE[0]:
+                    empty, _ = micro("", CELLS)
+                t, spread = micro(body, CELLS if body in TABLE else 1)
                 report(body, t - empty, spread, "ns")
             except (RuntimeError, subprocess.TimeoutExpired) as e:
                 print(f"{body:22}FAILED: {e}")

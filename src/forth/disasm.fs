@@ -275,17 +275,6 @@ variable (d-newer)
 : (d-page) ( addr -- a )                    \ what the ADRP there gives
     dup l@ dup 29 rshift 3 and  swap 5 rshift $7FFFF and 2 lshift or    ( addr n )
     dup $100000 and if $200000 - then  12 lshift  swap -4096 and + ;
-: (d-low) ( addr -- u true | false )        \ the low bits its instruction adds
-    l@ dup 10 rshift $FFF and swap                                      ( n w )
-    dup $FFC00000 and $91000000 = if drop true exit then                \ add
-    dup $3F000000 and $39000000 = if 30 rshift lshift true exit then    \ load, store
-    2drop false ;
-: (d-paged) ( addr -- a | 0 )               \ the address complete in this line
-    dup (d-xt) @ = if drop 0 exit then
-    dup 4 - (d-adrp?) 0= if drop 0 exit then
-    dup l@ 5 rshift  over 4 - l@  xor 31 and if drop 0 exit then \ another register
-    dup (d-low) if swap 4 - (d-page) + else drop 0 then ;
-
 : (d-owner.) ( addr -- addr f )     \ "  \ name" for an address a word owns
     dup (dis-xt>nt) ?dup if  ."   \ " (nt>name) type true exit then
     dup (d-addr>nt) ?dup if  ."   \ " (nt>name) type true exit then
@@ -306,80 +295,30 @@ variable (d-newer)
 \ and there is no call to name. Nothing records it, but the bytes are the
 \ primitive's own: where an instruction starts, look for the longest one that is
 \ laid down there. Its header says how long it is.
+\ The words that work on items in registers are never copied. A number in the header says
+\ which they are. PICK, R> and R@ (32, 57 and 58) can be copied all the same.
 variable (d-lim)                            \ the listed word's end
 variable (d-past)                           \ lines before this are named already
 variable (d-best)
+: (d-kept?) ( xtf -- f )                   \ does it work on items in registers?
+    16 + c@  dup 0= over 32 = or over 57 59 within or if drop false else drop true then ;
 : (nt>copy) ( nt -- u )                     \ bytes a reference copies, or 0
-    (nt>xtf) dup 12 + w@ $FFFF = if 18 + c@ else drop 0 then ;
+    (nt>xtf) dup 12 + w@ $FFFF <>  over (d-kept?) or if drop 0 else 18 + c@ then ;
 : (nt>form) ( nt -- addr )                  \ where the bytes to copy start
     dup (nt>xt) swap (nt>xtf) 19 + c@ + ;
-\ What takes a flag or an operand off the stack does it with the instructions of
-\ `drop`. The one before them has used the top item, or moved it to another register,
-\ and on ARM64 the one after may be a conditional branch. On x86-64 the start of
-\ DO is `2drop` in the same way, and `if` is no `drop`: it has an LEA.
-: (d-pops?) ( addr -- f )
-    (d-x86?) if
-        dup l@ $FFFFFF and  dup $378B4D =  swap $778B4D =  or       \ mov ..(%r15),%r14
-        0= if drop false exit then
-        3 - l@ $FFFFFF and  dup $F1894C =  over $F2894C = or    \ mov %r14,%rcx or %rdx
-        swap $178B49 = or exit then                             \ DO
-    dup l@ $F8408674 <> if drop false exit then                 \ ldr x20, [x19], #8
-    dup 4 - l@ $FFFFFFE0 and $AA1403E0 =                        \ mov xN, x20
-    swap 4 + l@ $FF000010 and $54000000 = or ;                  \ b.cond
 \ The copy has no probe where the compiler knew that the items were there. The header
 \ has how many bytes of one there are at the start, and at the end.
 : (nt>probe) ( nt -- u1 u2 )
     (nt>xtf) 14 + w@  dup 8 rshift 15 and  swap 12 rshift ;
-\ Without its probe `dup` is what every push starts with, and on x86-64 `nip` is what
-\ every pop ends with. They are named if the next instruction does not write the top
-\ item, and if the one before does not load it. On ARM64 the address that it is loaded
-\ from may be made in x10 first. On x86-64 10 is bytes: the push of a far address.
-: (d-x10?) ( w -- f )                       \ does it only make a number in x10?
-    dup $1F and 10 <> if drop false exit then
-    dup $9F000000 and $90000000 =                               \ adrp
-    over $1F800000 and $12800000 = or                           \ movz, movn, movk
-    over $8B1C036A = or                                         \ add x10, x27, x28
-    swap $FFC003E0 and $91000140 = or ;                         \ add x10, x10, #n
-: (d-pushes64?) ( addr -- f )               \ the same as (d-pushes?), on ARM64
-    begin dup l@ (d-x10?) while 4 + repeat  l@
-    dup $A9402554 = if drop true exit then                      \ ldp x20, x9, [x10]
-    dup $1F and 20 <> if drop false exit then
-    dup $9F000000 and $90000000 =                               \ adrp
-    over $1F800000 and $12800000 = or                           \ movz, movn
-    over $3FFFFFE0 and $387C6B60 = or                           \ a load, [x27, x28]
-    over $3FC00000 and $39400000 =                              \ a load, but `@` is
-    rot $3E0 and $280 <> and or ;                               \   one from [x20]
-: (d-pushes?) ( addr -- f )                 \ is what follows a push the rest of it?
-    dup w@ $B848 = if 10 + then  l@
-    dup $FFFF and  dup $BE41 =  swap $BE49 =  or                \ mov $n,%r14
-    over $FFFFFF and  dup $C6C749 =  over $358B4C = or          \ ..., cell(%rip)
-        over $B08B4C = or  over $308B4C = or                    \ local(%rax), (%rax)
-        over $778B4D = or  over $B78B4D = or                    \ n(%r15)
-        over $748B4C = or  over $348B4C = or                    \ n(%rsp)
-        over $358B44 = or  over $308B44 = or                    \ l@
-        swap $348B44 = or  or
-    over $35B60F44 = or  over $30B60F44 = or  over $34B60F44 = or   \ c@
-    over $35B70F44 = or  over $30B70F44 = or  swap $34B70F44 = or ; \ w@
-: (d-part?) ( addr u -- f )
-    (d-x86?) 0= if                                              \ str x20, [x19, #-8]!
-        4 = if dup l@ $F81F8E74 = if 4 + (d-pushes64?) exit then then
-        drop false exit then
-    over l@  over 4 = and $08C78349 = if
-        drop 3 - l@ $FFFFFF and $378B4D = exit then
-    dup 7 = if
-        over l@ $08EF8349 = if + (d-pushes?) exit then then
-    2drop false ;
 : (d-same?) ( addr form u -- f )            \ are these bytes laid down here?
     >r over r@ + (d-lim) @ > if 2drop r> drop false exit then
     r@ swap r> compare 0= ;
 : (d-copy#) ( addr nt -- u )                \ bytes of this primitive laid down here
-    over (d-pops?) if 2drop 0 exit then
     dup (nt>copy) 0= if 2drop 0 exit then
     2dup dup (nt>form) swap (nt>copy) (d-same?) if nip (nt>copy) exit then
     dup (nt>probe) 2dup or 0= if 2drop 2drop 0 exit then        ( addr nt u1 u2 )
     2 pick (nt>copy) over - 2 pick -  nip                       ( addr nt u1 u )
     >r swap (nt>form) + r>                                      ( addr form u )
-    2 pick over (d-part?) if 2drop drop 0 exit then
     dup >r (d-same?) r> and ;
 variable (d-best#)
 : (d-copy>nt) ( addr -- nt | 0 )            \ its length is left in (d-best#)
@@ -388,9 +327,9 @@ variable (d-best#)
         2dup (d-copy#) dup (d-best#) @ > if
             (d-best#) !  dup (d-best) ! else drop then @
     repeat 2drop (d-best) @ ;
-\ `i` and `j` are no primitives that are copied, but what they compile is always the
-\ same: a push, and the sum of the two numbers of a loop, which are in registers for
-\ `i` and on the return stack for `j`.
+\ `i` and `j` are no primitives that are copied. `j` always compiles the same: a push,
+\ and the sum of the two numbers of the outer loop, which are on the return stack. For
+\ `i` they are in registers, and here is a push of that sum on x86-64.
 : (d-index?) ( addr -- c | 0 )              \ the letter
     (d-x86?) if
         dup l@ $08EF8349 <> if drop 0 exit then                 \ sub $8,%r15
@@ -399,59 +338,179 @@ variable (d-best#)
         swap 4 + l@ $2474034C = and                             \ add 8(%rsp),%r14
         if [char] j else 0 then exit then
     dup l@ $F81F8E74 <> if drop 0 exit then                     \ str x20, [x19, #-8]!
-    4 + dup l@ $8B1C0374 = if drop [char] i exit then           \ add x20, x27, x28
-    l@ $A9402BE9 = if [char] j else 0 then ;                    \ ldp x9, x10, [sp]
-\ A word that takes `i` from those two registers itself has them as the address of its
-\ load or store, or adds them up in a register other than the top item's: then the
-\ next instruction is what works with it, and only `2@`, `2!` and `+!` are named.
-: (d-with-i64) ( addr -- c-addr u | 0 )     \ (d-with-i) on ARM64
-    dup l@
-    dup $3FBFFFE0 and $383C6B60 = if nip                        \ .. xN, [x27, x28]
-        dup $400000 and if
-            30 rshift case 0 of s" i c@" endof 1 of s" i w@" endof
-                2 of s" i l@" endof >r s" i @" r> endcase exit then
-        30 rshift case 0 of s" i c!" endof 1 of s" i w!" endof
-            2 of s" i l!" endof >r s" i !" r> endcase exit then
-    dup $FFFFFFE0 and $8B1C0360 <>                              \ add xN, x27, x28
-    over $1F and 20 = or if 2drop 0 exit then                   \   and no push of it
-    $8B1C036B = if drop s" i +!" exit then
-    dup 4 + l@ $A9402554 = if drop s" i 2@" exit then           \ ldp x20, x9, [x10]
-    12 + l@ $A9002D49 = if s" i 2!" else s" i" then ;           \ stp x9, x11, [x10]
-: (d-with-i) ( addr -- c-addr u | 0 )       \ what this instruction does with `i`
-    (d-x86?) 0= if (d-with-i64) exit then
-    dup l@ case
-        $2B048D48 of drop s" i" endof                           \ lea (%rbx,%rbp),%rax
-        $2B0C8D48 of drop s" i" endof                           \ ..., %rcx
-        $2B348B4C of drop s" i @" endof
-        $2B348B44 of drop s" i l@" endof
-        $34B60F44 of 4 + c@ $2B = if s" i c@" else 0 then endof
-        $34B70F44 of 4 + c@ $2B = if s" i w@" else 0 then endof
-        $2B448B48 of 12 + (d-past) ! s" i 2@" endof             \ mov 8(%rbx,%rbp),%rax
-        $2B0C8948 of dup 4 + l@ $2B548948 = if                  \ mov %rdx,8(%rbx,%rbp)
-            9 + (d-past) ! s" i 2!" else drop s" i !" then endof
-        $2B04C748 of drop s" i !" endof
-        $2B0C8966 of drop s" i w!" endof
-        $2B04C766 of drop s" i w!" endof
-        $2B0C0148 of drop s" i +!" endof
-        $2B048348 of drop s" i +!" endof
-        $2B048148 of drop s" i +!" endof
-        nip $FFFFFF and case                                    \ three bytes
-            $2B0C88 of s" i c!" endof
-            $2B04C6 of s" i c!" endof
-            $2B0C89 of s" i l!" endof
-            $2B04C7 of s" i l!" endof
-            >r 0 r>
-        endcase 0
+    4 + l@ $A9402BE9 = if [char] j else 0 then ;                    \ ldp x9, x10, [sp]
+\ A word that takes `i` from those two registers itself has them in the address of its
+\ load or store, or adds them up in a register. The item may
+\ have a scale and an offset as well (docs/Compiler.md). What it comes to is shown the way
+\ it could be typed, the offset last: `i cells arr + @`. (d-look) finds that for a line,
+\ and leaves these.
+variable (d-scale)                          \ a power of 2, or -1: no index here
+variable (d-off)                            \ the offset
+2variable (d-does)                          \ the word that is given it, or no text
+variable (d-next)                           \ where what is named here ends
+: (d-does!) ( c-addr u -- )  (d-does) 2! ;
+: (d-sum.) ( -- )                           \ the index, and what is done to it
+    [char] i emit
+    (d-scale) @ 3 = if ."  cells" else (d-scale) @ 0 ?do ."  2*" loop then
+    (d-off) @ dup 0= if drop exit then
+    dup (d-addr>nt) ?dup if nip space (nt>name) type ."  +" exit then
+    dup (d-near>nt) ?dup if
+        rot drop space (nt>name) type ."  + " (d-n.) ."  +" exit then
+    space dup abs (d-n.)  0< if ."  -" else ."  +" then ;
+
+\ ARM64 takes a few instructions to make an address, so what each register holds is
+\ followed from line to line. (d-kind) of it is 0 for nothing that is known, 1 for a
+\ number, and for the index 2, or more by the scale. With only x27 in it so far that is 8,
+\ or more. (d-num) is the number, or the offset. An address is a number: its page (ADRP),
+\ and then, in another line, the low 12 bits.
+create (d-kinds) 32 cells allot   : (d-kind) ( reg -- a-addr )  cells (d-kinds) + ;
+create (d-nums) 32 cells allot    : (d-num) ( reg -- a-addr )  cells (d-nums) + ;
+: (d-forget) ( -- )  (d-kinds) 32 cells 0 fill ;
+variable (d-at)                             \ the address that is complete in this line, or 0
+variable (d-plus)                           \ is x9 what `+!` loaded?
+variable (d-w)                              \ the instruction
+: (d-is) ( mask bits -- f )  swap (d-w) @ and = ;
+: (d-f) ( shift mask -- u )  (d-w) @ rot rshift and ;           \ a field of it
+: (d-rd) ( -- reg )  0 31 (d-f) ;   : (d-rn) ( -- reg )  5 31 (d-f) ;
+: (d-rn@) ( -- n kind )  (d-rn) dup (d-num) @ swap (d-kind) @ ;
+: (d-set) ( n kind -- )  (d-rd) (d-kind) !  (d-rd) (d-num) ! ;
+: (d-reach) ( n kind c-addr u -- )          \ this line has that to do with the index
+    (d-does!)  dup 2 6 within if 2 - (d-scale) ! (d-off) ! else 2drop then ;
+: (d-sum) ( n kind -- )  2dup (d-set)  s" " (d-reach) ;
+: (d-size) ( -- u )  30 3 (d-f) ;           \ of what is moved, a power of 2
+: (d-moves) ( -- c-addr u )
+    22 1 (d-f) if (d-size) case
+        0 of s" c@" endof 1 of s" w@" endof 2 of s" l@" endof >r s" @" r> endcase exit then
+    (d-size) case
+        0 of s" c!" endof 1 of s" w!" endof 2 of s" l!" endof >r s" !" r> endcase ;
+\ A number on a page, with the rest of it in this line. What has all of it is named already.
+: (d-whole) ( n a kind -- n a kind )
+    dup 1 =  2 pick 4095 and 0= and if 2 pick 2 pick + (d-at) ! then ;
+: (d-base) ( n -- n' kind )                 \ the address of [xN, #n]
+    (d-rn@) (d-whole) >r +  r> ;
+: (d-pair) ( c-addr u -- )                  \ LDP or STP does that
+    15 $7F (d-f) dup $40 and if $80 - then 8 *  (d-base) 2swap (d-reach) ;
+\ `+!` loads x9, adds to it and stores it. The first line is named. Nothing else that is
+\ named loads x9, and other words store what they made there themselves.
+: (d-single) ( n -- )
+    (d-rd) 9 = if
+        22 1 (d-f) if
+            (d-base) dup 1 > (d-plus) !  s" +!" (d-reach) exit then
+        (d-plus) @ if drop 0 (d-plus) ! exit then
+    then (d-base) (d-moves) (d-reach) ;
+: (d-mem?) ( -- f )                         \ a load or a store?
+    $3FBFFFE0 $383C6B60 (d-is) if  0 2 (d-moves) (d-reach) true exit  then \ [x27, x28]
+    $3FBFEFE0 $382B6940 (d-is) if                               \ [x10, x11], or with lsl
+        11 (d-kind) @ 2 = if
+            (d-rn@) drop  12 1 (d-f) if (d-size) else 0 then 2 +  (d-moves) (d-reach) then
+        true exit then
+    $FFC00000 $A9400000 (d-is) if s" 2@" (d-pair) true exit then \ ldp xN, xM, [xR, #n]
+    $FFC00000 $A9000000 (d-is) if s" 2!" (d-pair) true exit then \ stp
+    $3FA00C00 $38000000 (d-is) if                               \ [xN, #n], n in bytes
+        12 $1FF (d-f) dup $100 and if $200 - then (d-single) true exit then
+    $3F800000 $39000000 (d-is) if                               \ [xN, #n]
+        10 $FFF (d-f) (d-size) lshift (d-single) true exit then
+    false ;
+: (d-imm16s) ( -- n )  5 $FFFF (d-f)  21 3 (d-f) 4 lshift  lshift ;
+: (d-branch?) ( w -- f )                    \ b, bl; cbz, cbnz; b.cond; br, blr, ret
+    dup $7C000000 and $14000000 =  over $7E000000 and $34000000 = or
+    over $FF000000 and $54000000 = or  swap $FE000000 and $D6000000 = or ;
+: (d-goes) ( addr -- addr' )                \ where the branch there goes, if not by register
+    dup l@ dup $7C000000 and $14000000 = if
+        $3FFFFFF and (sext26)
+    else 5 rshift $7FFFF and dup $40000 and if $80000 - then then  4 * + ;
+: (d-lands?) ( addr -- f )                  \ does a branch in the word go there?
+    (d-lim) @ (d-xt) @ ?do
+        i l@ (d-branch?) if i (d-goes) over = if drop true unloop exit then then
+    4 +loop drop false ;
+: (d-look64) ( addr -- )
+    dup (d-lands?) if (d-forget) then
+    0 (d-at) !  -1 (d-scale) !  dup l@ (d-w) !  dup 4 + (d-next) !
+    (d-adrp?) if (d-next) @ 4 - (d-page) 1 (d-set) exit then
+    (d-w) @ (d-branch?) if (d-forget) exit then
+    (d-mem?) if 22 1 (d-f) if
+        0 0 (d-set)  $3FC00000 $29400000 (d-is) if 0 10 31 (d-f) (d-kind) ! then then exit then
+    $FF800000 $D2800000 (d-is) if (d-imm16s) 1 (d-set) exit then            \ movz
+    $FF800000 $92800000 (d-is) if (d-imm16s) invert 1 (d-set) exit then     \ movn
+    $FF800000 $F2800000 (d-is) if (d-imm16s) (d-rd) (d-num) +! exit then    \ movk
+    $BF000000 $91000000 (d-is) if                               \ add, sub #n
+        10 $FFF (d-f) 22 1 (d-f) if 12 lshift then
+        30 1 (d-f) if negate then  (d-base) (d-sum) exit then
+    $FFFFFFE0 $8B1C0360 (d-is) if 0 2 (d-sum) exit then         \ add xN, x27, x28
+    $FFFF0000 $8B1B0000 (d-is) if                               \ add xN, xN, x27, lsl #n
+        (d-rn@) 1 = if 10 63 (d-f) 8 + else drop 0 0 then (d-set) exit then
+    $FFFF0000 $8B1C0000 (d-is) if                               \ and then x28
+        (d-rn@) 10 63 (d-f) 8 + = if
+            10 63 (d-f) 2 +  2dup (d-set)  s" " (d-reach) else drop 0 0 (d-set) then exit then
+    $FFC0FC00 $D340F800 (d-is) if 1 else                        \ lsl #1, #2, #3
+    $FFC0FC00 $D340F400 (d-is) if 2 else
+    $FFC0FC00 $D340F000 (d-is) if 3 else 0 then then then
+    ?dup if (d-rn@) 2 = if drop 0 swap 2 + (d-sum) else 2drop 0 0 (d-set) then exit then
+    $3E400000 $28400000 (d-is) if 0 10 31 (d-f) (d-kind) ! then \ any other LDP
+    0 0 (d-set) ;
+
+\ On x86-64 it is all in the operand of one instruction, but for an offset too wide for
+\ that, which is loaded into rax or rcx two instructions before.
+variable (d-16)   variable (d-rex)   variable (d-op)   variable (d-rm)
+: (d-disp) ( a u -- a' n )                  \ a displacement of u bytes
+    case 0 of 0 endof
+        1 of dup 1+ swap c@ dup $80 and if $100 - then endof
+        >r dup 4 + swap l@ (sext32) r>
     endcase ;
+: (d-operand) ( addr -- f )                 \ is the index in its operand?
+    dup >r  dup c@ $66 = dup (d-16) ! -
+    dup c@ $F0 and $40 = if dup c@ (d-rex) ! 1+ else 0 (d-rex) ! then
+    dup c@ $0F = if 1+ dup c@ $0F00 + else dup c@ then (d-op) !  1+
+    dup c@ (d-rm) !  1+
+    (d-rm) @ 7 and 4 <>  (d-rm) @ $BF > or if r> 2drop false exit then
+    dup c@ swap 1+ swap  dup 6 rshift (d-scale) !                       ( a sib )
+    dup $3E and $28 = r@ 14 - w@ $FEFF and $B848 = and if               \ (%rax,%rbp,8)
+        drop r@ 12 - @ (d-off) !  (d-rm) @ 6 rshift
+    else 0 (d-off) !
+        dup $2B = if drop (d-rm) @ 6 rshift                             \ (%rbx,%rbp)
+        else $37 and 5 = (d-rm) @ $40 < and if 2                        \ (,%rax,8)
+        else r> 2drop false exit then then
+    then
+    (d-disp) (d-off) +!
+    (d-op) @ case $C6 of 1+ endof $83 of 1+ endof $81 of 4 + endof
+        $C7 of (d-16) @ if 2 else 4 then + endof endcase
+    (d-next) !  r> drop true ;
+: (d-word86) ( addr -- c-addr u true | false )
+    (d-op) @ case
+        $8D of  s" "  rot 3 - l@ $FFFFFF and $37894D =              \ not a push of `i`
+            (d-rex) @ $4C = and  (d-scale) @ (d-off) @ or 0= and 0=
+            dup 0= if nip nip then exit endof
+        $8B of (d-rex) @ $B and if s" @" else s" l@" then endof
+        $0FB6 of s" c@" endof       $0FB7 of s" w@" endof
+        $88 of s" c!" endof         $C6 of s" c!" endof
+        $01 of s" +!" endof  $83 of s" +!" endof  $81 of s" +!" endof
+        dup $89 = over $C7 = or if drop drop
+            (d-16) @ if s" w!" else (d-rex) @ $B and if s" !" else s" l!" then then true exit then
+        2drop false exit
+    endcase  rot drop true ;
+: (d-doubled) ( addr -- u )                 \ shifts the sum that the line before made
+    dup 4 - l@ dup $FFC7FFFB and $2B048D48 <> if 2drop 0 exit then
+    dup 19 rshift 7 and  swap 4 and if 8 + then                         ( addr reg )
+    over l@ $FFFFFF and  over 7 and 9 * 16 lshift $C00148 +             \ add reg, reg
+    2 pick 8 and if 5 + then  = if 2drop 1 exit then
+    7 over and 16 lshift $E0C148 +  swap 8 and if 1+ then               \ shl $n, reg
+    over l@ $FFFFFF and = if 3 + c@ else drop 0 then ;
+: (d-look86) ( addr -- )
+    dup (d-doubled) ?dup if
+        dup (d-scale) !  1 = if 3 else 4 then + (d-next) !  0 (d-off) !  s" " (d-does!) exit then
+    dup (d-operand) if (d-word86) else drop false then
+    if (d-does!) else -1 (d-scale) ! then ;
+: (d-look) ( addr -- )  (d-x86?) if (d-look86) else (d-look64) then ;
 : (d-line) ( a u -- )       \ one line of a dictionary word
     2dup (d-lead-bl) (d-hexnum) 0= if (d-annotate) exit then    ( a u addr )
+    dup (d-look)
     dup (d-past) @ <  over (d-adrp?) or if drop type cr exit then
-    dup (d-paged) ?dup if
+    (d-x86?) 0= if (d-at) @ else 0 then ?dup if
         nip -rot type  (d-owner.) if drop else (d-place.) then cr exit then
     dup (d-index?) ?dup if
         swap (d-step) + (d-past) !  -rot type ."   \ " emit cr exit then
-    dup (d-with-i) ?dup if                                      ( a u addr c-addr2 u2 )
-        >r >r drop type ."   \ " r> r> type cr exit then
+    (d-scale) @ 0< 0= if  drop  (d-next) @ (d-past) !
+        type ."   \ " (d-sum.)  (d-does) 2@ ?dup if space type else drop then cr exit then
     dup (d-copy>nt) ?dup 0= if
         (d-built) dup (d-text?) if -rot type (d-string.) cr exit then
         drop (d-annotate) exit then
@@ -527,7 +586,7 @@ variable (d-p)  variable (d-span)  variable (d-end)
     dup 8 (d-data.)  2dup swap (d-pushes.) cr
     8 +  dup 8 (d-data.)  @ swap (d-then.) cr ;
 : (d-dict) ( xt len -- )
-    over (d-xt) !  2dup + (d-lim) !  0 (d-past) !
+    over (d-xt) !  2dup + (d-lim) !  0 (d-past) !  (d-forget)
     s" basicforth-dis" (sh-mktemp) 0= if
         2drop ." dis: cannot create a temp file (TMPDIR too long?)" cr exit then
     (cmd-ln) swap (d-tmp) (d-tmp#) (d-keep)

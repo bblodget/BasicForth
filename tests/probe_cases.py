@@ -36,7 +36,7 @@ PRIMITIVES = """
 dup 1 1; drop 1 -1; swap 2 0; over 2 1; + 2 -1; - 2 -1; negate 1 0; @ 1 0; ! 2 -2; +! 2 -2;
 2! 3 -3; 2@ 1 1; c@ 1 0; c! 2 -2; * 2 -1; 1+ 1 0; 1- 1 0; abs 1 0; min 2 -1; max 2 -1;
 = 2 -1; <> 2 -1; < 2 -1; > 2 -1; <= 2 -1; >= 2 -1; 0= 1 0; 0<> 1 0; 0< 1 0; 0> 1 0;
-and 2 -1; or 2 -1; xor 2 -1; invert 1 0; rot 3 0; nip 2 -1; tuck 2 1; 2dup 2 2; 2drop 2 -2;
+and 2 -1; or 2 -1; xor 2 -1; invert 1 0; rot 3 0; -rot 3 0; nip 2 -1; tuck 2 1; 2dup 2 2; 2drop 2 -2;
 s>d 1 1; um* 2 0; m* 2 0; lshift 2 -1; rshift 2 -1; 2/ 1 0; u< 2 -1; u<= 2 -1; u>= 2 -1;
 u> 2 -1; 2* 1 0; cells 1 0; cell+ 1 0;
 w@ 1 0; w! 2 -2; l@ 1 0; l! 2 -2
@@ -106,6 +106,45 @@ room 2! | | 2 | -2
 far 2@ | | 0 | 2
 far 2! | | 2 | -2
 """
+# Several words at once. The compiler keeps the items in registers from one to the next, and only
+# the last may find that there are too few.
+BLOCKS = """
+swap drop | | 2 | -1
+swap - | | 2 | -1
+over + | | 2 | 0
+over over - | | 2 | 1
+over over < if swap then | | 2 | 0
+rot + swap | | 3 | -1
+rot rot rot | | 3 | 0
+swap rot -rot 2swap tuck | | 4 | 1
+dup dup dup drop drop drop | | 1 | 0
+drop drop drop | | 3 | -3
+drop 5 | | 1 | 0
+5 swap | | 1 | 1
+5 swap drop | | 1 | 0
+2drop 5 5 | | 2 | 0
+nip nip | | 3 | -2
+tuck 2drop | | 2 | -1
+5 v ! drop | | 1 | -1
+5 v ! + | | 2 | -1
+dup v ! swap v ! | | 2 | -1
+v @ swap v ! | | 1 | 0
+v @ + v @ + | | 1 | 0
+dup @ swap ! | | 1 | -1
+swap @ swap ! | | 2 | -2
+over 2@ 2drop | | 2 | 0
+2dup = if 2drop 5 5 then | | 2 | 0
+swap 0= if 5 + then | | 2 | -1
+1+ swap 1- rot | | 3 | 0
+* + 1+ | | 3 | -2
+2dup + >r drop r> swap | | 2 | 0
+= 0= swap | | 3 | -1
+u< negate | | 2 | -1
+over over over over 2drop | | 2 | 2
+2dup 2dup 2dup 2drop | | 2 | 4
+2over 2drop | | 4 | 0
+1+ dup 1+ dup 1+ | | 1 | 2
+"""
 # The index of a loop, taken from its registers by the word behind it.
 INDEX = """
 @ | 0 | 1
@@ -134,6 +173,34 @@ v ! | 0 | 0
 to u | 0 | 0
 dup | 0 | 2
 4 + | 0 | 1
+1+ | 0 | 1
+2* | 0 | 1
+cells | 0 | 1
+cells cells | 0 | 1
+5000000000 + | 0 | 1
+room + | 0 | 1
+room - | 0 | 1
+cells room + | 0 | 1
+1+ 1- @ | 0 | 1
+1+ 1- c@ | 0 | 1
+5 + 5 - 2@ | 0 | 2
+5 + 5 - ! | 1 | -1
+1+ 1- c! | 1 | -1
+1+ 1- +! | 1 | -1
+1+ 1- 2! | 2 | -2
+room + room - l! | 1 | -1
+cells + | 1 | 0
+2* 1+ - | 1 | 0
+5000000000 + * | 1 | 0
+cells room + = | 1 | 0
+1+ u< | 1 | 0
+1+ + | 1 | 0
+1+ i ! | 0 | 0
+4 + v ! | 0 | 0
+cells to u | 0 | 0
+cells dup | 0 | 2
+cells + + | 2 | -1
+cells dup + | 0 | 1
 """
 # Every item is an address, so none is zero and they are all equal.
 BRANCHES = """
@@ -225,7 +292,7 @@ def phrases():
     # With an index of 0 it is one item under the index that is needed.
     found["stack-2"].append(("0 v ! v @ pick", "", 1, 1))
     for name, text in (("return-stack", RETURN_STACK), ("emitters", EMITTERS),
-                       ("branches", BRANCHES)):
+                       ("branches", BRANCHES), ("blocks", BLOCKS)):
         found[name] = []
         for line in text.strip().splitlines():
             p, end, needs, net = (f.strip() for f in line.split("|"))
@@ -235,7 +302,10 @@ def phrases():
         text, needs, net = (f.strip() for f in line.split("|"))
         found["index"].append(("room 1+ room do i " + text, "loop", int(needs), int(net)))
     found["index"] += [("room 1+ room do " + text, "loop", needs, net) for text, needs, net in (
-        ("5 i !", 0, 0), ("0 i c!", 0, 0), ("5 i +!", 0, 0), ("dup i c!", 1, 0), ("5 i 2!", 1, -1))]
+        ("5 i !", 0, 0), ("0 i c!", 0, 0), ("5 i +!", 0, 0), ("dup i c!", 1, 0), ("5 i 2!", 1, -1),
+        ("5 i 1+ 1- !", 0, 0), ("0 i 1+ 1- c!", 0, 0), ("5 1 i + 1- +!", 0, 0), ("dup 1 i + 1- c!", 1, 0),
+        ("5 i 1+ 1- 2!", 1, -1), ("room i +", 0, 1), ("room i -", 0, 1), ("room i cells +", 0, 1),
+        ("i i cells +", 0, 1), ("5 i cells + +", 1, 0), ("i cells + 1+", 1, 0))]
     # What the loop is ended by: a step that is known, and one that is not.
     found["index"] += [("1 0 do " + text, "", needs, net) for text, needs, net in (
         ("1 +loop", 0, 0), ("5000000000 +loop", 0, 0), ("5 1 +loop", 0, 1), ("+ 1 +loop", 2, -1),

@@ -68,10 +68,11 @@ that did it. If your word needs a register, use a scratch one, or save and
 restore the callee-saved register you borrow.
 
 **Everything else is scratch, including the registers that look spare.**
-`X9`–`X15` are caller-saved temporaries and used freely.
+`X9`–`X15` are caller-saved temporaries and used freely. `X1`–`X8` hold stack items
+in a definition, between two calls or branches (`help arm64-stack`).
 `X23`–`X26` are callee-saved but *not* reserved: they are in live scratch
 use throughout `core.s`, borrowed by whichever primitive needs them and
-saved on entry — `X23`/`X24` are pushed as a pair at 32 sites.
+saved on entry — `X23`/`X24` are pushed as a pair at some 40 sites.
 
 **`X27` and `X28` hold the index of a loop,** the innermost `do` loop that is
 running, in whichever word that is. The index is their sum. `do` saves both and
@@ -127,8 +128,8 @@ here rarely spill anything.
 
 | Register | 32-bit view | Role in BasicForth                               |
 |----------|-------------|--------------------------------------------------|
-| `X0`–`X7`    | `W0`–`W7`       | Scratch. C arguments 1–8; `X0` returns             |
-| `X8`       | `W8`          | Scratch. **Syscall number**; AAPCS indirect          |
+| `X0`–`X7`    | `W0`–`W7`       | C arguments 1–8; `X0` returns. Items in `X1`–`X7`      |
+| `X8`       | `W8`          | An item. **Syscall number**; AAPCS indirect          |
 | `X9`–`X15`   | `W9`–`W15`      | Caller-saved temporaries — the workhorses here   |
 | `X16` `X17`  | `W16` `W17`     | IP0/IP1, linker veneer scratch — **avoid**           |
 | `X18`      | `W18`         | Platform register — **avoid**                        |
@@ -208,17 +209,57 @@ items reads `[x19, #8]`, which is there only if two are.
 
 Once is enough. In a definition the compiler leaves such a load out if the items are
 known to be there, because an instruction before it has read them or put them there. From
-`: up3  1+ 1+ 1+ ;`:
+`: up3  negate negate negate ;`:
 
     nop
-    ldr xzr, [x19]  \ 1+
-    add x20, x20, #0x1
-    add x20, x20, #0x1  \ 1+
-    add x20, x20, #0x1  \ 1+
+    ldr xzr, [x19]  \ negate
+    neg x20, x20
+    neg x20, x20  \ negate
+    neg x20, x20  \ negate
     nop
     ret
 
 It starts afresh after a call, and wherever a branch can land.
+
+**A definition moves the stack pointer once, for a whole run of words.** Between two calls or
+branches the compiler knows which item is in which register or cell, so `dup`, `swap`, `over`
+and the like are not in the listing. They only change what it knows. What a word works out is
+in one of `x1` to `x8` until it has to be on the stack, or in `x20` if that is free. This is
+`: a  over + ;`:
+
+    ldr xzr, [x19, #8]         // are there two?
+    ldr x1, [x19]              // the one under the top
+    add x20, x20, x1           // and the sum
+
+And this is `: s  swap 2 - ;`:
+
+    ldr xzr, [x19, #8]         // are there two?
+    ldr x1, [x19]              // the second item
+    str x20, [x19]             // the top goes where that was
+    sub x20, x1, #0x2          // and the second item less 2 is the top
+
+In front of a call or a branch everything is where it belongs: the top in `x20` and the
+others in memory.
+
+**`>r` and its `r>` are not in the listing either,** if there is no call or branch between them.
+The item stays where it was. This is `: k  swap >r 1+ r> * ;`:
+
+    ldr xzr, [x19, #8]         // are there two?
+    ldr x1, [x19], #8          // the one that is put aside
+    add x20, x20, #0x1         // 1+
+    mul x20, x20, x1           // times that
+
+With a call between them it is a store in front of the call, `str x9, [sp, #-16]!`, and behind it
+`r>` is
+
+    str x20, [x19, #-8]!       // room for one more
+    ldr x20, [sp], #16
+
+An item takes 16 bytes of the return stack, since `sp` has to stay a multiple of that.
+
+**Two cells beside each other** are loaded by one `ldp` or stored by one `stp`, whose first
+register is the one at the lower address. The last instruction that has to do with a cell
+moves `x19` as well, if it can: `ldr x1, [x19], #8`.
 
 ## arm64-literal
 
@@ -242,10 +283,9 @@ Strings are not in the code. Their text is in a place of its own, and what the
 code holds is two numbers, the address and the length. `dis` follows the
 address and shows the text beside it. From `: greet  s" hi" type cr ;`:
 
-    str x20, [x19, #-8]!
-    mov x20, #0xfee5           // #65253
-    movk x20, #0x4b, lsl #16   \ s" hi"
-    str x20, [x19, #-8]!
+    mov x9, #0x1f40            // #8000
+    movk x9, #0x445, lsl #16   \ s" hi"
+    stp x9, x20, [x19, #-16]!  // make room for two, and push the first
     mov x20, #0x2              // #2
     bl  0x4065f4               \ type
 
@@ -262,16 +302,19 @@ subroutine. There is no inner interpreter and no dispatch loop:
 The `\ clip` is `dis` reverse-mapping the target through the dictionary —
 `objdump` supplies the address, BasicForth supplies the name.
 
-**A short primitive is not called.** Its own instructions are copied into the
-definition, and `dis` puts its name beside the first of them:
+**A short primitive is not called.** Its own instructions are in the definition. If they are
+copied as they are, `dis` puts the primitive's name beside the first of them:
 
-    ldr xzr, [x19]  \ dup
-    str x20, [x19, #-8]!
+    str x20, [x19, #-8]!  \ s>d
+    asr x20, x20, #63
+
+A word that takes its operands from wherever they are, such as `+`, `@`, `<` or `negate`, has no
+instructions that are always the same, and so no name in the listing.
 
 **A short word of your own is not called either.** If it is made of no more than eight
 numbers and words, with no `if`, loop, local or string in it, what it is made of is compiled
-where the call would be. The listing of a word that uses `: sq dup * ;` shows a `dup` and a
-`*`, and nothing says that they came from `sq`.
+where the call would be. The listing of a word that uses `: sq dup * ;` shows a `mul`,
+and nothing says that it came from `sq`.
 
 **A word that holds data is not called.** Its number or address is built in
 where it is used, and `dis` names the word the address belongs to:
@@ -280,8 +323,8 @@ where it is used, and `dis` names the word the address belongs to:
     adrp x20, 0x4866000
     add  x20, x20, #0xce0  \ hits
 
-    str  x20, [x19, #-8]!         // value: load its cell
-    adrp x10, 0x4866000
+    adrp x10, 0x4866000           // value: load its cell
+    str  x20, [x19, #-8]!
     ldr  x20, [x10, #3408] \ lives
 
     adrp x10, 0x4866000           // deferred word: call through its cell
@@ -289,7 +332,7 @@ where it is used, and `dis` names the word the address belongs to:
     blr  x9
 
 The data is too far from the code for one instruction to reach. `adrp` makes the
-address of the 4 KB page it is on, and the next instruction adds the place in the page.
+address of the 4 KB page it is on, and another instruction adds the place in the page.
 
 A constant is just its number, with no name to show. A word made with `does>`
 is its body's address and then the code after `does>`. If that is as short as a short word
@@ -297,19 +340,25 @@ it is compiled right there, and else it is a call, shown as `\ does> of` and the
 word.
 
 Control flow compiles to ordinary branches over the same stack idioms.
-`if` pops a flag and tests it, usually with `cbz`, which compares against
-zero and branches in one instruction:
+`if` tests a flag and takes it off the stack:
 
-    mov x9, x20                // the flag
+    cmp x20, #0x0              // the flag
     ldr x20, [x19], #8         // ...comes off the stack
-    cbz x9, 0x45c858           // ...to the else branch
+    b.eq 0x45c858              // ...to the else branch
+
+If the flag is in a register that is not needed for the stack, one instruction does it:
+`dup if` is a `cbz x20`, which compares with zero and branches.
 
 `do`/`loop` keeps the index in two registers, `x27` and `x28`, whose sum it is. What
-they held goes on the return stack, for the loop around this one:
+they held goes on the return stack, for the loop around this one. The limit is in `x11` here
+and the start in `x10`, as in `10 1 do`. If they were worked out or are on the stack, they come
+from there:
 
+    cmp x10, x11               // the same? Then no round at all
+    b.eq 0x46caec
     stp x27, x28, [sp, #-16]!              // the loop around it
-    eor x28, x10, #0x8000000000000000      // from the limit
-    sub x27, x9, x28                       // from the index
+    eor x28, x11, #0x8000000000000000      // from the limit
+    sub x27, x10, x28                      // from the index
     str x20, [x19, #-8]!       // i: make room
     add x20, x27, x28          // ...and get it
     ...
@@ -330,6 +379,21 @@ These are `i @`, `0 i c!` and `8 +loop`:
 
     adds x27, x27, #0x8        // the step is in the instruction
     b.vc 0x467d30
+
+What is done to the index on the way to an address is in the address as well. With an
+array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
+
+    add x11, x27, x28          // the index
+    adrp x10, 0x585c000        // where arr is
+    add x10, x10, #0xad0
+    str x20, [x19, #-8]!
+    ldr x20, [x10, x11, lsl #3]    // ...and the index times 8 further
+
+    mov x9, #0x7
+    add x11, x27, x28
+    adrp x10, 0x585c000
+    add x10, x10, #0xad0
+    str x9, [x10, x11, lsl #3]     // nothing on the stack here either
 
 Locals reach their frame through a TLS slot, so they are per-thread. This
 is the one place ARM64 is conspicuously wordier:
@@ -404,23 +468,20 @@ A whole definition, end to end:
     > : far-row 80 * + . ;
     > : t dup 3 * + far-row ;
     > dis t
-    t: 40 bytes at 0046A670 (dictionary)
-      46a670:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
-      46a674:  f940027f  ldr  xzr, [x19]  \ dup
-      46a678:  f81f8e74  str  x20, [x19, #-8]!
-      46a67c:  d280006a  mov  x10, #0x3
-      46a680:  9b0a7e94  mul  x20, x20, x10
-      46a684:  f8408669  ldr  x9, [x19], #8  \ +
-      46a688:  8b140134  add  x20, x9, x20
-      46a68c:  97ffffed  bl   0x46a640  \ far-row
-      46a690:  a8c17bfd  ldp  x29, x30, [sp], #16
-      46a694:  d65f03c0  ret
+    t: 32 bytes at 004699C0 (dictionary)
+      4699c0:  a9bf7bfd  stp  x29, x30, [sp, #-16]!
+      4699c4:  f940027f  ldr  xzr, [x19]
+      4699c8:  d280006a  mov  x10, #0x3
+      4699cc:  9b0a7e81  mul  x1, x20, x10
+      4699d0:  8b010294  add  x20, x20, x1
+      4699d4:  97ffffef  bl   0x469990  \ far-row
+      4699d8:  a8c17bfd  ldp  x29, x30, [sp], #16
+      4699dc:  d65f03c0  ret
 
-Line by line: save the link register; the two instructions of `dup`; the 3 and
-the `*` together, which are one move and one multiply; the two instructions of `+`,
-which take the second item and add it to the top; a call to `far-row`; restore the link
-register; return. Only `dup` looks whether there is an item. After it there are two, which
-is all that the `*` and the `+` need. The source, in order,
+Line by line: save the link register; a load that sees that there is an item to copy; the 3;
+three times the top, in `x1`; the top plus that; a call to `far-row`; restore the link
+register; return. The `dup` is nowhere to be seen. It is why the multiply leaves its result in
+another register: the top is still wanted. The source, in order,
 wrapped in the frame that keeps the way home. (The call is not a jump because
 `far-row` ends in `.`, which uses the return stack.) Note every instruction is exactly four bytes — the
 addresses climb by four all the way down, which is a useful sanity check

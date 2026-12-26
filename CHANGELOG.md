@@ -1,5 +1,135 @@
 # Changelog
 
+## v0.31.0 — 2026-12-26
+
+### Changed: `>r`, `r>`, `pick` and the bounds of a loop stay in registers
+
+More words work on the items where they are, as in the entry below, and
+no longer end a block. Both architectures do this.
+
+- **`>r` holds its item, and `r>` and `r@` take it from there.** Up to
+  four are held. At a call, a branch or any other boundary they are
+  pushed on the return stack in order, so a word that returns to what
+  `>r` took, or drops what its caller pushed, does what it did. With
+  nothing held, `r>` and `r@` read the return stack as before.
+- **`pick` with a number in front of it** is one more item, the same as
+  the one it names.
+- **`negate invert abs min max 2/`,** and a shift by a count that is on
+  the stack, take their operands where they are.
+- **`do` and `?do` take the limit and the start from where they are,**
+  and no longer write them to the stack to read them back.
+- **The end of a line in a file does not end a block.** A definition
+  written over several lines compiles as if it were on one. A line typed
+  at the prompt and a line of `evaluate` still end one.
+- **These still end a block:** `?dup`, `2>r 2r> 2r@`, division, and any
+  word that is called.
+
+| ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Laptop, before | 20.0 | 11.2 | 1.37 | 9.8 | 5.6 | 12.9 | 93 |
+| Laptop, after | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| Pi 400, before | 78 | 109 | 10.5 | 100 | 27 | 64 | 450 |
+| Pi 400, after | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
+
+Medians of three runs of each build in turn. Start-up measured 11.1 ms
+before and 10.6 after on the laptop, and 49.9 and 50.2 on the Pi.
+`core.fs` compiles to 79136 bytes of code on x86-64 where it was 82639,
+and to 73692 on ARM64 where it was 75632. A pass of the inner loop of
+`matrix` is 13 instructions on both, where it was 28 and 22. `fib` on
+the Pi is the same instructions at another address, and its three runs
+were 1 to 4 ms slower.
+
+What a program or a reader may notice:
+
+- **`dis` no longer names** `>r`, `negate`, `invert`, `abs`, `2/`,
+  `min` and `max`. `tutorial Machine-Code` uses `m*` and `s>d` for its
+  examples of a named primitive.
+- With `BASICFORTH_OPTIMIZE=0` nothing here applies.
+
+### Changed: the top of the stack stays in registers between two boundaries
+
+Between one call or branch and the next, the compiler keeps track of
+where each item is: a register, a cell already on the stack, a number,
+or the loop's index. A word takes its operands from where they are. At
+every call, branch, place a branch lands, `;` and line end the items are
+written out, and the stack is as it was before: the top in R14 or X20,
+the rest in memory. Both architectures do this.
+
+- **Nothing is compiled for** `dup drop swap over rot -rot nip tuck 2dup
+  2drop`. `2swap`, `2over` and `char+` are made of these and gain with
+  them. `: square dup * ;` is a probe and one multiply: `imul %r14,%r14`
+  or `mul x20, x20, x20`.
+- **These take their operands where they are:** `+ - * and or xor`,
+  `1+ 1- cell+ cells 2*`, a shift by a known count, the loads and
+  stores, `+!`, `2@ 2!`, the comparisons, and a comparison in front of
+  `if`, `while` or `until`.
+- **The stack pointer moves once in a block,** and a load, a store and a
+  probe stay where their word stands. A program computes what it did,
+  with the same message and the same stores done when it runs out of
+  items or reads a bad address.
+
+| ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Laptop, before | 23.5 | 12.9 | 1.74 | 16.4 | 8.3 | 14.7 | 114 |
+| Laptop, after | 20.8 | 10.7 | 1.31 | 11.5 | 5.8 | 12.6 | 92 |
+| Pi 400, before | 104 | 114 | 14.5 | 185 | 41 | 86 | 599 |
+| Pi 400, after | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
+
+Medians of three runs of each build in turn. Start-up measured 11.1 ms
+before and 10.5 after on the laptop, and 49.6 and 50.8 on the Pi, inside
+the spread of its runs. `core.fs` compiles to 82639 bytes of code on
+x86-64 where it was 103001, and to 75632 on ARM64 where it was 89332.
+
+What a program or a reader may notice:
+
+- **`dis` names fewer words.** `dup`, `+`, `@` and the others above have
+  no instructions of their own to put a name beside. A copied primitive
+  such as `s>d` is still named, and so are an address and `i`.
+  `tutorial Machine-Code` shows the new listing.
+- **`code space full` is reported with up to 640 bytes still free.**
+- **On ARM64 a store by itself is one instruction longer,** and `drop
+  drop drop` is four where it was three: the probe is an instruction of
+  its own now.
+- **A full stack is reported only when an item is written to it.** An
+  item that is pushed and taken off again inside one block never leaves
+  the registers, so `dup drop` on a full stack is not a stack overflow.
+- With `BASICFORTH_OPTIMIZE=0` nothing here applies.
+
+### Changed: an array indexed by `i` is one load or one store
+
+What is done to `i` on the way to a load or a store no longer compiles
+on its own. `cells`, `2*`, `1+`, `1-`, `cell+`, `char+`, a number added
+or taken off, and the address of the array added on either side are kept
+with the `i` that waits, as a scale and an offset. The word that uses it
+compiles the whole address: `arr i cells + @` is the sum of the loop's
+two registers and one load, and `7 arr i cells + !` the sum and one
+store.
+
+| A pass, in ns | `arr i cells + @ drop` | `7 arr i cells + !` |
+|---|---|---|
+| Laptop, before | 0.67 | 0.81 |
+| Laptop, after | 0.19 | 0.05 |
+| Pi 400, before | 1.69 | 3.89 |
+| Pi 400, after | 0.60 | 0.29 |
+
+The seven benchmark programs are within their run-to-run spread on both
+machines; none of them indexes an array this way where it counts.
+
+- **Which words use it:** the ones that took `i` before: `@ c@ w@ l@
+  2@`, `! c! w! l! 2! +!`, `+ - * and or xor`, the comparisons, and `i`
+  as the value of a store.
+- **The scale stops at 8.** `i cells cells` is written out as before,
+  and so is anything in front of a word with no use for it.
+- **What you can see:** `dis` marks the line with the phrase, offset
+  last: `\ i cells arr + @`. A program computes what it did, and with
+  `BASICFORTH_OPTIMIZE=0` nothing here applies.
+
+### Changed: `-rot` is a primitive
+
+`-rot` was `rot rot` in `core.fs`. It is assembly now, and is compiled
+in place as five instructions on x86-64 and three on ARM64, where it was
+ten and six. `see -rot` says it is a primitive.
+
 ## v0.30.0 — 2026-12-25
 
 ### Changed: a counted loop keeps its index in registers

@@ -2600,8 +2600,8 @@ static void test_tail_calls(void)
  * ( addr xt-of-t end-of-t ). On ARM64 it is one word at a time, without the STP
  * it starts with. An instruction that holds addr has its offset replaced by "@",
  * so what matches is that it reaches addr and not where t happens to be. On ARM64
- * two of them do: "PAGEn@", an ADRP of register n, and the one after it, which has
- * the low 12 bits. */
+ * two of them do: "PAGEn@", an ADRP of register n, and any after it that adds the low
+ * 12 bits to that register. */
 static void shape(const char *src, char *out, size_t room)
 {
     int64_t *dsp_in, *dsp_out;
@@ -2622,7 +2622,7 @@ static void shape(const char *src, char *out, size_t room)
         } else n += snprintf(out + n, room - n, "%02X", *p);
     }
 #else
-    int paged = 0;                      /* was the last one its ADRP? */
+    uint32_t paged = 32;                /* the register its page is in */
     for (uint32_t *p = (uint32_t *)xt + 1; (int64_t)p < end && n + 12 < room; p++) {
         uint32_t w = *p;
         int64_t rel = (int64_t)((int32_t)(w << 8) >> 13);       /* bits 23:5 */
@@ -2632,13 +2632,13 @@ static void shape(const char *src, char *out, size_t room)
         if ((w & 0x9F000000) == 0x90000000
             && ((int64_t)p >> 12) + rel * 4 + (w >> 29 & 3) == addr >> 12) {
             n += snprintf(out + n, room - n, "PAGE%u@ ", w & 31);
-            paged = 1;
+            paged = w & 31;
             continue;
         }
-        if (paged && low >= 0 && (int64_t)(w >> 10 & 0xFFF) << low == (addr & 0xFFF))
+        if ((w >> 5 & 31) == paged && low >= 0
+            && (int64_t)(w >> 10 & 0xFFF) << low == (addr & 0xFFF))
             n += snprintf(out + n, room - n, "%08X@ ", w & ~(0xFFFu << 10));
         else n += snprintf(out + n, room - n, "%08X ", w);
-        paged = 0;
     }
 #endif
 }
@@ -2648,18 +2648,17 @@ static void test_waiting_shapes(void)
 #define T(code) "create v 0 , v : t " code " ; ' t (code-here)"
 #define NEED "F940027F "            /* LDR XZR, [X19] */
 #define SAVE "F81F8E74 "            /* STR X20, [X19, #-8]! */
-#define POP  "AA1403E9 F8408674 "   /* MOV X9, X20 ; LDR X20, [X19], #8 */
+#define POP  "F8408674 "            /* LDR X20, [X19], #8 */
 #define OUT  "D503201F D65F03C0 "   /* NOP ; RET: none of these makes a call */
 #define NEEDX "498B07"              /* mov (%r15), %rax */
 #define SAVEX "4983EF084D8937"      /* sub $8, %r15 ; mov %r14, (%r15) */
-#define POPX  "4C89F1" "4D8B374983C708" /* mov %r14, %rcx ; mov (%r15), %r14 ; add $8, %r15 */
     static const struct { const char *name, *src, *want; } t[] = {
         { "waiting: 1024 4 * is one number", T("1024 4 *"),
           SHAPE(SAVEX "41BE00100000C3", SAVE "D2820014 " OUT) },
         { "waiting: 4 + is one add", T("4 +"),
           SHAPE(NEEDX "4983C604C3", NEED "91001294 " OUT) },
-        { "waiting: -4 + is one subtract on ARM64", T("-4 +"),
-          SHAPE(NEEDX "4983C6FCC3", NEED "D1001294 " OUT) },
+        { "waiting: -4 + is one subtract", T("-4 +"),
+          SHAPE(NEEDX "4983EE04C3", NEED "D1001294 " OUT) },
         { "waiting: 4095 + is the last plain immediate on ARM64", T("4095 +"),
           SHAPE(NEEDX "4981C6FF0F0000C3", NEED "913FFE94 " OUT) },
         { "waiting: 4096 + is shifted on ARM64", T("4096 +"),
@@ -2677,26 +2676,27 @@ static void test_waiting_shapes(void)
         { "waiting: 67 rshift counts modulo 64", T("67 rshift"),
           SHAPE(NEEDX "49C1EE03C3", NEED "D343FE94 " OUT) },
         { "waiting: 5 <", T("5 <"),
-          SHAPE(NEEDX "31C94983FE050F9CC148F7D94989CEC3", NEED "F100169F DA9FA3F4 " OUT) },
+          SHAPE(NEEDX "4983FE05410F9CC6450FB6F649F7DEC3", NEED "F100169F DA9FA3F4 " OUT) },
         { "waiting: v @ is one load", T("v @"),
-          SHAPE(SAVEX "4C8B35@C3", SAVE "PAGE10@ F9400154@ " OUT) },
+          SHAPE(SAVEX "4C8B35@C3", "PAGE10@ " SAVE "F9400154@ " OUT) },
         { "waiting: v c@", T("v c@"),
-          SHAPE(SAVEX "440FB635@C3", SAVE "PAGE10@ 39400154@ " OUT) },
+          SHAPE(SAVEX "440FB635@C3", "PAGE10@ " SAVE "39400154@ " OUT) },
         { "waiting: v ! is one store", T("v !"),
-          SHAPE(POPX "48890D@C3", POP "PAGE10@ F9000149@ " OUT) },
+          SHAPE(NEEDX "4C8935@4D8B374983C708C3", NEED "PAGE10@ F9000154@ " POP OUT) },
         { "waiting: 5 v !", T("5 v !"),
           SHAPE("48C705@05000000C3", "D28000A9 PAGE10@ F9000149@ " OUT) },
         { "waiting: 1 v +!", T("1 v +!"),
-          SHAPE("488305@01C3", "PAGE11@ 9100016B@ F9400169 91000529 F9000169 " OUT) },
+          SHAPE("488305@01C3", "PAGE11@ F9400169@ 91000529 F9000169@ " OUT) },
         { "waiting: v alone is its address", T("v"),
           SHAPE(NULL, SAVE "PAGE20@ 91000294@ " OUT) },
         { "copied: dup is its own instructions", T("dup"),
           SHAPE(NEEDX SAVEX "C3", NEED SAVE OUT) },
-        { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
-          SHAPE(SAVEX "41BE05000000" SAVEX "49C7C6FAFFFFFF" SAVEX "4C8B35@"
-                "498B074D89374989C6C3",
-                SAVE "D28000B4 " SAVE "928000B4 " SAVE "PAGE10@ F9400154@ "
-                "F9400269 F9000274 AA0903F4 " OUT) },
+        { "swap, among everything that waits", T("5 dup invert v @ swap"),
+          SHAPE("488B35@" "4983EF18" "4D897710" "49C7470805000000" "498937" "49C7C6FAFFFFFFC3",
+                "PAGE10@ F9400141@ "        /* LDR X1, v */
+                "F81E8E61 "                 /* STR X1, [X19, #-24]! */
+                "D28000A9 A900D269 "        /* MOV X9, #5 ; STP X9, X20, [X19, #8] */
+                "928000B4 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
           SHAPE("498B4710" SAVEX "4D8B7710C3", "F9400A7F " SAVE "F9400A74 " OUT) },
     };

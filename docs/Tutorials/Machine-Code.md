@@ -35,36 +35,49 @@ Define a word, then ask to see its machine code:
 
 The banner tells you where the code lives (an address in the
 *dictionary*) and how big it is — a few dozen bytes at most. Then the
-listing, one machine instruction to a line. Normally it is five instructions
-that do the work and a `ret` (on ARM64 it is four, with a `nop` before and after them:
-in a longer word an `stp` and an `ldp` there save the return address and restore it). `\ dup` stands beside the first
-instruction of the `dup`, and `\ *` beside the first of the `*`. That's the whole
-word. `next`.
+listing, one machine instruction to a line. It is a short one.
 
-## Copied, not called
+On x86-64 it is normally two instructions that do the work and a `ret`. The first only sees
+that there is a number on the stack. The second is `imul %r14,%r14`: the top number, times
+itself. On ARM64 it is the same two, and the second is `mul x20, x20, x20`. There is a `nop`
+before and after them: in a longer word an `stp` and an `ldp` there save the return address
+and restore it.
+
+That's the whole word. `next`.
+
+## Nothing is called
 
 Look at what the compiler did with `: sq dup * ;`. Both words are so short that
 going to them and coming back would cost more than the work they do, so it
-copied their instructions into `sq`, one after the other. Your definition *is* a
+put the instructions that do their work into `sq`. Your definition *is* a
 machine-code subroutine, run by the CPU directly.
 
-The names in the margin are `dis` helping you: a raw listing only shows
+The compiler goes a step further. It knows that a `dup` only says *the same number once more*, so it lays down
+nothing for it, and lets the multiply use that number twice.
+
+Try one with a built-in word whose instructions are a plain copy. `m*` multiplies two
+numbers into an answer two cells wide:
+
+    : wide-sq  dup m* ;
+    dis wide-sq
+
+The name in the margin is `dis` helping you: a raw listing only shows
 instructions, so `dis` recognizes the ones that came from a built-in word and
-writes the word's name beside them. (Started with `BASICFORTH_OPTIMIZE=0`,
+writes the word's name beside the first. (Started with `BASICFORTH_OPTIMIZE=0`,
 BasicForth copies nothing: `sq` is then a `call` to `dup`, a `call` to `*` and a
 `ret`.) `next`.
 
 ## Inside a building block
 
-Where did those instructions come from? Look inside `dup`:
+What does a built-in word look like? Look inside `dup`:
 
     dis dup
 
 This time the banner says *primitive*: `dup` isn't compiled Forth, it's
 hand-written assembly living in the BasicForth binary itself, under the
 symbol `forth_dup`. Three instructions on x86-64: see that there is something to copy,
-grow the stack, store it. Two on ARM64, which grows the stack and stores in one. They are the ones you saw in `sq`, with a `ret`
-after them. The register there (`%r15` on x86-64,
+grow the stack, store it. Two on ARM64, which grows the stack and stores in one. Then a `ret`.
+The register there (`%r15` on x86-64,
 `x19` on ARM64) is the **data stack pointer** — the stack your numbers
 live on is just memory it points at. All but the top one: that number has a register of
 its own, `%r14` or `x20`, and the work gets done there. The memory starts with the number
@@ -78,8 +91,8 @@ What about a word of your own?
     dis cube
 
 There is normally no `sq` in the listing. A word made of only a few others is not worth
-going to either, so the compiler put what `sq` is made of in its place: you see `dup`,
-`dup`, `*` and `*`, as if you had typed them. Small words with good names cost
+going to either, so the compiler put what `sq` is made of in its place: the two multiplies
+you see are what `dup dup * *` would give. Small words with good names cost
 nothing. (With `BASICFORTH_OPTIMIZE=0` there is a call to `sq`.) `next`.
 
 ## Subroutine Threaded Code

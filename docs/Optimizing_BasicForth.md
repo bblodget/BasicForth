@@ -87,7 +87,10 @@ that commit again; the others were saved when the step merged.
 | 19. A short `does>` in place | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
 | 20. The loop index in registers | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
 | 21. `i` used where it is | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
-| Of v0.24.0 | 0.23 | 0.08 | 0.06 | 0.03 | 0.10 | 0.02 | 0.07 |
+| 22. `i` with a scale and an offset | 24.0 | 12.6 | 1.8 | 17 | 8.2 | 15.4 | 118 |
+| 23. Items in registers in a block | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
+| 24. `>r`, `pick` and loop bounds in a block | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| Of v0.24.0 | 0.16 | 0.06 | 0.02 | 0.02 | 0.05 | 0.02 | 0.05 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -111,10 +114,13 @@ before step 14 there, so its row is first.
 | 19. A short `does>` in place | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
 | 20. The loop index in registers | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
 | 21. `i` used where it is | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
-| Of v0.24.0 | 0.35 | 0.19 | 0.29 | 0.18 | 0.23 | 0.07 | 0.16 |
+| 22. `i` with a scale and an offset | 102 | 114 | 14.6 | 187 | 40 | 84 | 599 |
+| 23. Items in registers in a block | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
+| 24. `>r`, `pick` and loop bounds in a block | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
+| Of v0.24.0 | 0.27 | 0.16 | 0.08 | 0.10 | 0.13 | 0.05 | 0.11 |
 
-The laptop ended at 0.02 to 0.23 of its starting times and the Pi at 0.07
-to 0.35. Step 7 did most of it on the laptop and step 13 on the Pi. On
+The laptop ended at 0.02 to 0.16 of its starting times and the Pi at 0.05
+to 0.27. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
 copy and fill, on both machines, and step 16 the two real programs.
@@ -992,12 +998,246 @@ Medians in ms, from three runs of each build in turn.
   compiles to 336 bytes less, so `fib` has the same instructions at
   another address, and "Where Code Sits" measured it between 19.7 and
   25.2 ms by address alone.
-- **`cd16sim` is 5% slower on the Pi,** in all three runs. It uses `i`
-  three times. Not explained.
+- **`cd16sim` is 5% slower on the Pi,** in all three runs, and it is
+  fewer instructions. The only words of it that compile differently
+  store a known 0: `mov x9, #0` and a store of X9 became a store of XZR.
+  Everything behind each such store sits 4 bytes sooner. Moving all code
+  by 16, 32 or 48 bytes changed either build by up to 4 ms and left the
+  new one 2 to 3 ms behind at each, so it is where code sits inside a
+  word, which moving whole words does not change.
+
+### 22. The Index With a Scale and an Offset
+
+After step 21, `i @` was one load, but an array is seldom read that way.
+`arr i cells + @` pushed the address of `arr`, pushed the index, shifted
+it, added, and loaded through the sum: ten instructions on x86-64. Each
+word alone had little to give, `i 1+` one instruction and `i cells`
+none. The gain was in taking the phrase as one item.
+
+- **The `i` that waits got a scale and an offset.** `cells` and `2*`
+  raise the scale, up to 8. `1+`, `1-`, `cell+`, `char+` and a number
+  added or taken off go into the offset, and so does the address of the
+  array, added on either side. None of these compiles anything.
+- **The word that uses it compiles the address.** On x86-64 the sum of
+  the two registers goes into RAX, and the instruction has the rest:
+  `mov arr(,%rax,8),%r14`. On ARM64 it is the sum, the address of the
+  array by `ADRP` and `ADD`, and `ldr x20, [x10, x11, lsl #3]`.
+- **Anything else writes it out** as the push and the arithmetic it
+  stood for.
+- **`-rot` became a primitive** in the same step. It was `rot rot`.
+
+Two hand-written kernels came first (`main3.c` on the branch
+`scratch/loop-kernels`). They said the store with a known value would
+come to about a third of its time on both machines, and that a loop
+summing the array would not move on the laptop.
+
+| A pass, in ns | `arr i cells + @ drop` | `7 arr i cells + !` |
+|---|---|---|
+| Laptop, before | 0.67 | 0.81 |
+| Laptop, after | 0.19 | 0.05 |
+| Pi, before | 1.69 | 3.89 |
+| Pi, after | 0.60 | 0.29 |
+
+Medians of three runs of each build in turn, with an empty loop of the
+same shape taken off; the two rows are new in the bench.
+
+- **The store came to less than the kernel said,** 0.06 and 0.07 of its
+  time. The kernel's 0.35 had the loop's own add and branch in it, and
+  the bench takes those off.
+- **The seven programs did not move:** every one is within its spread on
+  both machines, and on x86-64 the sieve and `matrix` compile to the
+  same instructions as before. None of them indexes an array by `i cells`
+  where its time goes.
+- **Two loop rows measure slower on the Pi:** `i dup drop drop` 0.98 ns
+  to 1.48, with the same instructions, and `i 1+ 1+ 1+ 1+ drop` 1.06 to
+  1.79, with one add where there were four. Both push a cell and pop it
+  again a few instructions later. Loops of that kind with the same
+  instructions, timed apart, took from 446 to 598 ms for 200 million
+  passes at different addresses, so the rows do not say the shorter code
+  is slower.
+- **`core.fs` compiles to 512 bytes less** on x86-64 and 304 less on
+  ARM64.
+
+### 23. Items in Registers Inside a Block
+
+After step 22 the inner loop of `matrix` was 35 instructions a pass on
+x86-64, and 8 of them were the work. The rest moved items between the
+top register and memory for `over`, `swap`, `>r` and `r>`. Every word
+left the stack the way a called word expects it: the top in R14, the
+rest in memory, the pointer moved.
+
+Kernels written by hand came first (`scratch/stack/RESULTS.md` on the
+branch `scratch/stack-kernels`): four hot words with the stack kept that
+way only at calls and branches. They ran in 0.35 to 0.85 of the time.
+
+- **The compiler keeps a model of the top of the stack.** Each item is a
+  number, an address, the loop's index, a register, or a cell that was
+  on the stack already and is read when it is used.
+- **A stack word changes the model and compiles nothing:** `dup drop
+  swap over rot -rot nip tuck 2dup 2drop`.
+- **A word with operands takes them where they are.** `over +` is
+  `add (%r15),%r14`. `: square dup * ;` is `imul %r14,%r14`.
+- **At a boundary everything is written out:** a call, a branch, a place
+  a branch lands, `;`, a line's end, a word the model does not know. The
+  pointer moves once, first if the stack grows and last if it shrinks.
+  An item already in its place is left alone, and an item is stored
+  only when nothing still reads the place it goes to. Items that go
+  round in a circle are broken through a spare register.
+- **A load, a store and a probe stay where their word stands,** so a
+  word that runs out of items or reads a bad address stops at the same
+  place with the same stores done. A fault empties the stack, so the
+  items not yet written are never seen.
+- **Six registers hold items** on x86-64 beside R14: RSI, RDI and R8 to
+  R11. On ARM64 it is X1 to X8 beside X20. Eight items waiting, or too
+  few registers free, is a boundary too.
+
+x86-64 went in first and ARM64 a day later, by the same design. Where
+they differ:
+
+- **The load that is the new top.** x86-64 holds the last load back and
+  lays it down at the write-out, into R14. ARM64 lays every instruction
+  down, and at the write-out takes the last one back if its result is
+  the new top, and lays it down again with X20 for its result.
+- **Moving the pointer.** ARM64 moves X19 inside a store or a load that
+  touches a cell anyway (`str x1, [x19, #-16]!`, `ldr x1, [x19], #8`),
+  and two cells side by side are one `stp` or `ldp`.
+- **A flag for `if`** is `cbz` or `cbnz` on the register it is in.
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 23.5 | 12.9 | 1.74 | 16.4 | 8.3 | 14.7 | 114 |
+| After | 20.8 | 10.7 | 1.31 | 11.5 | 5.8 | 12.6 | 92 |
+| Ratio | 0.88 | 0.83 | 0.76 | 0.70 | 0.70 | 0.86 | 0.81 |
+| The kernel said | 0.85 | | 0.35 | 0.67 | 0.43 | | |
+
+| Pi 400, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 104 | 114 | 14.5 | 185 | 41 | 86 | 599 |
+| After | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
+| Ratio | 0.75 | 0.94 | 0.74 | 0.52 | 0.67 | 0.75 | 0.75 |
+| The kernel said | 0.75 | | 0.34 | 0.56 | 0.57 | | |
+
+Medians of three runs of each build in turn.
+
+- **All seven moved on both machines,** the two real programs by 14% and
+  19% on the laptop and by 25% each on the Pi.
+- **`fib` and `bubble` came to what their kernels said.** On x86-64
+  `fib` is the kernel's 19 instructions, and the inner loop of `bubble`
+  its 6 without a swap and 10 with one. On ARM64 they are 20, 6, and 10
+  where the kernel has 9.
+- **`matrix` came part of the way.** Its inner loop is 28 instructions
+  on x86-64 and 22 on ARM64 where the kernels have 13, and `step` of
+  `mandel` 47 and 41 where they have 31 and 33. `>r`, `r>` and `pick`
+  are still boundaries there.
+- **Start-up did not grow on the laptop:** 11.1 ms before and 10.5
+  after. On the Pi it measured 49.6 and 50.8, inside the spread of its
+  runs. The compiler does more for each word, and `core.fs` compiles to
+  82639 bytes of code on x86-64 where it was 103001, and 75632 on ARM64
+  where it was 89332.
+- **Loop rows:** `i dup drop drop`, `i 1+ 1+ 1+ 1+ drop`, `i 4 + drop`
+  and `arr i cells + @ drop` measure the same as the empty loop.
+- **`dis` names fewer words.** An instruction can come from several
+  words, and a stack word from none.
+- **On ARM64 a store by itself is one instruction longer,** and `drop
+  drop drop` four where it was three: the probe is its own instruction.
+
+The check was one that generates definitions at random and runs each
+with the optimizations on and off (`tests/block_cases.py`), beside the
+suites. A second generator, written apart from the first, with branches,
+loops, calls, `>r` and faults in its definitions, ran 110,000 of them on
+the x86-64 build with the optimizations on and off and on the build
+before, and 90,000 the same three ways on the Pi: no difference.
+
+### 24. The Return Stack, pick and Loop Bounds Inside a Block
+
+After step 23 a pass of the inner loop of `matrix` was 28 instructions
+on x86-64 where the kernel written by hand had 13. Its body is
+`>r over @ over @ * r> + ...`, and `>r` and `r>` each wrote everything
+out. `step` of `mandel` was 47 where the kernel had 31, for `pick`.
+On ARM64 the two were 22 for 13 and 41 for 33. x86-64 went in first and
+ARM64 the same day.
+
+- **`>r` holds its item beside the model,** up to four of them, and
+  `r>` and `r@` take it from there. Nothing is compiled for the three.
+  At a boundary the held items are pushed, the oldest first, before
+  anything else is written out, so the return stack is what a called
+  word, `exit`, `catch` or `j` expects. With nothing held, `r>` and `r@`
+  are the copied primitives as before.
+- **`pick` with a number in front of it** is one more item, the same as
+  the one it names, as `over` is.
+- **`negate invert abs min max 2/`** work on a register: `neg`, `not`,
+  a `cmp` and a `cmov` for `min` and `max`. A shift by a count that is
+  on the stack moves the count to RCX.
+- **`do` and `?do` take the limit and the start from the model.** They
+  were written to the stack and read back.
+- **The end of a line of a file ends no block.** Nothing of the program
+  runs between two lines of a file, so what waits at the end of one
+  waits on. A line typed at the prompt, and a line of `evaluate`, still
+  end one. The worker that built the step added this; it was not in the
+  plan, and every figure here was measured with it in.
+
+Where ARM64 differs:
+
+- **A held item is pushed with 16 bytes,** `str x1, [sp, #-16]!`, as
+  `>r` does there to keep SP aligned.
+- **`abs` is `cmp` and `cneg`, `min` and `max` `cmp` and `csel`,** and a
+  shift by a count in a register one instruction.
+- **`pick` deeper than 3900 items** writes everything out first, so the
+  offset always fits the load.
+- **The load of the new top that `>r` makes** is taken back when nothing
+  needs it.
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 20.0 | 11.2 | 1.37 | 9.8 | 5.6 | 12.9 | 93 |
+| After | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| Ratio | 0.85 | 0.89 | 0.48 | 1.00 | 0.66 | 0.93 | 0.94 |
+| Of the time before step 23 | 0.72 | 0.78 | 0.38 | 0.60 | 0.45 | 0.82 | 0.76 |
+| The kernel said | 0.85 | | 0.35 | 0.67 | 0.43 | | |
+
+| Pi 400, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 78 | 109 | 10.5 | 100 | 27 | 64 | 450 |
+| After | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
+| Ratio | 1.03 | 0.88 | 0.39 | 1.02 | 0.82 | 0.99 | 0.90 |
+| Of the time before step 23 | 0.77 | 0.84 | 0.28 | 0.55 | 0.55 | 0.74 | 0.68 |
+| The kernel said | 0.75 | | 0.34 | 0.56 | 0.57 | | |
+
+Medians of three runs of each build in turn. `bubble` on the laptop
+measured 9.8 ms for both builds that day, where it was 11.5 the day
+before; its three runs went from 8.1 to 11.1.
+
+- **`matrix` came to its kernel on both:** the inner loop is the
+  kernel's 13 instructions. On the laptop the program runs in 0.38 of
+  its time before step 23, where the kernel said 0.35, and on the Pi in
+  0.28, where it said 0.34.
+- **`mandel` did too:** 0.45 on the laptop where its kernel said 0.43,
+  and 0.55 on the Pi for 0.57. `step` is 30 instructions on x86-64
+  where the kernel has 31, and the kernel's 33 on ARM64.
+- **`fib` has the same instructions as before at another address.** It
+  is 3 ms faster on the laptop and 2 ms slower on the Pi, where each of
+  the three runs after was slower than each before. That was not looked
+  into.
+- **The sieve gained 12% on the Pi and `fcp` 10%.**
+- **Start-up measured 11.1 ms before and 10.6 after on the laptop,** and
+  49.9 and 50.2 on the Pi. `core.fs` compiles to 79136 bytes of code on
+  x86-64 where it was 82639, and to 73692 on ARM64 where it was 75632.
+- **`?dup` still ends a block:** how many items it leaves is not known
+  when compiling. `2>r`, `2r>` and `2r@` were not tried.
+- **`dis` names fewer words again:** `>r`, `negate`, `invert`, `abs`,
+  `2/`, `min` and `max` have no line of their own.
+
+The second generator from step 23 got the new forms (several `>r` in a
+row, a loop between `>r` and `r>`, bounds and shift counts that are
+computed) and ran 247,000 definitions on the x86-64 build with the
+optimizations on and off and on the build before; the half without
+faults was loaded as a file as well as typed. No difference. On the Pi
+103,000 ran the same ways on the ARM64 build: no difference.
 
 ## Still Open
 
-- **`i cells`, `i 1+`, `i 2*` and `i` in front of a number** still push
+- **`?dup`, `2>r`, `2r>` and `2r@` end a block.**
+- **`i` in front of a called word, `i 3 *` and `i 3 mod`** still push
   it. `j` does not wait.
 - **A short word with `[char]`, a string or a local in it is still
   called,** and so is a child of a defining word with two `does>`.
@@ -1026,6 +1266,8 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 19 | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
 | BasicForth after step 20 | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
 | BasicForth after step 21 | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
+| BasicForth after step 23 | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
+| BasicForth after step 24 | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -1048,6 +1290,11 @@ Gforth's runs spread by 2 to 8 ms.
   to 23.
 - After step 21 the sieve is ahead, 12.4 ms to 20, and so is `bubble`,
   18 to 23. `matrix` is the one behind, 1.7 ms to 1.5.
+- After step 23 `matrix` is at 1.3 ms to Gforth's 1.5, and all seven
+  are ahead: by 1.1 times on `matrix`, 1.4 on `fib`, 1.5 on `fcp`, about
+  2 on the sieve and `bubble`, and about 4 on `mandel` and `cd16sim`.
+- After step 24 `matrix` is at 0.66 ms to Gforth's 1.5, ahead by 2.3
+  times. The seven are ahead by 1.6 times (`fcp`) to 6.5 (`mandel`).
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -1069,6 +1316,8 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth after step 19 | 102 | 220 | 15.5 | 235 | 42 | 84 | 639 |
 | BasicForth after step 20 | 102 | 192 | 14.7 | 230 | 40 | 82 | 624 |
 | BasicForth after step 21 | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
+| BasicForth after step 23 | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
+| BasicForth after step 24 | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
 | gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
@@ -1089,14 +1338,21 @@ result. Its runs spread by 9 to 34 ms.
   `matrix` are behind by 1.2 and 1.6 times.
 - After step 21 the sieve is ahead by 1.8 times and `bubble` is level,
   185 ms to 188. `matrix` is behind by 1.6 times.
+- After step 23 `bubble` is ahead by 1.9 times, and `matrix` is behind
+  by 1.15 times, 10.6 ms to 9.2. The other five are ahead by 1.9 to 10
+  times.
+- After step 24 `matrix` is at 4.1 ms to Gforth's 9.2, and all seven
+  are ahead: by 1.8 times on `bubble`, 2.1 to 2.3 on the sieve, `fib`,
+  `matrix` and `fcp`, 4.2 on `mandel` and 10 on `cd16sim`.
 
 ## What Comes Next
 
-**`matrix`,** the one program behind Gforth on both machines. Its inner
-loop has not been looked at on its own.
+**Probes that a read already covers,** and the last move at a block's
+end.
 
-**More stack items in registers.** `fib` is calls and the others are
-loops whose bodies push and pop.
+With the top three items in registers across calls too, only the kernel
+of `matrix` gained more (0.26 on the laptop and 0.18 on the Pi). It is
+not planned.
 
 **Other words that loop over bytes in Forth.** `compare` and
 `-trailing` are colon words that go a byte at a time.

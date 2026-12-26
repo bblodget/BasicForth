@@ -123,6 +123,12 @@ X20 and R14.
 - **A pop that takes the last item reads the spare cell.** The new top means nothing
   then.
 
+**In a definition this is how the stack is at every call and branch,** and at the start and
+the end. In between the compiler keeps items in other registers, and moves DSP once for all of
+them (see "Items in Registers" in
+[Compiler.md](Compiler.md)). The same goes for what `>r` puts on the return stack
+("Items on the Return Stack" there). A primitive never sees that.
+
 `stack.inc`, one in each directory of `src/arch/`, has macros for it:
 
 | ARM64 | Code | x86-64 | Code | |
@@ -204,9 +210,9 @@ them if they apply, on both architectures:
 | `F2_CALLED` | it works on the return stack below its own frame, or jumps to an xt, so a definition may not end in a jump to it |
 | `F2_PURE`, with the number of inputs | it only works on the data stack and registers and cannot trap, so with known inputs the compiler runs it and keeps the answer |
 | `F2_WAITS` | an immediate word that sees to what is waiting to be compiled itself, or has no need to |
-| a `K_` code | the compiler has a form of it with the top operand built in (`known_table`), or it is a comparison, which can join the branch after it |
+| a `K_` code | the compiler has a form of it that works on items in registers, or with an operand built in (`known_table`), or it is a comparison, which can join the branch after it |
 | `COPY` | it is short, runs straight through to one `ret`, and means the same at any address, so a definition gets a copy of its instructions. It also needs the label `.L<label>_end:` in front of the `ret` |
-| `COPY_FORM` | x86-64, a word on the return stack: what is copied is a form of it that expects no return address there |
+| `COPY_FORM` | x86-64, a word on the return stack: what is copied, if a copy is what it compiles to, is a form of it that expects no return address there |
 | after either: two numbers and a `P_` | how many items it needs, how many more it leaves, and where its probe is: `P_FIRST`, or nothing if it has none. On x86-64 also `P_LAST`, and `P_KEPT` for one in the middle |
 
 ```
@@ -224,7 +230,7 @@ gets a line in `tests/loop_words.fs`, which runs words in a loop.
 these with the code, and run as part of the integration suite. A `K_` form
 has to do exactly what the primitive does, for every input: `tests/waiting.fs`
 compares them. With `i` for the top operand it takes the index of a loop from its
-registers, and `tests/loop_index.fs` compares that.
+registers, with a scale and an offset, and `tests/loop_index.fs` compares that.
 
 ## Where a Primitive Sits (x86-64)
 
@@ -291,6 +297,22 @@ Copy the second item to the top.
 |                                 | `mov CELL(%r15), %r14`         |
 
 Push, and load what was the second item.
+
+#### -ROT ( a b c -- c a b )
+
+Move the top item down to third place.
+
+| ARM64                           | x86-64                         |
+|---------------------------------|--------------------------------|
+| `LDR XZR, [X19, #2*CELL]`     | `mov 2*CELL(%r15), %rax`       |
+| `LDP X9, X10, [X19]`          | `mov (%r15), %rax`             |
+| `STP X10, X20, [X19]`         | `mov CELL(%r15), %rcx`         |
+| `MOV X20, X9`                 | `mov %r14, CELL(%r15)`         |
+|                                 | `mov %rcx, (%r15)`             |
+|                                 | `mov %rax, %r14`               |
+
+A probe for three items, and each goes to its new place. `rot` is the same, with
+the places the other way round.
 
 ### Arithmetic
 

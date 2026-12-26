@@ -408,18 +408,41 @@ carry no such limit and run in parallel freely.
     to 113.4, `bubble` 228.0 to 185.5, `fcp` 625.0 to 593.9. `core.fs`
     compiles to 336 bytes less code on x86-64 and 772 less on ARM64.
     Left:
-    - **Still pushed:** `i cells`, `i 1+`, `i 1-`, `i 2*`, `i` in front
-      of a number (`i 4 +`), a zero test, a shift, `pick`. `i cells` is
-      in the libraries 11 times and the examples 15, `i 2*` in the
-      examples 7. `j` does not wait.
+    - **Done 2026-12-25: the `i` that waits has a scale and an
+      offset.** `cells`, `2*`, `1+`, `1-`, `cell+`, `char+`, a number
+      added or taken off and an address added change those and compile
+      nothing, so `arr i cells + @` is one load and `7 arr i cells + !`
+      one store. A pass of the first went from 0.67 ns to 0.19 on the
+      laptop and 1.69 to 0.60 on the Pi, and of the second from 0.81 to
+      0.05 and 3.89 to 0.29. The seven programs did not move. `core.fs`
+      compiles to 512 bytes less code on x86-64 and 304 less on ARM64.
+    - **Still pushed:** `i` in front of a word that is called (`i
+      ch-stop`), `i 3 *`, `i 3 mod`, a zero test, a shift, `pick`, and a
+      scale past 8. `j` does not wait.
+    - **Two loop rows of the bench measure slower on the Pi** after the
+      scale and offset: `i dup drop drop` 0.98 ns to 1.48 with the same
+      instructions, and `i 1+ 1+ 1+ 1+ drop` 1.06 to 1.79 with three
+      fewer. Both push a cell and pop it a few instructions later. Timed
+      apart, loops of that kind with the same instructions took from 446
+      to 598 ms for 200 million passes at different addresses.
     - **`dup +loop` as one rule** took the sieve's kernel to 0.16 and
       0.13 of the time it had before either part (branch
       `scratch/loop-kernels`). Not decided.
     - **`fib` on the laptop went from 20.8 ms to 24.1** with the same
       instructions at another address: `core.fs` is shorter.
     - **`cd16sim` on the Pi went from 81.9 ms to 86.2** (runs 85.0,
-      81.9, 81.3 before and 86.2, 85.9, 86.9 after). It has three uses
-      of `i`. Not explained; see the item on where it sits.
+      81.9, 81.3 before and 86.2, 85.9, 86.9 after). Looked at
+      2026-12-25: the only words of it that compile differently are six
+      that store a known 0, where `mov x9, #0` and a store of X9 became
+      a store of XZR, one instruction less each time (`getopcd` 528
+      bytes to 396, the largest `process` 2028 to 1944). Nothing else in
+      them changed, so what follows each store sits 4 bytes sooner.
+      With all code moved by 0, 16, 32 and 48 bytes, three rounds, the
+      old build took 84.2, 82.4, 81.3 and 80.7 ms and the new one 87.4,
+      86.1, 84.1 and 82.6: 2 to 3 ms apart at each, and 4 ms from one
+      placement to another in either. Moving whole words does not undo
+      it; where code sits inside a word is not something the compiler
+      chooses yet. See the item on where `cd16sim` sits.
   - **HERE and LATEST out of their registers.** A large edit: `%r13` is on about 420 lines of the
     x86-64 `core.s`.
   - **A C function declared with its stack comment,** as in
@@ -433,11 +456,84 @@ carry no such limit and run in parallel freely.
     the split. What it suggests for the split is in
     `docs/Engine_Plan.md`, "Relocation and macOS".
 
-- [ ] **`[ENGINE]` After step 8, an idea: several stack items in
-      registers. Not decided.** From a talk at SVFIG, November 2026, on
-      Machine Forth for RISC-V, sent by the papers session on
-      2026-12-23; static stack caching, as in the 2005 paper by Ertl
-      and Gregg. Nothing was tried.
+- [ ] **`[ENGINE]` Stack items in registers inside a block. Decided
+      2026-12-25, in three steps.** Between branches and calls an item
+      stays where it was computed, or is read from its cell when it is
+      used, and the stack pointer moves once; at every branch, branch
+      target, call and return the stack is as it is today. Kernels
+      written by hand first (branch `scratch/stack-kernels`,
+      `scratch/stack/RESULTS.md`) came to 0.35 of today's time for
+      `matrix` on the laptop and 0.34 on the Pi, 0.67 and 0.56 for
+      `bubble`, 0.43 and 0.57 for `mandel`, 0.85 and 0.75 for `fib`.
+      The top three items in registers across calls as well added only
+      on `matrix` (0.26 and 0.18) and is not planned.
+  - **Step 1:** the model, two new kinds of waiting item (a value in a
+    scratch register, a cell already on the stack), the write-out at
+    every boundary, the stack words, and the words that have a short
+    form today. x86-64 first, then ARM64.
+    - **Done 2026-12-25 on x86-64.** Laptop, before to after in ms:
+      `fib` 23.5 to 20.8, the sieve 12.9 to 10.7, `matrix` 1.74 to
+      1.31, `bubble` 16.4 to 11.5, `mandel` 8.3 to 5.8, `cd16sim` 14.7
+      to 12.6, `fcp` 114 to 92. Start-up did not grow, and `core.fs` is
+      82639 bytes of code, from 103001.
+    - **Done 2026-12-26 on ARM64.** Pi 400, before to after in ms:
+      `fib` 104 to 78, the sieve 114 to 107, `matrix` 14.5 to 10.6,
+      `bubble` 185 to 97, `mandel` 41 to 28, `cd16sim` 86 to 64, `fcp`
+      599 to 449. Start-up 49.6 to 50.8, inside its spread. `core.fs`
+      is 75632 bytes of code, from 89332. Items are in X1 to X8.
+    - On ARM64 a store by itself is one instruction longer than before
+      and `drop drop drop` is four for three, since a probe is its own
+      instruction now. Step 3 is where that goes.
+    - One rule has no test: items that wait when Ctrl-C arrives are
+      forgotten.
+    - `matrix` is at 28 instructions a pass on x86-64 where the kernel
+      has 13 (22 and 13 on ARM64), and `step` of `mandel` at 47 where
+      it has 31 (41 and 33): both wrote out at `>r`, `r>` and
+      `pick`, which is step 2.
+    - Not done: `dis` names no word for an instruction that came from
+      several. A label with the phrase, as an index has,
+      would say where a line came from.
+  - **Step 2:** `>r` and `r>` in one block, `pick`, shifts and the
+    other common words.
+    - **Done 2026-12-26 on x86-64.** `>r` holds up to four items for
+      `r>` and `r@`; `pick` with a number in front, `negate invert abs
+      min max 2/` and a shift by a count on the stack take their
+      operands in place; `do` and `?do` take their bounds from where
+      they are; the end of a line of a file ends no block. Laptop,
+      before to after in ms: `fib` 20.0 to 17.0, the sieve 11.2 to 10.0,
+      `matrix` 1.37 to 0.66, `bubble` 9.8 to 9.8, `mandel` 5.6 to 3.7,
+      `cd16sim` 12.9 to 12.0, `fcp` 93 to 87. `core.fs` is 79136 bytes
+      of code, from 82639. The inner loop of `matrix` is the kernel's 13
+      instructions and `step` of `mandel` 30 where the kernel has 31.
+    - **Done 2026-12-26 on ARM64,** the same forms. Pi 400, before to
+      after in ms: `fib` 78 to 80, the sieve 109 to 96, `matrix` 10.5 to
+      4.1, `bubble` 100 to 102, `mandel` 27 to 22, `cd16sim` 64 to 64,
+      `fcp` 450 to 405. `core.fs` is 73692 bytes of code, from 75632.
+      The inner loop of `matrix` is the kernel's 13 instructions and
+      `step` of `mandel` the kernel's 33.
+    - No test covers Ctrl-C or a full code space while `>r` holds an
+      item, and on ARM64 three guards in `cell_take_back` are in no
+      test: no case was found that needs them.
+    - Left as boundaries: `?dup`, since how many items it leaves is not
+      known when compiling, and `2>r 2r> 2r@`, not tried.
+    - `fib` has the same instructions as before on both and measured
+      3 ms faster on the laptop and 2 ms slower on the Pi. Where its
+      code sits was not looked into.
+  - **Step 3:** probes that a read already covers, and the last move
+    at a block's end.
+    - **Sized 2026-12-26, not started.** A scratch build with every
+      probe of the model left out (not safe to ship) is the most the
+      probes can give. Laptop, ratio to step 2: `fib` 1.00, the sieve
+      0.94, `mandel` 0.99, `cd16sim` 0.96, `fcp` 0.95, with `matrix`
+      and `bubble` inside their spread. Pi: `fib` 1.10, the sieve 0.97,
+      `matrix` 0.95, `bubble` 1.03, `mandel` 0.94, `cd16sim` 1.01,
+      `fcp` 0.94. `core.fs` would be 75143 bytes of code on x86-64
+      (79136 now) and 69232 on ARM64 (73692).
+    - The hot words of `matrix`, `mandel`, `fib` and `bubble` are at
+      the instruction counts of their kernels after step 2.
+  - The idea came from a talk at SVFIG, November 2026, on Machine
+    Forth for RISC-V, sent by the papers session on 2026-12-23; static
+    stack caching, as in the 2005 paper by Ertl and Gregg.
   - While compiling, the compiler tracks which register holds which
     stack item. `swap` then compiles to nothing, and `+`, `dup` and
     `over` are one instruction each. Everything is back in memory at
@@ -482,11 +578,10 @@ carry no such limit and run in parallel freely.
       `0= if` (18). `fcp` is mostly `and if`, which is why step 6 moved
       it little. `u>` in front of `if` is done (2026-12-24).
 
-- [ ] **`[ENGINE]` `-rot` as a primitive.** It is `rot rot` in
-      `core.fs`, so it is compiled in place as two `rot`s: ten
-      instructions on x86-64 and seven on ARM64 (seen 2026-12-25 in
-      `: k 0 -rot do i @ + 8 +loop ;`). One primitive would move the
-      three items once.
+- [x] **`[ENGINE]` `-rot` as a primitive. DONE 2026-12-25.** It was
+      `rot rot` in `core.fs`, compiled in place as two `rot`s. One
+      primitive moves the three items once: five instructions on x86-64
+      and three on ARM64, where it was ten and six.
 
 - [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
       DONE 2026-12-22.** A number, a constant or a variable's address

@@ -37,24 +37,22 @@ For `: test s" Hello" type ;`:
 
 **x86-64:**
 ```
-sub  $8,%r15                  ; push the address, 13 bytes
-mov  %r14,(%r15)
-mov  $address,%r14d
-sub  $8,%r15                  ; push the length, 13 bytes
-mov  %r14,(%r15)
-mov  $5,%r14d
+sub  $16,%r15                 ; room for two, and the top to memory, 8 bytes
+mov  %r14,8(%r15)
+movq $address,(%r15)          ; the address, 7
+mov  $5,%r14d                 ; the length, 6
 jmp  forth_type               ; TYPE, the last call, is a jump
 ```
 
 **ARM64:**
 ```
-str  x20, [x19, #-8]!
-mov  x20, #address, low 16 bits
-movk x20, #address, high 16 bits
-str  x20, [x19, #-8]!
-mov  x20, #5
-ldp  x29, x30, [sp], #16
-b    forth_type
+nop
+mov  x9, #address, low 16 bits
+movk x9, #address, high 16 bits
+stp  x9, x20, [x19, #-16]!    ; room for two: the address, and the top to memory
+mov  x20, #5                  ; the length
+nop
+b    forth_type               ; TYPE, the last call, is a jump
 ```
 
 They go through `compile_number`, as a number that was typed does, so they wait
