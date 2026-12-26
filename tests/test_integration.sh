@@ -14563,6 +14563,41 @@ wun "in front of do, one of them a number"  ': t 0 do loop ; t'
 wun "in front of do, with others in between"  ': t swap 5 -rot do loop ; 1 t'
 stx "a shift by what is on the stack"  ': a lshift ; : b swap rshift ; : c 1 swap lshift ; : d 64 swap rshift 65 lshift ; 3 2 a . 1 6 b . 5 c . 1 d . 1 66 a . -1 63 swap b .'  "12 3 32 64 4 1"
 
+# --- the end of a line of a file ---
+# It ends nothing: what waits is still there for the next line. At the prompt it does.
+st_dir="$(mktemp -d)"
+cat > "$st_dir/lines.fs" <<'EOT'
+variable v
+: t ( n -- ) >r 5
+  dup 1+    \ a comment
+
+  r@ <
+  if r> else
+     r> negate then
+  + ; 9 t . 2 t . ." -"
+: u >r
+    [ here drop ]
+    r> 1+ ; 4 u . v
+: w 1
+   v ! 0 @ 2 v ! ;
+EOT
+printf ': open 5 >r 6\n  dup +\n' > "$st_dir/open.fs"
+printf ': bad 5 >r\n  6 dup nosuchword\n ;\n' > "$st_dir/bad.fs"
+printf ': t over\n( here )\n\n+ ; (code-here) '"\\'"' t - : u over + ; (code-here) '"\\'"' u - '"$([ $wk_arch = x86 ] && echo = || echo '>')"' .\n' > "$st_dir/same.fs"
+stx "what waits at the end of a line of a file"  "include $st_dir/lines.fs
+drop w
+v @ ."  "14 3 -5 invalid memory address 1"
+wx "...is compiled as if it were one line, on x86-64"  "true (optimize) !
+include $st_dir/same.fs"  "-1"
+wx "...and is written out behind the last line of a text"  "variable a
+: m s\" dup 1+\" (evaluate-lines) (code-here) a ! ; immediate
+: t m [ (code-here) a @ = . ] + ; 5 t ."  "-1 11"
+wx "...and is gone when the file ends in a definition, or in an error"  "include $st_dir/bad.fs
+: t 8 ; t . depth .
+include $st_dir/open.fs
+: t2 7 ; t2 . depth ."  "$st_dir/bad.fs:2: ? nosuchword 8 0 $st_dir/open.fs: definition not closed: open (missing ;) 7 0"
+rm -rf "$st_dir"
+
 # A worker and this thread in the same code at once: what waits is in registers of their own.
 st_thr=$(printf '%s\n' 'require threads.fs
 variable go1  variable v  variable a  variable b

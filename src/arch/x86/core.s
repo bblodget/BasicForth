@@ -2853,9 +2853,10 @@ compile_does_ref:
 #
 # The rule: everything waiting is written out (wait_flush) before any call or branch, any
 # place a branch lands, any immediate word without F2_WAITS, a local, a word that has no
-# K_ code, and the end of the line. Then the stack is what it always is: the top in R14,
-# the rest in memory, R15 at the second item. So nothing waits whenever anything but the
-# outer interpreter's own loop is running, and the code pointer can be trusted there.
+# K_ code, and the end of a line that is not one of a file. Then the stack is what it always
+# is: the top in R14, the rest in memory, R15 at the second item. So nothing waits whenever
+# anything but the outer interpreter's own loop is running, and the code pointer can be
+# trusted there.
 #
 # Loads, stores and probes are laid down where their word stands. What is put off is only
 # what the stack looks like.
@@ -6365,15 +6366,19 @@ forth_tick:
 #           resets STATE and restores LATEST and the pointers if compiling.
 # On success: cleans up stack, returns 0.
 # interpret_more is the same for the next line of a file: nothing of the program's
-# has run since the last one, so what is known of the stack still holds.
+# has run since the last one, so what is known of the stack still holds, and what waits
+# at the end of a line waits on. walk_lines writes it out behind the last.
 .balign 16
 .global forth_interpret_line
 forth_interpret_line:
     movq $0, depth_at(%rip)
+    mov $1, %eax
+    jmp 1f
 interpret_more:
-    push %rbx                       # preserve callee-saved registers
+    xor %eax, %eax
+1:  push %rbx                       # preserve callee-saved registers
     push %rbp
-    push %rax                       # (padding, for the alignment below)
+    push %rax                       # does nothing wait at the end of this line?
     pushq il_rsp(%rip)              # save previous il_rsp (for nesting)
     # LP at entry, saved in place of what used to be alignment padding (still
     # 5 pushes + ret addr = 48, still 16-byte aligned).
@@ -6581,13 +6586,16 @@ interpret_more:
     pop %rcx                        # LP at entry -- this is an error exit like
     mov %rcx, %fs:lp@tpoff          #   .Lcf_longjmp, and needs the same release
     popq il_rsp(%rip)               # restore previous il_rsp
-    pop %rcx                        # (padding)
+    pop %rcx
     pop %rbp
     pop %rbx
     ret
 
 .Lil_done:
-    call body_flush                 # what runs between lines may look at the code pointer
+    cmpq $0, 16(%rsp)
+    je 1f
+    call body_flush                 # what runs next may look at the code pointer
+1:
     # End of line — drop 0 0 from PARSE-WORD
     DROPN 2
     xor %eax, %eax                  # return 0 = success
@@ -6597,7 +6605,7 @@ interpret_more:
     # thing the locals tests cannot catch.
     add $8, %rsp
     popq il_rsp(%rip)               # restore previous il_rsp
-    pop %rcx                        # (padding)
+    pop %rcx
     pop %rbp
     pop %rbx
     ret
@@ -6738,7 +6746,7 @@ walk_lines:
     call count_line
     jmp .Lwl_line
 .Lwl_ret:
-    ret
+    jmp body_flush                  # keeps RAX
 
 # REFILL ( -- flag )  Make the next line of the input source the current one,
 # or return false and change nothing when there is none.

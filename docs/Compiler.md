@@ -609,11 +609,16 @@ the line. A value is none of them: it is the `@` of its cell. The queue is
 empty whenever anything but the interpreter's own loop runs, so a program that looks at the
 code pointer, or lays down code, sees what it would have seen without a queue.
 
+On x86-64 the end of a line in a file is no such place: nothing runs between it and the
+next one. A block goes on there, and a definition compiles the same however it is broken into
+lines. `walk_lines` has everything written out behind the last line, or the one with an error in
+it. A line that is typed, and the text of an `evaluate`, end with it.
+
 | Where | What it covers |
 |---|---|
 | the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `leave` `unloop` `j` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
-| the outer interpreter, at the end of a line | what runs between lines |
+| the outer interpreter, at the end of a line, but on x86-64 not of one in a file | what runs between lines |
 | `compile_ref` | calls, copied primitives, deferred words, `does>` words that are called. Not a short word or the code after a `does>`: what it is made of comes through here itself |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
@@ -794,7 +799,8 @@ the carry with an `sbb`. `5 < 0= if` makes a flag of `5 <` and one compare and j
 
 These are not taken as one:
 
-- a comparison and its branch on different lines, or with `[ ]` between them;
+- a comparison and its branch with `[ ]` between them, or on different lines, but for a file on
+  x86-64;
 - a branch that a macro compiles, since `postpone` leaves nothing waiting;
 - `within`, which is a colon word;
 - `?do`, which has a compare of its own. Its limit and start may be
