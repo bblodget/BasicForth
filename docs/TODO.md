@@ -521,6 +521,16 @@ carry no such limit and run in parallel freely.
       code sits was not looked into.
   - **Step 3:** probes that a read already covers, and the last move
     at a block's end.
+    - **Sized 2026-12-26, not started.** A scratch build with every
+      probe of the model left out (not safe to ship) is the most the
+      probes can give. Laptop, ratio to step 2: `fib` 1.00, the sieve
+      0.94, `mandel` 0.99, `cd16sim` 0.96, `fcp` 0.95, with `matrix`
+      and `bubble` inside their spread. Pi: `fib` 1.10, the sieve 0.97,
+      `matrix` 0.95, `bubble` 1.03, `mandel` 0.94, `cd16sim` 1.01,
+      `fcp` 0.94. `core.fs` would be 75143 bytes of code on x86-64
+      (79136 now) and 69232 on ARM64 (73692).
+    - The hot words of `matrix`, `mandel`, `fib` and `bubble` are at
+      the instruction counts of their kernels after step 2.
   - The idea came from a talk at SVFIG, November 2026, on Machine
     Forth for RISC-V, sent by the papers session on 2026-12-23; static
     stack caching, as in the 2005 paper by Ertl and Gregg.
