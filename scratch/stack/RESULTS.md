@@ -56,8 +56,9 @@ laptop and of 5 on the Pi, and the ratio to v0.
 ## Doing It Again
 
     ./getdis.sh <basicforth> <its forth dir> <dir of matrix.fs, bubble.fs, fib.fs> <mandel.fs> x86
-    for p in matrix bubble mandel fib; do ./dis2s.py x86 v0 x86/$p.dis > x86/v0_$p.s; done
+    ./convert.sh x86
     ./build.sh x86 && ./k 7
 
 and the same with `arm64`. The `.dis` and `v0_*.s` files here are from
-that day's build.
+that day's build. `./check.sh x86` converts them again and compares, and
+checks that a conversion or a build that fails says so.
