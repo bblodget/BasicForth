@@ -1,0 +1,59 @@
+> require disasm.fs ok
+> include /tmp/skd/src/matrix.fs
+ ok
+> dis innerproduct
+innerproduct: 204 bytes at 0047EE90 (dictionary)
+  47ee90:	a9bf7bfd 	stp	x29, x30, [sp, #-16]!
+  47ee94:	f81f8e74 	str	x20, [x19, #-8]!
+  47ee98:	d2800014 	mov	x20, #0x0                   	// #0
+  47ee9c:	f81f8e74 	str	x20, [x19, #-8]!
+  47eea0:	d2800c94 	mov	x20, #0x64                  	// #100
+  47eea4:	f81f8e74 	str	x20, [x19, #-8]!
+  47eea8:	d2800014 	mov	x20, #0x0                   	// #0
+  47eeac:	aa1403e9 	mov	x9, x20
+  47eeb0:	a8c1526a 	ldp	x10, x20, [x19], #16
+  47eeb4:	eb0a013f 	cmp	x9, x10
+  47eeb8:	54000440 	b.eq	0x47ef40  // b.none
+  47eebc:	a9bf73fb 	stp	x27, x28, [sp, #-16]!
+  47eec0:	d241015c 	eor	x28, x10, #0x8000000000000000
+  47eec4:	cb1c013b 	sub	x27, x9, x28
+  47eec8:	f81f0ff4 	str	x20, [sp, #-16]!  \ >r
+  47eecc:	f8408674 	ldr	x20, [x19], #8
+  47eed0:	f940067f 	ldr	xzr, [x19, #8]  \ over
+  47eed4:	f81f8e74 	str	x20, [x19, #-8]!
+  47eed8:	f9400674 	ldr	x20, [x19, #8]
+  47eedc:	f9400294 	ldr	x20, [x20]  \ @
+  47eee0:	f81f8e74 	str	x20, [x19, #-8]!  \ over
+  47eee4:	f9400674 	ldr	x20, [x19, #8]
+  47eee8:	f9400294 	ldr	x20, [x20]  \ @
+  47eeec:	f8408669 	ldr	x9, [x19], #8  \ *
+  47eef0:	9b147d34 	mul	x20, x9, x20
+  47eef4:	f81f8e74 	str	x20, [x19, #-8]!  \ r>
+  47eef8:	f84107f4 	ldr	x20, [sp], #16
+  47eefc:	f8408669 	ldr	x9, [x19], #8  \ +
+  47ef00:	8b140134 	add	x20, x9, x20
+  47ef04:	f81f0ff4 	str	x20, [sp, #-16]!  \ >r
+  47ef08:	f8408674 	ldr	x20, [x19], #8
+  47ef0c:	f9400269 	ldr	x9, [x19]  \ swap
+  47ef10:	f9000274 	str	x20, [x19]
+  47ef14:	aa0903f4 	mov	x20, x9
+  47ef18:	91002294 	add	x20, x20, #0x8  \ cell+
+  47ef1c:	f9400269 	ldr	x9, [x19]  \ swap
+  47ef20:	f9000274 	str	x20, [x19]
+  47ef24:	aa0903f4 	mov	x20, x9
+  47ef28:	910c8294 	add	x20, x20, #0x320
+  47ef2c:	f81f8e74 	str	x20, [x19, #-8]!  \ r>
+  47ef30:	f84107f4 	ldr	x20, [sp], #16
+  47ef34:	b100077b 	adds	x27, x27, #0x1
+  47ef38:	54fffc87 	b.vc	0x47eec8
+  47ef3c:	a8c173fb 	ldp	x27, x28, [sp], #16
+  47ef40:	f81f0ff4 	str	x20, [sp, #-16]!  \ >r
+  47ef44:	f8408674 	ldr	x20, [x19], #8
+  47ef48:	a8c1527f 	ldp	xzr, x20, [x19], #16  \ 2drop
+  47ef4c:	f81f8e74 	str	x20, [x19, #-8]!  \ r>
+  47ef50:	f84107f4 	ldr	x20, [sp], #16
+  47ef54:	a8c17bfd 	ldp	x29, x30, [sp], #16
+  47ef58:	d65f03c0 	ret
+ ok
+> bye
+Goodbye!

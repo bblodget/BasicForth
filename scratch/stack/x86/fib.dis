@@ -1,0 +1,35 @@
+> require disasm.fs ok
+> include /home/brandonb/Dev/forth-papers/notes/bench/fib.fs ok
+> dis fib
+fib: 104 bytes at 004632F0 (dictionary)
+  4632f0:	49 8b 07             	mov    (%r15),%rax  \ dup
+  4632f3:	49 83 ef 08          	sub    $0x8,%r15
+  4632f7:	4d 89 37             	mov    %r14,(%r15)
+  4632fa:	49 83 fe 02          	cmp    $0x2,%r14
+  4632fe:	4d 8b 37             	mov    (%r15),%r14
+  463301:	4d 8d 7f 08          	lea    0x8(%r15),%r15
+  463305:	0f 8d 19 00 00 00    	jge    0x463324
+  46330b:	4d 8b 37             	mov    (%r15),%r14  \ drop
+  46330e:	49 83 c7 08          	add    $0x8,%r15
+  463312:	49 83 ef 08          	sub    $0x8,%r15
+  463316:	4d 89 37             	mov    %r14,(%r15)
+  463319:	41 be 01 00 00 00    	mov    $0x1,%r14d
+  46331f:	e9 33 00 00 00       	jmp    0x463357
+  463324:	49 8b 07             	mov    (%r15),%rax  \ dup
+  463327:	49 83 ef 08          	sub    $0x8,%r15
+  46332b:	4d 89 37             	mov    %r14,(%r15)
+  46332e:	49 83 ee 01          	sub    $0x1,%r14  \ 1-
+  463332:	e8 b9 ff ff ff       	call   0x4632f0  \ fib
+  463337:	49 8b 47 08          	mov    0x8(%r15),%rax  \ swap
+  46333b:	49 8b 07             	mov    (%r15),%rax
+  46333e:	4d 89 37             	mov    %r14,(%r15)
+  463341:	49 89 c6             	mov    %rax,%r14
+  463344:	49 83 ee 02          	sub    $0x2,%r14
+  463348:	e8 a3 ff ff ff       	call   0x4632f0  \ fib
+  46334d:	4d 03 37             	add    (%r15),%r14  \ +
+  463350:	49 83 c7 08          	add    $0x8,%r15
+  463354:	49 8b 07             	mov    (%r15),%rax
+  463357:	c3                   	ret    
+ ok
+> bye
+Goodbye!

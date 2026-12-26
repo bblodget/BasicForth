@@ -1,0 +1,134 @@
+> require disasm.fs ok
+> include /home/pi/Dev/BasicForth-test/tests/bench/mandel.fs
+ ok
+> dis iterations
+iterations: 160 bytes at 0047EE90 (dictionary)
+  47ee90:	a9bf7bfd 	stp	x29, x30, [sp, #-16]!
+  47ee94:	f81f8e74 	str	x20, [x19, #-8]!
+  47ee98:	d2800014 	mov	x20, #0x0                   	// #0
+  47ee9c:	f81f8e74 	str	x20, [x19, #-8]!
+  47eea0:	d2800014 	mov	x20, #0x0                   	// #0
+  47eea4:	f81f8e74 	str	x20, [x19, #-8]!
+  47eea8:	d2800c94 	mov	x20, #0x64                  	// #100
+  47eeac:	f81f8e74 	str	x20, [x19, #-8]!
+  47eeb0:	d2800014 	mov	x20, #0x0                   	// #0
+  47eeb4:	aa1403e9 	mov	x9, x20
+  47eeb8:	a8c1526a 	ldp	x10, x20, [x19], #16
+  47eebc:	eb0a013f 	cmp	x9, x10
+  47eec0:	540002c0 	b.eq	0x47ef18  // b.none
+  47eec4:	a9bf73fb 	stp	x27, x28, [sp, #-16]!
+  47eec8:	d241015c 	eor	x28, x10, #0x8000000000000000
+  47eecc:	cb1c013b 	sub	x27, x9, x28
+  47eed0:	f940067f 	ldr	xzr, [x19, #8]  \ 2dup
+  47eed4:	f9400269 	ldr	x9, [x19]
+  47eed8:	a9bf5269 	stp	x9, x20, [x19, #-16]!
+  47eedc:	97ffff9d 	bl	0x47ed50  \ escaped?
+  47eee0:	aa1403e9 	mov	x9, x20
+  47eee4:	f8408674 	ldr	x20, [x19], #8
+  47eee8:	b4000109 	cbz	x9, 0x47ef08
+  47eeec:	a8c1527f 	ldp	xzr, x20, [x19], #16  \ 2drop
+  47eef0:	a8c1527f 	ldp	xzr, x20, [x19], #16  \ 2drop
+  47eef4:	f81f8e74 	str	x20, [x19, #-8]!  \ i
+  47eef8:	8b1c0374 	add	x20, x27, x28
+  47eefc:	a8c173fb 	ldp	x27, x28, [sp], #16
+  47ef00:	a8c17bfd 	ldp	x29, x30, [sp], #16
+  47ef04:	d65f03c0 	ret
+  47ef08:	97ffffae 	bl	0x47edc0  \ step
+  47ef0c:	b100077b 	adds	x27, x27, #0x1
+  47ef10:	54fffe07 	b.vc	0x47eed0
+  47ef14:	a8c173fb 	ldp	x27, x28, [sp], #16
+  47ef18:	a8c1527f 	ldp	xzr, x20, [x19], #16  \ 2drop
+  47ef1c:	a8c1527f 	ldp	xzr, x20, [x19], #16  \ 2drop
+  47ef20:	f81f8e74 	str	x20, [x19, #-8]!
+  47ef24:	d2800c94 	mov	x20, #0x64                  	// #100
+  47ef28:	a8c17bfd 	ldp	x29, x30, [sp], #16
+  47ef2c:	d65f03c0 	ret
+ ok
+> dis step
+step: 208 bytes at 0047EDC0 (dictionary)
+  47edc0:	a9bf7bfd 	stp	x29, x30, [sp, #-16]!
+  47edc4:	f940067f 	ldr	xzr, [x19, #8]  \ 2dup
+  47edc8:	f9400269 	ldr	x9, [x19]
+  47edcc:	a9bf5269 	stp	x9, x20, [x19, #-16]!
+  47edd0:	f8408669 	ldr	x9, [x19], #8  \ *
+  47edd4:	9b147d34 	mul	x20, x9, x20
+  47edd8:	d2e0008a 	mov	x10, #0x4000000000000       	// #1125899906842624
+  47eddc:	8b0a0294 	add	x20, x20, x10
+  47ede0:	d34efe94 	lsr	x20, x20, #14
+  47ede4:	d2c0020a 	mov	x10, #0x1000000000          	// #68719476736
+  47ede8:	cb0a0294 	sub	x20, x20, x10
+  47edec:	d37ffa94 	lsl	x20, x20, #1  \ 2*
+  47edf0:	f9400e7f 	ldr	xzr, [x19, #24]
+  47edf4:	f81f8e74 	str	x20, [x19, #-8]!
+  47edf8:	f9400e74 	ldr	x20, [x19, #24]
+  47edfc:	f8408669 	ldr	x9, [x19], #8  \ +
+  47ee00:	8b140134 	add	x20, x9, x20
+  47ee04:	f81f0ff4 	str	x20, [sp, #-16]!  \ >r
+  47ee08:	f8408674 	ldr	x20, [x19], #8
+  47ee0c:	f81f8e74 	str	x20, [x19, #-8]!  \ dup
+  47ee10:	f8408669 	ldr	x9, [x19], #8  \ *
+  47ee14:	9b147d34 	mul	x20, x9, x20
+  47ee18:	d2e0008a 	mov	x10, #0x4000000000000       	// #1125899906842624
+  47ee1c:	8b0a0294 	add	x20, x20, x10
+  47ee20:	d34efe94 	lsr	x20, x20, #14
+  47ee24:	d2c0020a 	mov	x10, #0x1000000000          	// #68719476736
+  47ee28:	cb0a0294 	sub	x20, x20, x10
+  47ee2c:	f9400269 	ldr	x9, [x19]  \ swap
+  47ee30:	f9000274 	str	x20, [x19]
+  47ee34:	aa0903f4 	mov	x20, x9
+  47ee38:	f81f8e74 	str	x20, [x19, #-8]!  \ dup
+  47ee3c:	f8408669 	ldr	x9, [x19], #8  \ *
+  47ee40:	9b147d34 	mul	x20, x9, x20
+  47ee44:	d2e0008a 	mov	x10, #0x4000000000000       	// #1125899906842624
+  47ee48:	8b0a0294 	add	x20, x20, x10
+  47ee4c:	d34efe94 	lsr	x20, x20, #14
+  47ee50:	d2c0020a 	mov	x10, #0x1000000000          	// #68719476736
+  47ee54:	cb0a0294 	sub	x20, x20, x10
+  47ee58:	f9400269 	ldr	x9, [x19]  \ swap
+  47ee5c:	f9000274 	str	x20, [x19]
+  47ee60:	aa0903f4 	mov	x20, x9
+  47ee64:	f8408669 	ldr	x9, [x19], #8  \ -
+  47ee68:	cb140134 	sub	x20, x9, x20
+  47ee6c:	f9400a7f 	ldr	xzr, [x19, #16]
+  47ee70:	f81f8e74 	str	x20, [x19, #-8]!
+  47ee74:	f9400a74 	ldr	x20, [x19, #16]
+  47ee78:	f8408669 	ldr	x9, [x19], #8  \ +
+  47ee7c:	8b140134 	add	x20, x9, x20
+  47ee80:	f81f8e74 	str	x20, [x19, #-8]!  \ r>
+  47ee84:	f84107f4 	ldr	x20, [sp], #16
+  47ee88:	a8c17bfd 	ldp	x29, x30, [sp], #16
+  47ee8c:	d65f03c0 	ret
+ ok
+> dis escaped?
+escaped?: 112 bytes at 0047ED50 (dictionary)
+  47ed50:	d503201f 	nop
+  47ed54:	f940027f 	ldr	xzr, [x19]  \ dup
+  47ed58:	f81f8e74 	str	x20, [x19, #-8]!
+  47ed5c:	f8408669 	ldr	x9, [x19], #8  \ *
+  47ed60:	9b147d34 	mul	x20, x9, x20
+  47ed64:	d2e0008a 	mov	x10, #0x4000000000000       	// #1125899906842624
+  47ed68:	8b0a0294 	add	x20, x20, x10
+  47ed6c:	d34efe94 	lsr	x20, x20, #14
+  47ed70:	d2c0020a 	mov	x10, #0x1000000000          	// #68719476736
+  47ed74:	cb0a0294 	sub	x20, x20, x10
+  47ed78:	f940067f 	ldr	xzr, [x19, #8]  \ swap
+  47ed7c:	f9400269 	ldr	x9, [x19]
+  47ed80:	f9000274 	str	x20, [x19]
+  47ed84:	aa0903f4 	mov	x20, x9
+  47ed88:	f81f8e74 	str	x20, [x19, #-8]!  \ dup
+  47ed8c:	f8408669 	ldr	x9, [x19], #8  \ *
+  47ed90:	9b147d34 	mul	x20, x9, x20
+  47ed94:	d2e0008a 	mov	x10, #0x4000000000000       	// #1125899906842624
+  47ed98:	8b0a0294 	add	x20, x20, x10
+  47ed9c:	d34efe94 	lsr	x20, x20, #14
+  47eda0:	d2c0020a 	mov	x10, #0x1000000000          	// #68719476736
+  47eda4:	cb0a0294 	sub	x20, x20, x10
+  47eda8:	f8408669 	ldr	x9, [x19], #8  \ +
+  47edac:	8b140134 	add	x20, x9, x20
+  47edb0:	f140429f 	cmp	x20, #0x10, lsl #12
+  47edb4:	da9fd3f4 	csetm	x20, gt
+  47edb8:	d503201f 	nop
+  47edbc:	d65f03c0 	ret
+ ok
+> bye
+Goodbye!

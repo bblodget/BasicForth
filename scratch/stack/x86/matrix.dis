@@ -1,0 +1,75 @@
+> require disasm.fs ok
+> include /home/brandonb/Dev/forth-papers/notes/bench/matrix.fs
+ ok
+> dis innerproduct
+innerproduct: 229 bytes at 00463530 (dictionary)
+  463530:	49 83 ef 08          	sub    $0x8,%r15
+  463534:	4d 89 37             	mov    %r14,(%r15)
+  463537:	41 be 00 00 00 00    	mov    $0x0,%r14d
+  46353d:	49 83 ef 08          	sub    $0x8,%r15
+  463541:	4d 89 37             	mov    %r14,(%r15)
+  463544:	41 be 64 00 00 00    	mov    $0x64,%r14d
+  46354a:	49 83 ef 08          	sub    $0x8,%r15
+  46354e:	4d 89 37             	mov    %r14,(%r15)
+  463551:	41 be 00 00 00 00    	mov    $0x0,%r14d
+  463557:	4c 89 f0             	mov    %r14,%rax
+  46355a:	49 8b 17             	mov    (%r15),%rdx
+  46355d:	4d 8b 77 08          	mov    0x8(%r15),%r14
+  463561:	49 83 c7 10          	add    $0x10,%r15
+  463565:	48 39 c2             	cmp    %rax,%rdx
+  463568:	0f 84 8c 00 00 00    	je     0x4635fa
+  46356e:	55                   	push   %rbp
+  46356f:	53                   	push   %rbx
+  463570:	48 89 d5             	mov    %rdx,%rbp
+  463573:	48 0f ba fd 3f       	btc    $0x3f,%rbp
+  463578:	48 89 c3             	mov    %rax,%rbx
+  46357b:	48 29 eb             	sub    %rbp,%rbx
+  46357e:	41 56                	push   %r14  \ >r
+  463580:	4d 8b 37             	mov    (%r15),%r14
+  463583:	49 83 c7 08          	add    $0x8,%r15
+  463587:	49 8b 47 08          	mov    0x8(%r15),%rax  \ over
+  46358b:	49 83 ef 08          	sub    $0x8,%r15
+  46358f:	4d 89 37             	mov    %r14,(%r15)
+  463592:	4d 8b 77 08          	mov    0x8(%r15),%r14
+  463596:	4d 8b 36             	mov    (%r14),%r14  \ @
+  463599:	49 83 ef 08          	sub    $0x8,%r15  \ over
+  46359d:	4d 89 37             	mov    %r14,(%r15)
+  4635a0:	4d 8b 77 08          	mov    0x8(%r15),%r14
+  4635a4:	4d 8b 36             	mov    (%r14),%r14  \ @
+  4635a7:	4d 0f af 37          	imul   (%r15),%r14  \ *
+  4635ab:	49 83 c7 08          	add    $0x8,%r15
+  4635af:	49 83 ef 08          	sub    $0x8,%r15  \ r>
+  4635b3:	4d 89 37             	mov    %r14,(%r15)
+  4635b6:	41 5e                	pop    %r14
+  4635b8:	4d 03 37             	add    (%r15),%r14  \ +
+  4635bb:	49 83 c7 08          	add    $0x8,%r15
+  4635bf:	41 56                	push   %r14  \ >r
+  4635c1:	4d 8b 37             	mov    (%r15),%r14
+  4635c4:	49 83 c7 08          	add    $0x8,%r15
+  4635c8:	49 8b 07             	mov    (%r15),%rax  \ swap
+  4635cb:	4d 89 37             	mov    %r14,(%r15)
+  4635ce:	49 89 c6             	mov    %rax,%r14
+  4635d1:	49 83 c6 08          	add    $0x8,%r14  \ cell+
+  4635d5:	49 8b 07             	mov    (%r15),%rax  \ swap
+  4635d8:	4d 89 37             	mov    %r14,(%r15)
+  4635db:	49 89 c6             	mov    %rax,%r14
+  4635de:	49 81 c6 20 03 00 00 	add    $0x320,%r14
+  4635e5:	49 83 ef 08          	sub    $0x8,%r15  \ r>
+  4635e9:	4d 89 37             	mov    %r14,(%r15)
+  4635ec:	41 5e                	pop    %r14
+  4635ee:	48 83 c3 01          	add    $0x1,%rbx
+  4635f2:	0f 81 86 ff ff ff    	jno    0x46357e
+  4635f8:	5b                   	pop    %rbx
+  4635f9:	5d                   	pop    %rbp
+  4635fa:	41 56                	push   %r14  \ >r
+  4635fc:	4d 8b 37             	mov    (%r15),%r14
+  4635ff:	49 83 c7 08          	add    $0x8,%r15
+  463603:	4d 8b 77 08          	mov    0x8(%r15),%r14  \ 2drop
+  463607:	49 83 c7 10          	add    $0x10,%r15
+  46360b:	49 83 ef 08          	sub    $0x8,%r15  \ r>
+  46360f:	4d 89 37             	mov    %r14,(%r15)
+  463612:	41 5e                	pop    %r14
+  463614:	c3                   	ret    
+ ok
+> bye
+Goodbye!

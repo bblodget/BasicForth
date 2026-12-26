@@ -1,0 +1,93 @@
+	.text
+	.balign 64
+	.skip 16
+	.globl v0_bubble
+v0_bubble:
+	sub    $0x8,%r15
+	mov    %r14,(%r15)
+	mov    $0x1,%r14d
+	sub    $0x8,%r15
+	mov    %r14,(%r15)
+	mov    $0x1770,%r14d
+	sub    $0x8,%r15
+	mov    %r14,(%r15)
+	mov    $0x1,%r14d
+	mov    %r14,%rax
+	mov    (%r15),%rdx
+	mov    0x8(%r15),%r14
+	add    $0x10,%r15
+	cmp    %rax,%rdx
+	je     .Lv0_4636b6
+	push   %rbp
+	push   %rbx
+	mov    %rdx,%rbp
+	btc    $0x3f,%rbp
+	mov    %rax,%rbx
+	sub    %rbp,%rbx
+.Lv0_4635de:
+	sub    $0x8,%r15
+	mov    %r14,(%r15)
+	mov    $list_data,%r14d
+	sub    $0x8,%r15
+	mov    %r14,(%r15)
+	mov    $0x1770,%r14d
+	lea    (%rbx,%rbp,1),%rax
+	sub    %rax,%r14
+	shl    $0x3,%r14
+	sub    $0x8,%r15
+	mov    %r14,(%r15)
+	mov    0x8(%r15),%r14
+	add    (%r15),%r14
+	add    $0x8,%r15
+	mov    (%r15),%rax
+	mov    %r14,(%r15)
+	mov    %rax,%r14
+	mov    %r14,%rax
+	mov    (%r15),%rdx
+	mov    0x8(%r15),%r14
+	add    $0x10,%r15
+	cmp    %rax,%rdx
+	je     .Lv0_4636aa
+	push   %rbp
+	push   %rbx
+	mov    %rdx,%rbp
+	btc    $0x3f,%rbp
+	mov    %rax,%rbx
+	sub    %rbp,%rbx
+.Lv0_463645:
+	sub    $0x10,%r15
+	mov    %r14,0x8(%r15)
+	mov    0x8(%rbx,%rbp,1),%rax
+	mov    %rax,(%r15)
+	mov    (%rbx,%rbp,1),%r14
+	cmp    %r14,(%r15)
+	mov    0x8(%r15),%r14
+	lea    0x10(%r15),%r15
+	jle    .Lv0_46369e
+	sub    $0x10,%r15
+	mov    %r14,0x8(%r15)
+	mov    0x8(%rbx,%rbp,1),%rax
+	mov    %rax,(%r15)
+	mov    (%rbx,%rbp,1),%r14
+	mov    (%r15),%rax
+	mov    %r14,(%r15)
+	mov    %rax,%r14
+	mov    %r14,%rcx
+	mov    (%r15),%rdx
+	mov    0x8(%r15),%r14
+	add    $0x10,%r15
+	mov    %rcx,(%rbx,%rbp,1)
+	mov    %rdx,0x8(%rbx,%rbp,1)
+.Lv0_46369e:
+	add    $0x8,%rbx
+	jno    .Lv0_463645
+	pop    %rbx
+	pop    %rbp
+.Lv0_4636aa:
+	add    $0x1,%rbx
+	jno    .Lv0_4635de
+	pop    %rbx
+	pop    %rbp
+.Lv0_4636b6:
+	ret
+	.section .note.GNU-stack,"",@progbits

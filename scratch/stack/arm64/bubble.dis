@@ -1,0 +1,71 @@
+> require disasm.fs ok
+> include /tmp/skd/src/bubble.fs
+ ok
+> dis bubble
+bubble: 252 bytes at 0047EEC0 (dictionary)
+  47eec0:	d503201f 	nop
+  47eec4:	f81f8e74 	str	x20, [x19, #-8]!
+  47eec8:	d2800034 	mov	x20, #0x1                   	// #1
+  47eecc:	f81f8e74 	str	x20, [x19, #-8]!
+  47eed0:	d282ee14 	mov	x20, #0x1770                	// #6000
+  47eed4:	f81f8e74 	str	x20, [x19, #-8]!
+  47eed8:	d2800034 	mov	x20, #0x1                   	// #1
+  47eedc:	aa1403e9 	mov	x9, x20
+  47eee0:	a8c1526a 	ldp	x10, x20, [x19], #16
+  47eee4:	eb0a013f 	cmp	x9, x10
+  47eee8:	54000660 	b.eq	0x47efb4  // b.none
+  47eeec:	a9bf73fb 	stp	x27, x28, [sp, #-16]!
+  47eef0:	d241015c 	eor	x28, x10, #0x8000000000000000
+  47eef4:	cb1c013b 	sub	x27, x9, x28
+  47eef8:	f81f8e74 	str	x20, [x19, #-8]!
+  47eefc:	d0029f74 	adrp	x20, 0x586c000
+  47ef00:	912b8294 	add	x20, x20, #0xae0  \ list
+  47ef04:	f81f8e74 	str	x20, [x19, #-8]!
+  47ef08:	d282ee14 	mov	x20, #0x1770                	// #6000
+  47ef0c:	8b1c036a 	add	x10, x27, x28  \ i
+  47ef10:	cb0a0294 	sub	x20, x20, x10
+  47ef14:	d37df294 	lsl	x20, x20, #3  \ cells
+  47ef18:	f81f8e74 	str	x20, [x19, #-8]!  \ over
+  47ef1c:	f9400674 	ldr	x20, [x19, #8]
+  47ef20:	f8408669 	ldr	x9, [x19], #8  \ +
+  47ef24:	8b140134 	add	x20, x9, x20
+  47ef28:	f9400269 	ldr	x9, [x19]  \ swap
+  47ef2c:	f9000274 	str	x20, [x19]
+  47ef30:	aa0903f4 	mov	x20, x9
+  47ef34:	aa1403e9 	mov	x9, x20
+  47ef38:	a8c1526a 	ldp	x10, x20, [x19], #16
+  47ef3c:	eb0a013f 	cmp	x9, x10
+  47ef40:	54000340 	b.eq	0x47efa8  // b.none
+  47ef44:	a9bf73fb 	stp	x27, x28, [sp, #-16]!
+  47ef48:	d241015c 	eor	x28, x10, #0x8000000000000000
+  47ef4c:	cb1c013b 	sub	x27, x9, x28
+  47ef50:	f81f8e74 	str	x20, [x19, #-8]!
+  47ef54:	8b1c036a 	add	x10, x27, x28  \ i
+  47ef58:	a9402554 	ldp	x20, x9, [x10]  \ i 2@
+  47ef5c:	f81f8e69 	str	x9, [x19, #-8]!
+  47ef60:	aa1403ea 	mov	x10, x20
+  47ef64:	a8c15269 	ldp	x9, x20, [x19], #16
+  47ef68:	eb0a013f 	cmp	x9, x10
+  47ef6c:	5400018d 	b.le	0x47ef9c
+  47ef70:	f81f8e74 	str	x20, [x19, #-8]!
+  47ef74:	8b1c036a 	add	x10, x27, x28  \ i
+  47ef78:	a9402554 	ldp	x20, x9, [x10]  \ i 2@
+  47ef7c:	f81f8e69 	str	x9, [x19, #-8]!
+  47ef80:	f9400269 	ldr	x9, [x19]  \ swap
+  47ef84:	f9000274 	str	x20, [x19]
+  47ef88:	aa0903f4 	mov	x20, x9
+  47ef8c:	8b1c036a 	add	x10, x27, x28  \ i
+  47ef90:	aa1403e9 	mov	x9, x20
+  47ef94:	a8c1526b 	ldp	x11, x20, [x19], #16
+  47ef98:	a9002d49 	stp	x9, x11, [x10]  \ i 2!
+  47ef9c:	b100237b 	adds	x27, x27, #0x8
+  47efa0:	54fffd87 	b.vc	0x47ef50
+  47efa4:	a8c173fb 	ldp	x27, x28, [sp], #16
+  47efa8:	b100077b 	adds	x27, x27, #0x1
+  47efac:	54fffa67 	b.vc	0x47eef8
+  47efb0:	a8c173fb 	ldp	x27, x28, [sp], #16
+  47efb4:	d503201f 	nop
+  47efb8:	d65f03c0 	ret
+ ok
+> bye
+Goodbye!

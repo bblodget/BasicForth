@@ -1,0 +1,32 @@
+> require disasm.fs ok
+> include /tmp/skd/src/fib.fs ok
+> dis fib
+fib: 100 bytes at 0047EC40 (dictionary)
+  47ec40:	a9bf7bfd 	stp	x29, x30, [sp, #-16]!
+  47ec44:	f940027f 	ldr	xzr, [x19]  \ dup
+  47ec48:	f81f8e74 	str	x20, [x19, #-8]!
+  47ec4c:	f1000a9f 	cmp	x20, #0x2
+  47ec50:	f8408674 	ldr	x20, [x19], #8
+  47ec54:	540000aa 	b.ge	0x47ec68  // b.tcont
+  47ec58:	f8408674 	ldr	x20, [x19], #8  \ drop
+  47ec5c:	f81f8e74 	str	x20, [x19, #-8]!
+  47ec60:	d2800034 	mov	x20, #0x1                   	// #1
+  47ec64:	1400000e 	b	0x47ec9c
+  47ec68:	f940027f 	ldr	xzr, [x19]  \ dup
+  47ec6c:	f81f8e74 	str	x20, [x19, #-8]!
+  47ec70:	d1000694 	sub	x20, x20, #0x1  \ 1-
+  47ec74:	97fffff3 	bl	0x47ec40  \ fib
+  47ec78:	f940067f 	ldr	xzr, [x19, #8]  \ swap
+  47ec7c:	f9400269 	ldr	x9, [x19]
+  47ec80:	f9000274 	str	x20, [x19]
+  47ec84:	aa0903f4 	mov	x20, x9
+  47ec88:	d1000a94 	sub	x20, x20, #0x2
+  47ec8c:	97ffffed 	bl	0x47ec40  \ fib
+  47ec90:	f940067f 	ldr	xzr, [x19, #8]  \ +
+  47ec94:	f8408669 	ldr	x9, [x19], #8
+  47ec98:	8b140134 	add	x20, x9, x20
+  47ec9c:	a8c17bfd 	ldp	x29, x30, [sp], #16
+  47eca0:	d65f03c0 	ret
+ ok
+> bye
+Goodbye!

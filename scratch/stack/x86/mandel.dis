@@ -1,0 +1,173 @@
+> require disasm.fs ok
+> include /home/brandonb/Dev/BasicForth/tests/bench/mandel.fs
+ ok
+> dis iterations
+iterations: 207 bytes at 004635A0 (dictionary)
+  4635a0:	49 83 ef 08          	sub    $0x8,%r15
+  4635a4:	4d 89 37             	mov    %r14,(%r15)
+  4635a7:	41 be 00 00 00 00    	mov    $0x0,%r14d
+  4635ad:	49 83 ef 08          	sub    $0x8,%r15
+  4635b1:	4d 89 37             	mov    %r14,(%r15)
+  4635b4:	41 be 00 00 00 00    	mov    $0x0,%r14d
+  4635ba:	49 83 ef 08          	sub    $0x8,%r15
+  4635be:	4d 89 37             	mov    %r14,(%r15)
+  4635c1:	41 be 64 00 00 00    	mov    $0x64,%r14d
+  4635c7:	49 83 ef 08          	sub    $0x8,%r15
+  4635cb:	4d 89 37             	mov    %r14,(%r15)
+  4635ce:	41 be 00 00 00 00    	mov    $0x0,%r14d
+  4635d4:	4c 89 f0             	mov    %r14,%rax
+  4635d7:	49 8b 17             	mov    (%r15),%rdx
+  4635da:	4d 8b 77 08          	mov    0x8(%r15),%r14
+  4635de:	49 83 c7 10          	add    $0x10,%r15
+  4635e2:	48 39 c2             	cmp    %rax,%rdx
+  4635e5:	0f 84 66 00 00 00    	je     0x463651
+  4635eb:	55                   	push   %rbp
+  4635ec:	53                   	push   %rbx
+  4635ed:	48 89 d5             	mov    %rdx,%rbp
+  4635f0:	48 0f ba fd 3f       	btc    $0x3f,%rbp
+  4635f5:	48 89 c3             	mov    %rax,%rbx
+  4635f8:	48 29 eb             	sub    %rbp,%rbx
+  4635fb:	49 8b 47 08          	mov    0x8(%r15),%rax  \ 2dup
+  4635ff:	49 8b 07             	mov    (%r15),%rax
+  463602:	49 83 ef 10          	sub    $0x10,%r15
+  463606:	4d 89 77 08          	mov    %r14,0x8(%r15)
+  46360a:	49 89 07             	mov    %rax,(%r15)
+  46360d:	e8 fe fd ff ff       	call   0x463410  \ escaped?
+  463612:	4d 85 f6             	test   %r14,%r14
+  463615:	4d 8b 37             	mov    (%r15),%r14
+  463618:	4d 8d 7f 08          	lea    0x8(%r15),%r15
+  46361c:	0f 84 1e 00 00 00    	je     0x463640
+  463622:	4d 8b 77 08          	mov    0x8(%r15),%r14  \ 2drop
+  463626:	49 83 c7 10          	add    $0x10,%r15
+  46362a:	4d 8b 77 08          	mov    0x8(%r15),%r14  \ 2drop
+  46362e:	49 83 c7 10          	add    $0x10,%r15
+  463632:	49 83 ef 08          	sub    $0x8,%r15  \ i
+  463636:	4d 89 37             	mov    %r14,(%r15)
+  463639:	4c 8d 34 2b          	lea    (%rbx,%rbp,1),%r14
+  46363d:	5b                   	pop    %rbx
+  46363e:	5d                   	pop    %rbp
+  46363f:	c3                   	ret    
+  463640:	e8 5b fe ff ff       	call   0x4634a0  \ step
+  463645:	48 83 c3 01          	add    $0x1,%rbx
+  463649:	0f 81 ac ff ff ff    	jno    0x4635fb
+  46364f:	5b                   	pop    %rbx
+  463650:	5d                   	pop    %rbp
+  463651:	4d 8b 77 08          	mov    0x8(%r15),%r14  \ 2drop
+  463655:	49 83 c7 10          	add    $0x10,%r15
+  463659:	4d 8b 77 08          	mov    0x8(%r15),%r14  \ 2drop
+  46365d:	49 83 c7 10          	add    $0x10,%r15
+  463661:	49 83 ef 08          	sub    $0x8,%r15
+  463665:	4d 89 37             	mov    %r14,(%r15)
+  463668:	41 be 64 00 00 00    	mov    $0x64,%r14d
+  46366e:	c3                   	ret    
+ ok
+> dis step
+step: 246 bytes at 004634A0 (dictionary)
+  4634a0:	49 8b 47 08          	mov    0x8(%r15),%rax  \ 2dup
+  4634a4:	49 8b 07             	mov    (%r15),%rax
+  4634a7:	49 83 ef 10          	sub    $0x10,%r15
+  4634ab:	4d 89 77 08          	mov    %r14,0x8(%r15)
+  4634af:	49 89 07             	mov    %rax,(%r15)
+  4634b2:	4d 0f af 37          	imul   (%r15),%r14  \ *
+  4634b6:	49 83 c7 08          	add    $0x8,%r15
+  4634ba:	48 b8 00 00 00 00 00 	movabs $0x4000000000000,%rax
+  4634c1:	00 04 00 
+  4634c4:	49 01 c6             	add    %rax,%r14
+  4634c7:	49 c1 ee 0e          	shr    $0xe,%r14
+  4634cb:	48 b8 00 00 00 00 10 	movabs $0x1000000000,%rax
+  4634d2:	00 00 00 
+  4634d5:	49 29 c6             	sub    %rax,%r14
+  4634d8:	4d 01 f6             	add    %r14,%r14  \ 2*
+  4634db:	49 8b 47 18          	mov    0x18(%r15),%rax
+  4634df:	49 83 ef 08          	sub    $0x8,%r15
+  4634e3:	4d 89 37             	mov    %r14,(%r15)
+  4634e6:	4d 8b 77 18          	mov    0x18(%r15),%r14
+  4634ea:	4d 03 37             	add    (%r15),%r14  \ +
+  4634ed:	49 83 c7 08          	add    $0x8,%r15
+  4634f1:	41 56                	push   %r14  \ >r
+  4634f3:	4d 8b 37             	mov    (%r15),%r14
+  4634f6:	49 83 c7 08          	add    $0x8,%r15
+  4634fa:	49 83 ef 08          	sub    $0x8,%r15  \ dup
+  4634fe:	4d 89 37             	mov    %r14,(%r15)
+  463501:	4d 0f af 37          	imul   (%r15),%r14  \ *
+  463505:	49 83 c7 08          	add    $0x8,%r15
+  463509:	48 b8 00 00 00 00 00 	movabs $0x4000000000000,%rax
+  463510:	00 04 00 
+  463513:	49 01 c6             	add    %rax,%r14
+  463516:	49 c1 ee 0e          	shr    $0xe,%r14
+  46351a:	48 b8 00 00 00 00 10 	movabs $0x1000000000,%rax
+  463521:	00 00 00 
+  463524:	49 29 c6             	sub    %rax,%r14
+  463527:	49 8b 07             	mov    (%r15),%rax  \ swap
+  46352a:	4d 89 37             	mov    %r14,(%r15)
+  46352d:	49 89 c6             	mov    %rax,%r14
+  463530:	49 83 ef 08          	sub    $0x8,%r15  \ dup
+  463534:	4d 89 37             	mov    %r14,(%r15)
+  463537:	4d 0f af 37          	imul   (%r15),%r14  \ *
+  46353b:	49 83 c7 08          	add    $0x8,%r15
+  46353f:	48 b8 00 00 00 00 00 	movabs $0x4000000000000,%rax
+  463546:	00 04 00 
+  463549:	49 01 c6             	add    %rax,%r14
+  46354c:	49 c1 ee 0e          	shr    $0xe,%r14
+  463550:	48 b8 00 00 00 00 10 	movabs $0x1000000000,%rax
+  463557:	00 00 00 
+  46355a:	49 29 c6             	sub    %rax,%r14
+  46355d:	49 8b 07             	mov    (%r15),%rax  \ swap
+  463560:	4d 89 37             	mov    %r14,(%r15)
+  463563:	49 89 c6             	mov    %rax,%r14
+  463566:	4c 89 f0             	mov    %r14,%rax  \ -
+  463569:	4d 8b 37             	mov    (%r15),%r14
+  46356c:	49 83 c7 08          	add    $0x8,%r15
+  463570:	49 8b 0f             	mov    (%r15),%rcx
+  463573:	49 29 c6             	sub    %rax,%r14
+  463576:	49 8b 47 10          	mov    0x10(%r15),%rax
+  46357a:	49 83 ef 08          	sub    $0x8,%r15
+  46357e:	4d 89 37             	mov    %r14,(%r15)
+  463581:	4d 8b 77 10          	mov    0x10(%r15),%r14
+  463585:	4d 03 37             	add    (%r15),%r14  \ +
+  463588:	49 83 c7 08          	add    $0x8,%r15
+  46358c:	49 83 ef 08          	sub    $0x8,%r15  \ r>
+  463590:	4d 89 37             	mov    %r14,(%r15)
+  463593:	41 5e                	pop    %r14
+  463595:	c3                   	ret    
+ ok
+> dis escaped?
+escaped?: 132 bytes at 00463410 (dictionary)
+  463410:	49 8b 07             	mov    (%r15),%rax  \ dup
+  463413:	49 83 ef 08          	sub    $0x8,%r15
+  463417:	4d 89 37             	mov    %r14,(%r15)
+  46341a:	4d 0f af 37          	imul   (%r15),%r14  \ *
+  46341e:	49 83 c7 08          	add    $0x8,%r15
+  463422:	48 b8 00 00 00 00 00 	movabs $0x4000000000000,%rax
+  463429:	00 04 00 
+  46342c:	49 01 c6             	add    %rax,%r14
+  46342f:	49 c1 ee 0e          	shr    $0xe,%r14
+  463433:	48 b8 00 00 00 00 10 	movabs $0x1000000000,%rax
+  46343a:	00 00 00 
+  46343d:	49 29 c6             	sub    %rax,%r14
+  463440:	49 8b 47 08          	mov    0x8(%r15),%rax  \ swap
+  463444:	49 8b 07             	mov    (%r15),%rax
+  463447:	4d 89 37             	mov    %r14,(%r15)
+  46344a:	49 89 c6             	mov    %rax,%r14
+  46344d:	49 83 ef 08          	sub    $0x8,%r15  \ dup
+  463451:	4d 89 37             	mov    %r14,(%r15)
+  463454:	4d 0f af 37          	imul   (%r15),%r14  \ *
+  463458:	49 83 c7 08          	add    $0x8,%r15
+  46345c:	48 b8 00 00 00 00 00 	movabs $0x4000000000000,%rax
+  463463:	00 04 00 
+  463466:	49 01 c6             	add    %rax,%r14
+  463469:	49 c1 ee 0e          	shr    $0xe,%r14
+  46346d:	48 b8 00 00 00 00 10 	movabs $0x1000000000,%rax
+  463474:	00 00 00 
+  463477:	49 29 c6             	sub    %rax,%r14
+  46347a:	4d 03 37             	add    (%r15),%r14  \ +
+  46347d:	49 83 c7 08          	add    $0x8,%r15
+  463481:	31 c9                	xor    %ecx,%ecx
+  463483:	49 81 fe 00 00 01 00 	cmp    $0x10000,%r14
+  46348a:	0f 9f c1             	setg   %cl
+  46348d:	48 f7 d9             	neg    %rcx
+  463490:	49 89 ce             	mov    %rcx,%r14
+  463493:	c3                   	ret    
+ ok
+> bye
+Goodbye!
