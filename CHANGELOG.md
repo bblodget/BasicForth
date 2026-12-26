@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+### Changed: on x86-64 the top of the stack stays in registers between two boundaries
+
+Between one call or branch and the next, the compiler keeps track of
+where each item is: a register, a cell already on the stack, a number,
+or the loop's index. A word takes its operands from where they are. At
+every call, branch, place a branch lands, `;` and line end the items are
+written out, and the stack is as it was before: the top in R14, the rest
+in memory. ARM64 compiles as before; it is next.
+
+- **Nothing is compiled for** `dup drop swap over rot -rot nip tuck 2dup
+  2drop`. `2swap`, `2over` and `char+` are made of these and gain with
+  them. `: square dup * ;` is a probe and `imul %r14,%r14`.
+- **These take their operands where they are:** `+ - * and or xor`,
+  `1+ 1- cell+ cells 2*`, a shift by a known count, the loads and
+  stores, `+!`, `2@ 2!`, the comparisons, and a comparison in front of
+  `if`, `while` or `until`.
+- **The stack pointer moves once in a block,** and a load, a store and a
+  probe stay where their word stands. A program computes what it did,
+  with the same message and the same stores done when it runs out of
+  items or reads a bad address.
+- **These still end a block:** `>r r> r@`, `pick`, `negate invert abs
+  min max 2/`, division, and any word that is called.
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 23.5 | 12.9 | 1.74 | 16.4 | 8.3 | 14.7 | 114 |
+| After | 20.8 | 10.7 | 1.31 | 11.5 | 5.8 | 12.6 | 92 |
+
+Medians of three runs of each build in turn. Start-up measured 11.1 ms
+before and 10.5 after. `core.fs` compiles to 82639 bytes of code where
+it was 103001.
+
+What a program or a reader may notice, on x86-64:
+
+- **`dis` names fewer words.** `dup`, `+`, `@` and the others above have
+  no instructions of their own to put a name beside. A copied primitive
+  such as `negate` is still named. `tutorial Machine-Code` shows the new
+  listing.
+- **`code space full` is reported with up to 640 bytes still free.**
+- With `BASICFORTH_OPTIMIZE=0` nothing here applies.
+
 ### Changed: an array indexed by `i` is one load or one store
 
 What is done to `i` on the way to a load or a store no longer compiles

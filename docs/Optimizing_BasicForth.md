@@ -88,7 +88,8 @@ that commit again; the others were saved when the step merged.
 | 20. The loop index in registers | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
 | 21. `i` used where it is | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
 | 22. `i` with a scale and an offset | 24.0 | 12.6 | 1.8 | 17 | 8.2 | 15.4 | 118 |
-| Of v0.24.0 | 0.23 | 0.08 | 0.07 | 0.03 | 0.10 | 0.02 | 0.07 |
+| 23. Items in registers in a block | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
+| Of v0.24.0 | 0.20 | 0.07 | 0.05 | 0.02 | 0.07 | 0.02 | 0.05 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -115,8 +116,8 @@ before step 14 there, so its row is first.
 | 22. `i` with a scale and an offset | 102 | 114 | 14.6 | 187 | 40 | 84 | 599 |
 | Of v0.24.0 | 0.35 | 0.19 | 0.29 | 0.18 | 0.23 | 0.06 | 0.16 |
 
-The laptop ended at 0.02 to 0.23 of its starting times and the Pi at 0.06
-to 0.35. Step 7 did most of it on the laptop and step 13 on the Pi. On
+The laptop ended at 0.02 to 0.20 of its starting times and the Pi at 0.06
+to 0.35. Step 23 is x86-64 only so far, and the Pi has no row for it. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
 took that one back to where it was. Step 15 is the two programs that
 copy and fill, on both machines, and step 16 the two real programs.
@@ -1054,8 +1055,77 @@ same shape taken off; the two rows are new in the bench.
 - **`core.fs` compiles to 512 bytes less** on x86-64 and 304 less on
   ARM64.
 
+### 23. Items in Registers Inside a Block
+
+After step 22 the inner loop of `matrix` was 35 instructions a pass on
+x86-64, and 8 of them were the work. The rest moved items between the
+top register and memory for `over`, `swap`, `>r` and `r>`. Every word
+left the stack the way a called word expects it: the top in R14, the
+rest in memory, the pointer moved.
+
+Kernels written by hand came first (`scratch/stack/RESULTS.md` on the
+branch `scratch/stack-kernels`): four hot words with the stack kept that
+way only at calls and branches. They ran in 0.35 to 0.85 of the time.
+
+- **The compiler keeps a model of the top of the stack.** Each item is a
+  number, an address, the loop's index, a register, or a cell that was
+  on the stack already and is read when it is used.
+- **A stack word changes the model and compiles nothing:** `dup drop
+  swap over rot -rot nip tuck 2dup 2drop`.
+- **A word with operands takes them where they are.** `over +` is
+  `add (%r15),%r14`. `: square dup * ;` is `imul %r14,%r14`.
+- **At a boundary everything is written out:** a call, a branch, a place
+  a branch lands, `;`, a line's end, a word the model does not know. The
+  pointer moves once, first if the stack grows and last if it shrinks.
+  An item already in its place is left alone, and an item is stored
+  only when nothing still reads the place it goes to. Items that go
+  round in a circle are broken through a spare register.
+- **A load, a store and a probe stay where their word stands,** so a
+  word that runs out of items or reads a bad address stops at the same
+  place with the same stores done. A fault empties the stack, so the
+  items not yet written are never seen.
+- **Six registers hold items** beside R14: RSI, RDI and R8 to R11. Eight
+  items waiting, or fewer than three registers free, is a boundary too.
+
+ARM64 compiles as before in this step.
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 23.5 | 12.9 | 1.74 | 16.4 | 8.3 | 14.7 | 114 |
+| After | 20.8 | 10.7 | 1.31 | 11.5 | 5.8 | 12.6 | 92 |
+| Ratio | 0.88 | 0.83 | 0.76 | 0.70 | 0.70 | 0.86 | 0.81 |
+| The kernel said | 0.85 | | 0.35 | 0.67 | 0.43 | | |
+
+Medians of three runs of each build in turn.
+
+- **All seven moved,** the two real programs by 14% and 19%.
+- **`fib` and `bubble` came to what their kernels said.** `fib` is the
+  kernel's 19 instructions, and the inner loop of `bubble` its 6 without
+  a swap and 10 with one.
+- **`matrix` and `mandel` came part of the way.** The inner loop of
+  `matrix` is 28 instructions where the kernel has 13, and `step` of
+  `mandel` 47 where it has 31. `>r`, `r>` and `pick` are still
+  boundaries there.
+- **Start-up did not grow:** 11.1 ms before and 10.5 after. The compiler
+  does more for each word, and `core.fs` compiles to 82639 bytes of code
+  where it was 103001.
+- **Loop rows:** `i dup drop drop`, `i 1+ 1+ 1+ 1+ drop`, `i 4 + drop`
+  and `arr i cells + @ drop` measure the same as the empty loop.
+- **`dis` names fewer words on x86-64.** An instruction can come from
+  several words, and a stack word from none.
+
+The check was one that generates definitions at random and runs each
+with the optimizations on and off (`tests/block_cases.py`), beside the
+suites. A second generator, written apart from the first, with branches,
+loops, calls, `>r` and faults in its definitions, ran 110,000 of them on
+the build with the optimizations on and off and on the build before:
+no difference.
+
 ## Still Open
 
+- **ARM64 does not keep items in registers yet** (step 23).
+- **`>r`, `r>`, `pick`, `negate`, `invert`, `abs`, `min`, `max` and
+  `2/` end a block** on x86-64.
 - **`i` in front of a called word, `i 3 *` and `i 3 mod`** still push
   it. `j` does not wait.
 - **A short word with `[char]`, a string or a local in it is still
@@ -1085,6 +1155,7 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 19 | 20.8 | 25 | 2.1 | 31 | 8.5 | 14.6 | 121 |
 | BasicForth after step 20 | 20.8 | 23 | 1.9 | 27 | 8.7 | 15.2 | 121 |
 | BasicForth after step 21 | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
+| BasicForth after step 23 | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
 | gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
@@ -1107,6 +1178,9 @@ Gforth's runs spread by 2 to 8 ms.
   to 23.
 - After step 21 the sieve is ahead, 12.4 ms to 20, and so is `bubble`,
   18 to 23. `matrix` is the one behind, 1.7 ms to 1.5.
+- After step 23 `matrix` is at 1.3 ms to Gforth's 1.5, and all seven
+  are ahead: by 1.1 times on `matrix`, 1.4 on `fib`, 1.5 on `fcp`, about
+  2 on the sieve and `bubble`, and about 4 on `mandel` and `cd16sim`.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -1151,21 +1225,20 @@ result. Its runs spread by 9 to 34 ms.
 
 ## What Comes Next
 
-**`matrix`,** the one program behind Gforth on both machines. A pass of
-its inner loop is 35 instructions on x86-64, and 8 of them are the work:
-two loads, a multiply, an add, two pointers moved on, and the loop's add
-and branch. The other 27 move items between the top register, the data
-stack and the return stack for `over`, `swap`, `>r` and `r>`. It does
-not use `i`.
+**Step 23 on ARM64.** The kernels on the Pi ran in 0.34 of the time for
+`matrix`, 0.56 for `bubble`, 0.57 for `mandel` and 0.75 for `fib`.
+`matrix` is behind Gforth there by 1.6 times.
 
-**Stack items in registers inside a block,** decided 2026-12-25. Four
-benchmarks' hot words were written by hand that way, with the stack as
-it is today at every branch and call (`scratch/stack/RESULTS.md` on the
-branch `scratch/stack-kernels`). Against today's code they took 0.35 of
-the time for `matrix` on the laptop and 0.34 on the Pi, 0.67 and 0.56
-for `bubble`, 0.43 and 0.57 for `mandel`, and 0.85 and 0.75 for `fib`.
-With the top three items in registers across calls too, only `matrix`
-gained more (0.26 and 0.18).
+**`>r`, `r>` and `pick` inside a block,** and the other common words
+that still end one. A pass of the inner loop of `matrix` is 28
+instructions on x86-64 where the kernel has 13.
+
+**Probes that a read already covers,** and the last move at a block's
+end.
+
+With the top three items in registers across calls too, only the kernel
+of `matrix` gained more (0.26 on the laptop and 0.18 on the Pi). It is
+not planned.
 
 **Other words that loop over bytes in Forth.** `compare` and
 `-trailing` are colon words that go a byte at a time.
