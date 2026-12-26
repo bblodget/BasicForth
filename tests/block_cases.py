@@ -79,7 +79,10 @@ class Phrase:
     def push(self):
         r = self.rng
         what = r.randrange(9)
-        if what < 3:
+        if self.kind == "deep" and r.random() < .7:     # what has to have a register
+            self.say(r.choice(("w @", "v @", "mem 40 + @", "mem 72 + c@", "mem 48 + w@ 1+")))
+            self.items.append(None)
+        elif what < 3:
             self.say(str(self.number()))
             self.items.append(None)
         elif what < 5:

@@ -4452,7 +4452,8 @@ fits_offset:
     cmp %rdx, %r8
 1:  ret
 
-# `-` with a number on top is `+` with the opposite one. An address can be taken off what is
+# `-` with a number on top is `+` with the opposite one, also if that is the number itself, as
+# for the lowest there is: 64 bits of the answer are kept. An address can be taken off what is
 # in a register, but not off an index.
 known_sub:
     mov $2, %ecx
@@ -4462,11 +4463,9 @@ known_sub:
     jae alu_items
     mov 16(%rbx), %rax
     neg %rax
-    jo alu_items                    # it has no opposite
     testb $WAIT_INDEX, 8(%rbx)
     jnz 1f
-    test %rax, %rax                 # only if it will go in: ALU_ITEMS has the SUB
-    call fits_offset
+    call fits_offset                # only if it will go in: ALU_ITEMS has the SUB
     jne alu_items
     jmp 2f
 1:  cmp $WAIT_NUMBER, %rcx
