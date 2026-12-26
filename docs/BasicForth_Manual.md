@@ -764,8 +764,8 @@ the REPL like `abort`. `abort` and `abort"` are throws themselves (-1/-2), so
 
 `see` shows a word's source; `dis` shows the machine code it compiled to,
 decoded by the system's `objdump`. Colon words are listed from the
-dictionary with every `call` annotated with the word it targets, and every short
-primitive that was copied in place with its name — a readable view of what `:` actually built — and primitives are listed from the binary
+dictionary with every `call` annotated with the word it targets, and a short
+primitive that was copied in place as it is with its name — a readable view of what `:` actually built — and primitives are listed from the binary
 itself:
 
 ```
@@ -774,17 +774,16 @@ itself:
 > : sq dup * ;
  ok
 > dis sq
-sq: 19 bytes at 0045D320 (dictionary)
-  45d320:  49 8b 07          mov    (%r15),%rax  \ dup
-  45d323:  49 83 ef 08       sub    $0x8,%r15
-  45d327:  4d 89 37          mov    %r14,(%r15)
-  45d32a:  4d 0f af 37       imul   (%r15),%r14  \ *
-  45d32e:  49 83 c7 08       add    $0x8,%r15
-  45d332:  c3                ret
+sq: 8 bytes at 0046BBE0 (dictionary)
+  46bbe0:  49 8b 07     mov    (%r15),%rax
+  46bbe3:  4d 0f af f6  imul   %r14,%r14
+  46bbe7:  c3           ret
  ok
 ```
 
-`dup` and `*` are short, so `sq` has their instructions in it. A word of your own that
+`dup` and `*` are short, so `sq` calls neither. The first instruction sees that there is an
+item, and the second multiplies the register that holds it by itself: the `dup` never goes to
+memory. A word of your own that
 is made of only a few others, as `sq` is, goes into the words that use it in the same way.
 A longer one is called. If it comes last it is jumped to, and returns
 straight to whoever called the definition.
@@ -819,7 +818,7 @@ half of "look under the hood" is one line away:
 A billion iterations in 0.20 s — `do`/`loop` compiles fully inline and keeps
 its index in registers, so an empty loop is two instructions, takes about half
 the time of unoptimized C and is about 5× as fast as gforth-fast. Put one `1+` in the body
-and it is still 0.20 s: a short primitive is copied into the loop and not called, and
+and it is still 0.20 s: a short primitive is compiled into the loop and not called, and
 `dis` shows you exactly that. So is what a short word of your own is made of, and
 short code after a `does>`. A longer
 one, or one with an `if` in it, is called, which adds a few

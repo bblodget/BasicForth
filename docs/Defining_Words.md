@@ -229,7 +229,7 @@ CALL forth_comma          ; ,
 CALL forth_does_runtime   ; (DOES>) runtime helper
 RET                       ; end of defining word's normal path
 ; ---- does-body starts here ----
-MOV (%r15), %rax          ; @, copied in place: its probe...
+MOV (%r15), %rax          ; @, compiled in place: its probe...
 MOV (%r14), %r14          ; ...and the fetch
 RET
 ```

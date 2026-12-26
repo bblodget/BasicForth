@@ -9,27 +9,19 @@ on-demand Linux dev module:
 > : sq dup * ;
  ok
 > dis sq
-sq: 19 bytes at 00460250 (dictionary)
-  460250:  49 8b 07          mov    (%r15),%rax  \ dup
-  460253:  49 83 ef 08       sub    $0x8,%r15
-  460257:  4d 89 37          mov    %r14,(%r15)
-  46025a:  4d 0f af 37       imul   (%r15),%r14  \ *
-  46025e:  49 83 c7 08       add    $0x8,%r15
-  460262:  c3                ret
+sq: 8 bytes at 0046BBE0 (dictionary)
+  46bbe0:  49 8b 07     mov    (%r15),%rax
+  46bbe3:  4d 0f af f6  imul   %r14,%r14
+  46bbe7:  c3           ret
 > : cube dup sq * ;
  ok
 > dis cube
-cube: 34 bytes at 00460270 (dictionary)
-  460270:  49 8b 07          mov    (%r15),%rax  \ dup
-  460273:  49 83 ef 08       sub    $0x8,%r15
-  460277:  4d 89 37          mov    %r14,(%r15)
-  46027a:  49 83 ef 08       sub    $0x8,%r15  \ dup
-  46027e:  4d 89 37          mov    %r14,(%r15)
-  460281:  4d 0f af 37       imul   (%r15),%r14  \ *
-  460285:  49 83 c7 08       add    $0x8,%r15
-  460289:  4d 0f af 37       imul   (%r15),%r14  \ *
-  46028d:  49 83 c7 08       add    $0x8,%r15
-  460291:  c3                ret
+cube: 15 bytes at 0046BBF0 (dictionary)
+  46bbf0:  49 8b 07     mov    (%r15),%rax
+  46bbf3:  49 8b f6     mov    %r14,%rsi
+  46bbf6:  48 0f af f6  imul   %rsi,%rsi
+  46bbfa:  4c 0f af f6  imul   %rsi,%r14
+  46bbfe:  c3           ret
 > dis dup
 dup: primitive at 00401B40 (in the binary)
 0000000000401b40 <forth_dup>:
@@ -87,13 +79,32 @@ That turns the listing into a readable decompile of the definition.
 
 **A short primitive is not called but copied** (see docs/Compiler.md, "Primitives
 Copied in Place"). The first instruction of the copy has the primitive's name
-beside it, and the rest of it follows with none, as `dup` and `*` do above. The
-compiler keeps no record of a copy: `dis` compares the bytes of the listing with
-every primitive that may be copied, with its probe and without (see "Probes
-Left Out" there), and takes the longest that matches. Some things follow from that:
+beside it, and the rest of it follows with none. The compiler keeps no record of a copy:
+`dis` compares the bytes of the listing with every primitive that may be copied, with its
+probe and without (see "Probes Left Out" there), and takes the longest that matches:
 
-- **Other code with the same bytes gets the name.** `1 +` compiles to what `1+` is,
-  and is shown as `\ 1+`, `8 +` as `\ cell+` and `3 lshift` as `\ cells`.
+```
+> : names negate invert ;
+ ok
+> dis names
+names: 10 bytes at 0046C070 (dictionary)
+  46c070:  49 8b 07  mov    (%r15),%rax  \ negate
+  46c073:  49 f7 de  neg    %r14
+  46c076:  49 f7 d6  not    %r14  \ invert
+  46c079:  c3        ret
+```
+
+**On x86-64 that is only for the words whose copy is laid down as it is.** `dup` `swap` `+`
+`*` `@` `<` and the others that work on items in registers (see "Items in Registers" there)
+have no code of their own to look for: what they compile to depends on where their operands
+are, and a stack word mostly compiles to nothing. So `sq` above is a probe and a multiply of the
+top register by itself, with no name. On ARM64 `dup` and `*` are copied there, and named.
+
+Some things follow from the way names are found:
+
+- **Other code with the same bytes gets the name.** On ARM64 `1 +` compiles to what `1+` is,
+  and is shown as `\ 1+`, `8 +` as `\ cell+` and `3 lshift` as `\ cells`. On x86-64 a
+  `swap -` with its result in the top register ends in a `neg`, which is shown as `\ negate`.
 - **`i` and `j` are named like a copied primitive,** though they are not on that list:
   `i` adds the two registers of the loop, `j` the two cells on top of the return stack, and
   `r@` copies the first of those. The code of `do`, `loop`, `leave` and `unloop` has no name.
@@ -105,31 +116,25 @@ Left Out" there), and takes the longest that matches. Some things follow from th
 - **A line that adds the index up in a scratch register** for an instruction further on says
   what is in the register: `\ i`, `\ i cells`, `\ i cells arr +`. What is then done with it
   has no name, such as the `add` of `i +`, unless it is a load or a store.
-- **Every pop has a `drop` in it:** the load that makes the second item the top, and on
-  x86-64 the `add` after it. After a `mov` of the top register (`x20`, `%r14`) to another
-  one it is part of something else and has no name. The same goes for ARM64's in front of a
-  conditional branch. On x86-64 an `if` moves `%r15` with `lea`, so its code is not a `drop`.
-- **`dup` without its probe is how every push starts.** A push that goes on to load the
-  top register has no name. On x86-64 `nip` without its probe is the end of every pop, and
-  that `add` has none either, right after the load of a pop.
+- **On ARM64 every pop has a `drop` in it:** the load that makes the second item the top. After
+  a `mov` of `x20` to another register, or in front of a conditional branch, it is part of
+  something else and has no name. `dup` without its probe is how every push starts, and a push
+  that goes on to load the top register has no name either.
 
-In this loop the push of `i @` is two instructions with no name, as that of `v @` is. The
-last two are `8 +loop`:
+In this loop `i @` loads into a register that is free, and what is added to is in `%r14` all
+along. The last two are `8 +loop`:
 
 ```
 > : total ( addr u -- n )  cells over + 0 -rot swap do i @ + 8 +loop ;
  ok
 > dis total
-total: 141 bytes at 004632F0 (dictionary)
+total: 95 bytes at 0046BC00 (dictionary)
   ...
-  46335b:  49 83 ef 08            sub    $0x8,%r15
-  46335f:  4d 89 37               mov    %r14,(%r15)
-  463362:  4c 8b 34 2b            mov    (%rbx,%rbp,1),%r14  \ i @
-  463366:  4d 03 37               add    (%r15),%r14  \ +
-  463369:  49 83 c7 08            add    $0x8,%r15
-  46336d:  49 8b 07               mov    (%r15),%rax
-  463370:  48 83 c3 08            add    $0x8,%rbx
-  463374:  0f 81 e1 ff ff ff      jno    0x46335b
+  46bc48:  48 8b 34 2b        mov    (%rbx,%rbp,1),%rsi  \ i @
+  46bc4c:  49 8b 07           mov    (%r15),%rax
+  46bc4f:  4c 03 f6           add    %rsi,%r14
+  46bc52:  48 83 c3 08        add    $0x8,%rbx
+  46bc56:  0f 81 ec ff ff ff  jno    0x46bc48
   ...
 ```
 
@@ -141,24 +146,21 @@ With an array the load has its address as well, and the index is added up first:
 > : sum ( -- n )  0 100 0 do arr i cells + @ + loop ;
  ok
 > dis sum
-sum: 120 bytes at 00463310 (dictionary)
+sum: 99 bytes at 0046BC80 (dictionary)
   ...
-  46335e:  49 83 ef 08              sub    $0x8,%r15
-  463362:  4d 89 37                 mov    %r14,(%r15)
-  463365:  48 8d 04 2b              lea    (%rbx,%rbp,1),%rax  \ i
-  463369:  4c 8b 34 c5 d0 ca 84     mov    0x584cad0(,%rax,8),%r14  \ i cells arr + @
-  463370:  05
-  463371:  4d 03 37                 add    (%r15),%r14  \ +
-  463374:  49 83 c7 08              add    $0x8,%r15
-  463378:  49 8b 07                 mov    (%r15),%rax
-  46337b:  48 83 c3 01              add    $0x1,%rbx
-  46337f:  0f 81 d9 ff ff ff        jno    0x46335e
+  46bcc4:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
+  46bcc8:  48 8b 34 c5 d0 ca 85  mov    0x585cad0(,%rax,8),%rsi  \ i cells arr + @
+  46bccf:  05
+  46bcd0:  49 8b 07              mov    (%r15),%rax
+  46bcd3:  4c 03 f6              add    %rsi,%r14
+  46bcd6:  48 83 c3 01           add    $0x1,%rbx
+  46bcda:  0f 81 e4 ff ff ff     jno    0x46bcc4
   ...
 ```
 
 **A short word of your own is not called either.** What it is made of is compiled in its
-place (see docs/Compiler.md, "Short Words Compiled in Place"). In `cube` above the second
-`dup` and the first `*` are `sq`. Nothing says so: the compiler keeps no record of it, and
+place (see docs/Compiler.md, "Short Words Compiled in Place"). In `cube` above the first
+`imul` is `sq`. Nothing says so: the compiler keeps no record of it, and
 unlike a primitive a short word has no bytes of its own to compare with, since what they are
 depends on what is around them. `see` shows the word that was typed. A word that
 has `[ ]` in it is always called, for a listing with the calls in it.
@@ -175,14 +177,11 @@ its body, and shows no `\ does> of`:
 > : low ( n -- u )  &lo ;
  ok
 > dis low
-low: 25 bytes at 004602A0 (dictionary)
-  4602a0:  49 83 ef 08           sub    $0x8,%r15
-  4602a4:  4d 89 37              mov    %r14,(%r15)
-  4602a7:  4c 8b 35 22 c5 3e 05  mov    0x53ec522(%rip),%r14        # 0x584c7d0  \ &lo
-  4602ae:  4d 23 37              and    (%r15),%r14  \ and
-  4602b1:  49 83 c7 08           add    $0x8,%r15
-  4602b5:  49 8b 07              mov    (%r15),%rax
-  4602b8:  c3                    ret
+low: 14 bytes at 0046BD40 (dictionary)
+  46bd40:  48 8b 35 b9 10 3f 05  mov    0x53f10b9(%rip),%rsi        # 0x585ce00  \ &lo
+  46bd47:  49 8b 07              mov    (%r15),%rax
+  46bd4a:  4c 23 f6              and    %rsi,%r14
+  46bd4d:  c3                    ret
 ```
 
 **A definition may end in a jump, with no return.** A call in the last place is
@@ -236,15 +235,14 @@ word that owns the address:
 > : t hits @ lives brain ;
  ok
 > dis t
-t: 35 bytes at 0045D390 (dictionary)
-  45d390:  49 83 ef 08           sub    $0x8,%r15
-  45d394:  4d 89 37              mov    %r14,(%r15)
-  45d397:  4c 8b 35 02 f4 3e 05  mov    0x53ef402(%rip),%r14        # 0x584c7a0  \ hits
-  45d39e:  49 83 ef 08           sub    $0x8,%r15
-  45d3a2:  4d 89 37              mov    %r14,(%r15)
-  45d3a5:  4c 8b 35 fc f3 3e 05  mov    0x53ef3fc(%rip),%r14        # 0x584c7a8  \ lives
-  45d3ac:  ff 15 06 f4 3e 05     call   *0x53ef406(%rip)        # 0x584c7b8  \ brain
-  45d3b2:  c3                    ret
+t: 32 bytes at 0046BDC0 (dictionary)
+  46bdc0:  48 8b 35 51 10 3f 05  mov    0x53f1051(%rip),%rsi        # 0x585ce18  \ hits
+  46bdc7:  49 83 ef 10           sub    $0x10,%r15
+  46bdcb:  4d 89 77 08           mov    %r14,0x8(%r15)
+  46bdcf:  49 89 37              mov    %rsi,(%r15)
+  46bdd2:  4c 8b 35 47 10 3f 05  mov    0x53f1047(%rip),%r14        # 0x585ce20  \ lives
+  46bdd9:  ff 15 51 10 3f 05     call   *0x53f1051(%rip)        # 0x585ce30  \ brain
+  46bddf:  c3                    ret
 ```
 
 | Address found | Shown as |
@@ -263,7 +261,9 @@ and the byte right behind a body may be the next word's cell, and is then named 
 
 **A primitive may leave neither a call nor a copy.** With a number or an address in front of
 it, it is compiled as the instructions that do its work (see "Waiting Items" in
-docs/Compiler.md), and there is no name to show for it. What it works on is named:
+docs/Compiler.md), and there is no name to show for it. What it works on is named. (On x86-64 what
+is worked out waits in a register, and the pushes for `4 +` and `v @` come together, at the last
+place that needs them.)
 
 ```
 > variable v   create buf 40 allot
@@ -271,19 +271,18 @@ docs/Compiler.md), and there is no name to show for it. What it works on is name
 > : t 4 + v @ 5 v ! buf 16 + c@ ;
  ok
 > dis t
-t: 48 bytes at 0045D360 (dictionary)
-  45d360:  49 8b 07                mov    (%r15),%rax
-  45d363:  49 83 c6 04             add    $0x4,%r14
-  45d367:  49 83 ef 08             sub    $0x8,%r15
-  45d36b:  4d 89 37                mov    %r14,(%r15)
-  45d36e:  4c 8b 35 2b f4 3e 05    mov    0x53ef42b(%rip),%r14        # 0x584c7a0  \ v
-  45d375:  48 c7 05 20 f4 3e 05    movq   $0x5,0x53ef420(%rip)        # 0x584c7a0  \ v
-  45d37c:  05 00 00 00
-  45d380:  49 83 ef 08             sub    $0x8,%r15
-  45d384:  4d 89 37                mov    %r14,(%r15)
-  45d387:  44 0f b6 35 39 f4 3e    movzbl 0x53ef439(%rip),%r14d        # 0x584c7c8  \ buf + 16
-  45d38e:  05
-  45d38f:  c3                      ret
+t: 45 bytes at 0046BE20 (dictionary)
+  46be20:  49 8b 07              mov    (%r15),%rax
+  46be23:  48 8b 35 26 10 3f 05  mov    0x53f1026(%rip),%rsi        # 0x585ce50  \ v
+  46be2a:  48 c7 05 1b 10 3f 05  movq   $0x5,0x53f101b(%rip)        # 0x585ce50  \ v
+  46be31:  05 00 00 00
+  46be35:  49 83 ef 10           sub    $0x10,%r15
+  46be39:  49 8d 46 04           lea    0x4(%r14),%rax
+  46be3d:  49 89 47 08           mov    %rax,0x8(%r15)
+  46be41:  49 89 37              mov    %rsi,(%r15)
+  46be44:  44 0f b6 35 2c 10 3f  movzbl 0x53f102c(%rip),%r14d        # 0x585ce78  \ buf + 16
+  46be4b:  05
+  46be4c:  c3                    ret
 ```
 
 **A comparison in front of `if`, `while` or `until` has no name either.** The two are a
@@ -294,19 +293,19 @@ taken when the answer is false:
 > : t 5 < if 1 else 2 then ;
  ok
 > dis t
-t: 49 bytes at 0045D320 (dictionary)
-  45d320:  49 83 fe 05           cmp    $0x5,%r14
-  45d324:  4d 8b 37              mov    (%r15),%r14
-  45d327:  4d 8d 7f 08           lea    0x8(%r15),%r15
-  45d32b:  0f 8d 12 00 00 00     jge    0x45d343
-  45d331:  49 83 ef 08           sub    $0x8,%r15
-  45d335:  4d 89 37              mov    %r14,(%r15)
-  45d338:  41 be 01 00 00 00     mov    $0x1,%r14d
-  45d33e:  e9 0d 00 00 00        jmp    0x45d350
-  45d343:  49 83 ef 08           sub    $0x8,%r15
-  45d347:  4d 89 37              mov    %r14,(%r15)
-  45d34a:  41 be 02 00 00 00     mov    $0x2,%r14d
-  45d350:  c3                    ret
+t: 49 bytes at 0046BE50 (dictionary)
+  46be50:  49 83 fe 05        cmp    $0x5,%r14
+  46be54:  4d 8b 37           mov    (%r15),%r14
+  46be57:  4d 8d 7f 08        lea    0x8(%r15),%r15
+  46be5b:  0f 8d 12 00 00 00  jge    0x46be73
+  46be61:  49 83 ef 08        sub    $0x8,%r15
+  46be65:  4d 89 37           mov    %r14,(%r15)
+  46be68:  41 be 01 00 00 00  mov    $0x1,%r14d
+  46be6e:  e9 0d 00 00 00     jmp    0x46be80
+  46be73:  49 83 ef 08        sub    $0x8,%r15
+  46be77:  4d 89 37           mov    %r14,(%r15)
+  46be7a:  41 be 02 00 00 00  mov    $0x2,%r14d
+  46be80:  c3                 ret
 ```
 
 ## Idiom-aware listings
@@ -351,14 +350,12 @@ number that is an address in the string space has the text beside it:
 > : hi ." hello" ;
  ok
 > dis hi
-hi: 31 bytes at 0045D320 (dictionary)
-  45d320:  49 83 ef 08           sub    $0x8,%r15
-  45d324:  4d 89 37              mov    %r14,(%r15)
-  45d327:  41 be df 1e 44 04     mov    $0x4441edf,%r14d  \ s" hello"
-  45d32d:  49 83 ef 08           sub    $0x8,%r15
-  45d331:  4d 89 37              mov    %r14,(%r15)
-  45d334:  41 be 05 00 00 00     mov    $0x5,%r14d
-  45d33a:  e9 f1 9c fa ff        jmp    0x407030  \ type
+hi: 26 bytes at 0046BE90 (dictionary)
+  46be90:  49 83 ef 10           sub    $0x10,%r15
+  46be94:  4d 89 77 08           mov    %r14,0x8(%r15)
+  46be98:  49 c7 07 40 1f 45 04  movq   $0x4451f40,(%r15)  \ s" hello"
+  46be9f:  41 be 05 00 00 00     mov    $0x5,%r14d
+  46bea5:  e9 96 c6 f9 ff        jmp    0x408540  \ type
 ```
 
 On ARM64 the address is built by a `mov` and a `movk`, and the text is beside

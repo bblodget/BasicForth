@@ -118,6 +118,16 @@
 .equ K_CELL_PLUS, 37
 .equ K_CELLS, 38
 .equ K_TWO_STAR, 39
+.equ K_DUP, 40                      // the x86-64 compiler moves items for these. Here
+.equ K_DROP, 41                     //   none has a form (known_not)
+.equ K_SWAP, 42
+.equ K_OVER, 43
+.equ K_ROT, 44
+.equ K_MINUS_ROT, 45
+.equ K_NIP, 46
+.equ K_TUCK, 47
+.equ K_TWO_DUP, 48
+.equ K_TWO_DROP, 49
 // The last argument of DEFWORD: the primitive is straight-line code that means the
 // same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 // longer than COPY_MAX bytes is called all the same.
@@ -3529,6 +3539,9 @@ known_table:
     .quad known_step, CELL          // K_CELL_PLUS
     .quad known_scale, 3            // K_CELLS
     .quad known_scale, 1            // K_TWO_STAR
+    .rept K_TWO_DROP - K_TWO_STAR   // K_DUP to K_TWO_DROP
+    .quad known_not, 0
+    .endr
 .text
 
 // With an immediate, with the immediate negated, and with a register.
@@ -10809,10 +10822,10 @@ forth_fill:
 
 // ---------- Static Dictionary ----------
 
-DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY, 1, 1, P_FIRST
-DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1, COPY, 1, -1
-DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2, COPY, 2, 0, P_FIRST
-DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2, COPY, 2, 1, P_FIRST
+DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, K_DUP, 1, COPY, 1, 1, P_FIRST
+DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, K_DROP, 1, COPY, 1, -1
+DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, K_SWAP, 2, COPY, 2, 0, P_FIRST
+DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, K_OVER, 2, COPY, 2, 1, P_FIRST
 DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
@@ -10861,12 +10874,12 @@ DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, 
 DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
-DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3, COPY, 3, 0, P_FIRST
-DEFWORD dict_minus_rot,  "-rot",       forth_minus_rot,   dict_rot, 0, F2_PURE, 0, 3, COPY, 3, 0, P_FIRST
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_minus_rot, 0, F2_PURE, 0, 2, COPY, 2, -1
-DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2, COPY, 2, 1, P_FIRST
-DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2, COPY, 2, 2, P_FIRST
-DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY, 2, -2
+DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, K_ROT, 3, COPY, 3, 0, P_FIRST
+DEFWORD dict_minus_rot,  "-rot",       forth_minus_rot,   dict_rot, 0, F2_PURE, K_MINUS_ROT, 3, COPY, 3, 0, P_FIRST
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_minus_rot, 0, F2_PURE, K_NIP, 2, COPY, 2, -1
+DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, K_TUCK, 2, COPY, 2, 1, P_FIRST
+DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, K_TWO_DUP, 2, COPY, 2, 2, P_FIRST
+DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, K_TWO_DROP, 2, COPY, 2, -2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 1, -1

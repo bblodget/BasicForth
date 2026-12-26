@@ -2652,14 +2652,13 @@ static void test_waiting_shapes(void)
 #define OUT  "D503201F D65F03C0 "   /* NOP ; RET: none of these makes a call */
 #define NEEDX "498B07"              /* mov (%r15), %rax */
 #define SAVEX "4983EF084D8937"      /* sub $8, %r15 ; mov %r14, (%r15) */
-#define POPX  "4C89F1" "4D8B374983C708" /* mov %r14, %rcx ; mov (%r15), %r14 ; add $8, %r15 */
     static const struct { const char *name, *src, *want; } t[] = {
         { "waiting: 1024 4 * is one number", T("1024 4 *"),
           SHAPE(SAVEX "41BE00100000C3", SAVE "D2820014 " OUT) },
         { "waiting: 4 + is one add", T("4 +"),
           SHAPE(NEEDX "4983C604C3", NEED "91001294 " OUT) },
-        { "waiting: -4 + is one subtract on ARM64", T("-4 +"),
-          SHAPE(NEEDX "4983C6FCC3", NEED "D1001294 " OUT) },
+        { "waiting: -4 + is one subtract", T("-4 +"),
+          SHAPE(NEEDX "4983EE04C3", NEED "D1001294 " OUT) },
         { "waiting: 4095 + is the last plain immediate on ARM64", T("4095 +"),
           SHAPE(NEEDX "4981C6FF0F0000C3", NEED "913FFE94 " OUT) },
         { "waiting: 4096 + is shifted on ARM64", T("4096 +"),
@@ -2677,13 +2676,13 @@ static void test_waiting_shapes(void)
         { "waiting: 67 rshift counts modulo 64", T("67 rshift"),
           SHAPE(NEEDX "49C1EE03C3", NEED "D343FE94 " OUT) },
         { "waiting: 5 <", T("5 <"),
-          SHAPE(NEEDX "31C94983FE050F9CC148F7D94989CEC3", NEED "F100169F DA9FA3F4 " OUT) },
+          SHAPE(NEEDX "4983FE05410F9CC6450FB6F649F7DEC3", NEED "F100169F DA9FA3F4 " OUT) },
         { "waiting: v @ is one load", T("v @"),
           SHAPE(SAVEX "4C8B35@C3", SAVE "PAGE10@ F9400154@ " OUT) },
         { "waiting: v c@", T("v c@"),
           SHAPE(SAVEX "440FB635@C3", SAVE "PAGE10@ 39400154@ " OUT) },
         { "waiting: v ! is one store", T("v !"),
-          SHAPE(POPX "48890D@C3", POP "PAGE10@ F9000149@ " OUT) },
+          SHAPE(NEEDX "4C8935@4D8B374983C708C3", POP "PAGE10@ F9000149@ " OUT) },
         { "waiting: 5 v !", T("5 v !"),
           SHAPE("48C705@05000000C3", "D28000A9 PAGE10@ F9000149@ " OUT) },
         { "waiting: 1 v +!", T("1 v +!"),
@@ -2692,9 +2691,8 @@ static void test_waiting_shapes(void)
           SHAPE(NULL, SAVE "PAGE20@ 91000294@ " OUT) },
         { "copied: dup is its own instructions", T("dup"),
           SHAPE(NEEDX SAVEX "C3", NEED SAVE OUT) },
-        { "copied: swap, after everything that waits", T("5 dup invert v @ swap"),
-          SHAPE(SAVEX "41BE05000000" SAVEX "49C7C6FAFFFFFF" SAVEX "4C8B35@"
-                "498B074D89374989C6C3",
+        { "swap, among everything that waits", T("5 dup invert v @ swap"),
+          SHAPE("488B35@" "4983EF18" "4D897710" "49C7470805000000" "498937" "49C7C6FAFFFFFFC3",
                 SAVE "D28000B4 " SAVE "928000B4 " SAVE "PAGE10@ F9400154@ "
                 "F9400269 F9000274 AA0903F4 " OUT) },
         { "waiting: 2 pick", T("2 pick"),
