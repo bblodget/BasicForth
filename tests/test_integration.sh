@@ -14521,10 +14521,13 @@ stx "a number of each width, and an address"  ': t 5000000000 >r -5 >r 300000000
 : c 3 1 do 2 0 do i 100 + >r j r> drop 9223372036854775807 + . loop loop ; a . b . c'  "16 16 97 98 98 99"
 stx "the pair of a loop is above it"  ': t 7 >r 3 0 do i 1 = if unloop r> exit then loop 9 ; t . depth .'  "7 0"
 stx "leave past it"           ': t >r 9 0 do i 3 = if leave then loop r@ r> + ; 4 t .'  "8"
-# A return to what is on the return stack: the xt that the caller gave.
+# A return to what is on the return stack: the xt that the caller gave. On ARM64 a definition
+# takes two cells off for its return, so this is for x86-64.
+if [ $wk_arch = x86 ]; then
 stx "exit behind >r"          ': x1 65 emit ; : t >r exit ; : u t 66 emit ; '\'' x1 u'  "AB"
 stx "the end behind >r"       ': x1 65 emit ; : t 5 swap >r ; : u t . ; '\'' x1 u'  "A5"
 stx "exit behind >r of a number"  ': x1 65 emit ; : t [ '\'' x1 ] literal >r 1 if exit then ; : u t 66 emit ; u'  "AB"
+fi
 stx "r> of what the caller has put there"  ': t 3 >r r> drop r> drop ; : u t 66 emit ; : w u 67 emit ; w'  "C"
 stx "throw and catch"         ': b 1 2 >r >r 5 throw r> r> ; : t 7 >r 8 ['\''] b catch . . r> . ; t depth .'  "5 8 7 0"
 stx "catch in between, twice" ': b >r r@ 3 > if r> throw then r> ; : t 3 >r r@ ['\''] b catch . . 4 ['\''] b catch . drop r> . ; t depth .'  "0 3 4 3 0"
