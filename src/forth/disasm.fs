@@ -296,15 +296,12 @@ variable (d-newer)
 \ primitive's own: where an instruction starts, look for the longest one that is
 \ laid down there. Its header says how long it is.
 \ The words that work on items in registers are never copied. A number in the header says
-\ which they are. PICK, R> and R@ (32, 57 and 58) can be copied all the same, and on ARM64 so
-\ can the shifts (7 and 8), >R (56) and the six from NEGATE to 2/ (40 to 45).
+\ which they are. PICK, R> and R@ (32, 57 and 58) can be copied all the same.
 variable (d-lim)                            \ the listed word's end
 variable (d-past)                           \ lines before this are named already
 variable (d-best)
 : (d-kept?) ( xtf -- f )                   \ does it work on items in registers?
-    16 + c@  dup 0= over 32 = or over 57 59 within or if drop false exit then
-    (d-x86?) if drop true exit then
-    dup 7 9 within over 40 46 within or swap 56 = or 0= ;
+    16 + c@  dup 0= over 32 = or over 57 59 within or if drop false else drop true then ;
 : (nt>copy) ( nt -- u )                     \ bytes a reference copies, or 0
     (nt>xtf) dup 12 + w@ $FFFF <>  over (d-kept?) or if drop 0 else 18 + c@ then ;
 : (nt>form) ( nt -- addr )                  \ where the bytes to copy start

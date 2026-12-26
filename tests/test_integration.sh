@@ -9124,7 +9124,7 @@ dis dup" | grep -q 'x20' && dis_arm=1
     dis_o() { if [ "$OPT_MODE" = "off" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
     hw_check "dis names each primitive that was copied" \
         "$(dis_names "negate invert q abs s>d >r [ ] r> 2/ v")"  \
-        "$(dis_o "$(dis_a '\ q \ s>d \ r> \ v ' '\ negate \ invert \ q \ abs \ s>d \ >r \ r> \ 2/ \ v ')" \
+        "$(dis_o '\ q \ s>d \ r> \ v ' \
             '\ negate \ invert \ q \ abs \ s>d \ >r \ r> \ 2/ \ v ')"
     hw_check "dis names the stack words where they are called" \
         "$(dis_names "dup swap over nip q rot 2drop @ * + 1+ = drop v")"  \
@@ -13104,13 +13104,12 @@ section "Tail Calls: What Gets Compiled"
 # in place, so there are none here: iv, du, mi and dr are words that call them. The
 # `[ ]` in each keeps it from being compiled in place itself. Two numbers in a row are
 # pushed in 5 bytes less than one by one on x86-64, and on ARM64 in one instruction less,
-# which is allowed for: tj_push2. In front of `do` they are not pushed at all on x86-64:
-# tj_do.)
+# which is allowed for: tj_push2. In front of `do` they are not pushed at all: tj_do.)
 case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
-tj_do=30; [ $wk_arch = arm64 ] && tj_do=1
+tj_do=30; [ $wk_arch = arm64 ] && tj_do=5
 tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=1
 tj_pre=': p [ ] 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : iv [ ] invert ; : du [ ] dup ; : mi [ ] 1- ; : dr [ ] drop ;
@@ -14070,7 +14069,7 @@ wcode '5 < [ ] if then'       "498b07 4983fe05 410f9cc6 450fb6f6 49f7de 4d85f6 4
 # `of` is `over = if drop`, with a drop and a compare and branch laid down in place.
 wcode 'case of endof endcase' \
     "498b4708 4d3b37 4d8b37 4d8d7f08 0f850c000000 4d8b37 4983c708 e907000000 4d8b37 4983c708" \
-    "f940067f f9400261 eb01029f f8408674 54000061 f8408674 14000002 f8408674"
+    "f940067f f8408661 eb01029f aa0103f4 54000061 f8408674 14000002 f8408674"
 wsame() { wx "the same code: $1"  "$wc_pre
 : t1 $1 ; (code-here) ' t1 - constant #1 : t2 $2 ; (code-here) ' t2 - constant #2 ' t1 #1 ' t2 #2 compare . #1 0<> ."  "0 -1"; }
 wsame 'case 1 of 10 endof endcase'       '1 over = if drop 10 else drop then'
@@ -14274,7 +14273,7 @@ wcp=('dup 10 8' 'drop 7 4' 'swap 13 16' 'over 15 12' '+ 11 12' '- 14 12' 'negate
      'u< 14 16' 'u<= 22 16' 'u>= 17 16' 'u> 22 16' 'w@ 7 8' 'w! 19 16' 'l@ 6 8' 'l! 18 16'
      '>r 9 8' 'r> 9 8' 'r@ 11 8' '2>r 13 16' '2r> 14 16' '2r@ 20 16')
 wcp_own=' + - ! +! 2! c! * = <> < > <= >= 0= 0<> 0> and or xor rot -rot tuck 2dup u< u<= u>= u> w! l! swap 2@ abs min max lshift rshift '
-[ $wk_arch = arm64 ] && wcp_own=' + - ! +! 2! c! * = <> < > <= >= and or xor rot -rot tuck u< u<= u>= u> w! l! swap 2@ '
+[ $wk_arch = arm64 ] && wcp_own=' + - ! +! 2! c! * = <> < > <= >= and or xor rot -rot tuck u< u<= u>= u> w! l! swap 2@ min max lshift rshift '
 wcp_src="$wk_pre
 true (optimize) !"
 for w in "${wcp[@]}"; do wcp_src="$wcp_src
@@ -14405,8 +14404,8 @@ wkn "after if, and then"              'dup if 1+ then 1+'           23 20
 wkn "after a comparison and if"       '2dup < if + then'            20 24
 wkn "after while"                     'begin dup while 1- repeat'   21 16
 wkn "after until"                     'begin dup until 1-'          16 12
-wkn "in a loop, with i"               '0 do i 1+ drop loop'         52 48
-wkn "in a loop, with i written out"   '0 do i [ ] 1+ drop loop'     73 64
+wkn "in a loop, with i"               '0 do i 1+ drop loop'         52 40
+wkn "in a loop, with i written out"   '0 do i [ ] 1+ drop loop'     73 56
 wkn_dir="$(mktemp -d)"
 printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "$wkn_dir/lines.fs"
 wx "is dup known to 1+: the end of a line of a file"  "$wz_pre
@@ -14516,13 +14515,16 @@ stx "four of them, and a 2@ from an address that is there twice"  'create tb 1 ,
 : t over tb @ >r tb 8 + @ >r tb 16 + @ >r tb 24 + @ >r 2@ r> r> r> r> ; tb 48 + 100 t . . . . . . . tb - . depth .'  "1 2 3 4 7 8 100 48 0"
 stx "a number of each width, and an address"  ': t 5000000000 >r -5 >r 3000000000 >r v >r [ ] r> @ . r> . r> . r> . ; t'  "40 3000000000 -5 5000000000"
 # J adds up the two cells on top of the return stack, whatever they are. On ARM64 one that
-# >R pushes takes two.
+# >R pushes takes two, and nothing is written to the second: there what J reads for two items
+# is compared.
 [ $wk_arch = x86 ] && stx "what j reads is as before"  ': a 7 >r [ ] 9 >r j r> drop r> drop ; : b 7 >r 9 >r j r> drop r> drop ;
 : c 3 1 do 2 0 do i 100 + >r j r> drop 9223372036854775807 + . loop loop ; a . b . c'  "16 16 97 98 98 99"
+[ $wk_arch = arm64 ] && stx "what j reads is what >r took last"  ': t 0 2 0 do i 5 + >r i 100 * >r j r> r> 2drop swap - loop ; t .'  "100"
 stx "the pair of a loop is above it"  ': t 7 >r 3 0 do i 1 = if unloop r> exit then loop 9 ; t . depth .'  "7 0"
 stx "leave past it"           ': t >r 9 0 do i 3 = if leave then loop r@ r> + ; 4 t .'  "8"
 # A return to what is on the return stack: the xt that the caller gave. On ARM64 a definition
-# takes two cells off for its return, so this is for x86-64.
+# takes two cells off for its return, the second the address, and >R writes only the first. So
+# this is for x86-64.
 if [ $wk_arch = x86 ]; then
 stx "exit behind >r"          ': x1 65 emit ; : t >r exit ; : u t 66 emit ; '\'' x1 u'  "AB"
 stx "the end behind >r"       ': x1 65 emit ; : t 5 swap >r ; : u t . ; '\'' x1 u'  "A5"
@@ -14552,6 +14554,12 @@ stx "locals"                  ': t {: a :} a >r a 1+ r> * ; 6 t .'  "42"
 stx "pick of each depth, behind words that move them"  ': t swap 0 pick 2 pick 4 pick + + ; 1 2 3 4 t . . . . . depth .'  "9 3 4 2 1 0"
 stx "pick past what is there" ': t 3 v ! 5 2 pick 4 v ! ; 1 t
 depth . v @ .'  "stack underflow 0 3"
+# As deep as an instruction can say, with more than that above it when it is written out. It is
+# past the end of the stack, where what is there is the same for both.
+stx "pick of the deepest"     ': many 0 do i loop ; : sum + + + + + + + ;
+(optimize) @ 0 (optimize) ! : a 4095 pick 5 6 7 8 9 10 11 sum ; : b drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
+(optimize) ! : c 4095 pick 5 6 7 8 9 10 11 sum ; : d drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
+variable s 900 many a s ! c s @ = . b s ! 5 5 d s @ = . depth .'  "-1 -1 898"
 stx "pick behind a load, and both of them bad"  ': t 0 @ 3 pick ; 1 t'  "invalid memory address"
 stx "pick of an item that is worked out"  ': t + dup 1+ 1 pick over 2 pick * ; 3 4 t . . . . depth .'  "64 7 8 7 0"
 stx "a loop from numbers, items and cells"  ': a 3 0 do i . loop ; : b 0 do i . loop ; : c do i . loop ; : d swap do i . loop ;
@@ -14586,11 +14594,11 @@ variable v
 EOT
 printf ': open 5 >r 6\n  dup +\n' > "$st_dir/open.fs"
 printf ': bad 5 >r\n  6 dup nosuchword\n ;\n' > "$st_dir/bad.fs"
-printf ': t over\n( here )\n\n+ ; (code-here) '"\\'"' t - : u over + ; (code-here) '"\\'"' u - '"$([ $wk_arch = x86 ] && echo = || echo '>')"' .\n' > "$st_dir/same.fs"
+printf ': t over\n( here )\n\n+ ; (code-here) '"\\'"' t - : u over + ; (code-here) '"\\'"' u - = .\n' > "$st_dir/same.fs"
 stx "what waits at the end of a line of a file"  "include $st_dir/lines.fs
 drop w
 v @ ."  "14 3 -5 invalid memory address 1"
-wx "...is compiled as if it were one line, on x86-64"  "true (optimize) !
+wx "...is compiled as if it were one line"  "true (optimize) !
 include $st_dir/same.fs"  "-1"
 wx "...and is written out behind the last line of a text"  "variable a
 : m s\" dup 1+\" (evaluate-lines) (code-here) a ! ; immediate
@@ -14634,15 +14642,15 @@ wcode 'swap 5 < if then'          "498b4708 49833f05 4d8d7f08 0f8d00000000"  "f9
 # On ARM64 a branch tests a register itself, if that is not written over in front of it.
 wcode 'dup 0= if 1+ then'         "498b07 4d85f6 0f8504000000 4983c601"  "f940027f b5000054 91000694"
 wcode '2dup - if drop then'       "498b4708 498b37 492bf6 4885f6 0f8407000000 4d8b37 4983c708" \
-    "f940067f f9400261 cb140021 b4000041 f8408674"
+    "f940067f f9400261 cb140022 b4000042 f8408674"
 wcode '2dup * dup if 1+ then'     "498b4708 498b37 490faff6 4885f6 4d8d7ff8 4d8937 4c8bf6 0f8404000000 4983c601" \
-    "f940067f f9400261 9b147c21 f81f8e74 aa0103f4 b4000041 91000694"
+    "f940067f f9400261 9b147c22 f81f8e74 aa0203f4 b4000042 91000694"
 # There are too few registers free for the last one. Everything is written out in front of it.
 wcode 'tuck * 2dup + 2dup + 2dup + 2dup + 2dup + over @ 1+' \
     "498b4708 498b37 490faff6 498bfe 4803fe 4c8bc6 4c03c7 4c8bcf 4d03c8 4d8bd0 4d03d1 4983ef20 4d897720 49897718
      49897f10 4d894708 4d890f 4d8bf2 498b37 4903f6 498b3e 4983ef10 4d897708 498937 4c8d7701" \
     "f940067f f9400261 9b147c21 8b010282 8b020023 8b030044 8b040065 a9bd1664 a9010e64 a9020662 f9001a74 aa0503f4
-     f9400261 8b140034 f9400661 f9400021 f9000274 91000434"
+     f9400261 8b140034 f9400661 f9400022 f9000274 91000454"
 # Two cells beside each other are loaded or stored by one instruction there.
 wcode '2dup'                      "498b4708 4983ef10 4d897708 498b4710 498907"  "f940067f f9400269 a9bf5269"
 wcode '2dup 5'                    "498b4708 4983ef18 4d897710 498b4718 49894708 4d8937 41be05000000" \
@@ -14656,12 +14664,11 @@ wcode 'dup 2 < if drop 1 else dup 1- recurse swap 2 - recurse + then' \
     "f940027f f1000a9f 5400006a d2800034 1400000d
      f940027f f81f8e74 d1000694 97fffff7
      f940067f f9400261 f9000274 d1000834 97fffff2 f940067f f8408661 8b140034"
-# The return stack: x86-64 pushes nothing if the item comes back in the same block. The first is
-# the inner loop of a matrix multiplication without its loop, and has 11 instructions there.
+# The return stack: nothing is pushed if the item comes back in the same block. The first is
+# the inner loop of a matrix multiplication without its loop, and has 11 instructions.
 wcode '>r over @ over @ * r> + >r swap cell+ swap 800 + r>' \
     "498b37 498b4710 498b7f08 4c8b07 4c8b0e 4d0fafc1 4d03f0 488d4708 49894708 488d8620030000 498907" \
-    "f81f0ff4 f8408674 f940067f f9400261 f9400021 f9400282 f81f8e74 9b027c34 f81f8e74 f84107f4 f8408661 8b140034
-     f81f0ff4 f8408674 f9400261 91002029 f9000269 910c8294 f81f8e74 f84107f4"
+    "f9400261 f9400a7f f9400662 f9400043 f9400024 9b047c63 8b140074 910c8029 f9000269 91002049 f9000669"
 wcode '>r' \
     "4156 4d8b37 4983c708" \
     "f81f0ff4 f8408674"
@@ -14670,36 +14677,34 @@ wcode '>r exit' \
     "f81f0ff4 f8408674 a8c17bfd d65f03c0"
 wcode 'swap >r + r@ [ ] r>' \
     "498b4708 498b4710 4d037708 41ff37 4d897708 4d8b37 4983c708 4983ef08 4d8937 415e" \
-    "f940067f f940026c f9000274 aa0c03f4 f81f0ff4 f8408674 f940067f f8408661 8b140034 f81f8e74 f94003f4 f81f8e74
-     f84107f4"
+    "f940067f f9400a7f f9400661 8b140034 f9400269 f81f0fe9 f9000674 f8408674 f81f8e74 f84107f4"
 # PICK takes the item from where it is, and a shift or a MIN has it for an operand.
 wcode '3 pick +' \
     "498b4718 4d037710" \
-    "f9400e7f f81f8e74 f9400e74 f8408661 8b140034"
+    "f9400e7f f9400a61 8b010294"
 wcode 'over pick' \
     "498b4708 4983ef08 4d8937 4d8b7708 4b8b44f708 4f8b34f7" \
     "f940067f f81f8e74 f9400674 91000689 f8697a7f f8747a74"
 wcode 'swap negate' \
     "498b4708 498b37 48f7de 4d8937 4c8bf6" \
-    "f940067f f940026c f9000274 aa0c03f4 cb1403f4"
+    "f940067f f9400261 f9000274 cb0103f4"
 wcode 'abs' \
     "498b07 498bc6 48f7d8 4c0f49f0" \
     "f940027f f100029f da94a694"
 wcode '2dup min max' \
     "498b4708 498b37 493bf6 490f4ff6 4c3bf6 4c0f4cf6" \
-    "f940067f f9400269 a9bf5269 f8408669 eb14013f 9a94d134 f8408669 eb14013f 9a94a134"
+    "f940067f f9400261 eb14003f 9a94d022 eb02029f 9a82a294"
 wcode 'lshift' \
     "498b4708 498bce 4d8b37 49d3e6 4983c708" \
-    "f940067f f8408669 9ad42134"
+    "f940067f f8408661 9ad42034"
 # The two bounds of a loop: a register that is only theirs, or a number that is never pushed.
 wcode '0 do loop' \
     "498bf6 4d8b37 4983c708 b800000000 483bf0 0f841c000000 55 53 488bee 480fbafd3f 488bd8 4829eb 4883c301
      0f81f6ffffff 5b 5d" \
-    "f81f8e74 d2800014 aa1403e9 a8c1526a eb0a013f 540000e0 a9bf73fb d241015c cb1c013b b100077b 54ffffe7 a8c173fb"
+    "aa1403e1 f8408674 eb0103ff 540000e0 a9bf73fb d241003c cb1c03fb b100077b 54ffffe7 a8c173fb"
 wcode '2dup do loop' \
     "498b4708 498b37 498bfe 483bf7 0f841c000000 55 53 488bee 480fbafd3f 488bdf 4829eb 4883c301 0f81f6ffffff 5b 5d" \
-    "f940067f f9400269 a9bf5269 aa1403e9 a8c1526a eb0a013f 540000e0 a9bf73fb d241015c cb1c013b b100077b 54ffffe7
-     a8c173fb"
+    "f940067f f9400261 aa1403e2 eb01005f 540000e0 a9bf73fb d241003c cb1c005b b100077b 54ffffe7 a8c173fb"
 # The inner loop of a bubble sort: six instructions round it, and ten if it swaps. ARM64
 # adds the index up for each pair, and that makes six and ten too.
 wcode 'do i 2@ > if i 2@ swap i 2! then 8 +loop' \
