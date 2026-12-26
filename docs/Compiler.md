@@ -1103,7 +1103,7 @@ place between a compare and its jump as well.
   takes what is on the return stack.
 - **`2>r` `2r>` `2r@` are always copies.** What is held is written out in front of them.
 - **Four can be held** (`MAX_HELD`). A fifth `>r` has everything written out first.
-- **The probe of `>r`** is that of `drop`: `lay_probe`, or the load of the new top.
+- **The probe of `>r`** is the load of the new top, as that of `drop` is.
 - **`j` and `unloop` read the return stack** and are immediate words, so all of it is there.
 
 #### Writing Out
