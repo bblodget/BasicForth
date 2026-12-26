@@ -100,16 +100,15 @@ names: 27 bytes at 0046A9A0 (dictionary)
 ```
 
 **That is only for the words whose copy is laid down as it is.** `dup` `swap` `+`
-`*` `@` `<` and the others that work on items in registers (see "Items in Registers" there),
-which on x86-64 are `negate` `abs` `min` `2/` `>r` and their like as well,
-have no code of their own to look for: what they compile to depends on where their operands
+`*` `@` `<` `negate` `min` `>r` and the others that work on items in registers (see "Items in
+Registers" there) have no code of their own to look for: what they compile to depends on where their operands
 are, and a stack word mostly compiles to nothing. So `sq` above is a probe and a multiply of the
 top register by itself, with no name.
 
 Some things follow from the way names are found:
 
-- **Other code with the same bytes gets the name.** `0 swap -` compiles to a `neg` on ARM64,
-  and is shown as `\ negate`.
+- **Other code with the same bytes gets the name.** On ARM64 `dup 0<` compiles to just what
+  `s>d` is, and is shown as `\ s>d`.
 - **`i` and `j` are named like a copied primitive,** though they are not on that list:
   `i` adds the two registers of the loop, `j` the two cells on top of the return stack, and
   `r@` copies the first of those. The code of `do`, `loop`, `leave` and `unloop` has no name.

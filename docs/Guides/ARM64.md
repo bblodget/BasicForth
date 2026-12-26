@@ -72,7 +72,7 @@ restore the callee-saved register you borrow.
 in a definition, between two calls or branches (`help arm64-stack`).
 `X23`–`X26` are callee-saved but *not* reserved: they are in live scratch
 use throughout `core.s`, borrowed by whichever primitive needs them and
-saved on entry — `X23`/`X24` are pushed as a pair at 32 sites.
+saved on entry — `X23`/`X24` are pushed as a pair at some 40 sites.
 
 **`X27` and `X28` hold the index of a loop,** the innermost `do` loop that is
 running, in whichever word that is. The index is their sum. `do` saves both and
@@ -241,6 +241,22 @@ And this is `: s  swap 2 - ;`:
 In front of a call or a branch everything is where it belongs: the top in `x20` and the
 others in memory.
 
+**`>r` and its `r>` are not in the listing either,** if there is no call or branch between them.
+The item stays where it was. This is `: k  swap >r 1+ r> * ;`:
+
+    ldr xzr, [x19, #8]         // are there two?
+    ldr x1, [x19], #8          // the one that is put aside
+    add x20, x20, #0x1         // 1+
+    mul x20, x20, x1           // times that
+
+With a call between them it is a store in front of the call, `str x9, [sp, #-16]!`, and behind it
+`r>` is
+
+    str x20, [x19, #-8]!       // room for one more
+    ldr x20, [sp], #16
+
+An item takes 16 bytes of the return stack, since `sp` has to stay a multiple of that.
+
 **Two cells beside each other** are loaded by one `ldp` or stored by one `stp`, whose first
 register is the one at the lower address. The last instruction that has to do with a cell
 moves `x19` as well, if it can: `ldr x1, [x19], #8`.
@@ -286,14 +302,14 @@ subroutine. There is no inner interpreter and no dispatch loop:
 The `\ clip` is `dis` reverse-mapping the target through the dictionary —
 `objdump` supplies the address, BasicForth supplies the name.
 
-**A short primitive is not called.** Its own instructions are copied into the
-definition, and `dis` puts its name beside the first of them:
+**A short primitive is not called.** Its own instructions are in the definition. If they are
+copied as they are, `dis` puts the primitive's name beside the first of them:
 
-    ldr xzr, [x19]  \ negate
-    neg x20, x20
+    str x20, [x19, #-8]!  \ s>d
+    asr x20, x20, #63
 
-A word such as `+` or `dup` works on items wherever they are, as above, and has no name in
-the listing.
+A word that takes its operands from wherever they are, such as `+`, `@`, `<` or `negate`, has no
+instructions that are always the same, and so no name in the listing.
 
 **A short word of your own is not called either.** If it is made of no more than eight
 numbers and words, with no `if`, loop, local or string in it, what it is made of is compiled
@@ -334,11 +350,15 @@ If the flag is in a register that is not needed for the stack, one instruction d
 `dup if` is a `cbz x20`, which compares with zero and branches.
 
 `do`/`loop` keeps the index in two registers, `x27` and `x28`, whose sum it is. What
-they held goes on the return stack, for the loop around this one:
+they held goes on the return stack, for the loop around this one. The limit is in `x11` here
+and the start in `x10`, as in `10 1 do`. If they were worked out or are on the stack, they come
+from there:
 
+    cmp x10, x11               // the same? Then no round at all
+    b.eq 0x46caec
     stp x27, x28, [sp, #-16]!              // the loop around it
-    eor x28, x10, #0x8000000000000000      // from the limit
-    sub x27, x9, x28                       // from the index
+    eor x28, x11, #0x8000000000000000      // from the limit
+    sub x27, x10, x28                      // from the index
     str x20, [x19, #-8]!       // i: make room
     add x20, x27, x28          // ...and get it
     ...

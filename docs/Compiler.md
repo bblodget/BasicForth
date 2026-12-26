@@ -242,9 +242,7 @@ Most of the words below take their operands from
 copy is what these are:
 
 - `s>d` `um*` `m*` `2>r` `2r>` `2r@`, and `pick` when the number on top is not known;
-- on x86-64 `r>` and `r@`, when [nothing that `>r` took is held](#items-on-the-return-stack);
-- on ARM64 `>r` `r>` `r@` `negate` `invert` `abs` `min` `max` `2/`, and `lshift` and `rshift`
-  when the count is not known.
+- `r>` and `r@`, when [nothing that `>r` took is held](#items-on-the-return-stack).
 
 The bytes come from the primitive itself, in the running binary. There is no
 second version of it to keep in step, so a copy does what a call does, down to
@@ -579,7 +577,7 @@ results of the words that work on them, are in the same queue: see
 If the next word can use none of it, what waits is written out: the stack is what it would
 have been.
 
-What waits is a queue of up to eight items (`wait_items`), oldest first. (On x86-64 what
+What waits is a queue of up to eight items (`wait_items`), oldest first. (What
 `>r` has taken [waits beside it](#items-on-the-return-stack).) Each is a value and a type:
 
 | Type | From | Pushed as |
@@ -609,7 +607,7 @@ the line. A value is none of them: it is the `@` of its cell. The queue is
 empty whenever anything but the interpreter's own loop runs, so a program that looks at the
 code pointer, or lays down code, sees what it would have seen without a queue.
 
-On x86-64 the end of a line in a file is no such place: nothing runs between it and the
+The end of a line in a file is no such place: nothing runs between it and the
 next one. A block goes on there, and a definition compiles the same however it is broken into
 lines. `walk_lines` has everything written out behind the last line, or the one with an error in
 it. A line that is typed, and the text of an `evaluate`, end with it.
@@ -618,15 +616,14 @@ it. A line that is typed, and the text of an `evaluate`, end with it.
 |---|---|
 | the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `leave` `unloop` `j` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
 | the outer interpreter, before a local | reading one |
-| the outer interpreter, at the end of a line, but on x86-64 not of one in a file | what runs between lines |
+| the outer interpreter, at the end of a line, but not of one in a file | what runs between lines |
 | `compile_ref` | calls, copied primitives, deferred words, `does>` words that are called. Not a short word or the code after a `does>`: what it is made of comes through here itself |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
 Eighteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
-`do` and `?do` [take the limit and the start](#the-bounds-of-a-loop) on x86-64, and on ARM64
-write out all of it.
+`do` and `?do` [take the limit and the start](#the-bounds-of-a-loop), and write out the rest.
 `i` joins the queue. `of` compiles `over = if drop` as if
 it were typed. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `case` `(` and `\`
 either add an item or have nothing to do with the code, so `5 ( five ) +` is still
@@ -833,10 +830,10 @@ x86-64                               ARM64
 | `!` and its kin, with `i` for the value: `i v !`, `i to u` | the sum in a scratch register, and the store |
 
 `dup` and the other stack words
-move or copy the item as it is, and a shift has the sum made in a register. On x86-64 so do
-`negate` `invert` `abs` `2/` `min` and `max`, and `>r` takes it as it is.
-Any other word has it written out, as the push of the sum. That goes for `pick`, whose short
-form holds a number, and on ARM64 for a word such as `negate`, which then works on the top item.
+move or copy the item as it is, and so does `>r`. A shift has the sum made in a register, and
+so have `negate` `invert` `abs` `2/` `min` and `max`.
+Any other word has it written out, as the push of the sum. That goes for `pick` with an index
+on top, since its short form holds a number.
 
 - **It is not known.** `known_fold` leaves alone what has an index among its operands.
 - **It is the index of the loop that is running there.** Everything that changes the two
@@ -935,28 +932,32 @@ leads to.
 
 #### The Bounds of a Loop
 
-**On x86-64 `do` and `?do` take the limit and the start from where they are** (`compile_do`).
-Each goes to a register that nothing else is in, not R14, or if it is known or an index it is
-made in RDX or RAX. What is under them is written out, and the loop starts from the two registers.
-This is all of `0 do` with only the limit on the stack:
+**`do` and `?do` take the limit and the start from where they are** (`compile_do`).
+Each goes to a register for items, not the one of the top, or if it is known or an index it is
+made in RDX or RAX, or in X11 or X10. What is under them is written out, and the loop starts from
+the two registers. This is all of `0 do` with only the limit on the stack:
 
 ```
-  mov  %r14,%rsi             \ the limit
-  mov  (%r15),%r14           \ what was under it. This is the probe too
+x86-64                               ARM64
+  mov  %r14,%rsi                       mov  x1, x20               \ the limit
+  mov  (%r15),%r14                     ldr  x20, [x19], #8        \ what was under it, and the probe
   add  $8,%r15
-  mov  $0,%eax               \ the start
-  cmp  %rax,%rsi
-  je   ...                   \ no round at all
-  push %rbp                  \ the loop around it
+  mov  $0,%eax                                                    \ the start
+  cmp  %rax,%rsi                       cmp  xzr, x1
+  je   ...                             b.eq ...                   \ no round at all
+  push %rbp                            stp  x27, x28, [sp, #-16]! \ the loop around it
   push %rbx
-  mov  %rsi,%rbp
+  mov  %rsi,%rbp                       eor  x28, x1, #0x8000000000000000
   btc  $63,%rbp
-  mov  %rax,%rbx
+  mov  %rax,%rbx                       neg  x27, x28
   sub  %rbp,%rbx
 ```
 
+ARM64 has a 0 in `XZR`. It keeps the registers of the two in `lay_keep` while the rest is written
+out, so that nothing else goes there. On x86-64 each has its register to itself.
+
 If nothing waits, or without optimizations, the two come off the stack
-([Conditionals.md](Conditionals.md#counted-loops)). They do on ARM64.
+([Conditionals.md](Conditionals.md#counted-loops)).
 
 ### Items in Registers
 
@@ -1046,13 +1047,13 @@ taken keeps its register for as long as it is held.
 | `+` `-` with a number or an address, `1+` `1-` `cell+` | add it to the value of the item |
 | `+` `-` `*` `and` `or` `xor` | on x86-64 one instruction on the register of an operand that nothing else is in, or on a copy. On ARM64 one that has its result in a register of its own |
 | `cells` `2*`, `lshift` `rshift` by a number | a shift there |
-| `lshift` `rshift` by an item, x86-64 | the count goes to RCX, and a shift there |
-| `negate` `invert` `2/`, x86-64 | one instruction there |
-| `abs`, x86-64 | a copy in RAX, a `neg` of that and a `cmovns` |
-| `min` `max`, x86-64 | a compare and a `cmovg` or `cmovl` |
-| `pick` with a number in front, x86-64 | a probe of the cell the item was in, and a copy like that of `over` |
-| `>r` `r>` `r@`, x86-64 | [move or copy the item, and lay down nothing](#items-on-the-return-stack) |
-| `do` `?do`, x86-64 | [take the two bounds](#the-bounds-of-a-loop), and end the block |
+| `lshift` `rshift` by an item | on x86-64 the count goes to RCX, and a shift there. On ARM64 one instruction |
+| `negate` `invert` `2/` | one instruction there |
+| `abs` | on x86-64 a copy in RAX, a `neg` of that and a `cmovns`. On ARM64 a `CMP` and a `CNEG` |
+| `min` `max` | a compare, and a `cmovg` or `cmovl`, or a `CSEL` |
+| `pick` with a number in front | a probe of the cell the item was in, and a copy like that of `over`. On ARM64 it is loaded at once if it is more than 3900 deep (`PICK_NEAR`), with everything written out first |
+| `>r` `r>` `r@` | [move or copy the item, and lay down nothing](#items-on-the-return-stack) |
+| `do` `?do` | [take the two bounds](#the-bounds-of-a-loop), and end the block |
 | `@` `c@` `w@` `l@` `2@` | a load, into the register of the address if nothing else is in that |
 | `!` `c!` `w!` `l!` `+!` `2!` | the store, with a number in the instruction |
 | the comparisons | [wait for a branch](#a-comparison-and-its-branch) with their operands where they are |
@@ -1071,7 +1072,8 @@ of these. Every other word has all of it written out first.
   push, a load and a call.
 - **On ARM64 the last result is taken back** (`lay_result_at`). If the last instruction before
   the writing out worked out what is now the top, and nothing else has a use for the register,
-  it is laid down again at the end, with X20 for its result.
+  it is laid down again at the end, with X20 for its result. The load of a new top that is the
+  probe of `>r` is taken back in the same way (`cell_take_back`).
 - **A fault ends the block with nothing on the stack,** as a stack underflow does, so what was
   not written out yet cannot be seen.
 - **A program that reaches into the stack by address** sees what is written out, and that is
@@ -1079,25 +1081,28 @@ of these. Every other word has all of it written out first.
 
 #### Items on the Return Stack
 
-**On x86-64 what `>r` takes is held** and not pushed. `r>` takes back the last one that is held,
+**What `>r` takes is held** and not pushed. `r>` takes back the last one that is held,
 and `r@` copies it. If the pair is in one block nothing goes to the return stack at all:
 
 ```
 : k ( a b -- n )  swap >r 1+ r> * ;
-  mov  8(%r15),%rax    \ probe
-  add  $1,%r14
-  imul (%r15),%r14
+x86-64                               ARM64, between STP and LDP
+  mov  8(%r15),%rax                    ldr xzr, [x19, #8]    \ probe
+                                       ldr x1, [x19], #8
+  add  $1,%r14                         add x20, x20, #1
+  imul (%r15),%r14                     mul x20, x20, x1
   add  $8,%r15
 ```
 
 `wait_held` counts them. They are entries like those of the queue, in front of it, the newest
-beside it, so that what looks for the items that are in a register looks at them too (`items_all`).
+beside it, so that what looks for the items that are in a register looks at them too (`items_all`,
+or on ARM64 the macro `ITEMS_ALL`).
 
-**`wait_write` pushes them** (`lay_held`), the oldest first, before it moves R15 or stores
-anything. So at every boundary the return stack is what it always is: at a call, for a `throw`
+**`wait_write` pushes them** (`lay_held`), the oldest first, before it moves DSP or stores
+anything. On ARM64 each takes the 16 bytes that `>r` gives it, so SP stays aligned. So at every boundary the return stack is what it always is: at a call, for a `throw`
 and its `catch`, for a `>r` whose `r>` is on the other side of an `if`, and at `exit`, where
 what `>r` took may be the return address. A push changes no flags, so that goes for the
-place between a compare and its jump as well.
+place between a compare and its branch as well.
 
 - **`r>` or `r@` with none held** has the rest written out and is a copy of the primitive, which
   takes what is on the return stack.
@@ -1113,8 +1118,8 @@ item from how many there are: the newest goes to the top register and the one un
 cell above the others. An item that is in its place already is left alone, so in `over +` nothing is
 stored.
 
-1. The comparison that waits is made a flag. On x86-64 the load that waits is laid down and what
-   `>r` has taken is pushed, and on ARM64 the last result is taken back if it can be.
+1. The comparison that waits is made a flag. On x86-64 the load that waits is laid down, and on
+   ARM64 the last result is taken back if it can be. What `>r` has taken is pushed.
 2. If there are more items than were taken, DSP moves down. If there are fewer, it moves up at the
    end, so nothing is ever below it.
 3. Each item goes to its place as soon as no other is still to be read from there. A cell goes
@@ -1147,7 +1152,7 @@ a copied primitive, a branch and a place where one lands, an immediate word but 
 eighteen, a local, and the end of a line. Besides those
 
 - `if` `while` and `until` write out what is under their operands, between the compare and the
-  jump, and so do `do` and `?do` on x86-64, in front of the compare;
+  jump, and so do `do` and `?do`, in front of the compare;
 - a word has everything written out first if eight items wait, or if too few of the
   registers for items are free (`wait_ready`): fewer than three on ARM64, and on x86-64 fewer than
   two that are not R14, or three for `2@`. On ARM64 that goes for 128 items that have come
@@ -1187,6 +1192,7 @@ full nor short of registers. The routine
 | `item_rm`, `item_rn` | X2 = a register with it for an operand: the one it is in, or X4 with a number, an address or an index made there. `item_rm` gives XZR for a 0 |
 | `reg_new` | X2 = a register that is free |
 | `item_in` | says that it is now in X2 |
+| `two_registers` | for the two items at X23: their registers go into the instruction in W5 |
 | `lay_over` | the instruction in W5, but for the register of its result. That is a new one, and an item in place of the X6 newest |
 | `lay_mem`, `lay_base` | the load or store in W4 at what the item is the address of, or a register and an offset for that |
 
@@ -1548,11 +1554,11 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `tail_self_count`, `tail_self_sites` | each `recurse exit` in the definition, at most 16 (`MAX_SELF_EXITS`) |
 | `wait_count`, `wait_items` | what is waiting to be compiled: at most 8 (`MAX_WAITING`), each a value and a type |
 | `wait_taken`         | how many items of the stack are in the queue, or used up |
-| `wait_held`          | x86-64: how many items `>r` has taken, at most 4 (`MAX_HELD`). They are in front of `wait_items` |
+| `wait_held`          | how many items `>r` has taken, at most 4 (`MAX_HELD`). They are in front of `wait_items` |
 | `wait_compare`, `wait_need` | the `K_` code of the comparison that waits, and how many items it has to probe for |
 | `lay_bias`           | while items are written out, how far DSP has moved |
 | `wait_late`, `wait_late_reg`, `wait_late_item`, `lay_flags` | x86-64: the load that waits, its opcode, where to, and where from, and that the flags are kept while items are written out |
-| `lay_cell_at`, `lay_result_at`, `lay_result_reg`, `lay_keep` | ARM64: the last instruction that has to do with a cell, the end of the last result and its register, and a register that is still to be tested |
+| `lay_cell_at`, `lay_result_at`, `lay_result_reg`, `lay_keep` | ARM64: the last instruction that has to do with a cell, the end of the last result and its register, and which registers are still wanted when all is written out, a bit each |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |

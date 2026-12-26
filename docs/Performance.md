@@ -269,8 +269,8 @@ the time.
 
 - **A call or a branch puts everything back on the stack.** The items that a run of
   words works on are in registers, and in front of a call, a branch or a primitive that
-  is copied as it is, they go where the stack convention has them. On ARM64 that goes for `>r` and
-  `r>` too. On x86-64 a `>r` and an `r>` with neither between them cost nothing.
+  is copied as it is, they go where the stack convention has them. A `>r` and an `r>` with none of
+  these between them cost nothing.
 - **A branch and a call make the compiler forget what is on the stack.** After either, the
   next word that works on the top item looks again whether it is there.
 - **A colon word with control flow, a local or a string in it is always called,** however
