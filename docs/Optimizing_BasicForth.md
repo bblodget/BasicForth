@@ -90,7 +90,7 @@ that commit again; the others were saved when the step merged.
 | 22. `i` with a scale and an offset | 24.0 | 12.6 | 1.8 | 17 | 8.2 | 15.4 | 118 |
 | 23. Items in registers in a block | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
 | 24. `>r`, `pick` and loop bounds in a block | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
-| 25. Items carried round a loop (x86-64) | 19.7 | 8.3 | 0.49 | 10.5 | 3.6 | 11.4 | 89 |
+| 25. Items carried round a loop | 19.7 | 8.3 | 0.49 | 10.5 | 3.6 | 11.4 | 89 |
 | Of v0.24.0 | 0.19 | 0.05 | 0.02 | 0.02 | 0.04 | 0.02 | 0.05 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
@@ -118,10 +118,11 @@ before step 14 there, so its row is first.
 | 22. `i` with a scale and an offset | 102 | 114 | 14.6 | 187 | 40 | 84 | 599 |
 | 23. Items in registers in a block | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
 | 24. `>r`, `pick` and loop bounds in a block | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
-| Of v0.24.0 | 0.27 | 0.16 | 0.08 | 0.10 | 0.13 | 0.05 | 0.11 |
+| 25. Items carried round a loop | 78 | 71 | 2.1 | 100 | 23 | 62 | 411 |
+| Of v0.24.0 | 0.26 | 0.12 | 0.04 | 0.10 | 0.13 | 0.05 | 0.11 |
 
-The laptop ended at 0.02 to 0.19 of its starting times and the Pi at 0.05
-to 0.27. `fib` on the laptop has had the same instructions since step
+The laptop ended at 0.02 to 0.19 of its starting times and the Pi at 0.04
+to 0.26. `fib` on the laptop has had the same instructions since step
 24; it measured 20 ms on the day of step 25, before and after it, with
 the code at another address. Step 7 did most of it on the laptop and step 13 on the Pi. On
 the laptop step 13 made four programs faster and one slower, and step 14
@@ -1248,7 +1249,8 @@ four of those loads and stores of two addresses. Kernels written by hand
 with the items left in registers ran in 0.76 of the time for the sieve
 and 0.81 for `matrix` on the laptop, and 0.78 and 0.53 on the Pi.
 
-x86-64 went in first. ARM64 compiles these loops as before, and is next.
+x86-64 went in first and ARM64 the same day, built from the design that
+the x86-64 step wrote down.
 
 - **The body is compiled twice.** Which cells it reads and changes is
   not known before its end. So it is compiled as any other code first,
@@ -1274,12 +1276,24 @@ x86-64 went in first. ARM64 compiles these loops as before, and is next.
 - **If the second time runs out of registers,** what was noted is
   compiled a third time as plain code, the same bytes as the first.
 
-The inner loop of the sieve is three instructions a round, and that of
-`matrix` the kernel's eight:
+Where ARM64 differs:
 
-    movb $0x0,(%rbx,%rbp,1)      \ 0 i c!
-    add  %r14,%rbx               \ dup +loop
-    jno  head
+- **Two loads side by side in front of the loop are one `ldp`,** and two
+  stores behind it one `stp`.
+- **The step is an operand of `adds`:** a register, or a number of 12
+  bits. Anything else is made in X10 first.
+- **A circle of registers is broken through X12,** where x86-64 uses
+  RDX.
+- **Five cells to load is the limit there too,** though it has two
+  registers more: a word wants three of them free.
+
+The inner loop of the sieve is three instructions a round on both, where
+it was eight on x86-64 and six on ARM64, and that of `matrix` the
+kernel's eight:
+
+    movb $0x0,(%rbx,%rbp,1)      strb wzr, [x27, x28]    \ 0 i c!
+    add  %r14,%rbx               adds x27, x27, x20      \ dup +loop
+    jno  head                    b.vc head
 
 | Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
@@ -1288,28 +1302,41 @@ The inner loop of the sieve is three instructions a round, and that of
 | Ratio | 0.97 | 0.87 | 0.70 | 1.02 | 1.13 | 0.96 | 1.02 |
 | The kernel said | | 0.76 | 0.81 | | | | |
 
+| Pi 400, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 77 | 95 | 4.6 | 101 | 22 | 62 | 412 |
+| After | 78 | 71 | 2.1 | 100 | 23 | 62 | 411 |
+| Ratio | 1.01 | 0.75 | 0.45 | 0.98 | 1.03 | 1.00 | 1.00 |
+| The kernel said | | 0.78 | 0.53 | | | | |
+
 Medians of three runs of each build in turn.
 
-- **The sieve and `matrix` are the two that changed.** `matrix` gained
-  more than its kernel said and the sieve less. The three runs of
-  `matrix` went from 0.65 to 0.69 before and from 0.48 to 0.64 after.
+- **The sieve and `matrix` are the two that changed,** on both machines.
+  On the laptop `matrix` gained more than its kernel said and the sieve
+  less; its three runs of `matrix` went from 0.65 to 0.69 before and
+  from 0.48 to 0.64 after. On the Pi both gained a little more than
+  their kernels said, and no run after overlapped one before.
+- **The Pi gained more, as the kernels said it would.** A store to the
+  stack and the load of it back cost more there (step 13).
 - **`mandel` has the same instructions at the same addresses in both
   builds.** Run 200 times in one process it took 3.5 ms a run in each,
   and one process of six took 3.8. The 3.1 and 3.6 of the table are
   that spread between processes.
-- **`core.fs` compiles to 79156 bytes of code, as before:** one of its
-  30 loops is compiled this way. The compiler itself is 2088 bytes
-  longer.
+- **`core.fs` compiles to 79156 bytes of code on x86-64 and 73708 on
+  ARM64, as before:** one of its 30 loops is compiled this way. The
+  compiler itself is 2088 bytes longer on x86-64 and 2240 on ARM64.
 - **A caught Ctrl-C finds other items under its -28:** those from
   before the loop, where it found those of some round.
 - **`begin` loops carry nothing.**
 
 The generator got two new kinds, loops whose body is one block and the
 same with too few items or a bad address. The worker ran 1.4 million
-definitions with the optimizations on and off, and the conductor
-840,000 more with other seeds, 600,000 of them the two new kinds. No
-difference. Four guards in the new code are caught by no test when they
-are broken on purpose (`docs/TODO.md`).
+definitions on x86-64 with the optimizations on and off, and the
+conductor 840,000 more with other seeds, 600,000 of them the two new
+kinds. On ARM64 350,000 ran under qemu and 360,000 more on the Pi. No
+difference. On x86-64 four guards in the new code were caught by no test
+when broken on purpose. The ARM64 step wrote tests for two of them, and
+argues that no program can reach the other two (`docs/TODO.md`).
 
 ## Still Open
 
