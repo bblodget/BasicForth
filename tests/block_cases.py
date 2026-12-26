@@ -7,19 +7,21 @@
 Usage: block_cases.py source <kind> [count [seed]]  > input for basicforth
        block_cases.py check <kind> [count [seed]]   < what basicforth printed
        block_cases.py show <kind> <case> [count [seed]]
-Kinds: results, deep, moves, faults
+Kinds: results, deep, moves, faults, loops, loopfaults
 
 The compiler keeps the top of the stack in registers between two boundaries, and writes it
 out at each (docs/Compiler.md). So the phrases are the words that it keeps items for, with
 numbers, variables, the index of a loop, words it knows nothing of, and boundaries between
 them, also while >R has items on the other side. `deep` has more items at once than there are
 registers, and `moves` has little more than the stack words, so that at the end every item
-goes to the place of another.
+goes to the place of another. `loops` and `loopfaults` have counted loops whose body is mostly
+one block, with addresses that go up and a step that is an item.
 
-  results, deep, moves
+  results, deep, moves, loops
                   Each phrase runs on four stacks of eight items. The whole stack that it
                   leaves, and the memory that it may write to, have to be the same.
-  faults          Each phrase runs with fewer items than it needs, or has a load from address
+  faults, loopfaults
+                  Each phrase runs with fewer items than it needs, or has a load from address
                   0 or a THROW somewhere. The message, the depth and the memory have to be the
                   same.
 
@@ -60,7 +62,8 @@ class Phrase:
         self.inputs = list(self.items)
         self.words, self.low, self.loops = [], ITEMS, 0
         size = rng.choice((2, 4, 6, 10, 16, 30)) if kind != "deep" else rng.choice((20, 40, 60))
-        self.trap = rng.randrange(size) if kind == "faults" and rng.random() < .4 else None
+        self.faults = kind in ("faults", "loopfaults")
+        self.trap = rng.randrange(size) if self.faults and rng.random() < .4 else None
         self.trapped = False
         self.block(size, 0)
         self.needs = ITEMS - self.low
@@ -343,13 +346,193 @@ class Phrase:
                 self.items.append(None)
 
 
+STEP = 1000             # an item that is the step of the loop. No address
+
+
+class Loops(Phrase):
+    """Counted loops with a body that is one block, in most of them."""
+
+    def block(self, size, nested):
+        if nested:
+            return Phrase.block(self, size, nested)
+        r = self.rng
+        for _ in range(r.randrange(4)):
+            self.plain()
+        for _ in range(r.choice((1, 1, 2))):
+            self.loop(size)
+            for _ in range(r.randrange(3)):
+                self.plain()
+
+    def address(self, at):
+        return at is not None and at != STEP
+
+    def plain(self):
+        """A word that the compiler keeps items for."""
+        r = self.rng
+        kind = r.random()
+        if kind < .12:
+            self.push_plain()
+        elif kind < .22 and self.loops:
+            what = r.choice(("i", "i 8 +", "i @", "i c@", "i +", "i !", "dup i !", "i 2@", "7 i !", "i +!"))
+            if what in ("i +", "i !", "i +!", "dup i !"):
+                a, = self.take(1)
+                if what == "dup i !":
+                    self.items.append(a)
+            self.say(what)
+            self.items += [None] * {"i 2@": 2, "i !": 0, "dup i !": 0, "7 i !": 0, "i +!": 0}.get(what, 1)
+        elif kind < .47:
+            self.stack_word(STACK + ["swap", "over", "rot", "dup"])
+        elif kind < .52 and len(self.items) > 3:
+            a, b, c, d = self.take(4)
+            self.say("2swap")
+            self.items += [c, d, a, b]
+        elif kind < .62:
+            self.take(2)
+            self.say(r.choice(BINARY + ["+", "-", "min", "max", "lshift", "rshift"] + COMPARE))
+            self.items.append(None)
+        elif kind < .74:
+            a, = self.take(1)
+            if self.address(a) and 40 <= a <= 64:
+                self.say(*r.choice((["cell+"], ["8", "+"], ["-8", "-"])))
+                self.items.append(a + 8)
+            elif r.random() < .5:
+                self.say(str(self.number()), r.choice(BINARY + ["rshift", "min", "max"] + COMPARE))
+                self.items.append(None)
+            else:
+                self.say(r.choice(UNARY + ZERO))
+                self.items.append(None)
+        elif kind < .9:
+            self.access()
+        elif kind < .94:
+            n = r.randrange(7)
+            if len(self.items) > n:
+                got = self.items[-1 - n]
+                self.say(str(n), "pick")
+                self.low = min(self.low, len(self.items) - 1 - n)
+                self.items.append(got)
+        elif kind < .97:
+            a, = self.take(1)
+            self.say(">r")
+            for _ in range(r.randrange(5)):
+                self.plain()
+            if r.random() < .3:
+                self.say("r@")
+                self.items.append(a)
+            self.say("r>")
+            self.items.append(a)
+        else:
+            self.take(1)
+            self.say("to u")
+
+    def push_plain(self):
+        r = self.rng
+        what = r.randrange(6)
+        if what < 2:
+            at = 40 + 8 * r.randrange(4)
+            self.say("mem", str(at), "+")
+            self.items.append(at)
+        else:
+            self.say(r.choice(("w @", "v @", "u", "k", "v c@", str(self.number()))))
+            self.items.append(None)
+
+    def access(self):
+        r = self.rng
+        if not self.items or not self.address(self.items[-1]):
+            if len(self.items) > 1 and self.address(self.items[-2]) and r.random() < .7:
+                a, b = self.take(2)
+                self.say("over" if r.random() < .5 else "swap")
+                self.items += [a, b, a] if self.words[-1] == "over" else [b, a]
+            else:
+                self.say("mem 48 +")
+                self.items.append(48)
+        elif r.random() < .5:
+            self.say("dup")
+            self.items.append(self.items[-1])
+        if r.random() < .55:
+            word = r.choice("@ @ @ c@ w@ l@ 2@".split())
+            self.take(1)
+            self.say(word)
+            self.items += [None] * (2 if word == "2@" else 1)
+        else:
+            word = r.choice("! ! c! w! l! +! +! 2!".split())
+            n = 3 if word == "2!" else 2
+            if len(self.items) < n:             # take would put a number on top
+                return
+            self.take(n)
+            self.say(word)
+
+    def loop(self, size):
+        r = self.rng
+        if r.random() < .4:
+            n = r.choice((8, 8, 16, 9))
+            self.say(str(n))
+            self.items.append(STEP)
+            if r.random() < .5:
+                self.stack_word(["swap", "rot", "-rot", "tuck"])
+        known = r.random()                      # what the block of DO has looked at already
+        if known < .3 and len(self.items) > 2:
+            self.stack_word(["2dup", "rot", "swap"])
+        elif known < .5:
+            self.say("[ ]")
+        down = r.random() < .15
+        self.say("mem 40 + mem 72 + do" if down else r.choice(
+            [b for b in BOUNDS if "dup >r" not in b] + ["mem 40 + dup do"]))    # that leaves an item
+        # An address may be used in the body if it is the same after a round, or one cell up:
+        # there are five rounds at most. The body is made again until that is so.
+        head = [a if a is not None and (a == STEP or a <= 72) else None for a in self.items]
+        before, low, trapped = len(self.words), self.low, self.trapped
+        while True:
+            self.items, self.low, self.trapped = list(head), low, trapped
+            del self.words[before:]
+            self.loops += 1
+            for n in range(r.randrange(1, max(2, min(size, 14)))):
+                if self.trap is not None and not self.trapped and n >= self.trap:
+                    self.trapped = True
+                    self.say(r.choice(TRAPS))
+                self.nested = 1
+                if r.random() < .985:
+                    self.plain()
+                else:
+                    self.items = [None if a == STEP else a for a in self.items]
+                    self.other()
+            self.loops -= 1
+            if r.random() < .3:
+                self.level(len(head))
+            else:                               # with fewer drops, more of them are changed
+                while len(self.items) > max(1, len(head)):
+                    self.take(2)
+                    self.say(r.choice(("nip", "+", "xor", "nip")))
+                    self.items.append(None)
+                self.level(len(head))
+            bad = [n for n, (a, b) in enumerate(zip(head, self.items))
+                   if a is not None and b != a and (a == STEP or b != a + 8)]
+            if not bad:
+                break
+            for n in bad:
+                head[n] = None
+        steps = [n for n, a in enumerate(reversed(self.items)) if a == STEP]
+        what = r.random()
+        if down:
+            self.say(r.choice(("-8 +loop", "w @ dup - 8 - +loop", "-16 +loop", "i dup 8 + - +loop")))
+        elif steps and what < .85:
+            n = r.choice(steps)
+            self.low = min(self.low, len(self.items) - 1 - n)
+            self.say({0: "dup", 1: "over"}.get(n, "%d pick" % n), "+loop")
+        elif what > .8 and head == self.items:  # 40 rounds
+            self.say("loop")
+        else:
+            self.say(r.choice(("8 +loop", "8 +loop", "16 +loop", "w @ drop 8 +loop",
+                               "v @ 7 and 8 + +loop", "w @ dup - 8 + +loop", "i 8 + i - +loop")))
+        self.items = [None] * len(head)
+
+
 def phrases(kind, count, seed):
     rng = random.Random("%s %d" % (kind, seed))
     while count:
-        p = Phrase(rng, kind)
-        if kind == "faults" and p.trap is None and not p.needs:
+        p = (Loops if kind.startswith("loop") else Phrase)(rng, kind)
+        if p.faults and p.trap is None and not p.needs:
             continue
-        if kind == "faults":
+        if p.faults:
             p.caller = rng.randrange(p.needs) if p.trap is None else ITEMS
         count -= 1
         yield p
@@ -402,7 +585,7 @@ def source(kind, cases):
             print("%d (optimize) ! :noname" % (off_on == "on" and -1 or 0))
             lines(p.words)
             print("; xt-%s !" % off_on)
-        if kind == "faults":
+        if p.faults:
             pushes = " ".join(pushes.split()) if p.caller == ITEMS else \
                 " ".join("mem %d +" % a if a is not None else "%d number" % i for i, a in
                          list(enumerate(p.inputs))[ITEMS - p.caller:])
@@ -423,10 +606,11 @@ def source(kind, cases):
 
 def check(kind, cases):
     cases, wrong, ended, got, last = list(cases), {}, False, {}, None
+    faults = cases[0].faults
     for line in sys.stdin.read().replace("\r", "").splitlines():
         f = line.split()
         ended = ended or f[:1] == ["ended"]
-        if kind != "faults":
+        if not faults:
             if f[:1] == ["case"]:
                 wrong.setdefault(int(f[1]), " ".join(f[2:]))
         elif f[:1] == ["case"]:
@@ -436,7 +620,7 @@ def check(kind, cases):
             got[last] += " " + " ".join(f)
             if "=" in f:
                 last = None
-    if kind == "faults":
+    if faults:
         for n in range(len(cases)):
             off, on = got.get((n, "off"), "nothing"), got.get((n, "on"), "nothing")
             if off != on or "=" not in off:
