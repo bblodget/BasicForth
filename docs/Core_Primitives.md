@@ -224,7 +224,8 @@ gets a line in `tests/loop_words.fs`, which runs words in a loop.
 these with the code, and run as part of the integration suite. A `K_` form
 has to do exactly what the primitive does, for every input: `tests/waiting.fs`
 compares them. With `i` for the top operand it takes the index of a loop from its
-registers, and `tests/loop_index.fs` compares that.
+registers, with a scale and an offset, and `tests/loop_index.fs` compares that. `cells` `2*` `1+`
+`1-` and `cell+` have a `K_` code only for that: they change the scale or the offset.
 
 ## Where a Primitive Sits (x86-64)
 
@@ -291,6 +292,22 @@ Copy the second item to the top.
 |                                 | `mov CELL(%r15), %r14`         |
 
 Push, and load what was the second item.
+
+#### -ROT ( a b c -- c a b )
+
+Move the top item down to third place.
+
+| ARM64                           | x86-64                         |
+|---------------------------------|--------------------------------|
+| `LDR XZR, [X19, #2*CELL]`     | `mov 2*CELL(%r15), %rax`       |
+| `LDP X9, X10, [X19]`          | `mov (%r15), %rax`             |
+| `STP X10, X20, [X19]`         | `mov CELL(%r15), %rcx`         |
+| `MOV X20, X9`                 | `mov %r14, CELL(%r15)`         |
+|                                 | `mov %rcx, (%r15)`             |
+|                                 | `mov %rax, %r14`               |
+
+A probe for three items, and each goes to its new place. `rot` is the same, with
+the places the other way round.
 
 ### Arithmetic
 

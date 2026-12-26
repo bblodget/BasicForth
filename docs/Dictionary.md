@@ -226,7 +226,7 @@ chained newest-first via DEFWORD macros in core.s. The chain starts
 at `dict_dup` (tail, link=0) and ends at the last DEFWORD entry
 (head, pointed to by LATEST). Categories include:
 
-- **Stack**: dup, drop, swap, over, rot, nip, tuck, 2dup, 2drop, depth, ?dup, pick
+- **Stack**: dup, drop, swap, over, rot, -rot, nip, tuck, 2dup, 2drop, depth, ?dup, pick
 - **Arithmetic**: +, -, negate, *, /mod, 1+, 1-, abs, min, max
 - **Comparison**: =, <, >, 0=, 0<
 - **Logic**: and, or, xor, invert

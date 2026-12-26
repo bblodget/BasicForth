@@ -255,8 +255,10 @@ it, in either direction, so a step need not land on the limit:
 
 ### I ( -- index )
 Compile: leave the index waiting, for the next word to take it from the two loop
-registers: `i @` is one load (see [Compiler.md](Compiler.md#the-index-of-a-loop)). If that
-word has no use for it, emit inline code to add the two registers and push the sum.
+registers: `i @` is one load (see [Compiler.md](Compiler.md#the-index-of-a-loop)). What
+`cells`, `1+` or `arr +` does to it waits along with it, so the address in `arr i cells + @` is
+all in the load. If the next word has no use for it, emit inline code to add the two
+registers and push the sum.
 Runtime: push current loop index.
 
 ### J ( -- index )

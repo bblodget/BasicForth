@@ -69,6 +69,11 @@ word itself, reached by its xt and as the action of a deferred word. A
 definition that names the word does not run that code. `xnop @ execute` and
 `dfr` are the ways there alone. `tests/bench-locals.fs` covers locals.
 
+The last two rows, `arr i cells + @ drop` and `7 arr i cells + !`, are loops over a table
+of 1000 cells. A pass is one cell. There are ten times as many of them as of the
+others, since they are so short, and the empty loop they have taken off is one of their
+own, with the same two loops around it.
+
 ## Baselines
 
 `v0.24.0-laptop.json` and `gforth-fast-laptop.json` (Gforth 0.7.3) were
@@ -111,6 +116,8 @@ and `tail3` compile nothing, so those two rows measure an empty loop.
 the `empty loop` that every other row has taken off is smaller.
 `loopidx-laptop.json` and `loopidx-pi400.json` are the laptop and the Pi with `i` taken from those registers by the word behind it, and `+loop` by a known step, saved the same day. There
 `i var !` and `i to val` are two instructions, with no push, and `pair 2@ 2drop` takes its address from the instruction.
+`idxexpr-laptop.json` is the laptop with a scale and an offset on an `i` that waits, and with `-rot` as a primitive, saved the same day. It is
+the first with the two rows for a table.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.

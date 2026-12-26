@@ -331,6 +331,21 @@ These are `i @`, `0 i c!` and `8 +loop`:
     adds x27, x27, #0x8        // the step is in the instruction
     b.vc 0x467d30
 
+What is done to the index on the way to an address is in the address as well. With an
+array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
+
+    str x20, [x19, #-8]!
+    add x11, x27, x28          // the index
+    adrp x10, 0x585c000        // where arr is
+    add x10, x10, #0xad0
+    ldr x20, [x10, x11, lsl #3]    // ...and the index times 8 further
+
+    mov x9, #0x7
+    add x11, x27, x28
+    adrp x10, 0x585c000
+    add x10, x10, #0xad0
+    str x9, [x10, x11, lsl #3]     // nothing on the stack here either
+
 Locals reach their frame through a TLS slot, so they are per-thread. This
 is the one place ARM64 is conspicuously wordier:
 
