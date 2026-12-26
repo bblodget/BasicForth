@@ -118,16 +118,26 @@
 .equ K_CELL_PLUS, 37
 .equ K_CELLS, 38
 .equ K_TWO_STAR, 39
-.equ K_DUP, 40                      // from here on they only move items, and lay down
-.equ K_DROP, 41                     //   nothing for that (model_word)
-.equ K_SWAP, 42
-.equ K_OVER, 43
-.equ K_ROT, 44
-.equ K_MINUS_ROT, 45
-.equ K_NIP, 46
-.equ K_TUCK, 47
-.equ K_TWO_DUP, 48
-.equ K_TWO_DROP, 49
+.equ K_NEGATE, 40                   // the x86-64 compiler has a form for these six. Here
+                                    //   they are copied (known_word)
+.equ K_INVERT, 41
+.equ K_ABS, 42
+.equ K_MIN, 43
+.equ K_MAX, 44
+.equ K_TWO_DIV, 45
+.equ K_DUP, 46                      // from here on they only move items, and lay down
+.equ K_DROP, 47                     //   nothing for that (model_word)
+.equ K_SWAP, 48
+.equ K_OVER, 49
+.equ K_ROT, 50
+.equ K_MINUS_ROT, 51
+.equ K_NIP, 52
+.equ K_TUCK, 53
+.equ K_TWO_DUP, 54
+.equ K_TWO_DROP, 55
+.equ K_TO_R, 56                     // and so has it for these
+.equ K_R_FROM, 57
+.equ K_R_FETCH, 58
 // The last argument of DEFWORD: the primitive is straight-line code that means the
 // same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 // longer than COPY_MAX bytes is called all the same.
@@ -4281,6 +4291,8 @@ known_word:
     LDRH W15, [X10, #6]
     LDRH W9, [X10, #2]
     ORR X15, X15, X9, LSL #16       // what copy_word takes; nothing below changes X15
+    CMP X13, #K_TO_R                // these have no form here
+    B.HS .Lkw_none
     CMP X13, #K_DUP
     B.HS model_word                 // the stack words need nothing worked out
     LDRB W9, [X1, #9]
@@ -4304,6 +4316,9 @@ known_word:
     LDP X29, X30, [SP], #16
     B known_fold
 1:  CBZ X13, .Lkw_none
+    SUB X9, X13, #K_NEGATE          // nor have these
+    CMP X9, #(K_TWO_DIV - K_NEGATE)
+    B.LS .Lkw_none
     CMP X13, #K_PICK                // these have a form only for a number on top
     B.EQ 3f
     SUB X9, X13, #K_LSHIFT
@@ -4493,6 +4508,9 @@ known_table:
     .quad known_step, CELL          // K_CELL_PLUS
     .quad known_scale, 3            // K_CELLS
     .quad known_scale, 1            // K_TWO_STAR
+    .rept K_TWO_DIV - K_TWO_STAR    // K_NEGATE to K_TWO_DIV: never looked up
+    .quad 0, 0
+    .endr
     .quad known_dup, 0              // K_DUP
     .quad known_drop, 1             // K_DROP
     .quad known_swap, 0             // K_SWAP
@@ -11774,6 +11792,7 @@ unloop_tmpl:
 .global forth_do
 forth_do:
     STP X29, X30, [SP, #-16]!
+    BL wait_flush                   // the x86-64 compiler takes the two from what waits
     BL compile_do_inline            // X0 = B.EQ patch address
     // Track nesting for LEAVE validation
     ADR X9, do_depth
@@ -12114,7 +12133,7 @@ DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, K_SWAP, 2
 DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, K_OVER, 2, COPY, 2, 1, P_FIRST
 DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2, COPY, 2, -1, P_FIRST
-DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, K_NEGATE, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_fetch,   "@",       forth_fetch,   dict_negate, 0, 0, K_FETCH, 0, COPY, 1, 0, P_FIRST
 DEFWORD dict_store,   "!",       forth_store,   dict_fetch, 0, 0, K_STORE, 0, COPY, 2, -2
 DEFWORD dict_plus_store, "+!",   forth_plus_store, dict_store, 0, 0, K_PLUS_STORE, 0, COPY, 2, -2
@@ -12142,9 +12161,9 @@ DEFWORD dict_one_plus,   "1+",         forth_one_plus,    dict_divmod, 0, F2_PUR
 DEFWORD dict_one_minus,  "1-",         forth_one_minus,   dict_one_plus, 0, F2_PURE, K_ONE_MINUS, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_cell_plus,  "cell+",      forth_cell_plus,   dict_one_minus, 0, F2_PURE, K_CELL_PLUS, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_cells,      "cells",      forth_cells,       dict_cell_plus, 0, F2_PURE, K_CELLS, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_abs,        "abs",        forth_abs,         dict_cells, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
-DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
-DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_abs,        "abs",        forth_abs,         dict_cells, 0, F2_PURE, K_ABS, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_min,        "min",        forth_min,         dict_abs, 0, F2_PURE, K_MIN, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_max,        "max",        forth_max,         dict_min, 0, F2_PURE, K_MAX, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_equal,      "=",          forth_equal,       dict_max, 0, F2_PURE, K_EQ, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_not_equal,  "<>",         forth_not_equal,   dict_equal, 0, F2_PURE, K_NE, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_less,       "<",          forth_less,        dict_not_equal, 0, F2_PURE, K_LT, 2, COPY, 2, -1, P_FIRST
@@ -12158,7 +12177,7 @@ DEFWORD dict_zero_greater, "0>",       forth_zero_greater, dict_zero_less, 0, F2
 DEFWORD dict_and,        "and",        forth_and,         dict_zero_greater, 0, F2_PURE, K_AND, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, K_OR, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2, COPY, 2, -1, P_FIRST
-DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, K_INVERT, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
 DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, K_ROT, 3, COPY, 3, 0, P_FIRST
 DEFWORD dict_minus_rot,  "-rot",       forth_minus_rot,   dict_rot, 0, F2_PURE, K_MINUS_ROT, 3, COPY, 3, 0, P_FIRST
@@ -12168,9 +12187,9 @@ DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE,
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, K_TWO_DROP, 2, COPY, 2, -2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
-DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 1, -1
-DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 1
-DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 1
+DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, K_TO_R, 0, COPY, 1, -1
+DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, K_R_FROM, 0, COPY, 0, 1
+DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, K_R_FETCH, 0, COPY, 0, 1
 DEFWORD dict_two_to_r,   "2>r",        forth_two_to_r,    dict_r_fetch, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 2, -2
 DEFWORD dict_two_r_from, "2r>",        forth_two_r_from,  dict_two_to_r, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 2
 DEFWORD dict_two_r_fetch, "2r@",       forth_two_r_fetch, dict_two_r_from, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY, 0, 2
@@ -12195,7 +12214,7 @@ DEFWORD dict_comma,      ",",          forth_comma,       dict_allot
 DEFWORD dict_c_comma,    "c,",         forth_c_comma,     dict_comma
 DEFWORD dict_create,     "create",     forth_create,      dict_c_comma
 DEFWORD dict_constant,   "constant",   forth_constant,    dict_create
-DEFWORD dict_do,         "do",         forth_do,          dict_constant,  F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_do,         "do",         forth_do,          dict_constant,  F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_loop,       "loop",       forth_loop,        dict_do,        F_IMMEDIATE+F_COMPILE_ONLY
 DEFWORD dict_plus_loop,  "+loop",      forth_plus_loop,   dict_loop,      F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_i,          "i",          forth_i,           dict_plus_loop, F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
@@ -12224,7 +12243,7 @@ DEFWORD dict_pad,        "pad",        forth_pad,         dict_seed
 DEFWORD dict_hld,        "hld",        forth_hld,         dict_pad
 DEFWORD dict_lshift,     "lshift",     forth_lshift,      dict_hld, 0, F2_PURE, K_LSHIFT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_rshift,     "rshift",     forth_rshift,      dict_lshift, 0, F2_PURE, K_RSHIFT, 2, COPY, 2, -1, P_FIRST
-DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
+DEFWORD dict_two_div,    "2/",         forth_two_div,     dict_rshift, 0, F2_PURE, K_TWO_DIV, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_two_star,   "2*",         forth_two_star,    dict_two_div, 0, F2_PURE, K_TWO_STAR, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_u_less,     "u<",         forth_u_less,      dict_two_star, 0, F2_PURE, K_ULT, 2, COPY, 2, -1, P_FIRST
 DEFWORD dict_u_le,       "u<=",        forth_u_le,        dict_u_less, 0, F2_PURE, K_ULE, 2, COPY, 2, -1, P_FIRST
@@ -12259,7 +12278,7 @@ DEFWORD dict_source_id,  "source-id",  forth_source_id,   dict_parse
 DEFWORD dict_value,      "value",      forth_value,       dict_source_id
 DEFWORD dict_to,         "to",         forth_to,          dict_value,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_noname,     ":noname",    forth_noname,      dict_to
-DEFWORD dict_question_do,"?do",        forth_question_do, dict_noname,    F_IMMEDIATE+F_COMPILE_ONLY
+DEFWORD dict_question_do,"?do",        forth_question_do, dict_noname,    F_IMMEDIATE+F_COMPILE_ONLY, F2_WAITS
 DEFWORD dict_words,      "words",      forth_words,       dict_question_do
 DEFWORD dict_key_q,      "key?",       forth_key_q,       dict_words
 DEFWORD dict_ms,         "ms",         forth_ms,          dict_key_q

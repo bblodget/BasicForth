@@ -12,8 +12,9 @@ Kinds: results, deep, moves, faults
 The compiler keeps the top of the stack in registers between two boundaries, and writes it
 out at each (docs/Compiler.md). So the phrases are the words that it keeps items for, with
 numbers, variables, the index of a loop, words it knows nothing of, and boundaries between
-them. `deep` has more items at once than there are registers, and `moves` has little more than
-the stack words, so that at the end every item goes to the place of another.
+them, also while >R has items on the other side. `deep` has more items at once than there are
+registers, and `moves` has little more than the stack words, so that at the end every item
+goes to the place of another.
 
   results, deep, moves
                   Each phrase runs on four stacks of eight items. The whole stack that it
@@ -40,9 +41,13 @@ STACK = "dup drop swap over rot -rot nip tuck 2dup 2drop".split()
 BINARY = "+ - * and or xor".split()
 COMPARE = "= <> < > <= >= u< u<= u>= u>".split()
 ZERO = "0= 0<> 0< 0>".split()
-UNARY = "1+ 1- cell+ char+ cells 2*".split()
-OTHER_1 = "negate invert abs 2/".split()
-OTHER_2 = "min max".split()
+UNARY = "1+ 1- cell+ char+ cells 2* negate invert abs 2/".split()
+TRAPS = ("0 @ drop", "0 c@ drop", "5 0 !", "w 0 2!", "9 throw", "0 2@ 2drop", "1 0 +!")
+# The limit and the start of a loop over addresses, from numbers, registers and cells.
+BOUNDS = ("mem 80 + mem 40 + do", "mem 48 + mem 40 + do", "mem 40 + mem 80 + swap do",
+          "mem 40 + dup 40 + swap do", "w @ dup - mem 80 + + mem 40 + ?do",
+          "w @ mem 80 + mem 40 + rot drop do", "mem 80 + w @ dup - mem 40 + + do",
+          "mem 40 + dup 40 + dup >r swap r> swap do", "mem 40 + >r mem 80 + r> ?do")
 
 # An item is an offset in one of two rooms of 128 bytes if it is an address that may be used,
 # or None. Every access stays inside.
@@ -56,6 +61,7 @@ class Phrase:
         self.words, self.low, self.loops = [], ITEMS, 0
         size = rng.choice((2, 4, 6, 10, 16, 30)) if kind != "deep" else rng.choice((20, 40, 60))
         self.trap = rng.randrange(size) if kind == "faults" and rng.random() < .4 else None
+        self.trapped = False
         self.block(size, 0)
         self.needs = ITEMS - self.low
 
@@ -170,7 +176,7 @@ class Phrase:
             self.stack_word(STACK if self.kind != "deep" else STACK + ["over", "2dup", "tuck"])
         elif kind < .66:
             self.take(2)
-            self.say(r.choice(BINARY + ["+", "-"]))
+            self.say(r.choice(BINARY + ["+", "-", "min", "max", "lshift", "rshift"]))
             self.items.append(None)
         elif kind < .71:
             a, = self.take(1)
@@ -179,7 +185,7 @@ class Phrase:
                 self.say(*r.choice((["%d" % n, "+"], ["%d" % -n, "-"])))
                 self.items.append(a + n)
             else:
-                self.say(str(self.number()), r.choice(BINARY + ["lshift", "rshift"]))
+                self.say(str(self.number()), r.choice(BINARY + ["lshift", "rshift", "min", "max"]))
                 self.items.append(None)
         elif kind < .76:
             a, = self.take(1)
@@ -200,47 +206,67 @@ class Phrase:
             self.other()
 
     def other(self):
-        """What the compiler writes the items out for."""
+        """What the compiler writes the items out for, PICK, and the return stack."""
         r = self.rng
-        what = r.randrange(9)
+        what = r.randrange(12)
         if what == 0:
             self.take(1)
-            self.say(r.choice(OTHER_1))
+            self.say("?dup if 1+ else 3 then")
             self.items.append(None)
         elif what == 1:
-            self.take(2)
-            self.say(r.choice(OTHER_2))
-            self.items.append(None)
-        elif what == 2:
             self.say("depth")
             self.items.append(None)
-        elif what == 3:
+        elif what == 2:
             self.say("[ ]")
-        elif what == 4:
+        elif what == 3:
             self.say("called")
-        elif what == 5:
+        elif what == 4:
             self.take(1)
             self.say(r.choice(("to u", "v !", "7 /", "s.1+")))
             if self.words[-1] in ("7 /", "s.1+"):
                 self.items.append(None)
-        elif what == 6:
-            n = r.randrange(3)
+        elif what < 7:
+            n = r.choice((0, 1, 2, 2, 3, 3, 4, 5, 6))
             if len(self.items) > n:
                 got = self.items[-1 - n]
-                self.say(str(n), "pick")
+                self.say(str(n) if r.random() < .8 else "w @ dup - %d +" % n, "pick")
                 self.low = min(self.low, len(self.items) - 1 - n)
                 self.items.append(got)
         elif what == 7:
             self.take(2)
             self.say("s.over")
             self.items += [None] * 3
-        else:
-            a, = self.take(1)
-            self.say(">r")
-            for _ in range(r.randrange(4)):
+        elif what == 8:
+            a, b = self.take(2)
+            self.say("2>r")
+            for _ in range(r.randrange(3)):
                 self.simple()
-            self.say("r>")
-            self.items.append(a)
+            self.say(r.choice(("2r>", "2r@ 2r> 2drop", "r> r> swap")))
+            self.items += [a, b]
+        else:
+            self.held()
+
+    def held(self):
+        """An item that goes to the return stack and comes back, maybe across a boundary."""
+        r = self.rng
+        a, = self.take(1)
+        self.say(">r")
+        for _ in range(r.randrange(6)):
+            kind = r.random()
+            if kind < .2:
+                self.say("r@")
+                self.items.append(a)
+            elif kind < .3:
+                self.say(r.choice(("[ ]", "called")))
+            elif kind < .4 and self.nested < 2:
+                self.block(r.randrange(1, 4), self.nested + 1)
+            elif self.trap is not None and not self.trapped:
+                self.trapped = True
+                self.say(r.choice(TRAPS))
+            else:
+                self.simple()
+        self.say("r>")
+        self.items.append(a)
 
     def level(self, depth):
         """Have exactly so many items, on every way to a place."""
@@ -254,9 +280,10 @@ class Phrase:
     def block(self, size, nested):
         r = self.rng
         for n in range(size):
-            if self.trap is not None and not nested and n == self.trap:
-                self.say(r.choice(("0 @ drop", "0 c@ drop", "5 0 !", "w 0 2!", "9 throw",
-                                   "0 2@ 2drop", "1 0 +!")))
+            self.nested = nested
+            if self.trap is not None and not self.trapped and not nested and n >= self.trap:
+                self.trapped = True
+                self.say(r.choice(TRAPS))
             if nested > 1 or r.random() < (.93 if self.kind != "moves" else .99):
                 self.simple()
                 continue
@@ -286,7 +313,7 @@ class Phrase:
             elif what == 2:
                 self.items = [None] * len(self.items)
                 depth = len(self.items)
-                self.say("mem 80 + mem 40 + do" if r.random() < .7 else "mem 48 + mem 40 + do")
+                self.say(r.choice(BOUNDS))
                 self.loops += 1
                 self.block(r.randrange(1, 9), nested + 1)
                 self.level(depth)
