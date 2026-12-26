@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added: `cell`, the size of a cell
+
+`cell` is a constant, 8: the same as `1 cells`, under the name Gforth
+gives it. It is not in the standard. `cell +loop` steps a loop over an
+array of cells and compiles to an add of 8 (`help cell`).
+
 ## v0.31.0 — 2026-12-26
 
 ### Changed: `>r`, `r>`, `pick` and the bounds of a loop stay in registers

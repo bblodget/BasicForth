@@ -107,6 +107,13 @@ Store the low 32 bits of `x`.
 
     create h 8 allot  -1 h l!  h l@ .   \ 4294967295
 
+## cell ( -- 8 )
+The size of a cell in bytes, a constant. `cell` is `1 cells`. It is not
+in the standard; Gforth has it under the same name.
+
+    cell .            \ 8
+    : sum  ( a-addr u -- n )  0 -rot cells bounds do i @ + cell +loop ;
+
 ## cell+ ( a-addr -- a-addr+8 )
 Advance an address by one cell.
 
