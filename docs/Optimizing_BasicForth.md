@@ -1333,7 +1333,7 @@ The generator got two new kinds, loops whose body is one block and the
 same with too few items or a bad address. The worker ran 1.4 million
 definitions on x86-64 with the optimizations on and off, and the
 conductor 840,000 more with other seeds, 600,000 of them the two new
-kinds. On ARM64 350,000 ran under qemu and 360,000 more on the Pi. No
+kinds. On ARM64 300,000 ran under qemu and 360,000 more on the Pi. No
 difference. On x86-64 four guards in the new code were caught by no test
 when broken on purpose. The ARM64 step wrote tests for two of them, and
 argues that no program can reach the other two (`docs/TODO.md`).
