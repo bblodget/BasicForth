@@ -77,9 +77,9 @@
                                     #   all of them known, the compiler runs it
 .equ F2_WAITS,      0x80            # an immediate word that sees to the waiting
                                     #   items itself
-# How a primitive compiles when what is on top of the stack is known: the last
-# argument but one of DEFWORD, and an index into known_table. The numbers are the
-# same on both architectures.
+# How a primitive compiles when its operands may still be waiting: the argument of DEFWORD
+# behind the flags, and an index into known_table. The numbers are the same on both
+# architectures.
 .equ K_ADD, 1
 .equ K_SUB, 2
 .equ K_MUL, 3
@@ -114,11 +114,21 @@
 .equ K_PICK, 32
 .equ K_TWO_FETCH, 33
 .equ K_TWO_STORE, 34
-.equ K_ONE_PLUS, 35                 # these change an index that waits, and have
-.equ K_ONE_MINUS, 36                #   nothing for anything else
+.equ K_ONE_PLUS, 35
+.equ K_ONE_MINUS, 36
 .equ K_CELL_PLUS, 37
 .equ K_CELLS, 38
 .equ K_TWO_STAR, 39
+.equ K_DUP, 40                      # from here on they only move items, and lay down
+.equ K_DROP, 41                     #   nothing for that (model_word)
+.equ K_SWAP, 42
+.equ K_OVER, 43
+.equ K_ROT, 44
+.equ K_MINUS_ROT, 45
+.equ K_NIP, 46
+.equ K_TUCK, 47
+.equ K_TWO_DUP, 48
+.equ K_TWO_DROP, 49
 # The last argument of DEFWORD: the primitive is straight-line code that means the
 # same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 # longer than COPY_MAX bytes is called all the same.
@@ -2663,7 +2673,7 @@ tail_reset:
     movq $0, tail_self_count(%rip)
     movq $-1, body_count(%rip)
     movq $0, body_kind(%rip)
-    movq $0, wait_count(%rip)
+    call wait_forget
     movq $0, wait_direct(%rip)
     movq $0, depth_at(%rip)
     movq $0, do_depth(%rip)
@@ -2772,21 +2782,15 @@ compile_create_ref:
     mov $WAIT_ADDRESS, %ecx
     jmp wait_push
 
-# Load the cell when the code runs, since `to` may write it at any time.
-#   sub $8,%r15 ; mov %r14,(%r15) ; mov cell(%rip),%r14             14 bytes
+# Load the cell when the code runs, since `to` may write it at any time: what `cell @` would
+# compile, the cell's address known.
 compile_value_ref:
-    call wait_flush
-    CHECK_CODE 14
-    call lay_save_top
-    movw $0x8B4C, 0(%r13)           # mov rel32(%rip), %r14
-    movb $0x35, 2(%r13)
-    mov -CELL(%rax), %rax           # the cell...
-    lea 7(%r13), %rcx               # ...from the end of the instruction
-    sub %rcx, %rax
-    mov %eax, 3(%r13)
-    add $7, %r13
-    DEPTH_MARK
-    ret
+    mov -CELL(%rax), %rax
+    mov $WAIT_ADDRESS, %ecx
+    call wait_push
+    lea dict_fetch(%rip), %rdx
+    lea forth_fetch(%rip), %rax
+    jmp known_word
 # Call through the cell, since `is` may write it at any time. Until it does, the
 # cell holds the stub that reports the word as uninitialized.
 #   call *cell(%rip)                                                 6 bytes
@@ -2830,44 +2834,56 @@ compile_does_ref:
     mov CELL(%rax), %rax
     jmp .Lcpr_call
 
-# ---------- Waiting items ----------
-# A number or an address is not compiled when it is met. It waits here, so that
-# the next word can use it: `1024 4 *` compiles one number, and `4 +` one add.
-# Constants, the body addresses of created words, [char], literal, and the cell
-# that `to` writes come in the same way.
+# ---------- Waiting items: the top of the stack ----------
+# What a word leaves on the stack is not put there when the word is compiled. The
+# compiler keeps a model of the top of the stack instead: a queue of items (wait_items,
+# the oldest first), each of which says where its value is, and how many items that were
+# on the stack in front of all this have come off it (wait_taken). The next word takes its
+# operands from where they are, and what it leaves is an item again. So a push, a pop and
+# a SWAP lay down nothing, and R15 stays where it is until the items are written out.
 #
-# The rule: everything waiting is written out before any call or branch, any
-# place a branch lands, any immediate word without F2_WAITS, a local, and the
-# end of the line. So the queue is empty whenever anything but the outer
-# interpreter's own loop is running, and the code pointer can be trusted there.
+# The rule: everything waiting is written out (wait_flush) before any call or branch, any
+# place a branch lands, any immediate word without F2_WAITS, a local, a word that has no
+# K_ code, and the end of the line. Then the stack is what it always is: the top in R14,
+# the rest in memory, R15 at the second item. So nothing waits whenever anything but the
+# outer interpreter's own loop is running, and the code pointer can be trusted there.
 #
-# A comparison waits too, for IF, WHILE or UNTIL to make one compare and jump of
-# it (compile_test). It is the only item then: whatever was under it has been
-# written out, and anything that joins the queue has it written out first, as
-# the flag it leaves. So known_fold and the known_ routines never meet one.
-#
-# So does the index of the innermost loop (forth_i), which is in two registers, RBX
-# and RBP (see DO). A word that has a use for it takes it from there: `i @` is one load
-# and `i +` adds. It is not known when compiling, so nothing is folded with it. But the
-# item has a scale and an offset, and what only changes those compiles nothing: `arr i
-# cells +` is still one item (known_add, known_step, known_scale).
+# Loads, stores and probes are laid down where their word stands. What is put off is only
+# what the stack looks like.
 #
 # An item is a value and a type, and the type is one of these:
 .equ WAIT_NUMBER,  0
 .equ WAIT_ADDRESS, 1                # points into the dictionary
-.equ WAIT_COMPARE, 2                # a comparison, with its K_ code in bits 8-15
-                                    #   and in 16-47 what copy_word takes.
-                                    #   The value is its known operand, and bit 0
-                                    #   says if that is an address
-.equ WAIT_STACK,   4                # with WAIT_COMPARE: all its operands are on
-                                    #   the stack, and the value is its xt
-.equ WAIT_INDEX,   8                # the index of the loop, times a scale, and an
-                                    #   offset. The value is the offset, and bit 0
-                                    #   says if that is an address. With
-                                    #   WAIT_COMPARE it is the operand
+.equ WAIT_REG,     2                # in the register that bits 8-11 have the number of,
+                                    #   and the value is still to be added to it
+.equ WAIT_CELL,    4                # was on the stack before. The value is how many were
+                                    #   above it, so it is at 8*(value-1)(%r15). Bits 8-11
+                                    #   have a register that it is in as well, if not 0
+.equ WAIT_INDEX,   8                # the index of the innermost loop, which is in RBX and
+                                    #   RBP (see DO), times a scale, and an offset. The
+                                    #   value is the offset, and bit 0 says if that is an
+                                    #   address
 .equ WAIT_SCALE_AT, 4               # bits 4-5: the scale, as a power of 2
 .equ WAIT_SCALE,   0x30
+.equ WAIT_REG_AT,  8
+.equ WAIT_TOP,     WAIT_REG + (14 << WAIT_REG_AT)       # what was the top, in R14
 .equ MAX_WAITING,  8
+# The first two are known, and a pure word with nothing else for its inputs is worked out
+# while compiling (known_fold). An index has a scale and an offset, and what only changes
+# those lays down nothing: `arr i cells +` is one item (known_add, known_scale). So does
+# what adds a number to an item in a register.
+#
+# Items are in R14, once what was the top is taken, and in RSI, RDI and R8-R11. RAX, RCX
+# and RDX are free for what one word does with its operands, or the writing out.
+.equ ITEM_REGS,    0xFC0            # RSI, RDI, R8-R11: a bit for the number of each
+#
+# Two things wait beside the queue:
+# - A comparison (wait_compare, its K_ code), for IF, WHILE or UNTIL to make one compare
+#   and jump of it (compile_test). Its operands are still in the queue. Anything else that
+#   touches the queue has it made a flag first (wait_flag).
+# - The last load (wait_late), whose item is in the queue as the register it will be in.
+#   If that turns out to be the top when the items are written out, it goes to R14 at
+#   once. It is laid down before anything else is.
 
 # compile_number — a number the program gives: RAX.  Clobbers RAX, RCX, RDX, RSI.
 compile_number:
@@ -2881,8 +2897,10 @@ compile_number:
 wait_push:
     call wait_flag
     cmpq $MAX_WAITING, wait_count(%rip)
-    jb wait_append
+    jb 1f
     call wait_flush
+1:  DEPTH 0, 1
+    DEPTH_MARK
 wait_append:
     mov wait_count(%rip), %rdx
     shl $4, %rdx
@@ -2890,31 +2908,6 @@ wait_append:
     mov %rax, (%rsi,%rdx)
     mov %rcx, 8(%rsi,%rdx)
     incq wait_count(%rip)
-    ret
-
-# wait_flag — a comparison that waits is wanted as a flag after all: write it out.
-# Changes no register but the flags.
-wait_flag:
-    cmpq $0, wait_count(%rip)
-    je 1f
-    testb $WAIT_COMPARE, wait_items+8(%rip)
-    jnz wait_flush
-1:  ret
-
-# wait_top — RAX = the newest item's value, R10 = its type.  wait_pop takes it off
-# as well.  Neither changes any other register.
-wait_top:
-    push %rcx
-    mov wait_count(%rip), %rcx
-    shl $4, %rcx
-    lea wait_items-16(%rip), %rax
-    mov 8(%rax,%rcx), %r10
-    mov (%rax,%rcx), %rax
-    pop %rcx
-    ret
-wait_pop:
-    call wait_top
-    decq wait_count(%rip)
     ret
 
 # wait_settle — the end of a word with F2_WAITS that may leave something waiting.
@@ -2925,82 +2918,1063 @@ wait_settle:
     je wait_flush
     ret
 
-# wait_flush — write out everything that waits, oldest first.
-# Changes no register but the flags.
+# wait_forget — nothing waits any more, and nothing is laid down.  Changes no register.
+wait_forget:
+    movq $0, wait_count(%rip)
+    movq $0, wait_taken(%rip)
+    movq $0, wait_compare(%rip)
+    movq $0, wait_late(%rip)
+    movq $0, lay_bias(%rip)
+    movq $0, lay_flags(%rip)
+    ret
+
+# wait_room — is there room for whatever one word lays down, with everything written out
+# in front of it?  Clobbers RCX, RDX.
+.equ WAIT_ROOM, 640
+wait_room:
+    mov code_limit(%rip), %rcx
+    lea WAIT_ROOM(%r13), %rdx
+    cmp %rcx, %rdx
+    ja 1f
+    ret
+1:  call wait_forget
+    jmp code_full
+
+# wait_flag — a comparison that waits is wanted as a flag after all.
+# wait_flush — write out everything that waits.
+# Neither changes a register but the flags.
+wait_flag:
+    cmpq $0, wait_compare(%rip)
+    jne 1f
+    ret
+1:  push %rax
+    mov $1, %eax
+    jmp 1f
 .global wait_flush
 wait_flush:
     cmpq $0, wait_count(%rip)
-    je 2f
-    push %rax
-    push %rbx
+    jne 2f
+    cmpq $0, wait_taken(%rip)
+    jne 2f
+    cmpq $0, wait_late(%rip)        # its item can have been dropped
+    jne 2f
+    ret
+2:  push %rax
+    xor %eax, %eax
+1:  push %rbx
     push %rcx
     push %rdx
+    push %rsi
+    push %rdi
     push %rbp
-    push %r10                       # compile_item uses it to copy a comparison
-    mov wait_count(%rip), %rbp
-    movq $0, wait_count(%rip)       # first: a full dictionary throws from here,
-    lea wait_items(%rip), %rbx      #   and THROW flushes
-1:  mov (%rbx), %rax
-    mov 8(%rbx), %rdx
-    call compile_item
-    add $16, %rbx
-    dec %rbp
-    jnz 1b
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    test %eax, %eax
+    jnz 3f
+    call wait_write
+    jmp 4f
+3:  call lay_flag
+4:  pop %r11
     pop %r10
+    pop %r9
+    pop %r8
     pop %rbp
+    pop %rdi
+    pop %rsi
     pop %rdx
     pop %rcx
     pop %rbx
     pop %rax
-2:  ret
+    ret
 
-# compile_item — RAX = value, RDX = type. A number and an address are both an
-# immediate here, and an index is the sum it stands for. A comparison leaves its flag: its
-# own code or a call to it, if its operands are on the stack, or else the instructions
-# that hold the one that is known.
-# Clobbers RAX, RCX, RDX, R10.
-compile_item:
-    test $WAIT_COMPARE, %dl
+# wait_pull — make the queue at least ECX items long, with items from the stack under it.
+# Clobbers RAX, RCX, RDX, R8, R11.
+wait_pull:
+    mov wait_count(%rip), %rax
+    cmp %rcx, %rax
+    jae 3f
+    lea wait_items(%rip), %r11
+    mov %rax, %rdx
+    shl $4, %rdx
+    add %r11, %rdx                  # the others move up
+1:  cmp %r11, %rdx
+    je 2f
+    sub $16, %rdx
+    mov (%rdx), %r8
+    mov %r8, 16(%rdx)
+    mov 8(%rdx), %r8
+    mov %r8, 24(%rdx)
+    jmp 1b
+2:  mov wait_taken(%rip), %rax
+    mov $WAIT_CELL, %edx
+    test %rax, %rax
+    mov $WAIT_TOP, %r8d
+    cmovz %r8d, %edx
+    mov %rax, (%r11)
+    mov %rdx, 8(%r11)
+    incq wait_taken(%rip)
+    incq wait_count(%rip)
+    jmp wait_pull
+3:  ret
+
+# operands — RBX = where the oldest of the ECX newest items is, pulled if need be.
+# Clobbers as wait_pull does.
+operands:
+    push %rcx
+    call wait_pull
+    pop %rcx
+    mov wait_count(%rip), %rbx
+    sub %rcx, %rbx
+    shl $4, %rbx
+    lea wait_items(%rip), %rax
+    add %rax, %rbx
+    ret
+
+# wait_write — the work of wait_flush. Each item goes to its place: the newest to R14, and
+# the others to cells. What is in its place already is left alone. An item may be on its
+# way to a cell that another is still to be read from, or to R14 while that is, so nothing
+# is written that is still wanted. If that holds up all of them they go round in a circle:
+# then one of them goes to RDX, which frees the place it was in. RAX is the way from cell
+# to cell. The flags are kept if lay_flags is set, for a compare in front of it.
+# Clobbers all but R12, R14, R15.
+wait_write:
+    cmpq $0, wait_compare(%rip)
+    je 1f
+    call lay_flag
+1:  call wait_room
+    xor %eax, %eax
+    cmp %r13, depth_at(%rip)        # is the count of items good? It stays so
+    sete %al
+    push %rax
+
+    cmpq $0, wait_late(%rip)        # is the last load the top, and nothing else?
+    je 3f
+    mov wait_count(%rip), %rsi
+    test %rsi, %rsi
+    jz 2f
+    shl $4, %rsi
+    lea wait_items-16(%rip), %rax
+    add %rax, %rsi
+    cmpq $0, (%rsi)
+    jne 2f
+    mov wait_late_reg(%rip), %r9
+    mov %r9, %rax
+    shl $WAIT_REG_AT, %rax
+    or $WAIT_REG, %rax
+    cmp %rax, 8(%rsi)
+    jne 2f
+    call reg_shared
+    jz 3f
+2:  call lay_late
+3:
+    mov $1, %ecx                    # there has to be a top, and what was the top has to
+    mov wait_count(%rip), %rax      #   have a place
+    test %rax, %rax
+    jz 4f
+    cmpq $0, wait_taken(%rip)
+    jne 5f
+    lea 1(%rax), %rcx
+4:  call wait_pull
+5:  mov wait_taken(%rip), %rbp
+    mov %rbp, %rcx
+    sub wait_count(%rip), %rcx      # so many cells less
+    push %rcx
+    jns 6f
+    neg %rcx
+    shl $3, %rcx
+    mov %rcx, lay_bias(%rip)        # R15 moves first, and the cells are that much further
+    neg %rcx
+    call lay_move_dsp
+6:  dec %rbp                        # item n goes to cell RBP-n
+    lea wait_items(%rip), %rbx
+
+    # EDI = the items that are still to go, a bit each
+    xor %edi, %edi
+    xor %esi, %esi
+    mov %rbx, %rdx
+    mov %rbp, %rax
+    mov wait_count(%rip), %rcx
+1:  bts %esi, %edi
+    dec %rcx
+    jz 3f                           # the top
+    testb $WAIT_CELL, 8(%rdx)
+    jz 2f
+    cmp %rax, (%rdx)
+    jne 2f
+    btr %esi, %edi                  # it is there
+2:  inc %esi
+    dec %rax
+    add $16, %rdx
+    jmp 1b
+3:
+    cmpq $0, wait_late(%rip)        # its address may be in one of those registers
+    jne .Lww_round
+    mov %rbx, %rsi                  # what two of them share is worked out once
+    mov wait_count(%rip), %rdx
+4:  mov 8(%rsi), %r9
+    testb $WAIT_REG, %r9b
+    jz 5f
+    cmpq $0, (%rsi)
+    je 5f
+    shr $WAIT_REG_AT, %r9d
+    call reg_shared
+    jz 5f
+    call add_in_place
+5:  add $16, %rsi
+    dec %rdx
+    jnz 4b
+.Lww_round:
+    test %edi, %edi
+    jz .Lww_done
+    push %rdi
+    xor %esi, %esi
+1:  lea 1(%rsi), %eax
+    cmp wait_count(%rip), %rax
+    jae 3f                          # the top is not one of these
+    bt %esi, %edi
+    jnc 2f
+    mov %rbp, %rax
+    sub %rsi, %rax
+    call cell_wanted
+    jnz 2f
+    call lay_item_cell
+    btr %esi, %edi
+2:  inc %esi
+    jmp 1b
+3:  pop %rax
+    bt %esi, %edi                   # ESI = the top's number
+    jnc 4f
+    call top_wanted
+    jnz 4f
+    btr %esi, %edi
+    cmpq $0, wait_late(%rip)
+    jne 5f
+    call item_at
+    mov $14, %r9d
+    call lay_to
+    jmp .Lww_round
+5:  movq $14, wait_late_reg(%rip)
+    call lay_late
+    jmp .Lww_round
+4:  cmp %eax, %edi
+    jne .Lww_round
+    # A circle. The top is the one to take out of it, or else the oldest
+    bt %esi, %edi
+    jnc 6f
+    call item_at
+    cmp $WAIT_CELL, %r10
+    je 8f
+6:  xor %esi, %esi
+7:  bt %esi, %edi
+    jnc 9f
+    call item_at
+    cmp $WAIT_CELL, %r10
+    je 8f
+9:  inc %esi
+    jmp 7b
+8:  mov $2, %r9d
+    push %r11
+    call lay_to
+    pop %r11
+    orq $2 << WAIT_REG_AT, 8(%r11)
+    jmp .Lww_round
+.Lww_done:
+    pop %rcx
+    test %rcx, %rcx
+    jle 1f
+    shl $3, %rcx
+    call lay_move_dsp               # it moves last, when cells come off
+1:  movq $0, wait_count(%rip)
+    movq $0, wait_taken(%rip)
+    movq $0, lay_bias(%rip)
+    pop %rax
+    test %eax, %eax
+    jz 1f
+    DEPTH_MARK
+1:  ret
+
+# item_at — RAX = the value of item number ESI, R10 = its type, R11 = where that is.
+item_at:
+    mov %esi, %r11d
+    shl $4, %r11d
+    add %rbx, %r11
+    mov (%r11), %rax
+    mov 8(%r11), %r10
+    ret
+
+# cell_wanted — `jnz` if an item of those in EDI, but not number ESI, is still to be read
+# from cell RAX.  top_wanted — the same for R14.  Clobber RCX, RDX, R11.
+cell_wanted:
+    mov %rax, %r11
+    mov $WAIT_CELL, %edx
+    jmp 1f
+top_wanted:
+    mov $14 << WAIT_REG_AT, %edx
+1:  mov wait_count(%rip), %rcx
+2:  dec %rcx
+    js 5f
+    bt %ecx, %edi
+    jnc 2b
+    cmp %esi, %ecx
+    je 2b
+    mov %rcx, %r8
+    shl $4, %r8
+    add %rbx, %r8
+    cmp $WAIT_CELL, %edx
+    jne 3f
+    cmp %rdx, 8(%r8)
+    jne 2b
+    cmp %r11, (%r8)
+    jne 2b
+    jmp 4f
+3:  mov 8(%r8), %r8
+    and $~0xFF, %r8d
+    cmp %edx, %r8d
+    jne 2b
+4:  test %rsp, %rsp
+    ret
+5:  xor %ecx, %ecx
+    ret
+
+# lay_item_cell — item number ESI, to its cell. RAX is written on the way unless it is in
+# a register or a number of 32 bits.  Keeps RBX, RBP, RSI, RDI.
+lay_item_cell:
+    call item_at
+    cmp $WAIT_REG, %r10
+    jae 1f
+    movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne 2f
+    push %rax
+    mov $0xC7 + OP_W, %edx          # movq $n, cell
+    xor %r9d, %r9d
+    call 3f
+    pop %rax
+    mov %eax, (%r13)
+    add $4, %r13
+    ret
+1:  testb $WAIT_REG + WAIT_CELL, %r10b
+    jz 2f
+    mov %r10d, %r9d
+    shr $WAIT_REG_AT, %r9d
+    testb $WAIT_CELL, %r10b
+    jz 4f
+    test %r9d, %r9d
+    jz 2f
+    jmp 5f
+4:  test %rax, %rax
+    jz 5f
+2:  xor %r9d, %r9d
+    call lay_to
+5:  mov $0x89 + OP_W, %edx          # mov reg, cell
+3:  mov %rbp, %rax
+    sub %rsi, %rax
+    jmp lay_cell
+
+# lay_move_dsp — RCX = how many bytes R15 goes up, or down if it is negative.
+#   add $n, %r15 or sub $n, %r15, or lea n(%r15), %r15 to keep the flags
+lay_move_dsp:
+    cmpq $0, lay_flags(%rip)
+    jne 1f
+    mov $WAIT_REG + (15 << WAIT_REG_AT), %r10d
+    xor %edx, %edx
+    mov %rcx, %rdi
+    test %rcx, %rcx
+    jns lay_op_imm
+    neg %rdi
+    mov $0x28, %edx
+    jmp lay_op_imm
+1:  mov %rcx, %rax
+    mov $0x8D + OP_W, %edx
+    mov $15, %r9d
+    mov $15, %r11d
+    jmp lay_rb
+
+# ---------- Laying down an instruction ----------
+# An opcode is one byte, and what goes with it:
+.equ OP_0F,   0x100                 # 0F in front of it
+.equ OP_16,   0x200                 # 66 in front of it: 16 bits
+.equ OP_W,    0x400                 # 64 bits
+.equ OP_BYTE, 0x800                 # the register is one of 8 bits
+.equ OP_IMM_AT, 28                  # bits 28-30: how many bytes follow the operands
+# In all of these EDX = the opcode and R9 = the register in it, or the digit that belongs
+# to the opcode. They keep RDX, R9 and all the registers they do not name.
+
+# lay_head — the prefixes and the opcode. ECX = 1 if the other register is one of R8-R15.
+# Clobbers RCX, R8.
+lay_head:
+    testl $OP_16, %edx
+    jz 1f
+    movb $0x66, (%r13)
+    inc %r13
+1:  mov %r9d, %r8d
+    shr $3, %r8d
+    lea (%rcx,%r8,4), %ecx          # REX.R and REX.B
+    testl $OP_W, %edx
+    jz 1f
+    or $0x08, %ecx
+1:  test %ecx, %ecx
+    jnz 2f
+    testl $OP_BYTE, %edx            # SIL and DIL need a REX, whatever is in it
+    jz 3f
+    cmp $4, %r9d
+    jb 3f
+2:  or $0x40, %ecx
+    movb %cl, (%r13)
+    inc %r13
+3:  testl $OP_0F, %edx
+    jz 4f
+    movb $0x0F, (%r13)
+    inc %r13
+4:  movb %dl, (%r13)
+    inc %r13
+    ret
+
+# lay_rr — the other operand is register R11.  Clobbers RCX, R8, R11.
+lay_rr:
+    mov %r11d, %ecx
+    shr $3, %ecx
+    call lay_head
+    mov %r9d, %ecx
+    and $7, %ecx
+    and $7, %r11d
+    lea 0xC0(%r11,%rcx,8), %ecx
+    movb %cl, (%r13)
+    inc %r13
+    ret
+
+# lay_rb — it is the memory at EAX(R11), for any register but RSP, RBP, R12 and R13.
+# Clobbers RCX, R8, R11.
+lay_rb:
+    mov %r11d, %ecx
+    shr $3, %ecx
+    call lay_head
+    mov %r9d, %ecx
+    and $7, %ecx
+    and $7, %r11d
+    lea (%r11,%rcx,8), %ecx
+    test %eax, %eax
+    jz 2f
+    movsbl %al, %r11d
+    cmp %eax, %r11d
+    jne 1f
+    or $0x40, %ecx
+    movb %cl, (%r13)
+    movb %al, 1(%r13)
+    add $2, %r13
+    ret
+1:  or $0x80, %ecx
+    movb %cl, (%r13)
+    mov %eax, 1(%r13)
+    add $5, %r13
+    ret
+2:  movb %cl, (%r13)
+    inc %r13
+    ret
+
+# lay_cell — it is the stack cell RAX, counted as WAIT_CELL does.
+# Clobbers RAX, RCX, R8, R11.
+lay_cell:
+    lea -CELL(,%rax,CELL), %rax
+    add lay_bias(%rip), %rax
+    mov $15, %r11d
+    jmp lay_rb
+
+# lay_val — it is the item with the value RAX and the type R10, which is in a register, with
+# nothing to add to it, or in a cell.  Clobbers RAX, RCX, R8, R11.
+lay_val:
+    mov %r10d, %r11d
+    shr $WAIT_REG_AT, %r11d
+    testb $WAIT_CELL, %r10b
+    jz lay_rr
+    test %r11d, %r11d
+    jnz lay_rr
+    jmp lay_cell
+
+# lay_mem — it is the memory at the address that the item RAX, R10 is. RAX is written on
+# the way if that is a cell, an address too far from here, or an index with a scale, and
+# the instruction may then not store it.
+# Clobbers RAX, RCX, R8, R10, R11.
+lay_mem:
+    testb $WAIT_INDEX, %r10b
+    jnz .Llm_index
+    testb $WAIT_REG + WAIT_CELL, %r10b
+    jz 2f
+    mov %r10d, %r11d
+    shr $WAIT_REG_AT, %r11d
+    testb $WAIT_CELL, %r10b
+    jz lay_rb                       # n(%reg)
+    test %r11d, %r11d
     jnz 1f
-    test $WAIT_INDEX, %dl
-    jz compile_literal_imm
-    mov %edx, %r10d
-    CHECK_CODE 25
-    call lay_save_top
-    call lay_sum_top
+    push %rdx
+    push %r9
+    mov $0x8B + OP_W, %edx          # mov cell, %rax
+    xor %r9d, %r9d
+    call lay_cell
+    pop %r9
+    pop %rdx
+    xor %r11d, %r11d
+1:  xor %eax, %eax
+    jmp lay_rb
+2:  mov %rax, %rcx
+    sub %r13, %rcx
+    movslq %ecx, %r11
+    cmp %rcx, %r11
+    jne 3f
+    sub $32, %rcx                   # more than there is to its end
+    movslq %ecx, %r11
+    cmp %rcx, %r11
+    jne 3f
+    xor %ecx, %ecx
+    call lay_head
+    mov %r9d, %ecx
+    and $7, %ecx
+    lea 0x05(,%rcx,8), %ecx         # n(%rip)
+    movb %cl, (%r13)
+    mov %edx, %ecx
+    shr $OP_IMM_AT, %ecx
+    lea 5(%r13,%rcx), %r8           # counted from where the instruction ends
+    sub %r8, %rax
+    mov %eax, 1(%r13)
+    add $5, %r13
+    ret
+3:  push %r9
+    xor %r9d, %r9d
+    call lay_imm
+    pop %r9
+    xor %r11d, %r11d
+    xor %eax, %eax
+    jmp lay_rb
+.Llm_index:
+    testl $0xFF00, %r10d
+    jnz 1f
+    xor %ecx, %ecx
+    call lay_reach
+1:  xor %ecx, %ecx
+    call lay_head
+    mov %r9d, %r11d
+    and $7, %r11d
+    lea 0x04(,%r11,8), %r11d        # the registers are in the next byte
+    mov %r10d, %ecx
+    shr $8, %ecx
+    movb %r11b, (%r13)
+    movb %cl, 1(%r13)
+    add $2, %r13
+    and $7, %ecx
+    cmp $5, %ecx                    # no base: the offset is 32 bits, whatever it is
+    je 5f
+    test %eax, %eax
+    jz 6f
+    movsbl %al, %ecx
+    cmp %eax, %ecx
+    jne 4f
+    orb $0x40, -2(%r13)             # disp8
+    movb %al, (%r13)
+    inc %r13
+    ret
+4:  orb $0x80, -2(%r13)             # disp32
+5:  mov %eax, (%r13)
+    add $4, %r13
+6:  ret
+
+# lay_reach — make the memory at an index item something that one instruction can have
+# as its operand, by way of the register numbered RCX: 0 for RAX, or 1 for RCX.
+#   nothing                                   offset(%rbx,%rbp), with a scale of 1
+#   lea (%rbx,%rbp), %rax                     offset(,%rax,8)
+#   mov $offset, %rax ; lea (%rax,%rbx,8), %rax          (%rax,%rbp,8), at any distance
+# In: RAX = the offset, R10 = the type. Returns them for lay_mem, with the byte that
+# names the registers in bits 8-15 of R10. The cell behind it is in reach as well, by 8
+# more in RAX.  Clobbers RCX, R11.
+lay_reach:
+    push %rdx
+    mov %r10d, %r11d
+    and $WAIT_SCALE, %r11d
+    shl $6 - WAIT_SCALE_AT, %r11d   # where that byte has the scale
+    movslq %eax, %rdx
+    cmp %rax, %rdx
+    jne 2f
+    lea CELL(%rax), %rdx
+    push %rcx
+    movslq %edx, %rcx
+    cmp %rcx, %rdx
+    pop %rcx
+    jne 2f
+    test %r11d, %r11d
+    jnz 1f
+    mov $0x2B, %r11d                # (%rbx,%rbp)
+    jmp 3f
+1:  movl $0x2B048D48, (%r13)        # lea (%rbx,%rbp), %rax
+    shl $3, %ecx
+    orb %cl, 2(%r13)                # or %rcx
+    add $4, %r13
+    lea 0x05(%r11,%rcx), %r11d      # (,%rax,scale), and always 32 bits of offset
+    jmp 3f
+2:  movw $0xB848, (%r13)            # mov $imm64, %rax
+    orb %cl, 1(%r13)
+    mov %rax, 2(%r13)
+    movl $0x00048D48, 10(%r13)      # lea (%rax,%rbx,scale), %rax
+    lea (,%rcx,8), %edx
+    orb %dl, 12(%r13)
+    lea 0x18(%r11,%rcx), %edx
+    movb %dl, 13(%r13)
+    add $14, %r13
+    lea 0x28(%r11,%rcx), %r11d      # (%rax,%rbp,scale)
+    xor %eax, %eax
+3:  shl $8, %r11d
+    movzbl %r10b, %r10d
+    or %r11d, %r10d
+    pop %rdx
+    ret
+
+# lay_imm — mov $RAX, register R9: 5, 7 or 10 bytes, and one more for the first with one of
+# R8-R15.  Clobbers RCX, R8.
+lay_imm:
+    mov %r9d, %r8d
+    shr $3, %r8d                    # REX.B
+    mov %eax, %ecx                  # clears the upper half
+    cmp %rax, %rcx
+    jne 2f
+    test %r8d, %r8d
+    jz 1f
+    movb $0x41, (%r13)
+    inc %r13
+1:  mov %r9d, %ecx
+    and $7, %ecx
+    or $0xB8, %ecx                  # mov $imm32, %r32
+    movb %cl, (%r13)
+    mov %eax, 1(%r13)
+    add $5, %r13
+    ret
+2:  or $0x48, %r8d
+    movb %r8b, (%r13)
+    mov %r9d, %r8d
+    and $7, %r8d
+    movslq %eax, %rcx
+    cmp %rax, %rcx
+    jne 3f
+    or $0xC0, %r8d
+    movb $0xC7, 1(%r13)             # movq $imm32, %r64   [sign-extended]
+    movb %r8b, 2(%r13)
+    mov %eax, 3(%r13)
+    add $7, %r13
+    ret
+3:  or $0xB8, %r8d
+    movb %r8b, 1(%r13)              # mov $imm64, %r64
+    mov %rax, 2(%r13)
+    add $10, %r13
+    ret
+
+# lay_op_imm — <op> $RDI, item. EDX = the operation, as in 81 /digit, times 8. The item is
+# one for lay_val, and RDI has to fit in 32 bits.  Clobbers RAX, RCX, R8, R11.
+lay_op_imm:
+    push %rdx
+    push %r9
+    mov %edx, %r9d
+    shr $3, %r9d
+    movsbq %dil, %rcx
+    cmp %rdi, %rcx
+    mov $0x81 + OP_W, %edx
+    jne 1f
+    mov $0x83 + OP_W, %edx
+1:  call lay_val
+    cmpb $0x83, %dl
+    pop %r9
+    pop %rdx
+    jne 2f
+    movb %dil, (%r13)
+    inc %r13
+    ret
+2:  mov %edi, (%r13)
+    add $4, %r13
+    ret
+
+# lay_to — the item RAX, R10, whatever it is, to register R9. RAX may be written on the way
+# if it is an index. Nothing if it is there. Keeps the flags if lay_flags is set.
+# Clobbers RAX, RCX, R8, R10, R11.
+lay_to:
+    push %rdx
+    testb $WAIT_REG + WAIT_CELL, %r10b
+    jnz 1f
+    testb $WAIT_INDEX, %r10b
+    jnz .Llt_sum
+    call lay_imm
+    pop %rdx
+    ret
+1:  mov %r10d, %r11d
+    shr $WAIT_REG_AT, %r11d
+    testb $WAIT_CELL, %r10b
+    jz 2f
+    test %r11d, %r11d
+    jz 4f
+    jmp 3f
+2:  test %rax, %rax
+    jnz 5f
+3:  cmp %r11d, %r9d
+    je 9f
+4:  mov $0x8B + OP_W, %edx          # mov reg or cell, reg
+    call lay_val
+9:  pop %rdx
+    ret
+5:  cmp %r11d, %r9d                 # there is something to add
+    jne 6f
+    cmpq $0, lay_flags(%rip)
+    jne 6f
+    push %rdi
+    xor %edx, %edx                  # add $n, reg
+    mov %rax, %rdi
+    test %rax, %rax
+    jns 7f
+    cmp $-128, %rax                 # one byte only as it is
+    je 7f
+    cmp $-0x80000000, %rax          # and this has no opposite in 32 bits
+    je 7f
+    neg %rdi
+    mov $0x28, %edx                 # sub $n, reg
+7:  call lay_op_imm
+    pop %rdi
+    pop %rdx
+    ret
+6:  mov $0x8D + OP_W, %edx          # lea n(reg), reg
+    call lay_rb
+    pop %rdx
+    ret
+
+# An index:
+#   lea offset(%rbx,%rbp), reg
+#   lea (%rbx,%rbp), reg ; shl $3, reg                no offset. For 2 it is an ADD
+#   lea (%rbx,%rbp), %rax ; lea offset(,%rax,8), reg
+#   mov $offset, %rax ; lea (%rax,%rbx,8), %rax ; lea (%rax,%rbp,8), reg     a wide one
+.Llt_sum:
+    mov $0x8D + OP_W, %edx
+    test %rax, %rax
+    jnz 3f
+    cmpq $0, lay_flags(%rip)
+    jne 3f
+    testb $WAIT_SCALE, %r10b
+    jz 3f
+    push %r10
+    mov $WAIT_INDEX, %r10d
+    call lay_mem
+    pop %r10
+    and $WAIT_SCALE, %r10d
+    shr $WAIT_SCALE_AT, %r10d
+    mov %r9d, %r11d
+    call lay_shl
+    pop %rdx
+    ret
+3:  xor %ecx, %ecx
+    cmp $1, %r9d
+    sete %cl                        # on the way in RCX, if that is where it goes
+    call lay_reach
+    call lay_mem
+    pop %rdx
+    ret
+
+# lay_shl — register R9 times 2 to the R10: an ADD for one, or a SHL.
+# Clobbers RCX, RDX, R8, R11.
+lay_shl:
+    mov %r9d, %r11d
+    mov $0x01 + OP_W, %edx
+    cmp $1, %r10d
+    je lay_rr
+    mov $0xE0, %edx                 # shl
+# lay_shift — register R9, by R10 places. EDX = the last byte of the opcode.
+lay_shift:
+    mov %r9d, %ecx
+    shr $3, %ecx
+    or $0x48, %ecx
+    movb %cl, (%r13)
+    movb $0xC1, 1(%r13)
+    mov %r9d, %ecx
+    and $7, %ecx
+    or %edx, %ecx
+    movb %cl, 2(%r13)
+    movb %r10b, 3(%r13)
+    add $4, %r13
+    ret
+
+# lay_late — the load that waits, if there is one.  Changes no register but the flags.
+lay_late:
+    cmpq $0, wait_late(%rip)
+    je 1f
+    push %rax
+    push %rcx
+    push %rdx
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    mov wait_late(%rip), %rdx
+    movq $0, wait_late(%rip)
+    mov wait_late_reg(%rip), %r9
+    mov wait_late_item(%rip), %rax
+    mov wait_late_item+8(%rip), %r10
+    call lay_mem
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdx
+    pop %rcx
+    pop %rax
+1:  ret
+
+# lay_probe — read the cell that is there only if there are ECX items, for the fault. With
+# the items that wait, and those that came off, that is not cell ECX.
+#   mov n(%r15), register R9
+# Clobbers RAX, RCX, RDX, R8, R11.
+lay_probe:
+    xor %r9d, %r9d
+lay_probe_to:
+    mov %ecx, %eax
+    add wait_taken(%rip), %rax
+    sub wait_count(%rip), %rax
+    jle 1f                          # it is not known, and they are there
+    mov $0x8B + OP_W, %edx
+    jmp lay_cell
+1:  ret
+
+# The emitters for the code of a value, a local and J, which push and pop as the
+# primitives do.
+# lay_save_top — sub $8,%r15 ; mov %r14,(%r15)                         7 bytes
+# Changes no register but R13. The caller has seen that there is room.
+lay_save_top:
+    movl $0x08EF8349, (%r13)
+    movl $0x0037894D, 4(%r13)
+    DEPTH 0, 1
+    add $7, %r13
     DEPTH_MARK
     ret
-1:
-    test $WAIT_STACK, %dl
-    jz lay_flag
-    shr $16, %rdx
-    mov %edx, %r10d
-    jmp copy_or_call
+
+# lay_drop — mov (%r15), %r14 ; add $8, %r15                            7 bytes
+lay_drop:
+    movl $0x49378B4D, (%r13)
+    movl $0x0008C783, 4(%r13)
+    DEPTH 1, -1
+    add $7, %r13
+    DEPTH_MARK
+    ret
+
+# ---------- Registers for items ----------
+# reg_shared — `jnz` if an item other than the one at RSI is in register R9.
+# Clobbers RCX, R8, R11.
+reg_shared:
+    mov wait_count(%rip), %rcx
+    lea wait_items(%rip), %r11
+1:  dec %rcx
+    js 3f
+    cmp %rsi, %r11
+    je 2f
+    mov 8(%r11), %r8
+    testb $WAIT_REG + WAIT_CELL, %r8b
+    jz 2f
+    shr $WAIT_REG_AT, %r8d
+    cmp %r9d, %r8d
+    je 4f
+2:  add $16, %r11
+    jmp 1b
+3:  xor %ecx, %ecx
+    ret
+4:  test %rsp, %rsp
+    ret
+
+# reg_own — `jz` if the item at RSI is in a register that may be written when the item is
+# used up, and that is R9.  Clobbers RCX, R8, R11.
+reg_own:
+    mov 8(%rsi), %r9
+    testb $WAIT_REG + WAIT_CELL, %r9b
+    jz 4b
+    shr $WAIT_REG_AT, %r9d
+    jz 4b                           # RAX, or none
+    jmp reg_shared
+
+# regs_used — R8 = the registers that items are in, a bit each. R14 is one until the top
+# has been taken.  Clobbers RCX, R9, R11.
+regs_used:
+    xor %r8d, %r8d
+    cmpq $0, wait_taken(%rip)
+    jne 1f
+    mov $1 << 14, %r8d
+1:  mov wait_count(%rip), %rcx
+    lea wait_items(%rip), %r11
+2:  dec %rcx
+    js 3f
+    mov 8(%r11), %r9
+    add $16, %r11
+    testb $WAIT_REG + WAIT_CELL, %r9b
+    jz 2b
+    shr $WAIT_REG_AT, %r9d
+    bts %r9d, %r8d
+    jmp 2b
+3:  ret
+
+# reg_new — R9 = a register that no item is in: R14 if it can be, since what is worked out
+# last is mostly the top.  Clobbers RCX, R8, R11.
+reg_new:
+    call regs_used
+    mov $14, %r9d
+    bt $14, %r8d
+    jnc 1f
+    not %r8d
+    and $ITEM_REGS, %r8d
+    bsf %r8d, %r9d                  # there is one: wait_ready saw to that
+1:  ret
+
+# wait_ready — room in the queue for what a word adds, and registers for what it works out:
+# one for an operand that is in a cell, and one for the result, or two for the results of
+# 2@. If not, everything is written out.  Clobbers RCX, R8, R9, R11.
+wait_ready:
+    mov wait_count(%rip), %rcx
+    cmp $MAX_WAITING, %rcx
+    jae wait_flush
+    cmp $4, %rcx                    # fewer leave three
+    jb 1f
+    call regs_used
+    not %r8d
+    and $ITEM_REGS, %r8d
+    lea -1(%r8), %ecx               # without the lowest, twice
+    and %ecx, %r8d
+    lea -1(%r8), %ecx
+    and %ecx, %r8d
+    jz wait_flush
+1:  ret
+
+# own — the item at RSI goes to a register that nothing else is in, R9, with all that is to
+# be added to it. That may be the one it is in.  Clobbers RAX, RCX, R8, R10, R11.
+own:
+    call reg_own
+    je 1f
+    call reg_new
+1:  mov (%rsi), %rax
+    mov 8(%rsi), %r10
+    call lay_to
+# item_in — the item at RSI is what is in register R9.  Clobbers RCX.
+item_in:
+    movq $0, (%rsi)
+    mov %r9d, %ecx
+    shl $WAIT_REG_AT, %ecx
+    or $WAIT_REG, %ecx
+    mov %rcx, 8(%rsi)
+    ret
+
+# item_reg — the item at RSI is one in a register or a cell. Have it in a register, which
+# others may be in as well: every item that is this cell is in it from now on.
+# Clobbers RAX, RCX, R8, R9, R10, R11.
+item_reg:
+    mov 8(%rsi), %r9
+    testb $WAIT_REG, %r9b
+    jnz 1f
+    shr $WAIT_REG_AT, %r9d
+    jnz item_in
+    call reg_new
+    mov (%rsi), %rax
+    mov $WAIT_CELL, %r10d
+    push %rax
+    call lay_to
+    pop %rax
+    mov wait_count(%rip), %rcx
+    lea wait_items(%rip), %r11
+    mov %r9d, %r8d
+    shl $WAIT_REG_AT, %r8d
+    or $WAIT_CELL, %r8d
+2:  dec %rcx
+    js item_in
+    cmpq $WAIT_CELL, 8(%r11)
+    jne 3f
+    cmp %rax, (%r11)
+    jne 3f
+    mov %r8, 8(%r11)
+3:  add $16, %r11
+    jmp 2b
+1:  ret
+
+# add_in_place — the item at RSI is in a register and has something to be added. If all that
+# are in it have the same to add, it is added there, and `jz`. RCX = how many they are.
+# Clobbers RAX, RCX, R8, R10, R11.
+add_in_place:
+    push %r9
+    push %rdx
+    mov (%rsi), %rax
+    mov 8(%rsi), %r10
+    xor %r9d, %r9d
+    mov wait_count(%rip), %rcx
+    lea wait_items(%rip), %r11
+1:  dec %rcx
+    js 3f
+    mov 8(%r11), %r8
+    testb $WAIT_REG + WAIT_CELL, %r8b
+    jz 2f
+    xor %r10d, %r8d
+    cmp $1 << WAIT_REG_AT, %r8d
+    jae 2f                          # in another
+    test %r8d, %r8d                 # it is the cell itself, with nothing to add
+    jnz 6f
+    cmp %rax, (%r11)
+    jne 6f
+    inc %r9d
+2:  add $16, %r11
+    jmp 1b
+3:  push %r9
+    mov %r10d, %r9d
+    shr $WAIT_REG_AT, %r9d
+    push %r10
+    call lay_to
+    pop %r10
+    mov wait_count(%rip), %rcx
+    lea wait_items(%rip), %r11
+4:  dec %rcx
+    js 5f
+    cmp %r10, 8(%r11)
+    jne 7f
+    movq $0, (%r11)
+7:  add $16, %r11
+    jmp 4b
+5:  pop %rcx
+    xor %eax, %eax
+6:  pop %rdx
+    pop %r9
+    ret
+
+# item_val — make the item at RSI one for lay_val, by way of register R9 if it is not.
+# item_val_reg — and one that is in a register.  Clobber RAX, RCX, R8, R10, R11.
+item_val_reg:
+    cmpq $WAIT_CELL, 8(%rsi)
+    je 2f
+item_val:
+    mov 8(%rsi), %r10
+    testb $WAIT_CELL, %r10b
+    jnz 1f
+    testb $WAIT_REG, %r10b
+    jz 2f
+    cmpq $0, (%rsi)
+    je 1f
+    call add_in_place
+    jz 1f
+2:  mov (%rsi), %rax
+    mov 8(%rsi), %r10
+    call lay_to
+    jmp item_in
+1:  ret
 
 # ---------- copy_word (internal) ----------
 # Compile a reference to a primitive as a copy of the primitive: RAX = xt, R10 =
 # from its header, how many bytes of it there are before its ret, or 0 if it may
 # not be copied; and in bits 16-31 what it needs and leaves (DEFWORD). Its probe is
-# left out if the items are known to be there (depth_step). The instructions come from the routine itself, so the two cannot
-# differ.
+# left out if the items are known to be there (depth_step). The instructions come from the
+# routine itself, so the two cannot differ.
 # The words on the return stack find a return address in their way when they are
 # called and none in a definition. Theirs is a form of its own, beside the routine,
 # and bits 8-15 of R10 say how far into the routine it starts.
 # If it is not copied it is a call, and copy_word goes by RSI as compile_plain_ref
-# does. copy_or_call is for a comparison, and none of those is F2_CALLED.
+# does.
 # Clobbers RAX, RCX, RDX, R10.
 copy_word:
     movzbl %r10b, %ecx
     dec %ecx                        # 0 is over the limit too
     cmp $COPY_MAX, %ecx
     jae .Lcpr_call
-    jmp .Lcw_copy
-copy_or_call:
-    movzbl %r10b, %ecx
-    dec %ecx
-    cmp $COPY_MAX, %ecx
-    jae compile_call_tail
-.Lcw_copy:
     CHECK_CODE COPY_MAX
     push %rsi
     push %rdi
@@ -3065,10 +4039,10 @@ depth_step:
 
 # ---------- known_word (internal) ----------
 # A reference to a primitive. One that is a pure function of its inputs, all of
-# them waiting, runs now, and its results wait in their place. A comparison
-# waits. One with a K_ code compiles as instructions that hold what is on top of
-# the stack, if that is known. Anything else has everything written out first, and
-# then is a copy of the primitive if it is marked COPY, or a call.
+# them known, runs now, and its results wait in their place. One with a K_ code takes its
+# operands from the items that wait, and what it leaves waits (model_word). Anything else has
+# everything written out first, and then is a copy of the primitive if it is marked COPY,
+# or a call.
 # In: RAX = xt, RDX = header, RSI as for compile_plain_ref.
 known_word:
     call wait_flag
@@ -3080,79 +4054,116 @@ known_word:
     movzwl 2(%rax), %r10d
     movzwl 6(%rax), %edi
     shl $16, %r10d
-    or %edi, %r10d                  # what copy_word takes; nothing below changes R10
+    or %edi, %r10d                  # what copy_word takes
+    cmp $K_DUP, %cl
+    jae .Lkw_model                  # the stack words need nothing worked out
     testb $F2_PURE, 9(%rdx)
     jz 1f
     movzbl %ch, %edi
     cmp wait_count(%rip), %rdi
     ja 1f                           # not all of them are known
     cmpq $MAX_WAITING, wait_count(%rip)
-    jae 1f                          # DUP and the like have to have room
+    jae 1f                          # ?DUP and the like have to have room
     mov wait_count(%rip), %rsi
     shl $4, %rsi
     lea wait_items(%rip), %rax
     add %rax, %rsi
     mov %rdi, %rax
 2:  sub $16, %rsi
-    testb $WAIT_INDEX, 8(%rsi)      # it waits, and is not known
-    jnz 1f
+    cmpq $WAIT_REG, 8(%rsi)         # it waits, and is not known
+    jae 1f
     dec %rax
     jnz 2b
     pop %rsi
     pop %rax
     jmp known_fold
-1:  movzbl %cl, %ecx
-    lea -K_EQ(%rcx), %edi
-    cmp $K_ZGT - K_EQ, %edi
-    jbe wait_compare
-    test %ecx, %ecx
+1:  test %cl, %cl
     jz .Lkw_none
-    cmpq $0, wait_count(%rip)
-    je .Lkw_none
-    shl $4, %ecx
-    lea known_table-16(%rip), %rdi
-    mov 8(%rdi,%rcx), %rdx          # what sets this word apart from its kind
-    push %r10
-    call *(%rdi,%rcx)               # RAX = 0: it has no short form for this one
-    pop %r10
-    test %eax, %eax
-    jz .Lkw_none
-    pop %rsi
-    pop %rax
-    ret
+    cmp $K_PICK, %cl                # these have a form only for a number on top
+    je 3f
+    cmp $K_RSHIFT, %cl
+    ja .Lkw_model
+    cmp $K_LSHIFT, %cl
+    jb .Lkw_model
+    push %rcx
+    call wait_room
+    call wait_ready                 # if that writes out the number, there is none
+    pop %rcx
+    call known_top
+    jb .Lkw_model
 .Lkw_none:
     pop %rsi
     pop %rax
     call wait_flush                 # no comparison: wait_flag saw to that
     jmp copy_word
-
-# wait_compare — the end of known_word for a comparison, RCX = its K_ code. It
-# takes the known operand off the queue if there is one, and waits.
-wait_compare:
-    shl $8, %ecx
-    or $WAIT_COMPARE, %ecx
-    cmpq $0, wait_count(%rip)
-    je 1f
-    cmp $K_ZEQ << 8, %ecx           # a zero test comes here with its operand
-    jae 1f                          #   waiting if that is an index, or the queue
-                                    #   is full. Then it has it on the stack
-    mov wait_count(%rip), %rdi
-    dec %rdi
-    mov %rdi, wait_count(%rip)
-    shl $4, %rdi
-    lea wait_items(%rip), %rsi
-    mov (%rsi,%rdi), %rax
-    or 8(%rsi,%rdi), %rcx           # is it an address, or the index?
-    jmp 2f
-1:  or $WAIT_STACK, %ecx
-    shl $16, %r10
-    or %r10, %rcx
-    mov 8(%rsp), %rax               # the xt
-2:  call wait_flush
-    call wait_append
+3:  call known_top
+    jae .Lkw_none
+    cmp $4094, %rax                 # as far as ARM64's LDR reaches
+    ja .Lkw_none
     pop %rsi
-    add $CELL, %rsp
+    pop %rcx
+    jmp known_pick
+.Lkw_model:
+    pop %rsi
+    pop %rax
+    # fall through
+
+# model_word — CL = the K_ code of a word that takes its operands from the items that wait,
+# R10 = what its header says it needs and leaves. The routine in known_table does it. It
+# finds the operands with `operands` and leaves the results there, with wait_count to match.
+# In front of it goes the load that waited, and a probe if the items are not known to be
+# there. Those that only move items (from K_DUP on) let the load wait on.
+model_word:
+    push %rbx
+    push %rbp
+    movzbl %cl, %edi
+    call wait_room
+    call wait_ready
+    mov %r10d, %ecx
+    shr $16, %ecx
+    mov %ecx, %edx
+    and $15, %ecx                   # need
+    shr $4, %edx
+    and $15, %edx
+    sub $8, %rdx                    # net
+    call depth_step
+    jae 1f
+    cmp $K_EQ, %edi                 # a comparison has its probe when it is laid down
+    jb 2f
+    cmp $K_ZGT, %edi
+    ja 2f
+    mov %rcx, wait_need(%rip)
+    jmp 3f
+2:  call lay_late
+    cmp $K_DROP, %edi               # so have these: it can be the load of the new top
+    je 3f
+    cmp $K_TWO_DROP, %edi
+    je 3f
+    call lay_probe
+1:  xor %ecx, %ecx                  # RCX = what DROP has to probe for
+3:  cmp $K_DUP, %edi
+    jae 4f
+    call lay_late
+4:  shl $4, %edi
+    lea known_table-16(%rip), %rax
+    mov 8(%rax,%rdi), %rbp          # what sets this word apart from its kind
+    call *(%rax,%rdi)
+    DEPTH_MARK
+    pop %rbp
+    pop %rbx
     ret
+
+# known_top — `jb` if the newest item is a number or an address, and RAX is that.
+known_top:
+    mov wait_count(%rip), %rsi
+    test %rsi, %rsi
+    jz 1f
+    shl $4, %rsi
+    lea wait_items-16(%rip), %rax
+    add %rax, %rsi
+    mov (%rsi), %rax
+    cmpq $WAIT_REG, 8(%rsi)
+1:  ret                             # TEST leaves no carry
 
 # known_fold — run the primitive at RAX on the RDI newest items. The answer is
 # the primitive's own, so it cannot differ from what the call would leave.
@@ -3161,10 +4172,12 @@ wait_compare:
 known_fold:
     push %rbx
     push %rbp
+    push %rdi
     mov %r15, %rbx
     mov wait_count(%rip), %rcx
     sub %rdi, %rcx
     mov %rcx, wait_count(%rip)
+    push %rcx
     shl $4, %rcx
     lea wait_items(%rip), %rsi
     add %rcx, %rsi                  # the deepest of them
@@ -3188,7 +4201,14 @@ known_fold:
     call 7f
     mov %rbx, %r15
     mov -CELL(%r15), %r14           # where the first push saved it
-4:  pop %rbp
+4:  pop %rdx
+    pop %rcx
+    neg %rdx
+    add wait_count(%rip), %rdx
+    sub %rcx, %rdx                  # so many more than it took
+    call depth_step
+    DEPTH_MARK
+    pop %rbp
     pop %rbx
     ret
 # Result RAX waits in its turn.
@@ -3199,649 +4219,772 @@ known_fold:
     jb wait_append
 3:  xor %ecx, %ecx                  # WAIT_NUMBER
     jmp wait_append
-# What to do for each K_ code: the routine, and what sets the word apart. They
-# compile what the primitive does with the value built in, touch the deepest
-# stack item that it touches, and return RAX = 1. RDX = the second column.
-#   An opcode: the bytes of it in bits 0-23, how many in bits 24-27, and in
-#   bits 28-31 how many bytes of an immediate follow the address.
+
+# What to do for each K_ code: the routine, and what sets the word apart, which it finds
+# in RBP. In the second column a load and a store have their opcode, and a store in bits
+# 32-63 the one for a value that is an immediate.
 .section .data.rel.ro,"aw"
 .balign 8
 known_table:
-    .quad known_add, 0x00           # K_ADD: the /digit of 81 and 83, times 8
+    .quad known_add, 0x00           # K_ADD: the operation, as in 81 /digit, times 8
     .quad known_sub, 0x28           # K_SUB
     .quad known_mul, 0
     .quad known_alu, 0x20           # K_AND
     .quad known_alu, 0x08           # K_OR
     .quad known_alu, 0x30           # K_XOR
-    .quad known_shift, 0xE6         # K_LSHIFT: the ModRM byte of C1
-    .quad known_shift, 0xEE         # K_RSHIFT
-    # comparisons wait, and compare_cc reads the second byte of SETcc from here
-    .quad 0, 0x94                   # K_EQ
-    .quad 0, 0x95                   # K_NE
-    .quad 0, 0x9C                   # K_LT
-    .quad 0, 0x9F                   # K_GT
-    .quad 0, 0x9E                   # K_LE
-    .quad 0, 0x9D                   # K_GE
-    .quad 0, 0x92                   # K_ULT
-    .quad 0, 0x96                   # K_ULE
-    .quad 0, 0x93                   # K_UGE
-    .quad 0, 0x97                   # K_UGT
-    .quad 0, 0x94                   # K_ZEQ
-    .quad 0, 0x95                   # K_ZNE
-    .quad 0, 0x9C                   # K_ZLT
-    .quad 0, 0x9F                   # K_ZGT
-    .quad known_fetch, 0x02008B4C   # K_FETCH:  mov    mem, %r14
-    .quad known_fetch, 0x03B60F44   # K_CFETCH: movzbl mem, %r14d
-    .quad known_fetch, 0x03B70F44   # K_WFETCH: movzwl mem, %r14d
-    .quad known_fetch, 0x02008B44   # K_LFETCH: mov    mem, %r14d
-    # stores: with the value in RCX, and with it an immediate
-    .quad known_store, 0x4200C74802008948   # K_STORE
-    .quad known_store, 0x110000C601000088   # K_CSTORE
-    .quad known_store, 0x2200C76602008966   # K_WSTORE
-    .quad known_store, 0x410000C701000089   # K_LSTORE
+    .quad known_shift, 0xE0         # K_LSHIFT: the last byte of the opcode
+    .quad known_shift, 0xE8         # K_RSHIFT
+    # compare_cc reads the second byte of SETcc from here
+    .quad known_compare, 0x94       # K_EQ
+    .quad known_compare, 0x95       # K_NE
+    .quad known_compare, 0x9C       # K_LT
+    .quad known_compare, 0x9F       # K_GT
+    .quad known_compare, 0x9E       # K_LE
+    .quad known_compare, 0x9D       # K_GE
+    .quad known_compare, 0x92       # K_ULT
+    .quad known_compare, 0x96       # K_ULE
+    .quad known_compare, 0x93       # K_UGE
+    .quad known_compare, 0x97       # K_UGT
+    .quad known_compare, 0x94       # K_ZEQ
+    .quad known_compare, 0x95       # K_ZNE
+    .quad known_compare, 0x9C       # K_ZLT
+    .quad known_compare, 0x9F       # K_ZGT
+    .quad known_fetch, 0x8B + OP_W              # K_FETCH:  mov    mem, %r64
+    .quad known_fetch, 0xB6 + OP_0F             # K_CFETCH: movzbl mem, %r32
+    .quad known_fetch, 0xB7 + OP_0F             # K_WFETCH: movzwl mem, %r32
+    .quad known_fetch, 0x8B                     # K_LFETCH: mov    mem, %r32
+    .quad known_store, 0x89 + OP_W + ((0xC7 + OP_W + (4 << OP_IMM_AT)) << 32)   # K_STORE
+    .quad known_store, 0x88 + OP_BYTE + ((0xC6 + (1 << OP_IMM_AT)) << 32)       # K_CSTORE
+    .quad known_store, 0x89 + OP_16 + ((0xC7 + OP_16 + (2 << OP_IMM_AT)) << 32) # K_WSTORE
+    .quad known_store, 0x89 + ((0xC7 + (4 << OP_IMM_AT)) << 32)                 # K_LSTORE
     .quad known_plus_store, 0
-    .quad known_pick, 0
+    .quad 0, 0                      # K_PICK: known_pick, by itself
     .quad known_two_fetch, 0
     .quad known_two_store, 0
-    # these work on an index that waits, and only there: what they add to the offset,
-    # and what to the scale
     .quad known_step, 1             # K_ONE_PLUS
     .quad known_step, -1            # K_ONE_MINUS
     .quad known_step, CELL          # K_CELL_PLUS
     .quad known_scale, 3            # K_CELLS
     .quad known_scale, 1            # K_TWO_STAR
+    .quad known_dup, 0              # K_DUP
+    .quad known_drop, 1             # K_DROP
+    .quad known_swap, 0             # K_SWAP
+    .quad known_over, 0             # K_OVER
+    .quad known_rot, 0              # K_ROT
+    .quad known_minus_rot, 0        # K_MINUS_ROT
+    .quad known_nip, 0              # K_NIP
+    .quad known_tuck, 0             # K_TUCK
+    .quad known_two_dup, 0          # K_TWO_DUP
+    .quad known_drop, 2             # K_TWO_DROP
 .text
 
-.equ KNOWN_MAX, 48                  # more than any of them lays down
-
-# known_take — RAX = the top item, R10 = its type; the others are written out, and
-# there is room.  Keeps RDX.  Clobbers RCX.
-known_take:
-    call wait_pop
-    call wait_flush
-known_room:
-    push %rdx
-    CHECK_CODE KNOWN_MAX
-    pop %rdx
-    ret
-
-# lay_save_top — sub $8,%r15 ; mov %r14,(%r15)                         7 bytes
-# Changes no register but R13. The caller has seen that there is room.
-lay_save_top:
-    movl $0x08EF8349, (%r13)
-    movl $0x0037894D, 4(%r13)
-    DEPTH 0, 1
-    add $7, %r13
-    DEPTH_MARK
-    ret
-
-# lay_need — mov (%r15), %rax: a stack underflow if it is empty         3 bytes
-# Nothing if it is known not to be.  Changes no register but R13.
-lay_need:
-    DEPTH 1, 0
-    jae 1f
-    movl $0x00078B49, (%r13)
-    add $3, %r13
-1:  DEPTH_MARK
-    ret
-
-# lay_drop — mov (%r15), %r14 ; add $8, %r15                            7 bytes
-lay_drop:
-    movl $0x49378B4D, (%r13)
-    movl $0x0008C783, 4(%r13)
-    DEPTH 1, -1
-    add $7, %r13
-    DEPTH_MARK
-    ret
-
-# lay_alu — <op> $RAX, %r14, with RDX = the operation, as in 81 /digit, and R10 = the
-# type of the item in RAX.
-#   4 bytes if it fits a signed byte, 7 if it fits 32 bits, or 13 through RAX
-#   the sum in RAX (lay_sum) ; <op> %rax, %r14                  7 to 21, for an index
-# Clobbers RCX.
-lay_alu:
-    test $WAIT_INDEX, %r10b
-    jnz 3f
-    movsbq %al, %rcx
-    cmp %rax, %rcx
-    jne 1f
-    movw $0x8349, (%r13)
-    lea 0xC6(%rdx), %ecx
-    movb %cl, 2(%r13)
-    movb %al, 3(%r13)
-    add $4, %r13
-    ret
-1:  movslq %eax, %rcx
-    cmp %rax, %rcx
-    jne 2f
-    movw $0x8149, (%r13)
-    lea 0xC6(%rdx), %ecx
-    movb %cl, 2(%r13)
-    mov %eax, 3(%r13)
-    add $7, %r13
-    ret
-2:  movw $0xB848, (%r13)            # mov $imm64, %rax
-    mov %rax, 2(%r13)
-    add $10, %r13
-    jmp 4f
-3:  call lay_sum_rax
-4:  movb $0x49, (%r13)              # <op> %rax, %r14
-    lea 0x01(%rdx), %ecx
-    movb %cl, 1(%r13)
-    movb $0xC6, 2(%r13)
-    add $3, %r13
-    ret
-
-# lay_sum_rax, lay_sum_rcx, lay_sum_top — the index item with the offset RAX and the type
-# R10, in RAX, RCX or R14. 1 to 3 instructions, and at most 18 bytes. The second and the
-# third may use RAX on the way.
-#   lea offset(%rbx,%rbp), %r14
-#   lea (%rbx,%rbp), %r14 ; shl $3, %r14              no offset. For 2 it is an ADD
-#   lea (%rbx,%rbp), %rax ; lea offset(,%rax,8), %r14
-#   mov $offset, %rax ; lea (%rax,%rbx,8), %rax ; lea (%rax,%rbp,8), %r14     a wide one
-# Change no register but R13 and RCX.
-lay_sum_rax:
-    push %rdx
-    push %r9
-    xor %r9d, %r9d
-    jmp 1f
-lay_sum_rcx:
-    push %rdx
-    push %r9
-    mov $0x08, %r9d
-1:  mov $0x02008D48, %edx           # lea mem, %rax or %rcx
-    jmp 2f
-lay_sum_top:
-    push %rdx
-    push %r9
-    mov $0x30, %r9d
-    mov $0x02008D4C, %edx           # lea mem, %r14
-2:  push %rax
-    push %r8
-    push %r10
-    push %r11
-    and $WAIT_INDEX + WAIT_SCALE, %r10d     # a comparison has more in its type
-    test %rax, %rax
-    jnz 3f
-    cmp $WAIT_INDEX, %r10d
-    je 3f
-    push %r10
-    mov $WAIT_INDEX, %r10d
-    call lay_mem
+# ---------- The stack words ----------
+# They move items in the queue.
+known_dup:
+    xor %ecx, %ecx
+# item_copy — one more item, the same as the one with ECX others above it. One that is still
+# on the stack is not pulled for that: the new item says which cell it is.
+item_copy:
+    mov wait_count(%rip), %rax
+    cmp %rcx, %rax
+    ja 2f
+    mov wait_taken(%rip), %rdx
+    add %rcx, %rdx
+    sub %rax, %rdx
+    jnz 1f
+    push %rcx                       # what was the top is in no cell
+    inc %ecx
+    call wait_pull
     pop %rcx
-    shr $WAIT_SCALE_AT, %ecx
-    mov %r9d, %eax
-    shr $3, %eax                    # the number of the register, less 8 for R14
-    cmp $1, %ecx
-    je 5f
-    mov %edx, %r8d
-    and $4, %r8d
-    shr $2, %r8d
-    or $0xC148, %r8d                # shl $scale, reg
-    mov %r8w, (%r13)
-    or $0xE0, %eax
-    movb %al, 2(%r13)
-    movb %cl, 3(%r13)
-    add $4, %r13
-    jmp 4f
-5:  and $4, %edx                    # add reg, reg: REX.R, and REX.B
-    mov %edx, %r8d
-    shr $2, %r8d
-    or %r8d, %edx
-    or $0x0148, %edx
-    mov %dx, (%r13)
-    lea 0xC0(%r9,%rax), %edx
-    movb %dl, 2(%r13)
-    add $3, %r13
-    jmp 4f
-3:  xor %ecx, %ecx
-    cmp $0x08, %r9d
-    sete %cl                        # on the way in RCX, if that is where it goes
-    call lay_reach
-    call lay_mem
-4:  pop %r11
-    pop %r10
-    pop %r8
-    pop %rax
-    pop %r9
-    pop %rdx
+    jmp item_copy
+1:  mov %rdx, %rax
+    mov $WAIT_CELL, %ecx
+    jmp wait_append
+2:  sub %rcx, %rax
+    shl $4, %rax
+    lea wait_items-16(%rip), %rdx
+    add %rax, %rdx
+    mov (%rdx), %rax
+    mov 8(%rdx), %rcx
+    jmp wait_append
+
+known_two_dup:
+    call known_over
+known_over:
+    mov $1, %ecx
+    jmp item_copy
+
+known_tuck:
+    call known_swap
+    jmp known_over
+
+known_swap:
+    mov $2, %ecx
+    call operands
+    movups (%rbx), %xmm0
+    movups 16(%rbx), %xmm1
+    movups %xmm1, (%rbx)
+    movups %xmm0, 16(%rbx)
     ret
 
-# lay_reach — make the memory at an index item something that one instruction can have
-# as its operand, by way of the register numbered RCX: 0 for RAX, or 1 for RCX.
-#   nothing                                   offset(%rbx,%rbp), with a scale of 1
-#   lea (%rbx,%rbp), %rax                     offset(,%rax,8)
-#   mov $offset, %rax ; lea (%rax,%rbx,8), %rax          (%rax,%rbp,8), at any distance
-# In: RAX = the offset, R10 = the type. Returns them for lay_mem, with the byte that
-# names the registers in bits 8-15 of R10. The cell behind it is in reach as well, by 8
-# more in RAX.  Clobbers RCX, R11.
-lay_reach:
-    push %rdx
-    mov %r10d, %r11d
-    and $WAIT_SCALE, %r11d
-    shl $6 - WAIT_SCALE_AT, %r11d   # where that byte has the scale
+known_rot:
+    mov $3, %ecx
+    call operands
+    movups (%rbx), %xmm0
+    movups 16(%rbx), %xmm1
+    movups 32(%rbx), %xmm2
+    movups %xmm1, (%rbx)
+    movups %xmm2, 16(%rbx)
+    movups %xmm0, 32(%rbx)
+    ret
+
+known_minus_rot:
+    mov $3, %ecx
+    call operands
+    movups (%rbx), %xmm0
+    movups 16(%rbx), %xmm1
+    movups 32(%rbx), %xmm2
+    movups %xmm2, (%rbx)
+    movups %xmm0, 16(%rbx)
+    movups %xmm1, 32(%rbx)
+    ret
+
+known_nip:
+    mov $1, %ecx
+    call operands
+    cmpq $1, wait_count(%rip)
+    ja 1f
+    incq wait_taken(%rip)           # it is still on the stack
+    ret
+1:  movups (%rbx), %xmm0
+    movups %xmm0, -16(%rbx)
+    decq wait_count(%rip)
+    ret
+
+# DROP and 2DROP. RBP = how many come off. RCX is 0, or how many items have to be probed
+# for. Then the probe is the load of the new top, if that comes from the stack: it is an item
+# that is in its cell and in R14.
+known_drop:
+    mov %ecx, %eax
+    add wait_taken(%rip), %rax
+    sub wait_count(%rip), %rax      # the cell for that, as in lay_probe
+    test %ecx, %ecx
+    mov $0, %edx
+    cmovz %rdx, %rax
+1:  cmpq $0, wait_count(%rip)
+    je 2f
+    decq wait_count(%rip)
+    jmp 3f
+2:  incq wait_taken(%rip)
+3:  dec %ebp
+    jnz 1b
+    test %rax, %rax
+    jle 5f
+    mov $0x8B + OP_W, %edx
+    xor %r9d, %r9d
+    cmpq $0, wait_count(%rip)
+    jne lay_cell                    # there are others on it
+    mov $14, %r9d
+    push %rax
+    call lay_cell
+    pop %rax
+    incq wait_taken(%rip)
+    mov $WAIT_CELL + (14 << WAIT_REG_AT), %ecx
+    jmp wait_append
+5:  ret
+
+# ---------- Arithmetic ----------
+# 1+ 1- cell+ : a number to add, RBP.
+known_step:
+    mov $1, %ecx
+    call operands
+    mov %rbp, 16(%rbx)
+    movq $WAIT_NUMBER, 24(%rbx)
+    incq wait_count(%rip)
+    xor %ebp, %ebp
+    jmp add_known
+
+# `+` with a number or an address for one of the two: that goes into what is to be added to
+# the other, and nothing is laid down. An index has room for any number. The sum is an
+# address if one of them was. What is in a register has room for 32 bits.
+known_add:
+    mov $2, %ecx
+    call operands
+    cmpq $WAIT_REG, 24(%rbx)
+    jb add_known
+    cmpq $WAIT_REG, 8(%rbx)
+    jae alu_items
+    call items_swap
+add_known:
+    mov 16(%rbx), %rax
+    mov 8(%rbx), %rcx
+    testb $WAIT_INDEX, %cl
+    jz 1f
+    mov 24(%rbx), %rcx
+    or %rcx, 8(%rbx)
+    add %rax, (%rbx)
+    decq wait_count(%rip)
+    ret
+1:  testb $WAIT_REG, %cl
+    jz 2f
+    add (%rbx), %rax
+    jo alu_items
+2:  call fits_offset
+    jne alu_items
+    testb $WAIT_CELL, %cl
+    jz 3f
+    push %rax
+    mov %rbx, %rsi
+    call item_reg
+    pop %rax
+3:  mov %rax, (%rbx)
+    decq wait_count(%rip)
+    ret
+
+# fits_offset — `je` if RAX, and the cell behind it, is in reach of an instruction with 32
+# bits for the offset.  Clobbers RDX, R8.
+fits_offset:
     movslq %eax, %rdx
     cmp %rax, %rdx
-    jne 2f
-    lea CELL(%rax), %rdx
-    push %rcx
-    movslq %edx, %rcx
-    cmp %rcx, %rdx
-    pop %rcx
-    jne 2f
-    test %r11d, %r11d
-    jnz 1f
-    mov $0x2B, %r11d                # (%rbx,%rbp)
-    jmp 3f
-1:  movl $0x2B048D48, (%r13)        # lea (%rbx,%rbp), %rax
-    shl $3, %ecx
-    orb %cl, 2(%r13)                # or %rcx
-    add $4, %r13
-    lea 0x05(%r11,%rcx), %r11d      # (,%rax,scale), and always 32 bits of offset
-    jmp 3f
-2:  movw $0xB848, (%r13)            # mov $imm64, %rax
-    orb %cl, 1(%r13)
-    mov %rax, 2(%r13)
-    movl $0x00048D48, 10(%r13)      # lea (%rax,%rbx,scale), %rax
-    lea (,%rcx,8), %edx
-    orb %dl, 12(%r13)
-    lea 0x18(%r11,%rcx), %edx
-    movb %dl, 13(%r13)
-    add $14, %r13
-    lea 0x28(%r11,%rcx), %r11d      # (%rax,%rbp,scale)
-    xor %eax, %eax
-3:  shl $8, %r11d
-    movzbl %r10b, %r10d
-    or %r11d, %r10d
-    pop %rdx
-    ret
-
-# lay_compare — cmp $RAX, %r14, or for 0 the shorter test %r14, %r14, which gives
-# every condition the same answer.                             3, 4, 7 or 13 bytes
-# R10 = the type of the item in RAX.  Clobbers RCX, RDX.
-lay_compare:
-    mov $0x38, %edx                 # CMP is 81 /7
-    test $WAIT_INDEX, %r10b
-    jnz lay_alu
-    test %rax, %rax
-    jnz lay_alu
-    movl $0x00F6854D, (%r13)
-    add $3, %r13
-    ret
-
-# lay_mem — an instruction with the opcode RDX, the register field R9 (times 8),
-# and the memory at RAX as its operand. Any address does: one too far from here
-# goes through the register RAX, which the instruction may then not store as well.
-# R10 = the type of the item in RAX. If it is an index, lay_reach says what the operand is.
-# Clobbers RCX, R8, R11, and if it is an index that has not been to lay_reach, RAX and R10.
-lay_mem:
-    mov %edx, %r8d
-    shr $24, %r8d
-    and $15, %r8d                   # bytes of opcode
-    test $WAIT_INDEX, %r10b
-    jnz 2f
-    lea 5(%r13,%r8), %r11           # where the instruction ends
-    mov %edx, %ecx
-    shr $28, %ecx                   # with the immediate that follows
-    add %rcx, %r11
-    mov %rax, %rcx
-    sub %r11, %rcx
-    movslq %ecx, %r11
-    cmp %rcx, %r11
     jne 1f
-    mov %edx, (%r13)
-    add %r8, %r13
-    lea 0x05(%r9), %r11d            # disp32(%rip)
-    movb %r11b, (%r13)
-    mov %ecx, 1(%r13)
-    add $5, %r13
-    ret
-1:  movw $0xB848, (%r13)            # mov $imm64, %rax
-    mov %rax, 2(%r13)
-    mov %edx, 10(%r13)
-    lea 10(%r13,%r8), %r13
-    movb %r9b, (%r13)               # (%rax)
-    inc %r13
-    ret
-2:  test $0xFF00, %r10d
-    jnz 3f
-    xor %ecx, %ecx
-    call lay_reach
-3:  mov %edx, (%r13)
-    add %r8, %r13
-    lea 0x04(%r9), %r11d            # the registers are in the next byte
-    mov %r10d, %ecx
-    shr $8, %ecx
-    movb %r11b, (%r13)
-    movb %cl, 1(%r13)
-    add $2, %r13
-    and $7, %ecx
-    cmp $5, %ecx                    # no base: the offset is 32 bits, whatever it is
-    je 5f
-    test %eax, %eax
-    jz 6f
-    movsbl %al, %ecx
-    cmp %eax, %ecx
-    jne 4f
-    orb $0x40, -2(%r13)             # disp8
-    movb %al, (%r13)
-    inc %r13
-    ret
-4:  orb $0x80, -2(%r13)             # disp32
-5:  mov %eax, (%r13)
-    add $4, %r13
-6:  ret
+    lea 2*CELL(%rax), %rdx
+    movslq %edx, %r8
+    cmp %rdx, %r8
+1:  ret
 
-# known_done — the end of each: the count of items holds for all it laid down.
-known_done:
-    DEPTH_MARK
-    mov $1, %eax
-    ret
-
-# `+` with an index on top or under it, and a number or an address for the other: that
-# goes into the offset, and nothing is compiled. The sum is an address if one of them was.
-known_add:
-    mov wait_count(%rip), %rcx
-    cmp $2, %rcx
-    jb known_alu
-    shl $4, %rcx
-    lea wait_items-32(%rip), %rsi
-    add %rcx, %rsi                  # the two newest
-    mov 8(%rsi), %rax
-    mov 24(%rsi), %rcx
-    mov %eax, %edi
-    xor %ecx, %edi
-    test $WAIT_INDEX, %edi          # just one of them?
-    jz known_alu
-    or %rcx, %rax
-    mov %rax, 8(%rsi)
-    mov 16(%rsi), %rax
-    add %rax, (%rsi)
-    decq wait_count(%rip)
-# known_kept — the end of those that compile nothing. The count of items is what it was.
-known_kept:
-    mov $1, %eax
-    ret
-
-# `-` with an index under a number. What is taken off an address leaves an address.
+# `-` with a number on top is `+` with the opposite one. An address can be taken off what is
+# in a register, but not off an index.
 known_sub:
-    mov wait_count(%rip), %rcx
-    cmp $2, %rcx
-    jb known_alu
-    shl $4, %rcx
-    lea wait_items-32(%rip), %rsi
-    add %rcx, %rsi
-    testb $WAIT_INDEX, 8(%rsi)
-    jz known_alu
-    cmpq $WAIT_NUMBER, 24(%rsi)
-    jne known_alu
-    mov 16(%rsi), %rax
-    sub %rax, (%rsi)
+    mov $2, %ecx
+    call operands
+    mov 24(%rbx), %rcx
+    cmp $WAIT_REG, %rcx
+    jae alu_items
+    mov 16(%rbx), %rax
+    neg %rax
+    jo alu_items                    # it has no opposite
+    testb $WAIT_INDEX, 8(%rbx)
+    jnz 1f
+    test %rax, %rax                 # only if it will go in: ALU_ITEMS has the SUB
+    call fits_offset
+    jne alu_items
+    jmp 2f
+1:  cmp $WAIT_NUMBER, %rcx
+    jne alu_items
+2:  mov %rax, 16(%rbx)
+    movq $WAIT_NUMBER, 24(%rbx)
+    xor %ebp, %ebp
+    jmp add_known
+
+# items_swap — the two items at RBX change places.
+items_swap:
+    movups (%rbx), %xmm0
+    movups 16(%rbx), %xmm1
+    movups %xmm1, (%rbx)
+    movups %xmm0, 16(%rbx)
+    ret
+
+known_mul:
+    mov $-1, %rbp
+known_alu:
+    mov $2, %ecx
+    call operands
+# alu_items — an operation on the two items at RBX, the second on top, which leaves one. RBP
+# = the operation, as in 81 /digit, times 8, or -1 for `*`. The first goes to a register of
+# its own, if it is not in one that is free after this, and the second is the operand:
+#   <op> second, reg          or  <op> $n, reg          or  mov $n, %rax ; <op> %rax, reg
+# All but `-` can have the two the other way round, for a number to be the operand, or
+# for one in a register to stay there.
+alu_items:
+    cmpq $WAIT_REG, 8(%rbx)
+    jae 1f
+    cmp $0x28, %ebp
+    je .Lai_general
+    call items_swap
+1:  cmpq $WAIT_REG, 24(%rbx)
+    jae 3f
+    mov 16(%rbx), %rdi              # a number on top
+    mov %rbx, %rsi
+    movslq %edi, %rax
+    cmp %rdi, %rax
+    jne .Lai_general
     decq wait_count(%rip)
-    jmp known_kept
+    test %ebp, %ebp
+    js 2f
+    call own
+    mov 8(%rbx), %r10
+    mov %ebp, %edx
+    jmp lay_op_imm
+2:  call mul_known
+    jmp item_in
+3:  mov (%rbx), %rax                # the same item twice?
+    cmp 16(%rbx), %rax
+    jne .Lai_general
+    mov 8(%rbx), %rax
+    cmp 24(%rbx), %rax
+    jne .Lai_general
+    decq wait_count(%rip)
+    mov %rbx, %rsi
+    call own
+    mov 8(%rbx), %r10
+    jmp .Lai_op
+.Lai_general:
+    mov %rbx, %rsi
+    call reg_own
+    jne 4f
+    cmp $0x28, %ebp                 # the first can stay where it is. If the second is in
+    je 6f                           #   R14, that is the better place
+    lea 16(%rbx), %rsi
+    call reg_own
+    jne 6f
+    cmp $14, %r9d
+    jne 6f
+    jmp 5f
+4:  lea 16(%rbx), %rsi
+    call reg_own
+    jne 6f
+    cmp $0x28, %ebp
+    jne 5f
+    cmp $14, %r9d                   # a - b is a + -b, and that can be in R14
+    jne 6f
+    testb $WAIT_REG + WAIT_CELL, 8(%rbx)
+    jz 6f
+    call own
+    mov %r9d, %r11d
+    mov $3, %r9d                    # neg reg
+    mov $0xF7 + OP_W, %edx
+    call lay_rr
+    xor %ebp, %ebp
+5:  call items_swap
+6:  lea 16(%rbx), %rsi              # the operand first: own may change its register
+    xor %r9d, %r9d
+    testb $WAIT_INDEX, 8(%rbx)
+    jz 7f
+    inc %r9d                        # RAX is on the way to an index
+7:  call item_val
+    mov %rbx, %rsi
+    call own
+    mov 16(%rbx), %rax
+    mov 24(%rbx), %r10
+    decq wait_count(%rip)
+.Lai_op:                            # <op> item, reg
+    lea 0x03 + OP_W(%rbp), %edx
+    test %ebp, %ebp
+    jns lay_val
+    mov $0xAF + OP_0F + OP_W, %edx  # imul
+    jmp lay_val
 
-# 1+ 1- cell+ : RDX more in the offset.
-known_step:
-    call wait_index_at
-    jz known_not
-    add %rdx, (%rsi)
-    jmp known_kept
+# mul_known — imul $RDI, item at RSI, R9 = a register for the result
+mul_known:
+    testb $WAIT_CELL, 8(%rsi)
+    jnz 1f
+    testb $WAIT_INDEX, 8(%rsi)
+    jnz 2f
+    cmpq $0, (%rsi)
+    je 1f
+2:  call own
+1:  call reg_own
+    je 3f
+    call reg_new
+3:  mov $0x6B + OP_W, %edx
+    movsbq %dil, %rcx
+    cmp %rdi, %rcx
+    je 4f
+    mov $0x69 + OP_W, %edx
+4:  mov (%rsi), %rax
+    mov 8(%rsi), %r10
+    call lay_val
+    mov %edi, (%r13)
+    inc %r13
+    cmp $0x6B, %dl
+    je 5f
+    add $3, %r13
+5:  ret
 
-# cells 2* : the scale and the offset times 2 to the RDX, as long as an instruction has
-# such a scale. An address is not multiplied.
+# cells 2* : an index has its scale and offset times 2 to the RBP, as long as an instruction
+# has such a scale. An address is not multiplied. Any other item is shifted.
 known_scale:
-    call wait_index_at
-    jz known_not
-    testb $WAIT_ADDRESS, 8(%rsi)
-    jnz known_not
-    mov 8(%rsi), %rax
-    mov %edx, %ecx
+    mov $1, %ecx
+    call operands
+    mov 8(%rbx), %rax
+    testb $WAIT_INDEX, %al
+    jz 1f
+    testb $WAIT_ADDRESS, %al
+    jnz 1f
+    mov %ebp, %ecx
+    mov %ebp, %edx
     shl $WAIT_SCALE_AT, %edx
     add %rdx, %rax
     cmp $WAIT_INDEX + WAIT_SCALE, %rax      # more than 8?
-    ja known_not
-    mov %rax, 8(%rsi)
-    shlq %cl, (%rsi)
-    jmp known_kept
-
-# wait_index_at — RSI = where the newest item is, and `jz` is taken if that is no index.
-wait_index_at:
-    mov wait_count(%rip), %rsi
-    shl $4, %rsi
-    lea wait_items-16(%rip), %rax
-    add %rax, %rsi
-    testb $WAIT_INDEX, 8(%rsi)
+    ja 1f
+    mov %rax, 8(%rbx)
+    shlq %cl, (%rbx)
     ret
+1:  mov %rbx, %rsi
+    call own
+    mov %ebp, %r10d
+    jmp lay_shl
 
-#   mov (%r15), %rax ; <op> $n, %r14                             7, 10 or 16 bytes
-known_alu:
-    call known_take
-    call lay_need
-    call lay_alu
-    jmp known_done
-
-#   mov (%r15), %rax ; imul $n, %r14, %r14                       7, 10 or 17 bytes
-known_mul:
-    call known_take
-    call lay_need
-    test $WAIT_INDEX, %r10b
-    jnz 4f
-    movsbq %al, %rcx
-    cmp %rax, %rcx
-    jne 1f
-    movl $0x00F66B4D, (%r13)
-    movb %al, 3(%r13)
-    add $4, %r13
-    jmp 3f
-1:  movslq %eax, %rcx
-    cmp %rax, %rcx
-    jne 2f
-    movl $0x00F6694D, (%r13)
-    mov %eax, 3(%r13)
-    add $7, %r13
-    jmp 3f
-2:  movw $0xB848, (%r13)            # mov $imm64, %rax
-    mov %rax, 2(%r13)
-    add $10, %r13
-    jmp 5f
-4:  call lay_sum_rax
-5:  movl $0xF0AF0F4C, (%r13)        # imul %rax, %r14
-    add $4, %r13
-3:  jmp known_done
-
-# The count is taken modulo 64, as the primitive's shift by CL takes it.
-#   mov (%r15), %rax ; shl $n, %r14                                 7 bytes
+# lshift rshift, with a number on top. It is taken modulo 64, as the primitive's shift by
+# CL takes it.
 known_shift:
-    call wait_top
-    test $WAIT_INDEX, %r10b
-    jnz known_not
-    call known_take
-    call lay_need
-    and $63, %eax
-    movw $0xC149, (%r13)
-    movb %dl, 2(%r13)
-    movb %al, 3(%r13)
-    add $4, %r13
-    jmp known_done
-known_not:                          # it has no short form for this one
-    xor %eax, %eax
-    ret
+    mov $2, %ecx
+    call operands
+    decq wait_count(%rip)
+    mov %rbx, %rsi
+    call own
+    mov 16(%rbx), %r10
+    and $63, %r10d
+    mov %ebp, %edx
+    jmp lay_shift
 
-# compare_cc — RDX = the type of a comparison that waits. Returns RDX = the second
-# byte of the SETcc for it.  Changes no other register.
+# ---------- Comparisons ----------
+# One waits, with its operands, for what comes next. K_ code: from the place in the table.
+known_compare:
+    mov %ecx, %ebp                  # what it has to probe for, or 0
+    mov %rdi, %rax
+    shr $4, %eax
+    mov %rax, wait_compare(%rip)
+    mov %rbp, wait_need(%rip)
+    call compare_items
+    jmp wait_pull
+
+# compare_items — ECX = how many operands the comparison that waits has.
+compare_items:
+    mov $2, %ecx
+    cmpq $K_ZEQ, wait_compare(%rip)
+    jb 1f
+    dec %ecx
+1:  ret
+
+# compare_cc — RDX = the second byte of the SETcc for the comparison that waits.
 compare_cc:
-    push %rcx
-    movzbl %dh, %edx
+    mov wait_compare(%rip), %rdx
     shl $4, %edx
     lea known_table-8(%rip), %rcx
     mov (%rcx,%rdx), %rdx
-    pop %rcx
     ret
 
-# lay_flag — a comparison with the known operand RAX, of type RDX, as a flag.
-#   mov (%r15), %rax ; xor %ecx, %ecx ; cmp $n, %r14 ; setCC %cl ; neg %rcx ;
-#   mov %rcx, %r14                                      17, 18, 21 or 27 bytes
-# Clobbers RAX, RCX, RDX, R10.
-lay_flag:
-    mov %rdx, %r10
-    call known_room
-    call compare_cc
-    call lay_need
-    movw $0xC931, (%r13)
-    add $2, %r13
+# lay_compare — the two items at RBX, compared: the flags say what the second byte RDX of a
+# SETcc says. Returns that byte, another one if the two are compared the other way round.
+#   cmp second, first         or  cmp $n, first        or  test first, first for 0
+# What is in a cell can be one of the operands. RAX and RCX are for what cannot.
+# Clobbers all but RBX and RBP.
+lay_compare:
     push %rdx
+    cmpq $WAIT_REG, 8(%rbx)         # a number is better as the second
+    jae 2f
+    cmpq $WAIT_REG, 24(%rbx)
+    jb 2f
+    call items_swap
+    mov (%rsp), %rdx
+    mov %edx, %eax
+    and $0x0E, %eax
+    cmp $0x04, %eax                 # = and <>
+    je 2f
+    mov $3, %ecx                    # l and g, le and ge
+    cmp $0x0C, %eax
+    jae 1f
+    mov $5, %ecx                    # b and a, be and ae
+1:  xor %rcx, (%rsp)
+2:  mov $1, %r9d
+    lea 16(%rbx), %rsi
+    mov (%rsi), %rdi
+    cmpq $WAIT_REG, 8(%rsi)
+    jae 3f
+    movslq %edi, %rax
+    cmp %rdi, %rax
+    jne 3f
+    xor %r9d, %r9d                  # a number that fits
+    mov %rbx, %rsi
+    call item_val
+    mov (%rbx), %rax
+    mov 8(%rbx), %r10
+    test %rdi, %rdi
+    jnz 4f
+    cmp $WAIT_CELL, %r10
+    je 4f
+    mov %r10d, %r11d
+    shr $WAIT_REG_AT, %r11d
+    mov %r11d, %r9d
+    mov $0x85 + OP_W, %edx          # test reg, reg
+    call lay_rr
+    jmp 9f
+4:  mov $0x38, %edx
+    call lay_op_imm
+    jmp 9f
+3:  call item_val                   # the second first: RAX may be on the way to it
+    mov %rbx, %rsi
+    xor %r9d, %r9d
+    call item_val
+    cmpq $WAIT_CELL, 8(%rbx)
+    jne 6f
+    mov 24(%rbx), %r9
+    cmp $WAIT_CELL, %r9
+    je 5f
+    shr $WAIT_REG_AT, %r9d          # only the first is in a cell
+    mov (%rbx), %rax
+    mov 8(%rbx), %r10
+    mov $0x39 + OP_W, %edx          # cmp reg, cell
+    call lay_val
+    jmp 9f
+5:  xor %r9d, %r9d
+    call item_val_reg
+6:  mov 8(%rbx), %r9
+    shr $WAIT_REG_AT, %r9d
+    mov 16(%rbx), %rax
+    mov 24(%rbx), %r10
+    mov $0x3B + OP_W, %edx          # cmp item, reg
+    call lay_val
+9:  pop %rdx
+    ret
+
+# lay_flag — the comparison that waits is an item, its flag, after all.
+#   compare ; setCC %r8 ; movzbl %r8, %r32 ; neg %r64
+#   cmp $1, item ; sbb %r64, %r64                    0=, and a NOT behind it for 0<>
+#   sar $63, %r64                                    0<
+# U< and U>= have the carry for their answer too.  Clobbers all but R12, R14, R15.
+lay_flag:
+    call wait_room
+    call compare_items
+    call operands
+    mov wait_need(%rip), %rcx
+    test %rcx, %rcx
+    jz 1f
+    call lay_probe
+1:  cmpq $K_ZLT, wait_compare(%rip)
+    jne 2f
+    movq $0, wait_compare(%rip)
+    mov %rbx, %rsi
+    call own
+    mov $63, %r10d
+    mov $0xF8, %edx
+    call lay_shift
+    DEPTH_MARK
+    ret
+2:  call compare_cc
+    cmpq $K_ZEQ, wait_compare(%rip)
+    jb 4f
+    movq $0, 16(%rbx)
+    movq $WAIT_NUMBER, 24(%rbx)
+    cmp $0x9F, %edx                 # 0>
+    je 3f
+    movq $1, 16(%rbx)               # below 1 is 0
+    sub $2, %edx                    # e to b, ne to ae
+3:  incq wait_count(%rip)
+4:  movq $0, wait_compare(%rip)
     call lay_compare
+    subq $2, wait_count(%rip)
+    push %rdx
+    call reg_new
     pop %rdx
-    movb $0x0F, (%r13)
-    movb %dl, 1(%r13)
-    movb $0xC1, 2(%r13)
-    movl $0x49D9F748, 3(%r13)
-    movw $0xCE89, 7(%r13)
-    add $9, %r13
+    mov %r9d, %r11d
+    cmp $0x92, %edx
+    je 5f
+    cmp $0x93, %edx
+    je 5f
+    mov %r9d, %r8d
+    shr $3, %r8d
+    or $0x40, %r8d
+    movb %r8b, (%r13)               # setCC reg
+    movb $0x0F, 1(%r13)
+    movb %dl, 2(%r13)
+    mov %r9d, %r8d
+    and $7, %r8d
+    or $0xC0, %r8d
+    movb %r8b, 3(%r13)
+    add $4, %r13
+    mov $0xB6 + OP_0F + OP_BYTE, %edx       # movzbl reg, reg
+    call lay_rr
+    mov $0xF7 + OP_W, %edx
+    push %r9
+    mov %r9d, %r11d
+    mov $3, %r9d                    # neg reg
+    jmp 7f
+5:  push %rdx
+    mov $0x19 + OP_W, %edx          # sbb reg, reg
+    call lay_rr
+    pop %rdx
+    push %r9
+    cmp $0x92, %edx
+    je 8f
+    mov %r9d, %r11d
+    mov $2, %r9d                    # not reg
+    mov $0xF7 + OP_W, %edx
+7:  call lay_rr
+8:  pop %r9
+    mov %rbx, %rsi
+    incq wait_count(%rip)
+    call item_in
     DEPTH_MARK
     ret
 
-#   sub $8, %r15 ; mov %r14, (%r15) ; mov addr, %r14            14 or 15 bytes
+# ---------- Memory ----------
+# known_address — the address at RBX, if it is on the stack, goes to a register.
+known_address:
+    mov %rbx, %rsi
+    testb $WAIT_CELL, 8(%rsi)
+    jnz item_reg
+    ret
+
+# @ c@ w@ l@ : the load waits (wait_late), and the item is the register it goes to.
 known_fetch:
-    call known_take
-    call lay_save_top
-    mov $0x30, %r9d                 # R14: the opcode has the rest of its number
-    call lay_mem
-    jmp known_done
-
-# With the value on the stack:
-#   mov %r14, %rcx ; mov (%r15), %r14 ; add $8, %r15 ; mov %rcx, addr
-#                                                               16 or 17 bytes
-# With the value known too:
-#   movq $value, addr                                             7 to 11 bytes
-# or, if it is an index, the sum in RCX (lay_sum) ; mov %rcx, addr
-known_store:
-    call wait_pop
-    mov %rax, %rsi                  # the address
-    mov %r10, %r11                  #   and its type
-    cmpq $0, wait_count(%rip)
-    je known_store_top
-    call known_take                 # the value
-    test $WAIT_INDEX, %r10b
-    jnz known_store_index
-    cmp $0x48, %dl                  # K_STORE: only a whole cell can be too wide for its
-    jne 1f                          #   immediate, which is signed
-    movslq %eax, %rcx
-    cmp %rax, %rcx
-    jne known_store_wide
-1:  shr $32, %rdx
-known_store_imm:                    # +! joins here, and at the next two,
-    DEPTH 0, 0
-    mov %rax, %rdi                  #   with the opcode of an ADD
-    mov %rsi, %rax
-    mov %r11, %r10
-    xor %r9d, %r9d
-    call lay_mem
-    mov %edi, (%r13)
-    shr $28, %edx
-    add %rdx, %r13
-    jmp known_done
-known_store_wide:
-    DEPTH 0, 0
-    movw $0xB948, (%r13)            # mov $imm64, %rcx
-    mov %rax, 2(%r13)
-    add $10, %r13
-known_store_rcx:
-    mov %rsi, %rax
-    mov %r11, %r10
-    mov $0x08, %r9d                 # RCX
-    call lay_mem
-    jmp known_done
-known_store_index:
-    DEPTH 0, 0
-    call lay_sum_rcx
-    jmp known_store_rcx
-known_store_top:
-    call known_room
-    DEPTH 0, 0
-    movl $0x00F1894C, (%r13)        # mov %r14, %rcx
-    add $3, %r13
-    DEPTH_MARK
-    call lay_drop
-    jmp known_store_rcx
-
-# With the number on the stack:
-#   mov %r14, %rcx ; mov (%r15), %r14 ; add $8, %r15 ; add %rcx, addr   17 bytes
-# With the number known too:
-#   addq $n, addr                                                8 or 11 bytes
-known_plus_store:
-    call wait_pop
-    mov %rax, %rsi
-    mov %r10, %r11
-    mov $0x02000148, %edx           # add %rcx, mem
-    cmpq $0, wait_count(%rip)
-    je known_store_top
-    call known_take                 # the number
-    test $WAIT_INDEX, %r10b
-    jnz known_store_index
-    movsbq %al, %rcx
-    cmp %rax, %rcx
-    mov $0x12008348, %ecx           # addq $imm8, mem
+    mov $1, %ecx
+    call operands
+    call known_address
+    mov %rbx, %rsi
+    call reg_own
     je 1f
-    movslq %eax, %rcx
-    cmp %rax, %rcx
-    jne known_store_wide
-    mov $0x42008148, %ecx           # addq $imm32, mem
-1:  mov %ecx, %edx
-    jmp known_store_imm
+    call reg_new
+1:  mov (%rbx), %rax
+    mov 8(%rbx), %rcx
+load_waits:
+    mov %rax, wait_late_item(%rip)
+    mov %rcx, wait_late_item+8(%rip)
+    mov %r9, wait_late_reg(%rip)
+    mov %rbp, wait_late(%rip)
+    jmp item_in
 
 # 2@ : the cell behind the address goes under the one at it.
-#   sub $16, %r15 ; mov %r14, 8(%r15) ; mov addr+8, %rax ; mov %rax, (%r15)
-#   mov addr, %r14                                              20 to 37 bytes
+#   mov addr+8, reg1 ; mov addr, reg2
 known_two_fetch:
-    call known_take
-    DEPTH 0, 2
-    movl $0x10EF8349, (%r13)
-    movl $0x0877894D, 4(%r13)
-    add $8, %r13
-    test $WAIT_INDEX, %r10b
-    jz 1f
-    mov $1, %ecx                    # by way of RCX: RAX is written in between
+    mov $1, %ecx
+    call operands
+    call known_address
+    mov %rbx, %rsi
+    call reg_own
+    mov %r9d, %ebp
+    je 1f
+    xor %ebp, %ebp                  # RBP = the register of the address, if it is free then
+1:  call reg_new
+    mov (%rbx), %rax
+    mov 8(%rbx), %r10
+    testb $WAIT_INDEX, %r10b
+    jz 2f
+    mov $1, %ecx                    # RCX is not written before the second load
     call lay_reach
-1:  push %rax
+2:  push %rax
+    push %r10
     add $CELL, %rax
-    mov $0x02008B48, %edx           # mov mem, %rax
+    mov $0x8B + OP_W, %edx
+    call lay_mem
+    movups (%rbx), %xmm0            # so that its register is not taken for the second
+    movups %xmm0, 16(%rbx)
+    incq wait_count(%rip)
+    call item_in
+    mov %ebp, %r9d
+    test %ebp, %ebp
+    jnz 3f
+    call reg_new
+3:  lea 16(%rbx), %rsi
+    pop %rcx
+    pop %rax
+    mov $0x8B + OP_W, %ebp
+    jmp load_waits
+
+# store_item — the item at RSI to the address that is the item at RDI. RBP = the opcodes, as
+# known_table has them. A number that fits is in the instruction, and anything else goes by
+# a register: the one it is in, or R9.  Clobbers RAX, RCX, RDX, R8, R9, R10, R11.
+store_ready:                        # what of that has to be done before any store is
+    cmpq $WAIT_REG, 8(%rsi)
+    jae item_val_reg
+    testl $OP_W, %ebp               # only a whole cell can be too wide for its immediate,
+    jz 1f                           #   which is signed
+    movslq (%rsi), %rcx
+    cmp (%rsi), %rcx
+    jne item_val_reg
+1:  ret
+store_item:
+    mov (%rdi), %rax
+    mov 8(%rdi), %r10
+    mov 8(%rsi), %r9
+    cmp $WAIT_REG, %r9
+    jb 1f
+    shr $WAIT_REG_AT, %r9d
+    mov %ebp, %edx
+    jmp lay_mem
+1:  mov %rbp, %rdx
+    shr $32, %rdx
     xor %r9d, %r9d
     call lay_mem
-    pop %rax
-    movl $0x00078949, (%r13)
-    add $3, %r13
-    mov $0x02008B4C, %edx           # mov mem, %r14
-    mov $0x30, %r9d
-    call lay_mem
-    jmp known_done
+    mov (%rsi), %rax
+    mov %eax, (%r13)
+    shr $OP_IMM_AT, %edx
+    add %rdx, %r13
+    ret
 
-# 2! : both cells come off the stack before the first is stored.
-#   mov %r14, %rcx ; mov (%r15), %rdx ; mov 8(%r15), %r14 ; add $16, %r15
-#   mov %rcx, addr ; mov %rdx, addr+8                           23 to 40 bytes
+# ! c! w! l!
+#   mov reg, addr       or  movq $value, addr
+known_store:
+    mov $2, %ecx
+    call operands
+    mov %rbx, %rsi
+    lea 16(%rbx), %rdi
+    mov $1, %r9d
+    call store_ready
+    call store_item
+    subq $2, wait_count(%rip)
+    ret
+
+# +!
+#   add reg, addr       or  addq $n, addr
+known_plus_store:
+    mov $2, %ecx
+    call operands
+    mov %rbx, %rsi
+    lea 16(%rbx), %rdi
+    mov $1, %r9d
+    movabs $0x01 + OP_W + ((0x81 + OP_W + (4 << OP_IMM_AT)) << 32), %rbp
+    call store_ready
+    movsbq (%rsi), %rax
+    cmp (%rsi), %rax
+    jne 1f
+    movabs $0x01 + OP_W + ((0x83 + OP_W + (1 << OP_IMM_AT)) << 32), %rbp
+1:  call store_item
+    subq $2, wait_count(%rip)
+    ret
+
+# 2! : both cells are read before the first is stored.
+#   mov second, addr ; mov first, addr+8
 known_two_store:
-    call known_take
-    DEPTH 2, -2
-    movl $0x49F1894C, (%r13)
-    movl $0x8B4D178B, 4(%r13)
-    movl $0x83490877, 8(%r13)
-    movw $0x10C7, 12(%r13)
-    add $14, %r13
-    test $WAIT_INDEX, %r10b
-    jz 1f
+    mov $3, %ecx
+    call operands
+    movabs $0x89 + OP_W + ((0xC7 + OP_W + (4 << OP_IMM_AT)) << 32), %rbp
+    lea 16(%rbx), %rsi
+    mov $1, %r9d
+    call store_ready
+    mov %rbx, %rsi
+    mov $2, %r9d
+    call store_ready
+    lea 32(%rbx), %rdi              # the address, once for the two
+    mov (%rdi), %rax
+    mov 8(%rdi), %r10
+    cmp $WAIT_CELL, %r10
+    je 1f
+    testb $WAIT_INDEX, %r10b
+    jz 2f
     xor %ecx, %ecx
     call lay_reach
-1:  push %rax
-    mov $0x02008948, %edx           # mov %rcx, mem
-    mov $0x08, %r9d
-    call lay_mem
-    pop %rax
-    add $CELL, %rax
-    mov $0x02008948, %edx           # mov %rdx, mem
-    mov $0x10, %r9d
-    call lay_mem
-    jmp known_done
+    mov %rax, (%rdi)
+    mov %r10, 8(%rdi)
+    jmp 2f
+1:  xor %r9d, %r9d
+    mov %rdi, %rsi
+    call item_val_reg
+2:  lea 16(%rbx), %rsi
+    call store_item
+    testb $WAIT_CELL, 8(%rdi)       # in a register, which 8 can be added to
+    jz 3f
+    andq $~0xFF, 8(%rdi)
+    orq $WAIT_REG, 8(%rdi)
+    movq $0, (%rdi)
+3:  addq $CELL, (%rdi)
+    mov %rbx, %rsi
+    call store_item
+    subq $3, wait_count(%rip)
+    ret
 
+# PICK with a number RAX on top. Everything else is written out.
 # The item at that depth, if the instruction can hold how deep it is. The first
 # load is there for the stack that is one item short; the save moves the item that
 # is wanted to the same distance.
@@ -3849,37 +4992,28 @@ known_two_store:
 #                                                               15 or 21 bytes
 # The first load is the probe.
 known_pick:
-    call wait_top
-    test $WAIT_INDEX, %r10b
-    jnz known_not
-    cmp $4094, %rax                 # as far as ARM64's LDR reaches
-    ja 2f
-    call known_take
-    push %rcx
+    decq wait_count(%rip)
+    DEPTH 1, -1
+    DEPTH_MARK
+    call wait_flush
+    call wait_room
     lea 1(%rax), %rcx
     xor %edx, %edx
     call depth_step
-    pop %rcx
-    lea (,%rax,8), %eax
+    push %rax
+    lea 1(%rax), %rax               # the cell with so many items above it
+    mov $0x8B + OP_W, %edx          # mov cell, %rax
+    mov $0, %r9d                    # keeps the flags
     jae 1f
-    mov $0x00478B49, %edx           # mov disp(%r15), %rax
-    call 3f
+    call lay_cell
 1:  DEPTH_MARK
     call lay_save_top
-    mov $0x00778B4D, %edx           # mov disp(%r15), %r14
-    call 3f
-    jmp known_done
-2:  jmp known_not
-# RDX with the displacement RAX.
-3:  mov %edx, (%r13)
-    cmp $127, %eax
-    ja 4f
-    movb %al, 3(%r13)
-    add $4, %r13
-    ret
-4:  xorb $0xC0, 2(%r13)             # a displacement of 32 bits, not 8
-    mov %eax, 3(%r13)
-    add $7, %r13
+    pop %rax
+    inc %rax
+    mov $0x8B + OP_W, %edx          # mov cell, %r14
+    mov $14, %r9d
+    call lay_cell
+    DEPTH_MARK
     ret
 
 # ---------- compile_ret (internal) ----------
@@ -4002,40 +5136,53 @@ compile_0branch:
     ret
 # compile_test — what IF, WHILE and UNTIL compile: a conditional branch with a
 # placeholder offset, taken when what is tested is false. If a comparison waits
-# it is used up here. Anything else that waits is written out.
+# it is used up here. Anything else is compared with 0. What else waits is written out
+# between the compare and the branch, which leaves the flags alone (lay_flags).
 # Returns: RAX = address of the 4-byte offset field (for patching).
 compile_test:
-    cmpq $0, wait_count(%rip)
+    cmpq $0, optimize(%rip)
     je compile_0branch
-    testb $WAIT_COMPARE, wait_items+8(%rip)
-    jnz 1f
-    call wait_flush
-    jmp compile_0branch
-1:  movq $0, wait_count(%rip)
-    call known_room
-    mov wait_items(%rip), %rax
-    mov wait_items+8(%rip), %rdx
-    mov %rdx, %r10
-    push %rdx
-    test $WAIT_STACK, %dl
-    jz 2f
-    xor %eax, %eax                  # a zero test compares with 0
-    cmp $K_ZEQ, %dh
+    push %rbx
+    push %rbp
+    call wait_room
+    cmpq $0, wait_compare(%rip)
+    jne 1f
+    call wait_ready
+    call lay_late
+    mov $1, %ecx
+    call wait_pull
+    movq $K_ZNE, wait_compare(%rip)
+    movq $0, wait_need(%rip)
+    DEPTH 1, -1
     jae 2f
-    DEPTH 2, -2
-    movl $0x4D37394D, (%r13)        # cmp %r14, (%r15)
-    movl $0x4D08778B, 4(%r13)       # mov 8(%r15), %r14
-    movl $0x00107F8D, 8(%r13)       # lea 16(%r15), %r15
-    add $11, %r13
-    jmp 3f
-2:  DEPTH 1, -1
-    call lay_compare
-    movl $0x4D378B4D, (%r13)        # mov (%r15), %r14
-    movl $0x00087F8D, 4(%r13)       # lea 8(%r15), %r15
-    add $7, %r13
-3:  TAIL_FLOW
-    pop %rdx
-    call compare_cc
+    movq $1, wait_need(%rip)
+    jmp 2f
+1:  DEPTH 1, -1
+2:  DEPTH_MARK
+    call compare_items
+    push %rcx
+    call operands
+    pop %rbp                        # how many operands
+    mov wait_need(%rip), %rcx
+    test %ecx, %ecx                 # a probe is needed
+    jz 3f
+    cmp %rbp, wait_count(%rip)      # with nothing under them the load of the new top is that
+    je 3f
+    call lay_probe
+    DEPTH_MARK
+3:  call compare_cc
+    movq $0, wait_compare(%rip)
+    cmp $1, %ebp
+    jne 4f
+    movq $0, 16(%rbx)
+    movq $WAIT_NUMBER, 24(%rbx)
+4:  call lay_compare
+    DEPTH_MARK
+    sub %rbp, wait_count(%rip)
+    movq $1, lay_flags(%rip)
+    call wait_flush
+    movq $0, lay_flags(%rip)
+    TAIL_FLOW
     xor $0x11, %edx                 # SETcc to Jcc, and the opposite condition
     movb $0x0F, (%r13)
     movb %dl, 1(%r13)
@@ -4043,6 +5190,8 @@ compile_test:
     lea 2(%r13), %rax
     add $6, %r13
     DEPTH_MARK
+    pop %rbp
+    pop %rbx
     ret
 
 # compile_branch — emit forward unconditional branch with placeholder offset.
@@ -6370,11 +7519,11 @@ forth_of:
     call compile_test               # RAX = patch address
     DPUSH %rax                      # for ENDOF
     DPUSH $CF_OF                    # tag: only ENDOF may consume this
-    # Compile DROP (remove test value on match)
+    # Compile DROP (remove test value on match). It may wait for the next word
     lea forth_drop(%rip), %rax
     lea dict_drop(%rip), %rdx
-    call compile_ref                # nothing waits, so nothing is left waiting
-    ret
+    call compile_ref
+    jmp wait_settle
 
 # ENDOF ( -- )  Compile unconditional branch, patch OF's 0branch.
 .balign 16
@@ -8899,7 +10048,7 @@ throw_rax:                          # break_entry joins here, with n in RAX
     movq $0, wait_direct(%rip)
     cmp $THROW_BREAK, %rax
     jne 1f
-    movq $0, wait_count(%rip)
+    call wait_forget
 1:  call wait_flush                 # keeps RAX
     popq %rcx                       # term_reads as it was at CATCH
     popq walk_next(%rip)            # loading resumes after the line CATCH was on
@@ -9668,12 +10817,19 @@ forth_loop:
 .balign 16
 .global forth_plus_loop
 forth_plus_loop:
-    cmpq $0, wait_count(%rip)
-    je 1f
-    call wait_top
-    cmp $WAIT_NUMBER, %r10
+    cmpq $0, wait_compare(%rip)
     jne 1f
+    mov wait_count(%rip), %rcx
+    test %rcx, %rcx
+    jz 1f
+    shl $4, %rcx
+    lea wait_items-16(%rip), %rax
+    cmpq $WAIT_NUMBER, 8(%rax,%rcx)
+    jne 1f
+    mov (%rax,%rcx), %rax
     decq wait_count(%rip)
+    DEPTH 1, -1
+    DEPTH_MARK
     call wait_flush                 # what was under it. Keeps RAX
     xor %esi, %esi
     mov %rax, %rcx
@@ -9917,10 +11073,10 @@ forth_fill:
 
 # ---------- Static Dictionary ----------
 
-DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, 0, 1, COPY, 1, 1, P_FIRST
-DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, 0, 1, COPY, 1, -1
-DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, 0, 2, COPY, 2, 0, P_FIRST
-DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, 0, 2, COPY, 2, 1, P_FIRST
+DEFWORD dict_dup,     "dup",     forth_dup,     0, 0, F2_PURE, K_DUP, 1, COPY, 1, 1, P_FIRST
+DEFWORD dict_drop,    "drop",    forth_drop,    dict_dup, 0, F2_PURE, K_DROP, 1, COPY, 1, -1
+DEFWORD dict_swap,    "swap",    forth_swap,    dict_drop, 0, F2_PURE, K_SWAP, 2, COPY, 2, 0, P_FIRST
+DEFWORD dict_over,    "over",    forth_over,    dict_swap, 0, F2_PURE, K_OVER, 2, COPY, 2, 1, P_FIRST
 DEFWORD dict_add,     "+",       forth_add,     dict_over, 0, F2_PURE, K_ADD, 2, COPY, 2, -1, P_LAST
 DEFWORD dict_sub,     "-",       forth_sub,     dict_add, 0, F2_PURE, K_SUB, 2, COPY, 2, -1, P_KEPT
 DEFWORD dict_negate,  "negate",  forth_negate,  dict_sub, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
@@ -9969,12 +11125,12 @@ DEFWORD dict_or,         "or",         forth_or,          dict_and, 0, F2_PURE, 
 DEFWORD dict_xor,        "xor",        forth_xor,         dict_or, 0, F2_PURE, K_XOR, 2, COPY, 2, -1, P_LAST
 DEFWORD dict_invert,     "invert",     forth_invert,      dict_xor, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_popcount,   "popcount",   forth_popcount,    dict_invert, 0, F2_PURE, 0, 1
-DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, 0, 3, COPY, 3, 0, P_FIRST
-DEFWORD dict_minus_rot,  "-rot",       forth_minus_rot,   dict_rot, 0, F2_PURE, 0, 3, COPY, 3, 0, P_FIRST
-DEFWORD dict_nip,        "nip",        forth_nip,         dict_minus_rot, 0, F2_PURE, 0, 2, COPY, 2, -1, P_FIRST
-DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 0, 2, COPY, 2, 1, P_FIRST
-DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, 0, 2, COPY, 2, 2, P_FIRST
-DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, 0, 2, COPY, 2, -2
+DEFWORD dict_rot,        "rot",        forth_rot,         dict_popcount, 0, F2_PURE, K_ROT, 3, COPY, 3, 0, P_FIRST
+DEFWORD dict_minus_rot,  "-rot",       forth_minus_rot,   dict_rot, 0, F2_PURE, K_MINUS_ROT, 3, COPY, 3, 0, P_FIRST
+DEFWORD dict_nip,        "nip",        forth_nip,         dict_minus_rot, 0, F2_PURE, K_NIP, 2, COPY, 2, -1, P_FIRST
+DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, K_TUCK, 2, COPY, 2, 1, P_FIRST
+DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, K_TWO_DUP, 2, COPY, 2, 2, P_FIRST
+DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, K_TWO_DROP, 2, COPY, 2, -2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
 DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, 0, 0, COPY_FORM, 1, -1
@@ -10379,7 +11535,26 @@ wait_direct:                        # true: the interpreter itself is running a
     .space 8                        #   word with F2_WAITS, so it may leave some
 .global wait_items
 wait_items:                         # each its value and its type, oldest first
-    .space (MAX_WAITING + 2) * 16   #   two more: DUP and the like add some
+    .space (MAX_WAITING + 4) * 16   #   and room for what one word adds or pulls
+.global wait_taken
+wait_taken:                         # how many items that were on the stack in front of
+    .space 8                        #   them are in the queue, or gone (wait_pull)
+.global wait_compare
+wait_compare:                       # the K_ code of the comparison that waits, or 0...
+    .space 8
+wait_need:                          # ...and how many items it has to probe for, or 0
+    .space 8
+.global wait_late
+wait_late:                          # the opcode of the load that waits, or 0...
+    .space 8
+wait_late_reg:                      # ...the register it goes to...
+    .space 8
+wait_late_item:                     # ...and its address, as an item
+    .space 16
+lay_bias:                           # what R15 has moved down while they are written out
+    .space 8
+lay_flags:                          # true: with instructions that leave the flags alone
+    .space 8
 # What the definition is made of so far, for `;` to keep if it is short (body_ref).
 # tail_reset forgets it.
 .global body_kind
