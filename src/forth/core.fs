@@ -14,6 +14,9 @@
 -1 constant TRUE
 0 constant FALSE
 
+\ The size of a cell in bytes. Not in the standard; Gforth has it.
+8 constant CELL
+
 \ Arithmetic helpers
 : MOD   /mod drop ;
 : /     /mod nip ;
