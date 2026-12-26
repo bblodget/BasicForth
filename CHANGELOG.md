@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### Changed: on x86-64 `>r`, `r>`, `pick` and the bounds of a loop stay in registers
+
+More words work on the items where they are, as in the entry below, and
+no longer end a block. This is x86-64 so far; ARM64 compiles what it did.
+
+- **`>r` holds its item, and `r>` and `r@` take it from there.** Up to
+  four are held. At a call, a branch or any other boundary they are
+  pushed on the return stack in order, so a word that returns to what
+  `>r` took, or drops what its caller pushed, does what it did. With
+  nothing held, `r>` and `r@` read the return stack as before.
+- **`pick` with a number in front of it** is one more item, the same as
+  the one it names.
+- **`negate invert abs min max 2/`,** and a shift by a count that is on
+  the stack, take their operands where they are.
+- **`do` and `?do` take the limit and the start from where they are,**
+  and no longer write them to the stack to read them back.
+- **The end of a line in a file does not end a block.** A definition
+  written over several lines compiles as if it were on one. A line typed
+  at the prompt and a line of `evaluate` still end one.
+- **These still end a block:** `?dup`, `2>r 2r> 2r@`, division, and any
+  word that is called.
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 20.0 | 11.2 | 1.37 | 9.8 | 5.6 | 12.9 | 93 |
+| After | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+
+Medians of three runs of each build in turn. Start-up measured 11.1 ms
+before and 10.6 after. `core.fs` compiles to 79136 bytes of code where
+it was 82639. A pass of the inner loop of `matrix` is 13 instructions
+where it was 28.
+
+What a program or a reader may notice:
+
+- **`dis` on x86-64 no longer names** `>r`, `negate`, `invert`, `abs`,
+  `2/`, `min` and `max`. `tutorial Machine-Code` uses `m*` and `s>d` for
+  its examples of a named primitive.
+- With `BASICFORTH_OPTIMIZE=0` nothing here applies.
+
 ### Changed: the top of the stack stays in registers between two boundaries
 
 Between one call or branch and the next, the compiler keeps track of
@@ -23,8 +62,9 @@ the rest in memory. Both architectures do this.
   probe stay where their word stands. A program computes what it did,
   with the same message and the same stores done when it runs out of
   items or reads a bad address.
-- **These still end a block:** `>r r> r@`, `pick`, `negate invert abs
-  min max 2/`, division, and any word that is called.
+- **These still end a block on ARM64:** `>r r> r@`, `pick`, `negate
+  invert abs min max 2/`, division, and any word that is called. For
+  x86-64 see the entry above.
 
 | ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
@@ -48,6 +88,9 @@ What a program or a reader may notice:
 - **On ARM64 a store by itself is one instruction longer,** and `drop
   drop drop` is four where it was three: the probe is an instruction of
   its own now.
+- **A full stack is reported only when an item is written to it.** An
+  item that is pushed and taken off again inside one block never leaves
+  the registers, so `dup drop` on a full stack is not a stack overflow.
 - With `BASICFORTH_OPTIMIZE=0` nothing here applies.
 
 ### Changed: an array indexed by `i` is one load or one store
