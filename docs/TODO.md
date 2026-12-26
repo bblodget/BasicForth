@@ -471,6 +471,20 @@ carry no such limit and run in parallel freely.
     scratch register, a cell already on the stack), the write-out at
     every boundary, the stack words, and the words that have a short
     form today. x86-64 first, then ARM64.
+    - **Done 2026-12-25 on x86-64.** Laptop, before to after in ms:
+      `fib` 23.5 to 20.8, the sieve 12.9 to 10.7, `matrix` 1.74 to
+      1.31, `bubble` 16.4 to 11.5, `mandel` 8.3 to 5.8, `cd16sim` 14.7
+      to 12.6, `fcp` 114 to 92. Start-up did not grow, and `core.fs` is
+      82639 bytes of code, from 103001.
+    - **ARM64 is next,** by the same design: items in the scratch
+      registers, the same boundaries, the same tests
+      (`tests/block_cases.py`).
+    - `matrix` is at 28 instructions a pass where the kernel has 13,
+      and `step` of `mandel` at 47 where it has 31: both still write
+      out at `>r`, `r>` and `pick`, which is step 2.
+    - Not done: `dis` on x86-64 names no word for an instruction that
+      came from several. A label with the phrase, as an index has,
+      would say where a line came from.
   - **Step 2:** `>r` and `r>` in one block, `pick`, shifts and the
     other common words.
   - **Step 3:** probes that a read already covers, and the last move
