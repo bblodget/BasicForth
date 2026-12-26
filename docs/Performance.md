@@ -87,17 +87,16 @@ Now put one word in the body:
     dis b2
 
       ...
-      46bf44:  49 8b 07           mov    (%r15),%rax   \ 1+     <-- new
-      46bf47:  49 83 c6 01        add    $0x1,%r14     \        <-- new
-      46bf4b:  48 83 c3 01        add    $0x1,%rbx
-      46bf4f:  0f 81 ef ff ff ff  jno    0x46bf44
+      46a920:  49 83 c6 01        add    $0x1,%r14     \ 1+     <-- new
+      46a924:  48 83 c3 01        add    $0x1,%rbx
+      46a928:  0f 81 f2 ff ff ff  jno    0x46a920
       ...
 
-Two instructions were added, a load and an add: the whole of `1+`. A short primitive is not
+One instruction was added, and it is the whole of `1+`. A short primitive is not
 called. What does its work is compiled into the definition (docs/Compiler.md, "Primitives
 Copied in Place" and "Items in Registers"), so what a word costs in a loop is the work it does.
-The load is there to see that there is an item. A second word in the body has none
-(docs/Compiler.md, "Probes Left Out").
+The `0` in front of the loop is known to be on the stack. A body that works on items from further
+off may have a load to see that they are there (docs/Compiler.md, "Probes Left Out").
 
 How much is that? Grow the body and measure the slope, once with `1+ 1-` pairs and once with
 `negate invert` pairs. The gforth-fast column is `1+ 1-`, from 2026-07-24:
@@ -248,6 +247,10 @@ the time.
 
 - **Use `do`/`loop` for counted loops.** It compiles with no calls and keeps the
   counter in registers of its own, whatever the body does with the stack.
+- **An inner loop with no call and no branch in its body is the fastest.** On x86-64 its stack items
+  stay in registers from round to round. They are loaded once in front of the loop and stored once
+  behind it, so `do 0 i c! dup +loop` is three instructions a round (docs/Compiler.md, "Items
+  Carried Round a Loop").
 - **In a hot body, a call is what costs.** Short primitives, constants, variables
   and values are compiled in place, and so is a word of your own made of up to eight of
   them. A longer one, or one with an `if` in it, that a hot loop runs

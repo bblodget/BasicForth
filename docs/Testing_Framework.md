@@ -263,7 +263,7 @@ The compiler keeps the top of the stack in registers between two calls or branch
 ("Items in Registers" in [Compiler.md](Compiler.md)). `tests/block_cases.py` writes random
 phrases of the words that take part, and has each compiled with optimizations and without. Both
 are run on the same stack and the same memory, and what they leave has to be the same. It makes
-four kinds:
+six kinds:
 
 | Kind | What it is |
 |---|---|
@@ -271,6 +271,8 @@ four kinds:
 | `deep` | many items at once, so that the queue and the registers run out |
 | `moves` | nothing but stack words in front of a call, so that all the items change places |
 | `faults` | too few items, or an address that cannot be read: the same message, the same stores in front of it, and an empty stack after it |
+| `loops` | counted loops whose body is one block, with any step, whose items can stay in registers |
+| `loopfaults` | the same with too few items, or an address that cannot be read |
 
 The integration suite runs some of each. A longer run by hand takes a count and a seed:
 

@@ -14769,6 +14769,7 @@ wca "a list that is followed"        'create c 3 , create b c , create d b , : t
 wca "deep, by pick"                  ': t 3 0 do 4 pick + loop ; 1 2 3 4 5 t .s'                  "<5> 1 2 3 4 8"
 wca "a deep one read and changed"    ': t 3 0 do 3 pick + 2swap 1+ 2swap loop ; 1 2 3 4 t .s'     "<4> 1 5 3 7"
 wca "more than there are registers"  ': t 2 0 do 1+ 2swap 1+ 2swap 5 pick + 6 pick + swap 7 pick + swap loop ; 1 2 3 4 5 6 7 8 t .s'  "<8> 1 2 3 4 5 8 9 20"
+wca "a register too few the second time"  ': t 5 0 do 2drop >r 1+ 2drop r> 1+ w @ dup 1+ dup 1+ 5 loop ; 11 12 13 14 15 16 17 18 t .s'  "<8> 11 12 13 11 9 10 11 5"
 wca "a pair on the return stack"     ': t 3 0 do >r 1+ r@ + r> 1+ loop ; 1 2 t . .'               "5 13"
 wca "to a value, and from it"        ': t 3 0 do u + to u 1 loop drop ; 1 2 3 t . u .'            "2 10"
 wca "short words in the body"        ': sq dup * ; : add + ; : t 0 4 0 do i sq add loop ; t .'    "14"
