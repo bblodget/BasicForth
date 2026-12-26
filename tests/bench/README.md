@@ -116,7 +116,7 @@ and `tail3` compile nothing, so those two rows measure an empty loop.
 the `empty loop` that every other row has taken off is smaller.
 `loopidx-laptop.json` and `loopidx-pi400.json` are the laptop and the Pi with `i` taken from those registers by the word behind it, and `+loop` by a known step, saved the same day. There
 `i var !` and `i to val` are two instructions, with no push, and `pair 2@ 2drop` takes its address from the instruction.
-`idxexpr-laptop.json` is the laptop with a scale and an offset on an `i` that waits, and with `-rot` as a primitive, saved the same day. It is
+`idxexpr-laptop.json` and `idxexpr-pi400.json` are the laptop and the Pi with a scale and an offset on an `i` that waits, and with `-rot` as a primitive, saved the same day. They are
 the first with the two rows for a table.
 `gforth-fast-1.0.2-laptop.json` and `-pi400.json` are Gforth
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of

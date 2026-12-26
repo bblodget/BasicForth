@@ -408,10 +408,23 @@ carry no such limit and run in parallel freely.
     to 113.4, `bubble` 228.0 to 185.5, `fcp` 625.0 to 593.9. `core.fs`
     compiles to 336 bytes less code on x86-64 and 772 less on ARM64.
     Left:
-    - **Still pushed:** `i cells`, `i 1+`, `i 1-`, `i 2*`, `i` in front
-      of a number (`i 4 +`), a zero test, a shift, `pick`. `i cells` is
-      in the libraries 11 times and the examples 15, `i 2*` in the
-      examples 7. `j` does not wait.
+    - **Done 2026-12-25: the `i` that waits has a scale and an
+      offset.** `cells`, `2*`, `1+`, `1-`, `cell+`, `char+`, a number
+      added or taken off and an address added change those and compile
+      nothing, so `arr i cells + @` is one load and `7 arr i cells + !`
+      one store. A pass of the first went from 0.67 ns to 0.19 on the
+      laptop and 1.69 to 0.60 on the Pi, and of the second from 0.81 to
+      0.05 and 3.89 to 0.29. The seven programs did not move. `core.fs`
+      compiles to 512 bytes less code on x86-64 and 304 less on ARM64.
+    - **Still pushed:** `i` in front of a word that is called (`i
+      ch-stop`), `i 3 *`, `i 3 mod`, a zero test, a shift, `pick`, and a
+      scale past 8. `j` does not wait.
+    - **Two loop rows of the bench measure slower on the Pi** after the
+      scale and offset: `i dup drop drop` 0.98 ns to 1.48 with the same
+      instructions, and `i 1+ 1+ 1+ 1+ drop` 1.06 to 1.79 with three
+      fewer. Both push a cell and pop it a few instructions later. Timed
+      apart, loops of that kind with the same instructions took from 446
+      to 598 ms for 200 million passes at different addresses.
     - **`dup +loop` as one rule** took the sieve's kernel to 0.16 and
       0.13 of the time it had before either part (branch
       `scratch/loop-kernels`). Not decided.
@@ -492,11 +505,10 @@ carry no such limit and run in parallel freely.
       `0= if` (18). `fcp` is mostly `and if`, which is why step 6 moved
       it little. `u>` in front of `if` is done (2026-12-24).
 
-- [ ] **`[ENGINE]` `-rot` as a primitive.** It is `rot rot` in
-      `core.fs`, so it is compiled in place as two `rot`s: ten
-      instructions on x86-64 and seven on ARM64 (seen 2026-12-25 in
-      `: k 0 -rot do i @ + 8 +loop ;`). One primitive would move the
-      three items once.
+- [x] **`[ENGINE]` `-rot` as a primitive. DONE 2026-12-25.** It was
+      `rot rot` in `core.fs`, compiled in place as two `rot`s. One
+      primitive moves the three items once: five instructions on x86-64
+      and three on ARM64, where it was ten and six.
 
 - [x] **`[ENGINE]` Engine plan, step 5: waiting constants and folding.
       DONE 2026-12-22.** A number, a constant or a variable's address

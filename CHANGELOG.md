@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Changed: an array indexed by `i` is one load or one store
+
+What is done to `i` on the way to a load or a store no longer compiles
+on its own. `cells`, `2*`, `1+`, `1-`, `cell+`, `char+`, a number added
+or taken off, and the address of the array added on either side are kept
+with the `i` that waits, as a scale and an offset. The word that uses it
+compiles the whole address: `arr i cells + @` is the sum of the loop's
+two registers and one load, and `7 arr i cells + !` the sum and one
+store.
+
+| A pass, in ns | `arr i cells + @ drop` | `7 arr i cells + !` |
+|---|---|---|
+| Laptop, before | 0.67 | 0.81 |
+| Laptop, after | 0.19 | 0.05 |
+| Pi 400, before | 1.69 | 3.89 |
+| Pi 400, after | 0.60 | 0.29 |
+
+The seven benchmark programs are within their run-to-run spread on both
+machines; none of them indexes an array this way where it counts.
+
+- **Which words use it:** the ones that took `i` before: `@ c@ w@ l@
+  2@`, `! c! w! l! 2! +!`, `+ - * and or xor`, the comparisons, and `i`
+  as the value of a store.
+- **The scale stops at 8.** `i cells cells` is written out as before,
+  and so is anything in front of a word with no use for it.
+- **What you can see:** `dis` marks the line with the phrase, offset
+  last: `\ i cells arr + @`. A program computes what it did, and with
+  `BASICFORTH_OPTIMIZE=0` nothing here applies.
+
+### Changed: `-rot` is a primitive
+
+`-rot` was `rot rot` in `core.fs`. It is assembly now, and is compiled
+in place as five instructions on x86-64 and three on ARM64, where it was
+ten and six. `see -rot` says it is a primitive.
+
 ## v0.30.0 — 2026-12-25
 
 ### Changed: a counted loop keeps its index in registers
