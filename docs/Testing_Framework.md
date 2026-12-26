@@ -230,7 +230,9 @@ through every routine to its return, and says which register was not put back:
 
 With `--list` it names each routine that uses one. It needs an `objdump` for the architecture and
 exits with status 3 without it, which the suite shows as a SKIP. A new routine is checked without
-being added to any list.
+being added to any list. The one list there is, `INNER`, has the routines of the x86-64 compiler
+that pass operands to each other in RBX and RBP. A call to one of those counts as a change of
+both, so whoever calls it from outside has to put them back.
 
 `tests/loop_words.fs` runs the words. Each line of it is a phrase that runs in the inner of
 two loops, with `i`, `j`, the depth and the number of passes compared after it. The phrase is run
@@ -254,6 +256,29 @@ integration suite runs all of its groups. To run one by hand:
 
     tests/probe_cases.py groups
     tests/probe_cases.py source emitters | basicforth | tests/probe_cases.py check emitters
+
+## Do the words of a block add up?
+
+On x86-64 the compiler keeps the top of the stack in registers between two calls or branches
+("Items in Registers" in [Compiler.md](Compiler.md)). `tests/block_cases.py` writes random
+phrases of the words that take part, and has each compiled with optimizations and without. Both
+are run on the same stack and the same memory, and what they leave has to be the same. It makes
+four kinds:
+
+| Kind | What it is |
+|---|---|
+| `results` | any of the words, with numbers, addresses, `i`, `if`, loops and calls between them |
+| `deep` | many items at once, so that the queue and the registers run out |
+| `moves` | nothing but stack words in front of a call, so that all the items change places |
+| `faults` | too few items, or an address that cannot be read: the same message, the same stores in front of it, and an empty stack after it |
+
+The integration suite runs some of each. A longer run by hand takes a count and a seed:
+
+    python3 tests/block_cases.py source results 40000 7 | BASICFORTH_PATH=src/forth \
+        src/arch/x86/basicforth 2>&1 | python3 tests/block_cases.py check results 40000 7
+
+It names the shortest phrases that go wrong, with their numbers, and
+`tests/block_cases.py show results 12 40000 7` prints number 12 with the stack it needs.
 
 ## Standard word coverage
 

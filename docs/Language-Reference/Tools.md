@@ -134,7 +134,7 @@ the join.
 ## dis ( "name" -- )
 Disassemble a word's machine code — the other side of `see`. Colon words show
 their compiled code straight from the dictionary, each `call` annotated with
-the word it targets, each short primitive that was copied in place with its name
+the word it targets, each short primitive that was copied in place as it is with its name
 (a short word of your own, or short code after a `does>`, is compiled in place too, and
 shows as what it is made of),
 and each address of a variable, a value or a deferred word
@@ -144,15 +144,15 @@ docs/Disassembler.md.
 
     require disasm.fs
     : clip dup 100 > if drop 100 then ;
-    : up2 1+ clip 1+ clip ;
+    : up2 negate clip negate clip ;
     dis up2
-    \ up2: 24 bytes at 004602A0 (dictionary)
-    \   4602a0:  49 8b 07         mov  (%r15),%rax  \ 1+
-    \   4602a3:  49 83 c6 01      add  $0x1,%r14
-    \   4602a7:  e8 c4 ff ff ff   call 0x460270     \ clip
-    \   4602ac:  49 8b 07         mov  (%r15),%rax  \ 1+
-    \   4602af:  49 83 c6 01      add  $0x1,%r14
-    \   4602b3:  e9 b8 ff ff ff   jmp  0x460270     \ clip
+    \ up2: 22 bytes at 0046BC00 (dictionary)
+    \   46bc00:  49 8b 07         mov  (%r15),%rax  \ negate
+    \   46bc03:  49 f7 de         neg  %r14
+    \   46bc06:  e8 d5 ff ff ff   call 0x46bbe0     \ clip
+    \   46bc0b:  49 8b 07         mov  (%r15),%rax  \ negate
+    \   46bc0e:  49 f7 de         neg  %r14
+    \   46bc11:  e9 ca ff ff ff   jmp  0x46bbe0     \ clip
 
 ## time ( "name" -- )
 The benchmarking front door: run `<name>` and print how long it took, as

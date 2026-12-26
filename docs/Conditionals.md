@@ -437,25 +437,24 @@ ENDCASE   pops and patches all addresses until 0 sentinel
 ### Compiled Code
 
 OF compiles what `over = if drop` does:
-1. a copy of `over` — duplicate the selector value
+1. `over` — duplicate the selector value
 2. a compare and a branch forward, as one — skip to after ENDOF if there is no match
-3. a copy of `drop` — on match, remove the selector
+3. `drop` — on match, remove the selector
 
-There is no call and no flag. `case 5 of endof endcase` in full:
+There is no call and no flag. `case 5 of endof endcase` in full. On x86-64 the `over` and the 5
+are no more than what the compare works on:
 
 ```
 x86-64                               ARM64
-  sub  $8,%r15                         str  x20, [x19,#-8]!     \ 5
-  mov  %r14,(%r15)                     mov  x20, #5
-  mov  $5,%r14d
-  mov  8(%r15),%rax                    ldr  xzr, [x19,#8]       \ of: over
-  sub  $8,%r15                         str  x20, [x19,#-8]!
-  mov  %r14,(%r15)                     ldr  x20, [x19,#8]
-  mov  8(%r15),%r14
-  cmp  %r14,(%r15)                     mov  x10, x20            \     = if
-  mov  8(%r15),%r14                    ldp  x9, x20, [x19], #16
-  lea  16(%r15),%r15                   cmp  x9, x10
-  jne  1f                              b.ne 1f
+  mov  (%r15),%rax                     str  x20, [x19,#-8]!     \ 5
+  cmp  $5,%r14                         mov  x20, #5
+  jne  1f                              ldr  xzr, [x19,#8]       \ of: over
+                                       str  x20, [x19,#-8]!
+                                       ldr  x20, [x19,#8]
+                                       mov  x10, x20            \     = if
+                                       ldp  x9, x20, [x19], #16
+                                       cmp  x9, x10
+                                       b.ne 1f
   mov  (%r15),%r14                     ldr  x20, [x19], #8      \     drop
   add  $8,%r15
   jmp  2f                              b    2f                  \ endof

@@ -23,7 +23,7 @@ The BasicForth rows were measured on 2026-12-25, same machine, best of three wit
     C++ -O0, counter only                       0.36 s
     BasicForth   do loop (empty)                0.20 s
     BasicForth   do 1+ loop                     0.20 s
-    BasicForth   begin 1+ dup <n> = until       0.41 s
+    BasicForth   begin 1+ dup <n> = until       0.20 s
     C++ -O0, accumulator (two increments)       0.47 s
     gforth-fast  do loop                        0.99 s
     gforth       do loop                        1.24 s
@@ -52,33 +52,31 @@ keeps its counter in memory. Both facts come straight out of the compiled code.
     : b1 1000000000 0 do loop ;
     dis b1
 
-    b1: 78 bytes at 00460570 (dictionary)
-      460570:  49 83 ef 08           sub    $0x8,%r15        \ push the limit
-      460574:  4d 89 37              mov    %r14,(%r15)
-      460577:  41 be 00 ca 9a 3b     mov    $0x3b9aca00,%r14d
-      46057d:  49 83 ef 08           sub    $0x8,%r15        \ push the start
-      460581:  4d 89 37              mov    %r14,(%r15)
-      460584:  41 be 00 00 00 00     mov    $0x0,%r14d
-      46058a:  4c 89 f0              mov    %r14,%rax        \ DO: pop index
-      46058d:  49 8b 17              mov    (%r15),%rdx      \     and limit
-      460590:  4d 8b 77 08           mov    0x8(%r15),%r14
-      460594:  49 83 c7 10           add    $0x10,%r15
-      460598:  48 39 c2              cmp    %rax,%rdx        \ zero-trip check
-      46059b:  0f 84 1c 00 00 00     je     0x4605bd
-      4605a1:  55                    push   %rbp             \ save the registers
-      4605a2:  53                    push   %rbx             \  of a loop around it
-      4605a3:  48 89 d5              mov    %rdx,%rbp        \ and load them
-      4605a6:  48 0f ba fd 3f        btc    $0x3f,%rbp
-      4605ab:  48 89 c3              mov    %rax,%rbx
-      4605ae:  48 29 eb              sub    %rbp,%rbx
-      4605b1:  48 83 c3 01           add    $0x1,%rbx        \ LOOP: index+1
-      4605b5:  0f 81 f6 ff ff ff     jno    0x4605b1         \  round again
-      4605bb:  5b                    pop    %rbx             \ put them back
-      4605bc:  5d                    pop    %rbp
-      4605bd:  c3                    ret
+    b1: 73 bytes at 0046BEB0 (dictionary)
+      46beb0:  49 83 ef 10           sub    $0x10,%r15     \ push the limit
+      46beb4:  4d 89 77 08           mov    %r14,0x8(%r15) \  and the start
+      46beb8:  49 c7 07 00 ca 9a 3b  movq   $0x3b9aca00,(%r15)
+      46bebf:  41 be 00 00 00 00     mov    $0x0,%r14d
+      46bec5:  4c 89 f0              mov    %r14,%rax      \ DO: pop index
+      46bec8:  49 8b 17              mov    (%r15),%rdx    \     and limit
+      46becb:  4d 8b 77 08           mov    0x8(%r15),%r14
+      46becf:  49 83 c7 10           add    $0x10,%r15
+      46bed3:  48 39 c2              cmp    %rax,%rdx      \ zero-trip check
+      46bed6:  0f 84 1c 00 00 00     je     0x46bef8
+      46bedc:  55                    push   %rbp           \ save the registers
+      46bedd:  53                    push   %rbx           \  of a loop around it
+      46bede:  48 89 d5              mov    %rdx,%rbp      \ and load them
+      46bee1:  48 0f ba fd 3f        btc    $0x3f,%rbp
+      46bee6:  48 89 c3              mov    %rax,%rbx
+      46bee9:  48 29 eb              sub    %rbp,%rbx
+      46beec:  48 83 c3 01           add    $0x1,%rbx      \ LOOP: index+1
+      46bef0:  0f 81 f6 ff ff ff     jno    0x46beec       \  round again
+      46bef6:  5b                    pop    %rbx           \ put them back
+      46bef7:  5d                    pop    %rbp
+      46bef8:  c3                    ret
 
 The two bounds are built straight into instructions and run once, at entry.
-The loop itself is the two instructions at `4605b1` and `4605b5`. The index is
+The loop itself is the two instructions at `46beec` and `46bef0`. The index is
 in two registers, as a sum, chosen so that adding 1 overflows just when the limit
 is reached (docs/Conditionals.md, "Counted Loops"). So there is no compare, the
 loop touches no memory, and **nothing in it is a subroutine call**. That is the whole
@@ -95,33 +93,34 @@ Now put one word in the body:
     dis b2
 
       ...
-      46060b:  48 29 eb              sub    %rbp,%rbx
-      46060e:  49 8b 07              mov    (%r15),%rax  \ 1+     <-- new
-      460611:  49 83 c6 01           add    $0x1,%r14    \        <-- new
-      460615:  48 83 c3 01           add    $0x1,%rbx
-      460619:  0f 81 ef ff ff ff     jno    0x46060e
+      46bf44:  49 8b 07           mov    (%r15),%rax   \ 1+     <-- new
+      46bf47:  49 83 c6 01        add    $0x1,%r14     \        <-- new
+      46bf4b:  48 83 c3 01        add    $0x1,%rbx
+      46bf4f:  0f 81 ef ff ff ff  jno    0x46bf44
       ...
 
-Two instructions were added: the whole of `1+`. A short primitive is not called. Its
-own instructions are copied into the definition (docs/Compiler.md, "Primitives
-Copied in Place"), so what a word costs in a loop is the work it does.
+Two instructions were added, a load and an add: the whole of `1+`. A short primitive is not
+called. What does its work is compiled into the definition (docs/Compiler.md, "Primitives
+Copied in Place" and "Items in Registers"), so what a word costs in a loop is the work it does.
+The load is there to see that there is an item. A second word in the body has none
+(docs/Compiler.md, "Probes Left Out").
 
-How much is that? Grow the body with `1+ 1-` pairs and measure the slope. The
-gforth-fast column is from 2026-07-24:
+How much is that? Grow the body and measure the slope, once with `1+ 1-` pairs and once with
+`negate invert` pairs. The gforth-fast column is `1+ 1-`, from 2026-07-24:
 
-    body words     BasicForth    gforth-fast
-        0            0.20 s        1.03 s
-        1            0.20 s        1.32 s
-        2            0.40 s        1.57 s
-        4            0.80 s        2.85 s
-        8            1.60 s        4.49 s
+    body words     1+ 1-      negate invert     gforth-fast, 1+ 1-
+        0          0.19 s        0.19 s              1.03 s
+        1          0.19 s        0.19 s              1.32 s
+        2          0.20 s        0.39 s              1.57 s
+        4          0.20 s        0.78 s              2.85 s
+        8          0.20 s        1.56 s              4.49 s
 
-Per added word: **0.2 ns for us, 0.45 ns for gforth-fast.** The first one is free: the
-processor does its addition in the same cycle as the one of the loop. Each later one
-has to wait for the result of the one before it. Both keep the
-top of the stack in a register, so `1+` is a register increment. gforth-fast pays a
-dispatch for each word. We pay none. The first word in the body has one load, which sees that there is an item,
-and the others have none (docs/Compiler.md, "Probes Left Out").
+Per added word that is **0.2 ns for `negate` and `invert`, 0.45 ns for gforth-fast, and nothing
+for `1+` and `1-`.** The first word is free: the processor does its work in the same cycle as
+the addition of the loop. Each `negate` or `invert` after it has to wait for the result of the
+one before. Any number of `1+` and `1-` in a row are one addition on x86-64, since the compiler
+adds them up. Both systems keep the top of the stack in a register. gforth-fast pays a
+dispatch for each word, and we pay none.
 
 **A word that is called costs more.** The primitives that are too long to copy are
 called, and so are your own words, but for the short ones: a word made of up to eight others,
@@ -131,27 +130,22 @@ The same loop with one `1+` takes 1.03 s then, so the call and its return add ab
 0.8 ns to it. That is little for a word that does some work, and several times what
 the `1+` itself costs.
 
-## `begin`/`until` costs a little more
+## `begin`/`until` costs the same
 
 Same count, different loop structure:
 
     : b3 0 begin 1+ dup 1000000000 = until . ;
     dis b3
 
-      45d3dd:  49 8b 07              mov    (%r15),%rax     \ 1+
-      45d3e0:  49 83 c6 01           add    $0x1,%r14
-      45d3e4:  49 83 ef 08           sub    $0x8,%r15       \ dup
-      45d3e8:  4d 89 37              mov    %r14,(%r15)
-      45d3eb:  49 81 fe 00 ca 9a 3b  cmp    $0x3b9aca00,%r14
-      45d3f2:  4d 8b 37              mov    (%r15),%r14
-      45d3f5:  4d 8d 7f 08           lea    0x8(%r15),%r15
-      45d3f9:  0f 85 de ff ff ff     jne    0x45d3dd
+      46bf6d:  49 8b 07              mov    (%r15),%rax
+      46bf70:  49 83 c6 01           add    $0x1,%r14
+      46bf74:  49 81 fe 00 ca 9a 3b  cmp    $0x3b9aca00,%r14
+      46bf7b:  0f 85 ec ff ff ff     jne    0x46bf6d
 
-No calls here either. The limit is inside the compare, and the `=` and the `until`
-are one compare and one jump. The `dup` has no load of its own: the one in `1+` has seen
-to it that there is an item. But the `dup` stores the counter in memory and the `until` loads
-it back, and that takes 0.41 s, a fifth of a nanosecond a pass more than `do`/`loop`, which keeps
-its counter off the data stack. Choose the loop that says what you mean.
+No calls here either, and nothing goes to memory. The limit is inside the compare, and the `=` and
+the `until` are one compare and one jump. There is nothing to see of the `dup`: the compare only
+reads the counter, so the copy was never needed (docs/Compiler.md, "Items in Registers"). It takes
+0.20 s, as the `do`/`loop` does. Choose the loop that says what you mean.
 
 ## Constants, variables and values cost a push
 
@@ -163,15 +157,16 @@ value is one load, and a deferred word is a call through its cell
 Measured 2026-12-25, same laptop, 200×10^6 iterations, best of three. `base` is
 the same loop with `i drop` as its body:
 
-    base              ( : emp  0 do i drop loop ; )       0.08 s   0.4 ns
-    read a value      ( : rval 0 do n drop loop ; )       0.08 s   0.4 ns
-    read a variable   ( : rvar 0 do v @ drop loop ; )     0.08 s   0.4 ns
+    base              ( : emp  0 do i drop loop ; )       0.04 s   0.2 ns
+    read a value      ( : rval 0 do n drop loop ; )       0.04 s   0.2 ns
+    read a variable   ( : rvar 0 do v @ drop loop ; )     0.04 s   0.2 ns
     write a value     ( : wval 0 do i to n loop ; )       0.04 s   0.2 ns
     write a variable  ( : wvar 0 do i v ! loop ; )        0.04 s   0.2 ns
 
-The two reads compile to the same instructions with a different address in them, and so
-do the two writes. A write takes `i` from the registers it is in, with no push, so it costs
-less than the `i drop` (docs/Compiler.md, "The Index of a Loop"). With the number known as well a write is one instruction:
+All five are as fast as the empty loop, one pass a clock cycle. The `i drop` compiles nothing at
+all. The two reads compile to the same one load with a different address in it, and the two
+writes to the same two instructions: one takes `i` from the registers it is in, and the other
+stores it. With the number known as well a write is one instruction:
 
     : wval  7 to n ;      movq $7, <addr>
     : wvar  7 v ! ;       movq $7, <addr>
@@ -200,21 +195,21 @@ and empties its pipeline. A stub that does not run is not in the way.
 The standard comparison set stops at `<` and `>`, so a Forth without `<=`
 makes you write `> 0=`. That is correct, and it is also two words where the
 processor already had the answer: the compare sets the flags, and `> 0=`
-throws away the one it wanted, materializes a flag in memory, then loads it
-back to invert it.
+throws away the one it wanted, makes a flag in a register, and then a second flag
+from that one.
 
 Measured 2026-12-25, same laptop, 200×10^6 iterations, best of four. Each body is
 `five six <op> drop`, where `five` and `six` are values, so that the compiler
 cannot work the answer out by itself. `base` is the same loop with `2drop` in
 place of the comparison, so the last column is the comparison alone:
 
-    base    ( five six 2drop )              0.123 s      --
-    <=      ( five six <= drop )            0.205 s    0.4 ns
-    > 0=    ( five six > 0= drop )          0.212 s    0.4 ns
-    : le3 > 0= ;                            0.213 s    0.4 ns
+    base    ( five six 2drop )              0.039 s      --
+    <=      ( five six <= drop )            0.049 s    0.05 ns
+    > 0=    ( five six > 0= drop )          0.069 s    0.15 ns
+    : le3 > 0= ;                            0.070 s    0.15 ns
 
-**The primitive saves instructions and, on this processor, next to no time.** All of them
-are copied in place, `le3` as well, which is a short word.
+**The primitive saves instructions and very little time.** All of them are compiled in
+place, `le3` as well, which is a short word.
 
 The primitive itself is free to provide. `forth_le` is `forth_less` with
 one condition code changed — `setle` for `setl` on x86, `CSETM LE` for `LT` on
@@ -258,7 +253,7 @@ the time.
 ## Practical guidance
 
 - **Use `do`/`loop` for counted loops.** It compiles with no calls and keeps the
-  counter off the data stack.
+  counter in registers of its own, whatever the body does with the stack.
 - **In a hot body, a call is what costs.** Short primitives, constants, variables
   and values are compiled in place, and so is a word of your own made of up to eight of
   them. A longer one, or one with an `if` in it, that a hot loop runs
@@ -272,21 +267,19 @@ the time.
   (`50000000 time spin`) and results still come back. Resolution is one
   millisecond, so run fast things in a loop.
 - **Then read the code.** `require disasm.fs` and `dis <name>` shows what
-  the compiler actually emitted, with every call and every copied primitive
+  the compiler actually emitted, with every call
   annotated by name. Timing tells you *that* something is slow; `dis` tells you *why*, and it is the
   same two-step you just watched on this page.
 
 ## Known limits, and what is planned
 
-- **Nothing is removed between two copied primitives.** A push right after
-  `drop` stores what the `drop` has just loaded.
+- **A call or a branch puts everything back on the stack.** On x86-64 the items that a run of
+  words works on are in registers, and in front of a call, a branch, `>r`, `r>` or a primitive that
+  is copied as it is, they go where the stack convention has them.
 - **A branch and a call make the compiler forget what is on the stack.** After either, the
   next word that works on the top item looks again whether it is there.
 - **A colon word with control flow, a local or a string in it is always called,** however
   short it is.
-- **`i` is pushed on the data stack like any other item** in front of a word that does not take it
-  from its registers, such as `drop`, also when that word takes it right off again.
-
 These are open items in docs/TODO.md ("Performance / Optimizer"), and
 docs/Engine_Plan.md gives their order.
 
