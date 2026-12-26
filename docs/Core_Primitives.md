@@ -126,7 +126,7 @@ X20 and R14.
 **In a definition this is how the stack is at every call and branch,** and at the start and
 the end. In between the compiler keeps items in other registers, and moves DSP once for all of
 them (see "Items in Registers" in
-[Compiler.md](Compiler.md)). On x86-64 the same goes for what `>r` puts on the return stack
+[Compiler.md](Compiler.md)). The same goes for what `>r` puts on the return stack
 ("Items on the Return Stack" there). A primitive never sees that.
 
 `stack.inc`, one in each directory of `src/arch/`, has macros for it:

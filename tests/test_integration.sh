@@ -14511,6 +14511,9 @@ stx "more than can be held"   ': t >r >r >r >r >r >r 9 r> r> r> r> r> r> ; 1 2 3
 # These need every register there is.
 stx "four of them, and four on the stack"  'create tb 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 ,
 : t tb @ >r tb 8 + @ >r tb 16 + @ >r tb 24 + @ >r tb 32 + @ tb 40 + @ tb 48 + @ tb 56 + @ r> r> r> r> ; t . . . . . . . . depth .'  "1 2 3 4 8 7 6 5 0"
+stx "four of them, four on the stack, and two more"  'create tb 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 , 9 , 10 ,
+: t tb @ >r tb 8 + @ >r tb 16 + @ >r tb 24 + @ >r tb 32 + @ tb 40 + @ tb 48 + @ tb 56 + @ tb 64 + 2@ r> r> r> r> ;
+t . . . . . . . . . . depth .'  "1 2 3 4 9 10 8 7 6 5 0"
 stx "four of them, and a 2@ from an address that is there twice"  'create tb 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 ,
 : t over tb @ >r tb 8 + @ >r tb 16 + @ >r tb 24 + @ >r 2@ r> r> r> r> ; tb 48 + 100 t . . . . . . . tb - . depth .'  "1 2 3 4 7 8 100 48 0"
 stx "a number of each width, and an address"  ': t 5000000000 >r -5 >r 3000000000 >r v >r [ ] r> @ . r> . r> . r> . ; t'  "40 3000000000 -5 5000000000"
@@ -14560,6 +14563,10 @@ stx "pick of the deepest"     ': many 0 do i loop ; : sum + + + + + + + ;
 (optimize) @ 0 (optimize) ! : a 4095 pick 5 6 7 8 9 10 11 sum ; : b drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
 (optimize) ! : c 4095 pick 5 6 7 8 9 10 11 sum ; : d drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
 variable s 900 many a s ! c s @ = . b s ! 5 5 d s @ = . depth .'  "-1 -1 898"
+stx "...with two items taken off in front of it"  ': many 0 do i loop ;
+(optimize) @ 0 (optimize) ! : a drop drop 4095 pick ; (optimize) ! : b drop drop 4095 pick ;
+variable s 900 many a s ! 5 5 b s @ = . depth .'  "-1 898"
+stx "a flag that is on the stack as well"  ': t over rot if . . else 10 + . . then ; 0 5 t 3 1 t depth .'  "10 5 3 1 0"
 stx "pick behind a load, and both of them bad"  ': t 0 @ 3 pick ; 1 t'  "invalid memory address"
 stx "pick of an item that is worked out"  ': t + dup 1+ 1 pick over 2 pick * ; 3 4 t . . . . depth .'  "64 7 8 7 0"
 stx "a loop from numbers, items and cells"  ': a 3 0 do i . loop ; : b 0 do i . loop ; : c do i . loop ; : d swap do i . loop ;
@@ -14705,6 +14712,12 @@ wcode '0 do loop' \
 wcode '2dup do loop' \
     "498b4708 498b37 498bfe 483bf7 0f841c000000 55 53 488bee 480fbafd3f 488bdf 4829eb 4883c301 0f81f6ffffff 5b 5d" \
     "f940067f f9400261 aa1403e2 eb01005f 540000e0 a9bf73fb d241003c cb1c005b b100077b 54ffffe7 a8c173fb"
+# In the loop the registers of the two are free again.
+wcode '2dup do over + swap 1+ swap loop' \
+    "498b4708 498b37 498bfe 483bf7 0f842d000000 55 53 488bee 480fbafd3f 488bdf 4829eb
+     498b4708 4d0337 498b37 488d4601 498907 4883c301 0f81e5ffffff 5b 5d" \
+    "f940067f f9400261 aa1403e2 eb01005f 54000180 a9bf73fb d241003c cb1c005b
+     f940067f f9400261 8b010294 91000429 f9000269 b100077b 54ffff47 a8c173fb"
 # The inner loop of a bubble sort: six instructions round it, and ten if it swaps. ARM64
 # adds the index up for each pair, and that makes six and ten too.
 wcode 'do i 2@ > if i 2@ swap i 2! then 8 +loop' \

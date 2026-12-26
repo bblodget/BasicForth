@@ -232,7 +232,7 @@ Runtime: call self recursively.
 ### DO ( limit index -- ) (R: -- loop-sys )
 Compile: emit inline code to pop limit and index from the data stack,
 compare, skip the loop if equal, save the two loop registers on the return
-stack and load them (see [Counted Loops](#counted-loops)). On x86-64 a limit or an index that
+stack and load them (see [Counted Loops](#counted-loops)). A limit or an index that
 the words in front of it have in a register, or a number, is taken from there and never pushed
 (see [Compiler.md](Compiler.md#the-bounds-of-a-loop)).
 Pushes three pairs to the compile-time stack: (skip-patch, CF_ORIG),
