@@ -1732,6 +1732,25 @@ carry no such limit and run in parallel freely.
       Done when (either): the table above is re-measured and the gain is
       stated, on both machines.
 
+      **Measured again 2026-12-26** on `staging` with `perf`: wall time,
+      mean of 10 runs, and the share of user-mode cycles in `forth_find`.
+
+      | Run                       | Laptop  | in `find` | Pi 400 | in `find` |
+      |---------------------------|---------|-----------|--------|-----------|
+      | boot                      | 11.7 ms | 91%       | 53 ms  | 90%       |
+      | boot + all 16 libraries   | 60 ms   | 91%       | 290 ms | 89%       |
+      | boot + the two font files | 30 ms   | 95%       | 139 ms | 95%       |
+
+      **Plan agreed that day, in work on branch `engine/hashed-dictionary`:**
+      256 chains, newest first, by a hash of the case-folded name. The
+      chain link goes in front of each header, 8 more bytes a word, so
+      every offset `core.fs` reads stays where it is. The old list stays
+      for `words`, `marker`, `see` and the session log; `find` and the
+      metadata lookup use the chains. `marker`, forgetting and an aborted
+      definition trim the chains. Hidden entries, shadowing,
+      case-insensitive lookup and `words` order do not change. A wordlist
+      would later get chains of its own.
+
 - [x] **`[ENGINE]` Propagate errors out of `EVALUATE`.** DONE 2026-08-16,
       both arches, all eight suite runs green. Mechanism: a `THROW` of `-260`,
       joining the silent set, raised by `forth_evaluate` in assembly and by the
