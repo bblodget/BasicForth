@@ -545,6 +545,46 @@ carry no such limit and run in parallel freely.
     - On ARM64 `: mix >r 1+ r> + ;` keeps its frame (`stp` and `ldp`)
       though the item `>r` holds is never pushed and nothing is called.
       Why was not looked into.
+  - **Profiled 2026-12-26 on both machines** (`perf`, samples given to
+    words by their headers and to instructions by `dis`), on the code of
+    v0.31.0.
+    - The sieve: about half the samples are in the inner loop
+      `do 0 i c! dup +loop`, 7 instructions a pass on x86-64 and 6 on
+      ARM64. `dup` is written to the stack and `+loop` reads it back.
+    - `matrix`: 84% in the loop of `innerproduct`. Four of its 13
+      instructions load two addresses from the stack and store them
+      back.
+    - `fib`: 97% in `fib`, which is calls and what they pass.
+    - `bubble`: 94% to 96% in a loop of 9 instructions with no stack
+      item in it.
+    - `mandel`: 95% in `escaped?`, `step` and `iterations`.
+    - `cd16sim`: no word above 15%; a quarter of the laptop's samples
+      are in the `:noname` words behind its deferred words.
+    - `fcp`: no word above 11%. `?dup` is called (1.2% and 1.7%) and
+      ends a block in `gencapslider`.
+    - `find` is 1.4% to 6.4% of a run on the laptop and 1.3% to 4.0% on
+      the Pi. The bench takes loading off, so its times do not have it.
+    - **Timed and left:** `INLINE_MAX` at 16 where it is 8. `mandel`
+      1.05, `fcp` 1.01, `cd16sim` 0.94, and the sieve and `matrix`,
+      which have no short word in their loops, 1.13 and 1.22: where the
+      code sits moved them more than the change did.
+    - Adding the constant `cell` to `core.fs` moved `fib` on the laptop
+      from 17.0 ms to 20.3 and `mandel` from 3.7 to 3.1, with the same
+      instructions.
+  - **Next, agreed 2026-12-26, in this order:**
+    1. **Items in registers across a loop's branch back.** Not started.
+       In a loop whose body has no branch and no call, an item the body
+       reads from the stack is loaded before the loop, stays in its
+       register, and is written once after it; `+loop` takes a step that
+       is an item from where it is. Kernels on branch
+       `scratch/carried-kernels`, ratio to today's code: the sieve 0.76
+       on the laptop and 0.78 on the Pi, `matrix` 0.81 and 0.53. A probe
+       left in the pass costs nothing in the kernel.
+    2. **The hashed dictionary** ("Dictionary lookup is most of load
+       time", below).
+    3. **A small batch:** `?dup` in a block, `do` with two known bounds,
+       the frame of `mix` on ARM64, the address of an array made once
+       for a loop on ARM64.
   - The idea came from a talk at SVFIG, November 2026, on Machine
     Forth for RISC-V, sent by the papers session on 2026-12-23; static
     stack caching, as in the 2005 paper by Ertl and Gregg.
@@ -1639,8 +1679,10 @@ carry no such limit and run in parallel freely.
       library from different paths gives a line per word. Private
       `(parenthesized)` names are not exempt, on purpose.
 
-- [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Not scheduled;
-      measured 2026-12-14 to answer whether a name filter was worth building.
+- [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Scheduled
+      2026-12-26: the hashed dictionary, after items in registers across
+      a loop's branch back. The figures here are from before the regions
+      were split; measure again first. Measured 2026-12-14 to answer whether a name filter was worth building.
       Method: two scratch engines, one repeating every `find` walk that misses
       and one repeating every walk that hits, so the added time is what those
       walks cost. Min wall time, ms:
