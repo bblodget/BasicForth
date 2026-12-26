@@ -582,7 +582,22 @@ carry no such limit and run in parallel freely.
        left in the pass costs nothing in the kernel.
     2. **The hashed dictionary** ("Dictionary lookup is most of load
        time", below).
-    3. **A small batch:** `?dup` in a block, `do` with two known bounds,
+    3. **Locals in the register model.** Added 2026-12-26. Timed on the
+       laptop that day with the pair from `tutorial Locals`, 100 million
+       calls each: `f-locals` 325 ms, `f-juggle` 127 ms; with
+       `BASICFORTH_OPTIMIZE=0`, 487 and 698. The gates were running at
+       the same time, so the figures are rough. `f-juggle` is 7
+       instructions and `f-locals` about 30: each reference loads the
+       locals pointer from thread-local storage again and pushes the
+       value through memory, and the frame is built and released by
+       hand. The idea: load the locals pointer once in a block, and let
+       a reference be an item whose value is the memory at that pointer
+       plus an offset, with no push. Not built or timed. No program in
+       the benchmark suite uses locals, so it needs a row of its own
+       (`tests/bench-locals.fs` has the parts). `tutorial Locals` says
+       juggling costs "about a nanosecond" less a call: measure on a
+       quiet machine and correct it.
+    4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64.
   - The idea came from a talk at SVFIG, November 2026, on Machine
