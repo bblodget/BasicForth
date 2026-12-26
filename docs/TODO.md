@@ -539,8 +539,9 @@ carry no such limit and run in parallel freely.
       directly.
     - A probe inside a loop runs on every pass: in
       `: sum 0 10 0 do arr i cells + @ + loop ;` the probe of `+` is
-      one of the six instructions of a pass on x86-64 and of the seven
-      on ARM64.
+      one of the six instructions of a pass on x86-64 and of the eight
+      on ARM64, where the two that make the address of `arr` are in
+      the pass as well.
     - On ARM64 `: mix >r 1+ r> + ;` keeps its frame (`stp` and `ldp`)
       though the item `>r` holds is never pushed and nothing is called.
       Why was not looked into.
