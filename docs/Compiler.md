@@ -24,8 +24,9 @@ x86-64:                     ARM64:
 
 Not everything is a call. A word that only holds data is
 [compiled in place](#words-compiled-in-place), and so is a short primitive such
-as `dup` or `+`: its own instructions are
-[copied into the definition](#primitives-copied-in-place). A colon word made of a few
+as `negate` or `+`. Its own instructions are
+[copied into the definition](#primitives-copied-in-place), or, for most on x86-64, the compiler
+lays down what does its work on [items in registers](#items-in-registers). A colon word made of a few
 others is compiled as [what it is made of](#short-words-compiled-in-place).
 
 A definition whose last word is a call ends in a jump to it instead, with no
@@ -284,7 +285,7 @@ the form starts. A definition that uses one of them is still
 stands in front of its `ret`:
 
 ```
-DEFWORD dict_dup, "dup", forth_dup, 0, 0, F2_PURE, 0, 1, COPY, 1, 1, P_FIRST
+DEFWORD dict_dup, "dup", forth_dup, 0, 0, F2_PURE, K_DUP, 1, COPY, 1, 1, P_FIRST
 forth_dup:
     ...
 .Lforth_dup_end:
