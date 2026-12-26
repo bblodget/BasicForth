@@ -13102,11 +13102,11 @@ section "Tail Calls: What Gets Compiled"
 # in place, so there are none here: iv, du, mi and dr are words that call them. The
 # `[ ]` in each keeps it from being compiled in place itself. On x86-64 two numbers in
 # a row are pushed in 5 bytes less than one by one, which is allowed for: tj_push2.)
-tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=0
 case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
+tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=0
 tj_pre=': p [ ] 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : iv [ ] invert ; : du [ ] dup ; : mi [ ] 1- ; : dr [ ] drop ;
 : mk create , does> @ drop ; 1 mk w  : mkr create does> r> 2drop ; mkr wr
