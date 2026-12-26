@@ -14031,7 +14031,7 @@ wc_pre="$wz_pre
 wcode() {  # <definition> <x86-64 bytes> <ARM64 instructions>, both in hexadecimal
     local want="$2"; [ $wk_arch = arm64 ] && want="$3"
     wx "compiled as one: $1"  "$wc_pre
-: t $1 ; ' t code"  "$(tr -d ' ' <<< "$want" | tr a-f A-F)"
+: t $1 ; ' t code"  "$(tr -d ' \n' <<< "$want" | tr a-f A-F)"
 }
 # Each comparison: the word, x86-64's jump and ARM64's condition, both of them
 # for the opposite of what the word asks.
@@ -14407,6 +14407,116 @@ printf ': t dup\n( here )\n\n1+ ; (code-here) '"\\'"' t - empty - 100 + .\n' > "
 wx "is dup known to 1+: the end of a line of a file"  "$wz_pre
 include $wkn_dir/lines.fs"  "$([ $wk_arch = arm64 ] && echo 112 || echo 114)"
 rm -rf "$wkn_dir"
+
+# =========================================================================
+section "Stack Items In Registers"
+# =========================================================================
+# On x86-64 the compiler knows where the items on top of the stack are, and has them in
+# registers between two boundaries (docs/Compiler.md, "Items In Registers"). What a program
+# sees of that is nothing, on either architecture and with the switch off.
+
+# --- random phrases, with optimizations and without ---
+# tests/block_cases.py says what is in them. The seeds are fixed.
+for w in 'results 1500' 'deep 300' 'moves 700' 'faults 800'; do
+    # shellcheck disable=SC2086
+    st_src=$(python3 "$REPO_ROOT/tests/block_cases.py" source $w)
+    # shellcheck disable=SC2086
+    st_out=$(printf '%s\n' "$st_src" | BASICFORTH_PATH="$FORTH_LIB" timeout 120 $FORTH 2>&1 |
+        python3 "$REPO_ROOT/tests/block_cases.py" check $w); st_status=$?
+    hw_check "a block does what its words do: $w (${st_out##*$'\n'})"  "exit $st_status: $st_out"  "exit 0: "
+done
+
+# --- every item in another's place at the end ---
+# The deepest first: n numbers, the chain, and what it leaves.
+st_items='1 2 3 4 5 6 7 8'
+stm() { wx "items change places: $1"  "variable w 9 w !
+: t $1 ; $st_items t .s clearstack : u [ ] $1 [ ] ; $st_items u .s"  "<$2> $3 <$2> $3"; }
+stm 'swap'                      8 '1 2 3 4 5 6 8 7'
+stm 'rot'                       8 '1 2 3 4 5 7 8 6'
+stm '-rot'                      8 '1 2 3 4 5 8 6 7'
+stm 'rot rot rot'               8 '1 2 3 4 5 6 7 8'
+stm 'tuck'                      9 '1 2 3 4 5 6 8 7 8'
+stm 'tuck -rot'                 9 '1 2 3 4 5 6 8 8 7'
+stm '2swap'                     8 '1 2 3 4 7 8 5 6'
+stm '2swap swap 2swap swap'     8 '1 2 3 4 6 5 8 7'
+stm '>r rot rot r> swap'        8 '1 2 3 4 7 5 8 6'
+stm 'swap rot -rot 2swap tuck'  9 '1 2 3 4 8 7 6 5 6'
+stm 'swap over 2swap'           9 '1 2 3 4 5 7 8 6 8'
+stm 'nip nip swap'              6 '1 2 3 4 8 5'
+stm '+ swap'                    7 '1 2 3 4 5 15 6'
+stm '1+ swap 1- rot'            8 '1 2 3 4 5 9 6 6'
+stm 'over + swap 2over'         10 '1 2 3 4 5 6 15 7 5 6'
+stm '2dup 2dup 2dup 2dup 2swap rot'  16 '1 2 3 4 5 6 7 8 7 8 7 8 7 7 8 8'
+stm 'w @ rot w @ -rot w @'      11 '1 2 3 4 5 6 8 9 9 7 9'
+
+# --- in the middle of a block ---
+stx() { wx "in the middle of a block: $1" "variable v 40 v !
+$2"  "$3"; }
+stx "depth"                   ': t 5 v @ swap depth . . . ; t'  "2 5 40"
+stx ".s"                      ': t 5 v @ over + swap .s 2drop ; t'  "<2> 45 5"
+stx "a fault, with a store in front of it and one behind" \
+    ': t 1 2 swap v @ 1+ v ! 0 @ v ! 9 v ! ; t
+depth . v @ .'  "invalid memory address 0 41"
+stx "a load that is dropped is still made"  ': t 1 0 @ drop ; t
+depth .'  "invalid memory address 0"
+stx "a load is made in front of the store behind it"  ': t v @ 5 v ! v @ ; t . .'  "5 40"
+stx "a load that waits, from a register that others are in" \
+    'variable a 8 allot 5 a ! 7 a cell+ ! : t dup cell+ dup rot @ ; a t . a - . a - .'  "5 8 8"
+stx "throw and catch"         ': b 1 2 over 5 throw ; : t 7 v @ swap ['\''] b catch . . . depth . ; t'  "5 7 40 0"
+stx "an underflow in a word with items waiting, and a store in front of it" \
+    ': t 3 v ! swap - ; 1 t
+depth . v @ .'  "stack underflow 0 3"
+stx "a line with an error in it leaves nothing for the next"  ': bad 1 v @ swap nosuchword
+: t 6 v @ ; t . . depth .'  "? nosuchword 40 6 0"
+stx "exit"                    ': t v @ swap if 5 swap exit then 1+ ; 1 t . . 0 t .'  "40 5 41"
+stx "leave"                   ': t 9 0 do i v @ i 3 = if leave then 2drop loop ; t . . depth .'  "40 3 0"
+stx "recurse"                 ': t dup 2 < if drop 1 else dup 1- recurse swap 2 - recurse + then ; 20 t .'  "10946"
+stx "locals"                  ': t {: a b :} a b over - swap b * ; 3 10 t . .'  "30 7"
+stx "a child of does>"        ': mk create , does> @ swap - ; 5 mk x : t v @ swap x * ; 2 t .'  "120"
+
+# A worker and this thread in the same code at once: what waits is in registers of their own.
+st_thr=$(printf '%s\n' 'require threads.fs
+variable go1  variable v  variable a  variable b
+: step ( n -- n )  dup 3 and over swap - swap 1+ over xor swap - 1+ ;
+: runs ( addr -- )  0 100000 0 do i + step dup v @ + drop loop swap ! ;
+: work  1 go1 ! a runs ;
+: t  ['\''] work thread drop begin go1 @ until b runs join 2drop  a @ b @ = . a @ 0<> . ;
+t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
+hw_check "a worker and this thread run the same block"  "$st_thr"  "-1 -1"
+
+# --- what gets compiled ---
+if [ $wk_arch = x86 ]; then
+    # `over +` is a probe and an ADD with a cell, and so on.
+    wcode 'over +'                    "498b4708 4d0337"  ""
+    wcode 'swap -'                    "498b4708 4d2b37 4983c708"  ""
+    wcode 'dup *'                     "498b07 4d0faff6"  ""
+    wcode 'over over < if swap then'  "498b4708 4d3937 0f8d09000000 498b17 4d8937 4c8bf2"  ""
+    wcode 'swap drop'                 "498b4708 4983c708"  ""
+    wcode 'dup drop'                  "498b07"  ""
+    wcode 'drop 1'                    "4d8b37 41be01000000"  ""
+    wcode 'rot + swap'                "498b4710 4d037708 4d897708 4d8b37 4983c708"  ""
+    # ADD and MOV: a sum that two items share is worked out once.
+    wcode '1+ dup'                    "498b07 4983ef08 4983c601 4d8937"  ""
+    # Each a compare with the operand where it is: a cell with a register, and a number.
+    wcode '1 = if then'               "4983fe01 4d8b37 4d8d7f08 0f8500000000"  ""
+    wcode 'swap 5 < if then'          "498b4708 49833f05 4d8d7f08 0f8d00000000"  ""
+    # Nothing is pushed in front of a compare that only looks, and the two ways out of FIB are
+    # one MOV and one SUB.
+    wcode 'dup 2 < if drop 1 else dup 1- recurse swap 2 - recurse + then' \
+        "498b07 4983fe02 0f8d0b000000 41be01000000 e931000000
+         498b07 4983ef08 4d8937 4983ee01 e8d5ffffff
+         498b4708 498b37 4d8937 4c8d76fe e8c2ffffff 498b4708 4d0337 4983c708"  ""
+    # The inner loop of a bubble sort: six instructions round it, and ten if it swaps.
+    wcode 'do i 2@ > if i 2@ swap i 2! then 8 +loop' \
+        "4c89f0 498b17 4d8b7708 4983c710 4839c2 0f8440000000 55 53 4889d5 480fbafd3f 4889c3 4829eb
+         488b742b08 488b3c2b 483bf7 0f8e12000000
+         488b742b08 488b3c2b 4889342b 48897c2b08
+         4883c308 0f81d2ffffff 5b 5d"  ""
+    # Two squares that are added and compared: the first is worked out in %r14.
+    wcode '$4000000000000 + 14 rshift $1000000000 - swap dup * + 65536 >' \
+        "498b07 48b80000000000000400 4c03f0 49c1ee0e 48b80000000010000000 4c2bf0
+         498b4708 498b37 480faff6 4c03f6 4981fe00000100 410f9fc6 450fb6f6 49f7de 4983c708"  ""
+fi
 
 # =========================================================================
 section "Short Words: Results"

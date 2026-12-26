@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+# BasicForth — does a block do what its words do one after the other?
+# Copyright (C) 2026 Brandon Blodget
+# SPDX-License-Identifier: GPL-2.0-only
+"""Generate random definitions, and compare them compiled with optimizations and without.
+
+Usage: block_cases.py source <kind> [count [seed]]  > input for basicforth
+       block_cases.py check <kind> [count [seed]]   < what basicforth printed
+       block_cases.py show <kind> <case> [count [seed]]
+Kinds: results, deep, moves, faults
+
+The compiler keeps the top of the stack in registers between two boundaries, and writes it
+out at each (docs/Compiler.md). So the phrases are the words that it keeps items for, with
+numbers, variables, the index of a loop, words it knows nothing of, and boundaries between
+them. `deep` has more items at once than there are registers, and `moves` has little more than
+the stack words, so that at the end every item goes to the place of another.
+
+  results, deep, moves
+                  Each phrase runs on four stacks of eight items. The whole stack that it
+                  leaves, and the memory that it may write to, have to be the same.
+  faults          Each phrase runs with fewer items than it needs, or has a load from address
+                  0 or a THROW somewhere. The message, the depth and the memory have to be the
+                  same.
+
+A longer run by hand, from the top of the repository:
+
+    python3 tests/block_cases.py source results 40000 7 | BASICFORTH_PATH=src/forth \\
+        src/arch/x86/basicforth 2>&1 | python3 tests/block_cases.py check results 40000 7
+
+Prints the shortest wrong ones, at most ten, and then the count; exits 1 if there are any.
+"""
+import random
+import sys
+
+ITEMS = 8               # what the caller has on the stack
+NUMBERS = (0, 1, -1, 2, 3, 5, 8, 63, 64, 100, 127, 128, -128, -129, 255, 256, 4096, 65535,
+           2147483647, 2147483648, -2147483648, -2147483649, 4294967296, 5000000000,
+           -5000000000, 9223372036854775807, -9223372036854775808, 81985529216486895)
+STACK = "dup drop swap over rot -rot nip tuck 2dup 2drop".split()
+BINARY = "+ - * and or xor".split()
+COMPARE = "= <> < > <= >= u< u<= u>= u>".split()
+ZERO = "0= 0<> 0< 0>".split()
+UNARY = "1+ 1- cell+ char+ cells 2*".split()
+OTHER_1 = "negate invert abs 2/".split()
+OTHER_2 = "min max".split()
+
+# An item is an offset in one of two rooms of 128 bytes if it is an address that may be used,
+# or None. Every access stays inside.
+
+
+class Phrase:
+    def __init__(self, rng, kind):
+        self.rng, self.kind = rng, kind
+        self.items = [rng.choice((None, None, 48 + 8 * rng.randrange(4))) for _ in range(ITEMS)]
+        self.inputs = list(self.items)
+        self.words, self.low, self.loops = [], ITEMS, 0
+        size = rng.choice((2, 4, 6, 10, 16, 30)) if kind != "deep" else rng.choice((20, 40, 60))
+        self.trap = rng.randrange(size) if kind == "faults" and rng.random() < .4 else None
+        self.block(size, 0)
+        self.needs = ITEMS - self.low
+
+    def say(self, *words):
+        self.words += words
+
+    def take(self, n):
+        """n items, the deepest first"""
+        while len(self.items) < n:              # no more than the caller has
+            self.say("5")
+            self.items.append(None)
+        got = self.items[len(self.items) - n:]
+        del self.items[len(self.items) - n:]
+        self.low = min(self.low, len(self.items))
+        return got
+
+    def number(self):
+        r = self.rng
+        return r.choice(NUMBERS) if r.random() < .6 else r.randrange(-300, 300)
+
+    def push(self):
+        r = self.rng
+        what = r.randrange(9)
+        if what < 3:
+            self.say(str(self.number()))
+            self.items.append(None)
+        elif what < 5:
+            at = 32 + 8 * r.randrange(8)
+            self.say("mem", str(at), "+")
+            self.items.append(at)
+        elif what == 5:
+            self.say(r.choice(("v @", "u", "v c@", "v l@", "k")))
+            self.items.append(None)
+        elif what == 6:
+            self.say("v")
+            self.items.append(0)
+        elif self.loops:
+            self.say("i")
+            self.items.append(56)               # between 40 and 72
+        else:
+            self.say("w @")
+            self.items.append(None)
+
+    def store_or_load(self):
+        r = self.rng
+        if self.items and self.items[-1] is None or not self.items:
+            if r.random() < .5 or len(self.items) < 2 or self.items[-2] is None:
+                self.say("mem 40 +")
+                self.items.append(40)
+            else:
+                self.say("swap")
+                a, b = self.take(2)
+                self.items += [b, a]
+        if r.random() < .5:
+            word = r.choice("@ @ @ c@ w@ l@ 2@ 2@".split())
+            self.take(1)
+            self.say(word)
+            self.items += [None] * (2 if word == "2@" else 1)
+        else:
+            word = r.choice("! ! ! c! w! l! +! +! 2! 2!".split())
+            n = 3 if word == "2!" else 2
+            if len(self.items) >= n:
+                self.take(n)
+                self.say(word)
+
+    def move(self):
+        """A stack word, or a chain that brings up the item at some depth"""
+        r = self.rng
+        kind = r.random()
+        if kind < .08:
+            self.say(r.choice(("w @", "5", "[ ]")))
+            if self.words[-1] != "[ ]":
+                self.items.append(None)
+        elif kind < .16:
+            self.take(1)
+            self.say("1+")
+            self.items.append(None)
+        elif kind < .3 and len(self.items) > 4:
+            a, b, c, d = self.take(4)
+            if r.random() < .5:
+                self.say("2swap")
+                self.items += [c, d, a, b]
+            else:
+                self.say("2over")
+                self.items += [a, b, c, d, a, b]
+        else:
+            self.stack_word(["swap", "rot", "-rot"] * 3 + STACK)
+
+    def stack_word(self, words):
+        word = self.rng.choice(words)
+        n = {"dup": 1, "drop": 1, "rot": 3, "-rot": 3}.get(word, 2)
+        s = self.take(n)
+        self.say(word)
+        self.items += {
+            "dup": lambda a: [a, a], "drop": lambda a: [], "swap": lambda a, b: [b, a],
+            "over": lambda a, b: [a, b, a], "rot": lambda a, b, c: [b, c, a],
+            "-rot": lambda a, b, c: [c, a, b], "nip": lambda a, b: [b],
+            "tuck": lambda a, b: [b, a, b], "2dup": lambda a, b: [a, b, a, b],
+            "2drop": lambda a, b: []}[word](*s)
+
+    def simple(self):
+        r = self.rng
+        kind = r.random()
+        if self.kind == "moves":
+            return self.move()
+        if kind < (.3 if self.kind != "deep" else .4):
+            self.push()
+        elif kind < .55:
+            self.stack_word(STACK if self.kind != "deep" else STACK + ["over", "2dup", "tuck"])
+        elif kind < .66:
+            self.take(2)
+            self.say(r.choice(BINARY + ["+", "-"]))
+            self.items.append(None)
+        elif kind < .71:
+            a, = self.take(1)
+            if a is not None and 40 <= a <= 64 and r.random() < .7:
+                n = r.choice((8, -8, 16))
+                self.say(*r.choice((["%d" % n, "+"], ["%d" % -n, "-"])))
+                self.items.append(a + n)
+            else:
+                self.say(str(self.number()), r.choice(BINARY + ["lshift", "rshift"]))
+                self.items.append(None)
+        elif kind < .76:
+            a, = self.take(1)
+            word = r.choice(UNARY)
+            self.say(word)
+            self.items.append(a + 8 if a is not None and word == "cell+" and a < 72 else None)
+        elif kind < .82:
+            if r.random() < .3:
+                self.take(1)
+                self.say(r.choice(ZERO))
+            else:
+                self.take(2)
+                self.say(r.choice(COMPARE))
+            self.items.append(None)
+        elif kind < .94:
+            self.store_or_load()
+        else:
+            self.other()
+
+    def other(self):
+        """What the compiler writes the items out for."""
+        r = self.rng
+        what = r.randrange(9)
+        if what == 0:
+            self.take(1)
+            self.say(r.choice(OTHER_1))
+            self.items.append(None)
+        elif what == 1:
+            self.take(2)
+            self.say(r.choice(OTHER_2))
+            self.items.append(None)
+        elif what == 2:
+            self.say("depth")
+            self.items.append(None)
+        elif what == 3:
+            self.say("[ ]")
+        elif what == 4:
+            self.say("called")
+        elif what == 5:
+            self.take(1)
+            self.say(r.choice(("to u", "v !", "7 /", "s.1+")))
+            if self.words[-1] in ("7 /", "s.1+"):
+                self.items.append(None)
+        elif what == 6:
+            n = r.randrange(3)
+            if len(self.items) > n:
+                got = self.items[-1 - n]
+                self.say(str(n), "pick")
+                self.low = min(self.low, len(self.items) - 1 - n)
+                self.items.append(got)
+        elif what == 7:
+            self.take(2)
+            self.say("s.over")
+            self.items += [None] * 3
+        else:
+            a, = self.take(1)
+            self.say(">r")
+            for _ in range(r.randrange(4)):
+                self.simple()
+            self.say("r>")
+            self.items.append(a)
+
+    def level(self, depth):
+        """Have exactly so many items, on every way to a place."""
+        while len(self.items) > depth:
+            self.take(1)
+            self.say("drop")
+        while len(self.items) < depth:
+            self.say(self.rng.choice(("w @", "5")))
+            self.items.append(None)
+
+    def block(self, size, nested):
+        r = self.rng
+        for n in range(size):
+            if self.trap is not None and not nested and n == self.trap:
+                self.say(r.choice(("0 @ drop", "0 c@ drop", "5 0 !", "w 0 2!", "9 throw",
+                                   "0 2@ 2drop", "1 0 +!")))
+            if nested > 1 or r.random() < (.93 if self.kind != "moves" else .99):
+                self.simple()
+                continue
+            what = r.randrange(5)
+            if what < 2:
+                if r.random() < .5:
+                    self.take(2)
+                    self.say(r.choice(COMPARE))
+                else:
+                    self.take(1)
+                    if r.random() < .3:
+                        self.say(r.choice(ZERO))
+                self.say("if")
+                start, words = list(self.items), r.randrange(1, 6)
+                self.block(words, nested + 1)
+                one = self.items
+                if what:
+                    self.say("else")
+                    self.items = start
+                    self.block(r.randrange(1, 6), nested + 1)
+                    self.level(len(one))
+                else:
+                    self.level(len(start))
+                    one = start
+                self.say("then")
+                self.items = [a if a == b else None for a, b in zip(one, self.items)]
+            elif what == 2:
+                self.items = [None] * len(self.items)
+                depth = len(self.items)
+                self.say("mem 80 + mem 40 + do" if r.random() < .7 else "mem 48 + mem 40 + do")
+                self.loops += 1
+                self.block(r.randrange(1, 9), nested + 1)
+                self.level(depth)
+                self.loops -= 1
+                if r.random() < .3:
+                    self.say("mem @ 3 and if leave then")
+                self.say(r.choice(("8 +loop", "16 +loop", "w @ drop 8 +loop")))
+                self.items = [None] * depth
+            elif what == 3:
+                self.items = [None] * len(self.items)
+                depth = len(self.items)
+                self.say("0 count ! begin")
+                self.block(r.randrange(1, 5), nested + 1)
+                self.level(depth)
+                self.say("1 count +! count @")
+                if r.random() < .5:
+                    self.say("3 < while")
+                    self.block(r.randrange(1, 5), nested + 1)
+                    self.level(depth)
+                    self.say("repeat")
+                else:
+                    self.say("2 > until")
+                self.items = [None] * depth
+            else:
+                self.take(1)
+                self.say("case 5 of 1 endof dup of 2 endof 3 swap endcase")
+                self.items.append(None)
+
+
+def phrases(kind, count, seed):
+    rng = random.Random("%s %d" % (kind, seed))
+    while count:
+        p = Phrase(rng, kind)
+        if kind == "faults" and p.trap is None and not p.needs:
+            continue
+        if kind == "faults":
+            p.caller = rng.randrange(p.needs) if p.trap is None else ITEMS
+        count -= 1
+        yield p
+
+
+SETUP = """
+create mem 128 allot  create v 128 allot  0 value u  variable count
+variable w  12345 w !  1000003 constant k
+: s.1+ 1+ ;  : s.over over ;
+: called 1 2 3 w @ dup rot * swap - rot + + w @ over - drop 5 swap - drop ;
+create kept 2048 allot  variable odd  variable now  variable done
+variable xt-off  variable xt-on  variable seed  variable sum
+: fill-one 128 0 do i 2654435761 * seed @ + i 5 lshift xor over i + c! loop drop ;
+: fill-mem mem fill-one v fill-one  7 to u ;
+: note kept odd @ + !  8 odd +! ;
+: same? kept odd @ + @ = 8 odd +! ;
+: value-of seed @ + 7919 * 2147483648 - ;
+create numbers %s
+: number seed @ 5 * + %d mod cells numbers + @ ;
+: keep depth dup note 0 ?do note loop
+  128 0 do mem i + @ note  v i + @ note 8 +loop u note ;
+: compare-to depth dup same? swap 0 ?do swap same? and loop
+  128 0 do mem i + @ same? and  v i + @ same? and 8 +loop u same? and ;
+: report 0 sum !  128 0 do sum @ 31 * mem i + @ + 31 * v i + @ + sum ! 8 +loop
+  ." = " depth . sum @ . u . ." . " cr ;
+: clear begin depth while drop repeat ;
+create anchor (dict-record) allot  anchor (dict-save)
+"""
+
+
+def lines(words):
+    """An input line can hold only so much."""
+    line = ""
+    for word in " ".join(words).split():
+        if len(line) + len(word) > 100 and not line.endswith("to "):
+            print(line)
+            line = ""
+        line += word + " "
+    print(line)
+
+
+def source(kind, cases):
+    print(SETUP % (" ".join("%d ," % n for n in NUMBERS), len(NUMBERS)))
+    for n, p in enumerate(cases):
+        print("clear anchor (dict-restore) %d now !" % n)
+        # What the caller has, as the four stacks or as the one.
+        pushes = " ".join("mem %d +" % a if a is not None else "%d number" % i
+                          for i, a in enumerate(p.inputs))
+        for off_on in ("off", "on"):
+            print("%d (optimize) ! :noname" % (off_on == "on" and -1 or 0))
+            lines(p.words)
+            print("; xt-%s !" % off_on)
+        if kind == "faults":
+            pushes = " ".join(pushes.split()) if p.caller == ITEMS else \
+                " ".join("mem %d +" % a if a is not None else "%d number" % i for i, a in
+                         list(enumerate(p.inputs))[ITEMS - p.caller:])
+            for off_on in ("off", "on"):
+                print("clear fill-mem .\" case %d %s \"" % (n, off_on))
+                lines([pushes, "xt-%s @ execute" % off_on])
+                print("report")
+        else:
+            lines([": inputs", pushes, ";"])
+            print(": all 4 0 do i now @ + seed ! 0 odd ! fill-mem inputs xt-off @ execute keep clear")
+            print("0 odd ! fill-mem inputs xt-on @ execute compare-to 0= if .\" case \" now @ . "
+                  ".\" differs\" cr clear unloop exit then clear loop 1 done +! ;")
+            print("clear all")
+            print("done @ now @ 1+ <> [if] .\" case \" now @ . .\" was not done\" cr "
+                  "now @ 1+ done ! [then]")
+    print('." ended" cr')
+
+
+def check(kind, cases):
+    cases, wrong, ended, got, last = list(cases), {}, False, {}, None
+    for line in sys.stdin.read().replace("\r", "").splitlines():
+        f = line.split()
+        ended = ended or f[:1] == ["ended"]
+        if kind != "faults":
+            if f[:1] == ["case"]:
+                wrong.setdefault(int(f[1]), " ".join(f[2:]))
+        elif f[:1] == ["case"]:
+            last = int(f[1]), f[2]
+            got[last] = " ".join(f[3:])
+        elif last and f and not line.startswith((">", "...")):
+            got[last] += " " + " ".join(f)
+            if "=" in f:
+                last = None
+    if kind == "faults":
+        for n in range(len(cases)):
+            off, on = got.get((n, "off"), "nothing"), got.get((n, "on"), "nothing")
+            if off != on or "=" not in off:
+                wrong[n] = "off: %s  on: %s" % (off, on)
+    for n in sorted(wrong, key=lambda n: len(cases[n].words))[:10]:
+        p = cases[n]
+        print("case %d, %s: %s" % (n, wrong[n], " ".join(p.words)))
+    faulted = sum("stack underflow" in line for line in got.values()) // 2
+    print("%d cases, %d wrong%s%s" % (len(cases), len(wrong), ", %d underflows" % faulted if got else "",
+                                      "" if ended else ", and it did not get to the end"))
+    return 1 if wrong or not ended else 0
+
+
+if __name__ == "__main__":
+    what, kind, rest = sys.argv[1], sys.argv[2], [int(n) for n in sys.argv[3:]]
+    if what == "show":
+        case, rest = rest[0], rest[1:]
+    count, seed = (rest + [2000, 1][len(rest):])[:2]
+    if what == "source":
+        source(kind, phrases(kind, count, seed))
+    elif what == "check":
+        sys.exit(check(kind, phrases(kind, count, seed)))
+    else:
+        p = list(phrases(kind, count, seed))[case]
+        print("inputs", p.inputs, "needs", p.needs)
+        print(" ".join(p.words))

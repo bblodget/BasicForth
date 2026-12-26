@@ -106,6 +106,45 @@ room 2! | | 2 | -2
 far 2@ | | 0 | 2
 far 2! | | 2 | -2
 """
+# Several words at once. x86-64 keeps the items in registers from one to the next, and only
+# the last may find that there are too few.
+BLOCKS = """
+swap drop | | 2 | -1
+swap - | | 2 | -1
+over + | | 2 | 0
+over over - | | 2 | 1
+over over < if swap then | | 2 | 0
+rot + swap | | 3 | -1
+rot rot rot | | 3 | 0
+swap rot -rot 2swap tuck | | 4 | 1
+dup dup dup drop drop drop | | 1 | 0
+drop drop drop | | 3 | -3
+drop 5 | | 1 | 0
+5 swap | | 1 | 1
+5 swap drop | | 1 | 0
+2drop 5 5 | | 2 | 0
+nip nip | | 3 | -2
+tuck 2drop | | 2 | -1
+5 v ! drop | | 1 | -1
+5 v ! + | | 2 | -1
+dup v ! swap v ! | | 2 | -1
+v @ swap v ! | | 1 | 0
+v @ + v @ + | | 1 | 0
+dup @ swap ! | | 1 | -1
+swap @ swap ! | | 2 | -2
+over 2@ 2drop | | 2 | 0
+2dup = if 2drop 5 5 then | | 2 | 0
+swap 0= if 5 + then | | 2 | -1
+1+ swap 1- rot | | 3 | 0
+* + 1+ | | 3 | -2
+2dup + >r drop r> swap | | 2 | 0
+= 0= swap | | 3 | -1
+u< negate | | 2 | -1
+over over over over 2drop | | 2 | 2
+2dup 2dup 2dup 2drop | | 2 | 4
+2over 2drop | | 4 | 0
+1+ dup 1+ dup 1+ | | 1 | 2
+"""
 # The index of a loop, taken from its registers by the word behind it.
 INDEX = """
 @ | 0 | 1
@@ -253,7 +292,7 @@ def phrases():
     # With an index of 0 it is one item under the index that is needed.
     found["stack-2"].append(("0 v ! v @ pick", "", 1, 1))
     for name, text in (("return-stack", RETURN_STACK), ("emitters", EMITTERS),
-                       ("branches", BRANCHES)):
+                       ("branches", BRANCHES), ("blocks", BLOCKS)):
         found[name] = []
         for line in text.strip().splitlines():
             p, end, needs, net = (f.strip() for f in line.split("|"))
