@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.31.0 — 2026-12-26
 
 ### Changed: `>r`, `r>`, `pick` and the bounds of a loop stay in registers
 
