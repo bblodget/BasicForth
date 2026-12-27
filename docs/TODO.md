@@ -627,6 +627,37 @@ carry no such limit and run in parallel freely.
        (`tests/bench-locals.fs` has the parts). `tutorial Locals` says
        juggling costs "about a nanosecond" less a call: measure on a
        quiet machine and correct it.
+       **Kernels, 2026-12-26** (branch `scratch/locals-kernels`,
+       `scratch/locals/RESULTS.md`), as ratios to today's code, laptop
+       and Pi. Three words: `f-locals`, `sumsq` (a local that a loop
+       writes each round) and `twice` (two calls between references).
+
+       | | f-locals | sumsq | twice |
+       |---|---|---|---|
+       | Pointer loaded once in a block | 0.74, 0.51 | 1.42 or 0.28, 0.56 or 0.68 | 0.81, 0.82 |
+       | Locals in registers, no frame | 0.54, 0.23 | 0.30, 0.30 | |
+       | Frame on the return stack | 0.54, 0.34 | 0.28, 0.68 | 0.69, 0.55 |
+
+       `f-juggle` is 0.53 and 0.30 of `f-locals` today. The two figures
+       for `sumsq` are the pointer loaded each round and once in front
+       of the loop; the 1.42 on the laptop is not explained.
+       **Plan agreed that day, in three steps:**
+       1. A local is a register item inside a block: the pointer is
+          loaded once in a block, a reference is no push, and `to`
+          stores from where the item is. In work, x86-64 first, on
+          branch `engine/locals-items-x86`.
+       2. A counted loop carries locals in registers, as it carries
+          stack items.
+       3. No frame when the word has no call and no branch after `{:`.
+       **Open, Brandon's to decide:** whether the frame moves from the
+       locals stack to the return stack. He leans toward it
+       (2026-12-26), since the standard does not let a program depend
+       on `r>` reaching the return address. Faster in a word with
+       calls, most on the Pi; `throw` unwinds it for free; an unmatched
+       `r>` or `r@` in a word with locals would get a local. The
+       compiler then has to know the depth of the return stack at each
+       reference, and on ARM64 a frame is a multiple of 16 bytes.
+       Step 1 is the same work either way.
     4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64, `>r` on ARM64 storing a zero in the half it
