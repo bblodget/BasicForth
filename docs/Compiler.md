@@ -1490,8 +1490,12 @@ behind the message:
 | `the return stack is not as it was at the start of the word:` | at `{:` something from `>r` is still there, or something is missing, or ways with different counts have met in front of it (`rs_lost`) |
 | `nothing of this word's own on the return stack (it has locals):` | `r>` `r@` `2r>` `2r@` with fewer items there than they take, or in a loop with fewer since its `do` (`rs_floors`, for up to 32 loops in one another), or `unloop` with fewer than two cells (`rs_check`, `forth_unloop`) |
 | `something left on the return stack (this word has locals):` | `;` or `exit` with something of the definition's own still there (`compile_return`) |
+| `too much on the return stack (this word has locals):` | the count would go past 28672 cells (`RS_MAX`, `rs_step`) |
 
 The count is kept in every definition, since a `{:` may come later. A `does>` starts it again from 0.
+It has 16 bits, so `rs_step` keeps it within `RS_MAX` in both directions: a definition without locals that
+goes past that has lost its count (`rs_lost`), as if two ways had met that do not agree. The `unloop`s since
+the innermost `do` have 8 bits and stay at 255.
 
 **What it does not see** is a called word that changes the return stack of its caller, as in
 `: c r> drop ;`, and code that a program lays down by itself with `(code,)`. In a definition with a frame

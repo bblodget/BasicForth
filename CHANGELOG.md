@@ -149,6 +149,8 @@ the same change next.
     stack (it has locals)`. Before, `r>` took the return address.
   - `;` or `exit` with something left there: `something left on the
     return stack (this word has locals)`.
+  - More than 28672 cells put there by one word: `too much on the
+    return stack (this word has locals)`.
 - **A called word that changes the return stack of its caller breaks
   a caller with a frame.** `: c r> drop ;` called from a word with
   locals returned past that word before, and now returns into its
