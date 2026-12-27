@@ -49,8 +49,16 @@ A local is read just by writing it. Reading one costs at most a memory load, not
 call — the compiler resolves the name while compiling and emits the load
 directly. That is about the cost of a `dup`.
 
-Locals live on their own stack, so they do not interact with `>r` / `r>`, and
-they are per-thread: a worker running a word with locals cannot disturb the
+`>r` and `r>` work beside locals, and take only what the word itself has put
+on the return stack since `{:`. On ARM64 locals live on a stack of their own. On
+x86-64 they are on the return stack, under that, so there a word with locals is
+refused where the two would mix:
+
+- `r>` or `r@` with nothing of the word's own there, or `;` or `exit` with something left;
+- an `if` or a loop that leaves more or less there on one way than on the other;
+- `{:` while something from an earlier `>r` is still there.
+
+Locals are per-thread: a worker running a word with locals cannot disturb the
 frames of anything else.
 
 ### Locals shadow — including verbs
@@ -79,8 +87,7 @@ script run from the command line nags about its own locals.
 are compile errors, and both exist for the same reason: the frame is built where
 `{:` appears but released once when the definition returns. A `{:` inside a
 branch would be released by calls that never took the branch; inside a loop it
-would build a frame per iteration and release one. Either way the locals stack
-drifts a little on every call, in silence, until it walks into its guard page.
+would build a frame per iteration and release one.
 
 In practice that means: not inside an unclosed `if`, `begin`, `do` or `case`. A
 structure that has already *closed* is fine — the rule is about what is still
@@ -104,10 +111,10 @@ At most **16** locals per definition, each name **31 characters** or fewer —
 Forth 2012 requires a system to accept 8. Exceeding either is a compile error
 that abandons the definition, as is a `{:` with no closing `:}`.
 
-Recursion is what consumes the locals stack: each level in flight holds its own
+Recursion is what consumes the room for locals: each level in flight holds its own
 copy of every local. Going deeper than the stack allows reports
-`locals stack overflow` and returns you to the prompt, like any other stack
-overflow.
+`locals stack overflow`, or on x86-64 `return stack overflow`, and returns you to
+the prompt, like any other stack overflow.
 
 ### `does>` cannot see them
 A `does>` body runs when the *created* word is executed — long after the

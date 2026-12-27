@@ -1351,31 +1351,30 @@ All of it is behind the branch for equal bounds, so a loop that has no round tou
 
 #### Locals
 
-**A local is an item,** and the locals pointer stays in a register. That is so in a
-definition that has a call, a branch or a loop behind `{:`. One that has none
+**A local is an item,** and its cell is in a frame. On x86-64 the frame is on the return stack, so
+that RSP finds it. On ARM64 it is on the locals stack, and the locals pointer stays in a register.
+That is so in a definition that has a call, a branch or a loop behind `{:`. One that has none
 [has no frame at all](#locals-without-a-frame). With a call at the end, on x86-64:
 
 ```
 : f ( a b c -- )  {: a b c :} a b + b c + * . ;
   mov  0x10(%r15),%rax                 \ probe: are there three?
-  mov  %fs:0xffffffffffffffe0,%rsi     \ the locals pointer
-  sub  $0x18,%rsi                      \ three cells down
-  mov  %rsi,%fs:0xffffffffffffffe0
-  mov  %r14,0x10(%rsi)                 \ c
+  sub  $0x18,%rsp                      \ three cells down
+  mov  %r14,0x10(%rsp)                 \ c
   mov  (%r15),%rcx                     \ b
-  mov  %rcx,0x8(%rsi)
+  mov  %rcx,0x8(%rsp)
   mov  0x8(%r15),%rcx                  \ a
-  mov  %rcx,(%rsi)
-  mov  (%rsi),%r14                     \ a b +
-  mov  0x8(%rsi),%rdi
-  add  %rdi,%r14
-  mov  0x8(%rsi),%rdi                  \ b c +
-  mov  0x10(%rsi),%r8
-  add  %r8,%rdi
-  imul %rdi,%r14                       \ *
+  mov  %rcx,(%rsp)
+  mov  0x0(%rsp),%r14                  \ a b +
+  mov  0x8(%rsp),%rsi
+  add  %rsi,%r14
+  mov  0x8(%rsp),%rsi                  \ b c +
+  mov  0x10(%rsp),%rdi
+  add  %rdi,%rsi
+  imul %rsi,%r14                       \ *
   add  $0x10,%r15                      \ two items fewer
   call .
-  addq $0x18,%fs:0xffffffffffffffe0    \ the frame goes
+  add  $0x18,%rsp                      \ the frame goes
   ret
 ```
 
@@ -1404,15 +1403,16 @@ and the same on ARM64, between the `STP` and the `LDP` of X30:
   str  x10, [x9, #56]
 ```
 
-Local `n` is the cell at `8*n` from the pointer. Between the frame and the release three things
-are laid down for locals, all in the block:
+Local `n` is the cell at `8*n` from the pointer, or on x86-64 from RSP, and further up by
+[what the definition has put on the return stack](#what-is-on-the-return-stack) since. Between the
+frame and the release three things are laid down for locals, all in the block:
 
 | Source | Routine | What it does |
 |---|---|---|
 | `a` | `local_fetch` | a load into a new register, and that is the item. On x86-64 it lays down nothing yet: the load [waits](#items-in-registers) (`wait_late`). On ARM64 it is laid down at once, and taken back like any last result if the item turns out to be the top |
 | `to a` | `local_store` | stores the newest item from the register, cell or number it is in, and takes it off the queue |
-| `{: a b \| c :}` | `local_frame` | moves the pointer and stores it, then stores each argument from where it is, and a 0 for each local after the `\|`, the last one first. On ARM64 two at a time |
-| `;` `exit` | `local_release` | moves the pointer back and stores it |
+| `{: a b \| c :}` | `local_frame` | moves RSP, or on ARM64 the pointer, which it stores. Then it stores each argument from where it is, and a 0 for each local after the `\|`, the last one first. On ARM64 two at a time |
+| `;` `exit` | `compile_local_release`, on ARM64 `local_release` | moves RSP back, or the pointer and stores it |
 
 `compile_local_fetch`, `compile_local_store`, `(lframe,)` and `compile_local_release` go to these
 when optimizations are on. With them off they lay down the code of a reference, a store, a frame and
@@ -1431,7 +1431,79 @@ and in the registers, and the probe is laid down if the arguments of `{:` or the
 not known to be there. On x86-64 `depth_step` comes before the load that waits, since that load
 moves the code pointer, and the count and the pointer hold only where that is `depth_at`.
 
-**The locals pointer** (`local_reg`):
+**A reference is a load by itself,** also where the word that takes it could have the cell as
+its operand: `mov 0x8(%rsp),%rsi` and `add %rsi,%r14`, and not `add 0x8(%rsp),%r14`. In a loop that
+adds to a local and stores it again, 100 rounds of the second form took 127 ns on a Ryzen 9 8945HS, and
+of the first 45 ns.
+
+**When a program runs `to` or `{:`,** both end with `wait_settle`, and nothing waits behind them.
+
+##### What Is on the Return Stack
+
+On x86-64 the items of `>r` and what a `do` saves are on top of the frame, so the compiler
+counts them. `rs_cells` is the number of cells that the code laid down so far has pushed and not taken off
+again:
+
+```
+: h ( a b -- n )  {: a b :} a >r  b .  a r> + ;
+  mov  0x8(%r15),%rax
+  sub  $0x10,%rsp
+  mov  %r14,0x8(%rsp)                  \ b is at 8
+  mov  (%r15),%rcx
+  mov  %rcx,(%rsp)                     \ a is at 0
+  mov  0x0(%rsp),%r14
+  push %r14                            \ a >r
+  mov  0x10(%rsp),%r14                 \ b is at 8+8 now
+  ...
+```
+
+| What | `rs_cells` | Where it is counted |
+|---|---|---|
+| `>r` `2>r` `r>` `2r>` as a call or a copy | 1, 2, -1, -2 | `rs_count`, with `rs_table`, in `compile_ref` and `copy_word` |
+| an item that `>r` took and that waits (`wait_held`) | 1 when it is pushed | `lay_held` |
+| `do` `?do` | 2 | `forth_do`, behind the branch past the loop |
+| `loop` `+loop` | -2 | `close_loop`: the count is again that of the branch in front of the loop |
+| `leave` `unloop` | -2, for the way out only | `forth_leave`, `forth_unloop` |
+
+The words are known by their xt, so it is the same if `postpone >r` or `compile,` lays them down.
+`lay_rb` adds the count to the offset when it lays the instruction down. What waits
+is on the return stack only from then on, so a load of a local that was put off has the right offset too.
+
+**The count holds for every way to a place.** The code goes on from a branch with the count of
+the branch. So each branch has a note of it (`rs_note`), and where it lands `patch_forward` compares that
+with the count there (`rs_join`). The note is in the four bytes of the branch's own offset, which are free until
+it is patched. For a branch back it is in the [tag](Conditionals.md) of the `begin` or `do`,
+above the lowest byte (`rs_tag`, `rs_back`). So it goes where the address goes, in whatever order
+a program puts them. A way that has ended does not count (`RS_DEAD`): behind `exit`, `again`, `leave` and the
+jump of `else`, `repeat` and `endof` there is none, until a branch lands. So this compiles:
+
+```
+: t {: a b :} a >r  b if  r> drop  exit then  b r> + ;
+```
+
+**What is refused,** in a definition with locals only, each with the word that was read last
+behind the message:
+
+| Message | When |
+|---|---|
+| `paths meet with unequal return stacks (this word has locals):` | two ways to a place have different counts, or a branch goes back to a place that no way led to |
+| `the return stack is not as it was at the start of the word:` | at `{:` something from `>r` is still there, or something is missing, or ways with different counts have met in front of it (`rs_lost`) |
+| `nothing of this word's own on the return stack (it has locals):` | `r>` `r@` `2r>` `2r@` with fewer items there than they take, or in a loop with fewer since its `do` (`rs_floors`, for up to 32 loops in one another), or `unloop` with fewer than two cells (`rs_check`, `forth_unloop`) |
+| `something left on the return stack (this word has locals):` | `;` or `exit` with something of the definition's own still there (`compile_return`) |
+
+The count is kept in every definition, since a `{:` may come later. A `does>` starts it again from 0.
+
+**What it does not see** is a called word that changes the return stack of its caller, as in
+`: c r> drop ;`, and code that a program lays down by itself with `(code,)`. In a definition with a frame
+those take what is there, which may be a local.
+
+**The return stack goes back as a whole** after a fault, an `abort` or `quit`, and to the `catch` with a
+`throw`, and so the frames go with it. A worker's return stack has 80 KB, so that it has the room of the
+64 KB it would have without frames, and as many locals as a locals stack.
+
+##### The Locals Pointer
+
+On ARM64 (`local_reg`):
 
 - `local_base` loads it when it is first needed, into one of the item registers. The cell has its number,
   or 0. `regs_used` counts that register as taken, so no item gets it, and `wait_ready` allows for it.
@@ -1445,18 +1517,9 @@ moves the code pointer, and the count and the pointer hold only where that is `d
   `tests/check_copied_primitives.py` sees that none of those changes a register for items, on both
   architectures.
 - It stays good behind an `if`, on the way that does not jump. The other way loads it again.
-- On x86-64 `lay_late` marks the count behind the load it lays down (`DEPTH_MARK`), if a pointer is held.
 
-`local_release` uses the register if it is good there. Otherwise x86-64 adds to the cell in memory,
-`addq $24,%fs:0xffffffffffffffe0`, and ARM64 loads it into X10 and stores it again: four
-instructions with the `MRS`.
-
-**A reference is a load by itself,** also where the word that takes it could have the cell as
-its operand: `mov 0x8(%rsi),%rdi` and `add %rdi,%r14`, and not `add 0x8(%rsi),%r14`. In a loop that
-adds to a local and stores it again, 100 rounds of the second form took 127 ns on a Ryzen 9 8945HS, and
-of the first 45 ns.
-
-**When a program runs `to` or `{:`,** both end with `wait_settle`, and nothing waits behind them.
+`local_release` uses the register if it is good there. Otherwise it loads the pointer into X10 and
+stores it again: four instructions with the `MRS`.
 
 **What ARM64 does its own way:**
 
@@ -1478,22 +1541,20 @@ of the first 45 ns.
 #### Locals Carried Round a Loop
 
 **A loop that is [one block](#which-loops) has the locals that its body uses in registers
-all the way round.** The pointer is found in front of the loop, and what `to` has changed goes to the
+all the way round.** They are loaded in front of the loop, and what `to` has changed goes to the
 frame behind it. On x86-64:
 
 ```
 : sumsq ( n -- n' )  0 {: n acc :}  n 0 do  i i * acc + to acc  loop  acc ;
   ...                                  \ the frame, the bounds, `je` past it all, the index
-  mov  %fs:0xffffffffffffffe0,%rax     \ the locals pointer
-  mov  0x8(%rax),%rsi                  \ acc
+  mov  0x18(%rsp),%rsi                 \ acc: it is at 8, and two cells of the loop are on top
 head:
   lea  (%rbx,%rbp,1),%rdi              \ i i *
   imul %rdi,%rdi
   add  %rdi,%rsi                       \ acc + to acc
   add  $0x1,%rbx
   jno  head
-  mov  %fs:0xffffffffffffffe0,%rax
-  mov  %rsi,0x8(%rax)                  \ stored once
+  mov  %rsi,0x18(%rsp)                 \ stored once
   pop  %rbx
   pop  %rbp
 ```
@@ -1525,8 +1586,8 @@ both. What it adds:
    is the one with loads and stores, and stays if the loop is not carried.
 2. **`carry_choose`** goes through what is noted: which locals there are, how often each is used, which
    are read before the first `to` in a round (`carry_first`), and which have a `to` (`carry_set`).
-3. **In front of the loop** `carry_enter` lays down the pointer and a load for each local that is
-   read before it is changed. A local that has its `to` first is not loaded, and takes no
+3. **In front of the loop** `carry_enter` lays down a load for each local that is
+   read before it is changed, and on ARM64 the pointer in front of them. A local that has its `to` first is not loaded, and takes no
    register until then.
 4. **The second time** each of these locals is an item, beside the queue. They are the oldest of those that
    are held (`carry_locals` of `wait_held`), so all that looks for a register that is in use sees them. A
@@ -1540,14 +1601,14 @@ both. What it adds:
 6. **At the branch back** `carry_back` brings each local to the register it had at the head, together with the
    items of the stack. One that had none gets the register it is in, or one that is free
    (`carry_settle`).
-7. **Behind the loop** `carry_leave` stores the ones in `carry_set`. RAX or X10 has the pointer for that.
+7. **Behind the loop** `carry_leave` stores the ones in `carry_set`. On ARM64 X10 has the pointer for that.
 
 **Which locals.** The six registers for items, eight on ARM64, are for the cells of the stack that are loaded, which come
 first, for the locals that are read first, and for the results of the body. The locals that are used
 most are tried first, and of two that are used as often the one that came to that number first, up to
 eight of them (`CARRY_LOCALS`). If the registers do not suffice, the one that is used least goes back to
-the frame and the body is compiled again, until it fits (`.Lcl_fewer`). As soon as one is in the frame the
-pointer has a register all the way round (`carry_base`), so it is still found only once. If it does not fit
+the frame and the body is compiled again, until it fits (`.Lcl_fewer`). On ARM64, as soon as one is in the
+frame the pointer has a register all the way round (`carry_base`), so it is still found only once. If it does not fit
 with all of them in the frame, the loop stays as it was compiled first.
 
 **The ways out.** `loop` and `+loop` have the stores behind them. Each other way out (`leave`, and
@@ -1557,12 +1618,12 @@ the stores.
 
 **What can be seen.** Nothing, but for a program that reads the frame by address:
 
-- **A fault** goes to the prompt, past any `catch`, and the locals pointer is where it was when
-  nothing had a frame. A word that is started later fills its own frame before it reads it.
+- **A fault** goes to the prompt, past any `catch`, and the return stack and the locals pointer are where
+  they were when nothing had a frame. A word that is started later fills its own frame before it reads it.
 - **Ctrl-C** is a `throw`. The frame of the word with the loop goes, and the `catch` is in a word that made a
   call, so its own locals are in memory.
 - **No other `throw`** comes from a loop like this, since that takes a call.
-- What is left below the locals pointer after one of these is what the locals were before the loop,
+- What is left below RSP, or the locals pointer, after one of these is what the locals were before the loop,
   and not in the round that it stopped in.
 
 ##### What ARM64 Does Its Own Way With Them
@@ -1587,8 +1648,8 @@ the stores.
 
 #### Locals Without a Frame
 
-**A definition that is one block from `{:` to `;` has no frame.** The locals pointer is
-not loaded, moved or stored, and nothing goes to the locals stack. The arguments are items where they
+**A definition that is one block from `{:` to `;` has no frame.** Neither RSP nor the locals pointer
+is moved for it, and nothing goes to memory. The arguments are items where they
 are. On x86-64:
 
 ```
@@ -1625,8 +1686,8 @@ that comes after `{:`, and it uses the same notes:
    for a loop, and a loop takes the notes for itself.
 3. **At `;`,** which the interpreter lets find the queue as it is, `whole_end` goes back to that state. It lays
    down the probe for the arguments if one is needed, and moves them from the queue to the items that are
-   held, as the oldest of them (`carry_locals`). What `>r` took in front of `{:` moves up behind
-   them. A local after the `|` is the number 0. Then `carry_replay` compiles what is noted, with
+   held, as the oldest of them (`carry_locals`). On ARM64 what `>r` took in front of `{:` moves up behind
+   them, and on x86-64 nothing is held there. A local after the `|` is the number 0. Then `carry_replay` compiles what is noted, with
    `carry_on` = `CARRY_LAY` + `CARRY_WHOLE`.
 4. **Behind that** the locals are forgotten. `locals_count` is 0, so `compile_return` has nothing to
    release, and what is left in the queue is written out as at any `;`.
@@ -1650,9 +1711,9 @@ is laid down all the same.
 
 What comes in front of `{:` does not matter: it may have calls and branches.
 
-**What can be seen.** After a fault the memory under the locals pointer does not have the locals of such a
-word. The pointer is what it was, and the stack, the message and the stores in front of the fault are the
-same. A chain of calls that ends in such a word takes that much less of the locals stack.
+**What can be seen.** After a fault the memory where a frame would have been does not have the locals of such a
+word. RSP and the pointer are what they were, and the stack, the message and the stores in front of the fault are the
+same. A chain of calls that ends in such a word takes that much less of the stack with the frames.
 
 **What ARM64 does its own way:**
 
@@ -2073,7 +2134,10 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `wait_late`, `wait_late_reg`, `wait_late_item`, `lay_flags` | x86-64: the load that waits, its opcode, where to, and where from, and that the flags are kept while items are written out |
 | `lay_cell_at`, `lay_result_at`, `lay_result_reg`, `lay_keep` | ARM64: the last instruction that has to do with a cell, the end of the last result and its register, and which registers are still wanted when all is written out, a bit each |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
-| `local_reg`          | the register with the [locals pointer](#locals), or 0. Good only where `depth_known` is |
+| `rs_note`            | x86-64: the count of [what is on the return stack](#what-is-on-the-return-stack) (`rs_cells`), the `unloop`s since the innermost `do` (`rs_unloops`), and whether no way leads here (`RS_DEAD`), all in 32 bits |
+| `rs_lost`, `rs_locals`, `rs_dest`, `rs_floors` | x86-64: whether ways with different counts have met, whether there was a `{:`, the note in the tag that was looked at last, and the count behind each open `do` |
+| `carry_rs`           | x86-64: `rs_note` at the head of the loop that is compiled again |
+| `local_reg`          | ARM64: the register with the [locals pointer](#the-locals-pointer), or 0. Good only where `depth_known` is |
 | `carry_on`, `carry_head`, `carry_at` | whether the body of a loop is being noted or compiled again, where it begins, and where the code pointer was after the last word of it |
 | `carry_count`, `carry_items` | what is noted, at most 64 (`CARRY_MAX`), each a value and a type or an xt and a header |
 | `carry_sure`, `carry_under`, `carry_seen` | how many items may be loaded in front of the loop, how many are known in front of `do`, and whether the body has used an address |
@@ -2081,7 +2145,8 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `carry_total`, `carry_number`, `carry_uses` | how many locals the body uses, which they are, the one that is used most first, and how often |
 | `carry_first`, `carry_set` | the locals that are read before the first `to` in a round, and those that have a `to`, a bit each |
 | `carry_want`, `carry_locals`, `carry_local_homes` | how many of them are to be in registers, how many are among the items that `wait_held` counts, and the register of each at the head |
-| `carry_base`, `carry_to` | the register that has the locals pointer all the way round, or 0, and whether what is noted next is a `to`. On ARM64 that is where in `carry_local_homes` the register of its local is, or 0 |
+| `carry_base`         | ARM64: the register that has the locals pointer all the way round, or 0 |
+| `carry_to`           | whether what is noted next is a `to`. On ARM64 that is where in `carry_local_homes` the register of its local is, or 0 |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
@@ -2093,7 +2158,7 @@ All of these except `optimize` sit in one block, `compiler_state` in
 bytes and `compiler_state_restore` copies it back, so that a definition can be
 compiled inside another. Nothing calls them outside the unit tests.
 
-`tail_reset` clears the `tail_` cells, the loop state and the waiting items, and sets
+`tail_reset` clears the `tail_` cells, the loop state, the count of the return stack and the waiting items, and sets
 `body_count` to -1. `:` and `:noname` start
 from it, and `;` and every path that gives up a definition end with it.
 
