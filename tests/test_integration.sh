@@ -15193,6 +15193,8 @@ lc "sixteen, and the last of them changed"  ': t {: a b c d e f g h | i2 j2 k l 
 lc "four on the stack and more than there is room for"  ': t {: a b c :} 3 0 do a + >r b + >r c xor r> r> a b + to c loop a b c ; 1 2 3 10 20 30 t .s'  "<6> 31 62 33 10 20 30"
 lc "five on the stack"  ': t {: a b :} 3 0 do 4 pick 3 pick + 2 pick + a + to a rot b + -rot loop a b ; 1 2 3 4 5 6 7 t .s'  "<7> 1 2 24 4 5 51 7"
 lc "results that need a register each"  ': t {: a b c :} 3 0 do a 1+ b 2* c 3 xor over a + to b swap to c + to a loop a b c ; 1 2 3 t . . .'  "24 34 20"
+lc "seven that are read first, and an eighth that takes over from three"  ': t {: a b c d e f g y :} 4 0 do a to y b to y c to y 7 to y i 5 xor to y y i 3 xor to y y to a to y a to b a to c d e to d to e f g to f to g loop a b c d e f g y ; 1 2 3 4 5 6 7 8 t .s'  "<8> 0 0 0 4 5 6 7 6"
+lc "some in the frame, and one written twice with no reference between"  ': t {: a b c d e f g y :} 5 0 do a b + to c d f + to e i 5 xor to y a c xor to y y y * a + to a c y xor to c c a + to a loop a b c d e f g y ; 1 2 3 4 5 6 7 8 t .s'  "<8> 1692 2 844 4 10 6 7 2"
 lc "two of 2@ with others in registers"  ': t {: a b c :} 3 0 do a 2@ b + to b c + to c loop b c ; v 2 3 t . .'  "9 122"
 lc "a circle in which a local and the top take part"  ': t {: a b :} 4 0 do a swap b swap to b to a loop a b ; 1 2 3 t . . .'  "1 3 2"
 lc "more words than are noted" ": t {: a :} 3 0 do $(printf 'a 1+ to a %.0s' {1..22}) loop a ; 1 t ."  "67"
@@ -15321,6 +15323,7 @@ if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "a load for a local"  '{: a s :} 5 0 do s a @ to a a + to s loop s'  2 "ldr-mem add adds b.vc" 1 2
     lc_round "a load for a local, with the top free"  '{: a s :} 7 5 0 do drop a @ to a a s + to s 3 loop s'  2 "ldr-mem add mov adds b.vc" 1 2
     lc_round "one from the frame for one in a register, with the top free"  '{: a b c d e f g :} 7 5 0 do drop a c + to c d f + to f e g + to g b g xor to g f f * to f a to c 3 loop g'  3 "ldr-mem add ldr-mem add ldr-mem add ldr-mem eor mul ldr-mem mov mov adds b.vc" 0 3
+    lc_round "one from the frame for one that has no value, with the top free"  '{: a b c d e f g h :} 7 5 0 do drop c f xor to f a to c b d + to d e g + to e c f + to f c c + to g 3 loop h'  2 "eor ldr-mem ldr-mem ldr-mem add str-mem ldr-mem ldr-mem add str-mem add add str-mem mov adds b.vc" 0 2
     lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov adrp str-mem ldr-mem ldr-mem adds b.vc" 1 1
     lc_round "two that change places"  '{: a b :} 5 0 do a b to a to b loop a'  2 "mov mov mov adds b.vc" 1 2 1+1
     lc_round "a circle of a local and the top"  '{: a :} 5 0 do a swap to a loop a'  1 "mov mov mov adds b.vc" 1 1
