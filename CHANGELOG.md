@@ -110,6 +110,60 @@ the locals stack. Both architectures do this.
 - **`tutorial Locals`** now says that such a word costs what its
   juggled twin costs, and what a frame costs where there is one.
 
+### Changed: on x86-64 the frame of locals is on the return stack
+
+A word that keeps a frame for its locals (one with a call, a branch or
+a loop after `{:`) now has it on the return stack on x86-64, with
+optimizations on and off. ARM64 still has the locals stack and gets
+the same change next.
+
+- **What it does to code:** the frame is one `sub` from RSP and one
+  `add`, and a reference is one load from RSP. Nothing reaches into
+  thread-local memory. A word with three locals and two calls is 26
+  instructions, where it was 29.
+- **What it does to time,** on the laptop, 100 million calls: the word
+  with two calls takes 0.32 s, where it took 0.40; `(a+b)*(b+c)` with
+  a frame takes 0.17 s, where it took 0.30. A word with no frame is
+  unchanged.
+- **Recursion in a word with locals goes deeper.** The locals stack
+  had room for 2048 cells. The return stack of the main thread is the
+  stack of the process, about 8 MB. A runaway recursion now reports
+  `return stack overflow`, and `-5` from a worker's `join` where it
+  was `-3`.
+- **A worker thread has 80 KB of return stack,** where it had 64 KB,
+  on both architectures: `(thread-rsize)` says 81920.
+- **`>r` and `r>` work beside locals as before,** inside loops too.
+  The compiler counts what the word has put on the return stack and
+  finds the locals under it.
+- **A word with locals is refused, while it is compiled, where that
+  count cannot be kept.** Each of these compiled before, and only
+  words with locals are checked:
+  - `if >r then`, or a loop that leaves more or less there each
+    round: `paths meet with unequal return stacks (this word has
+    locals)`. A path that ends in `exit` does not count, so
+    `>r ... if r> drop exit then ... r>` is accepted.
+  - `{:` while a `>r` in front of it is still held: `the return stack
+    is not as it was at the start of the word`. This worked before.
+  - `r>`, `r@`, `2r>`, `2r@` or `unloop` that would take what the word
+    did not put there: `nothing of this word's own on the return
+    stack (it has locals)`. Before, `r>` took the return address.
+  - `;` or `exit` with something left there: `something left on the
+    return stack (this word has locals)`.
+- **A called word that changes the return stack of its caller breaks
+  a caller with a frame.** `: c r> drop ;` called from a word with
+  locals returned past that word before, and now returns into its
+  locals. The compiler cannot see it. A caller without locals is as
+  before.
+- **A number left on the stack between `[` and `]` is taken for the
+  mark of `begin` more often** if its lowest byte is 2 and it is
+  below 2^33. It was a `mismatched control flow` before, for all but
+  the number 2.
+- **`tutorial Locals`** says where the frames are now, and its runaway
+  example recurses in a place that is not the last: as it was written
+  it had run forever since calls in the last place became jumps.
+- The locals stack, `(lp@)`, `(lframe)` and the words that go with
+  them are still there, and go when ARM64 has the change.
+
 ### Changed: a name is looked up in one of 256 chains
 
 `find`, the interpreter, `'`, `to`, `is` and `see` no longer walk the

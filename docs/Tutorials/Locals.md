@@ -150,7 +150,7 @@ Fine — the `if` has already closed. This one is refused:
 The frame is built where `{:` appears but released once, when the definition
 returns. Inside an `if`, calls skipping the branch would release a frame they
 never built; inside a loop it would build one per iteration and release one.
-Either way the locals stack drifts on every call, silently.
+Either way the frames would not add up, silently.
 
 ## Each call gets its own frame
 
@@ -165,17 +165,19 @@ copy, which is what makes recursion work:
 `120`, then `2432902008176640000`. At the deepest point twenty `n`s are alive at
 once, each belonging to one call, and each `n *` on the way out finds its own.
 
-## …and its own stack
+## …and its own room
 
-Those frames live on a stack of their own — 2048 cells — so recursion is what
-consumes them, and a runaway is caught rather than let loose:
+Those frames take room on a stack, so recursion is what consumes it, and a
+runaway is caught rather than let loose:
 
-    \ : runaway ( n -- )  {: n :}  n 1+ recurse ;
-    \ 1 runaway          →  locals stack overflow
+    \ : runaway ( n -- )  {: n :}  n 1+ recurse  n drop ;
+    \ 1 runaway          →  return stack overflow
 
 Type those two lines without the `\` if you want to see it. It reports and
 returns you to the prompt, like any other stack overflow: the stack is fenced by
-a guard page, so overflowing it is a message rather than corruption.
+a guard page, so overflowing it is a message rather than corruption. (On ARM64
+the frames are on a stack of their own, with room for 2048 cells, and the message
+is `locals stack overflow`.)
 
 ## Is it faster?
 
@@ -237,10 +239,10 @@ your own, `to` to write one, and `--` to document the lot in place.
 
 `help locals` is the reference, including the corners this lesson skipped — the
 16-local limit, why `does>` cannot see them, why `is` refuses one. Two things
-worth knowing now: locals never touch the return stack, so `>r` and `r>` remain
-yours; and every thread gets its own locals stack, which makes a `|` local the
-scratch space a shared `variable` cannot safely be inside a worker. See
-`tutorial Concurrency`.
+worth knowing now: `>r` and `r>` remain yours beside locals, as long as each
+`>r` has its `r>` in the same word; and every thread gets its own locals, which
+makes a `|` local the scratch space a shared `variable` cannot safely be inside
+a worker. See `tutorial Concurrency`.
 
     tutorials          \ pick another lesson
 

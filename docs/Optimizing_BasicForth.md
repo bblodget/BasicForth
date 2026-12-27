@@ -1780,6 +1780,86 @@ a frame have the same instructions. The conductor ran 320,000 more
 cases on the Pi, its words and faults of all three steps on both
 builds there, and the gates on the laptop and the Pi. No difference.
 
+### 30. The Frame of Locals on the Return Stack
+
+A word with a call, a branch or a loop after `{:` still needs a frame.
+Until now it was on a stack of its own, the locals stack, and its
+address was in thread-local memory: one instruction to fetch it on
+x86-64 and two on ARM64, at every place where a call or a branch had
+come between, and a load and a store of it to make the frame and to
+release it. The return stack is in a register already. This step puts
+the frame there, on x86-64 first.
+
+This is `: twice {: a b c :} a b c f-juggle  c b a f-juggle  + ;`,
+the start and the end of it:
+
+    mov  0x10(%r15),%rax         \ probe: are there three?
+    sub  $0x18,%rsp              \ room for three
+    mov  %r14,0x10(%rsp)         \ c
+    ...
+    call f-juggle
+    mov  0x10(%rsp),%rsi         \ c, with no pointer to fetch
+    ...
+    add  $0x18,%rsp              \ the frame goes
+    ret
+
+It is 26 instructions where it was 29, and none of them is a `%fs:`
+access, where four were.
+
+- **The compiler has to know what is on top of the frame.** A `>r`
+  pushes a cell and a `do` pushes two, and the locals are then that
+  much further from RSP. So the compiler counts what the code it has
+  laid down has pushed, and adds it when it lays down a reference.
+  Inside two loops with one `>r`, local 0 is at `0x28(%rsp)`.
+- **Every path to a place has to agree on that count.** A branch
+  forward keeps the count in the four bytes of its own offset until
+  it is patched, and a `begin` or a `do` keeps it in its tag on the
+  compile-time stack. Where they land the two are compared.
+- **A word with locals that the compiler cannot count is refused:**
+  `if >r then`; `{:` while a `>r` is held; an `r>` that would take
+  what the word did not put there; `;` with something left. These are
+  the cases the standard does not allow either. Words without locals
+  are not checked.
+- **A path that ends in `exit` does not count,** so
+  `>r ... if r> drop exit then ... r>` is accepted.
+- **Nothing has to release frames any more** when `throw`, a fault or
+  `quit` resets the return stack.
+- **It is the same with optimizations off.** A reference is then
+  three instructions, a push of the top and one load from RSP, where
+  it was four.
+
+| Laptop, user seconds, 100 million calls | Before | After |
+|---|---|---|
+| `twice`, which has two calls | 0.40 | 0.32 |
+| `f-locals` with a `[ ]`, which gives it a frame | 0.30 | 0.17 |
+| `f-locals`, which has none | 0.17 | 0.17 |
+| `sumsq`, 100 rounds, 3 million calls | 0.14 | 0.09 |
+
+Three runs of each build in turn; the middle one.
+
+- **`twice` is at 0.80 of its time before,** which had been 0.81 of
+  its time before step 27: 0.65 together. The kernel written then
+  for a frame on the return stack had said 0.69.
+- **The loop of `sumsq` is the same five instructions.** Its code is
+  46 bytes shorter and the loop sits at another address; step 28 had
+  two times for that loop, by where it sits.
+- **The eight programs of the suite have no locals** and their times
+  are within the spread of two runs of each build.
+- **Recursion with locals goes as deep as the return stack:** 100,000
+  calls deep in a test, where 2048 cells of locals were the limit.
+- **The engine grew by 272 bytes** on x86-64: the count and its
+  checks came, and the code for the pointer went.
+
+The worker broke the code 62 ways and its tests caught 60
+(`docs/TODO.md` has the two). It ran 180,000 random cases, which now
+hold items with `>r` around references and nest loops, and compared
+12,000 words without locals and 571 without a frame with the build
+before: the same instructions. The conductor ran 300,000 more cases on
+its own seeds, half of the 240,000 with locals with optimizations off,
+words and refusals of its own on both builds, and the gates on the
+laptop and the Pi. No difference, but for what is refused now.
+ARM64 follows, and then the locals stack goes on both.
+
 ## Still Open
 
 - **`?dup`, `2>r`, `2r>` and `2r@` end a block.**

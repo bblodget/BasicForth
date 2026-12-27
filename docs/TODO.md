@@ -748,7 +748,7 @@ carry no such limit and run in parallel freely.
           and nested `do`, with optimizations on and off. On ARM64 a
           frame is a multiple of 16 bytes.
           Plan agreed 2026-12-27, in three merges: (1) x86-64, the
-          count and the frame, under way; (2) ARM64, the same; (3) on
+          count and the frame, done 2026-12-27; (2) ARM64, the same; (3) on
           both, the locals stack, its guard pages, its pointer, the
           place in the frame of `catch` and the test words `(lp@)`,
           `(lframe)` and the others go, and the unwind tests and
@@ -762,6 +762,31 @@ carry no such limit and run in parallel freely.
           goes from 64 KB to 80 KB. A called word that changes the
           return stack of its caller cannot be seen and breaks the
           locals of the caller: for the docs and the changelog.
+          Merge 1, x86-64: on the laptop `twice` takes 0.32 s for
+          100 million calls where it took 0.40, and `f-locals` with a
+          `[ ]` 0.17 where it took 0.30. The engine grew by 272
+          bytes. Left open by it:
+          - Not seen or not refused: code laid down with `(code,)`;
+            `j` with too few loops open; an item on top of the pair
+            of the loop at `unloop`; `r>` past the pair of a loop
+            when more than 32 loops are open; `{: :}` with no names.
+          - Nothing is checked in code that no path reaches.
+          - Unequal paths in front of `{:` are refused at `{:` even if
+            a later join agrees again.
+          - The low byte 2 marks the tag of a `begin` now, so a stray
+            number such as 1026 left by `[ ]` passes the tag check.
+          - Two of the worker's 62 breaks were caught by no test: the
+            count restored when a carried loop is undone
+            (`.Lcl_undo`), and the bound of 32 in `rs_check`.
+          - A frame is stored and then loaded again where the first
+            reference follows `{:` (`mov %r14,(%rsp)`, `mov
+            (%rsp),%r14`), as it was with the locals stack.
+          - For merge 2: an ARM64 branch has no room for the note in
+            its offset, so the note needs another place there; the
+            tests under `[ $wk_arch != arm64 ]` in the section "Locals
+            and the Return Stack" become the refusal tests, and the
+            tutorial and `docs/Locals.md` lose their sentences about
+            ARM64.
     4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64, `>r` on ARM64 storing a zero in the half it

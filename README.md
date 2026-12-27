@@ -137,8 +137,8 @@ What works today:
   three of them stop being an exercise in `rot swap over`; `| t` adds a
   zeroed scratch value the caller never supplies, `TO` writes one, and a
   trailing `-- comment` lets the declaration carry its own stack comment.
-  References and the frame are open-coded — a load, never a call — and the
-  locals stack is per-thread
+  References and the frame are open-coded — a load, never a call — and
+  locals are per-thread
 - Late binding & redefinition: `DEFER`/`IS` (vectored words), `REDO`
 - Control flow: `IF ELSE THEN`, `BEGIN UNTIL AGAIN WHILE REPEAT`
 - Counted loops: `DO LOOP +LOOP I J UNLOOP LEAVE`, `?DO` (skip-if-equal)
