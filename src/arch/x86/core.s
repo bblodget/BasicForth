@@ -11550,7 +11550,7 @@ compile_loop_end:
 .equ CARRY_MAX,  64                 # more than this in a body, and it is not noted
 .equ CARRY_DEEP, 6                  # the deepest cell that is carried: the queue has room
                                     #   for one more
-.equ CARRY_REGS, 5                  # so many registers may be taken when a round begins
+.equ CARRY_CELLS, 5                 # so many cells of the stack are loaded for it, at most
 .equ NOTE_FETCH, 0x40               # noted in place of a type: a reference to a local...
 .equ NOTE_STORE, 0x80               # ...and a `to`. The value is the local's number
 
@@ -11833,26 +11833,9 @@ carry_choose:
     pop %rax
     ret
 
-# carry_room — RAX = how many registers are taken when a round begins, with carry_want locals in
-# registers: one for each cell that is loaded, for each of those locals that is read first, and
-# for the pointer if any other is in the frame.  Clobbers RCX, RDX, RSI.
-carry_room:
-    popcnt carry_load(%rip), %rax
-    mov carry_want(%rip), %rcx
-    cmp carry_total(%rip), %rcx
-    je 1f
-    inc %eax
-1:  lea carry_number(%rip), %rsi
-2:  dec %rcx
-    js 3f
-    movzbl (%rsi,%rcx), %edx
-    bt %rdx, carry_first(%rip)
-    adc $0, %eax
-    jmp 2b
-3:  ret
-
 # carry_enter — in front of the loop: the pointer, and the locals that are read before they are
-# changed. EDI = the registers that are free, a bit each. Each local gets its item.
+# changed. EDI = the registers that are free, a bit each. Each local gets its item. Returns the
+# carry flag if there are too few registers.
 # Clobbers RAX, RCX, RDX, RSI, R8, R9, R11.
 carry_enter:
     movq $0, carry_base(%rip)
@@ -11879,6 +11862,7 @@ carry_enter:
     bt %rax, carry_first(%rip)
     jnc 5f
     bsf %edi, %r9d
+    jz 8f
     btr %r9d, %edi
     push %rdx
     shl $3, %eax
@@ -11897,6 +11881,9 @@ carry_enter:
     jmp 4b
 6:  mov %rdx, carry_locals(%rip)
     mov %rdx, wait_held(%rip)
+    clc
+    ret
+8:  stc
     ret
 
 # carry_settle — at the end of the body: a register for each local that had none at the head, to
@@ -12207,7 +12194,7 @@ carry_loop:
 6:  cmp $CARRY_DEEP + 1, %rbx
     ja .Lcl_no
     popcnt %rdx, %rax
-    cmp $CARRY_REGS, %rax
+    cmp $CARRY_CELLS, %rax
     ja .Lcl_no
     mov %rbx, carry_begins(%rip)
     mov %rdx, carry_load(%rip)
@@ -12218,13 +12205,9 @@ carry_loop:
     mov %rax, carry_want(%rip)
 
 .Lcl_try:                           # with carry_want of the locals in registers
-    call carry_room
-    cmp $CARRY_REGS, %rax
-    ja .Lcl_fewer
     mov carry_begins(%rip), %rbx
     mov carry_load(%rip), %rbp      # RBP = the cells to load
     call wait_forget
-    movq $0, depth_at(%rip)
     mov carry_head(%rip), %r13
     call wait_room
     movq $CARRY_LAY, carry_on(%rip)
@@ -12260,6 +12243,7 @@ carry_loop:
 4:  cmpq $0, carry_total(%rip)
     je 5f
     call carry_enter
+    jc .Lcl_fewer
     mov carry_base(%rip), %rax
     mov %rax, local_reg(%rip)
 5:  mov carry_sure(%rip), %rax
@@ -12358,8 +12342,6 @@ carry_loop:
     ret
 
 .Lcl_fewer:                         # one local less, if there are any
-    cmpq $0, carry_total(%rip)
-    je .Lcl_undo
     decq carry_want(%rip)
     jns .Lcl_try
 .Lcl_undo:                          # as it was: the same again, from the same start

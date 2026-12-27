@@ -15208,6 +15208,8 @@ lc "the switch turned in the middle"  ': t {: a :} 3 0 do a 1+ [ (optimize) @ 0 
 # from a call, and those are in no such loop.
 lc "an underflow, and what was stored in front of it"  ': t {: a :} 3 0 do a 1+ to a a v ! drop 5 loop 9 v ! ; 6 t
 v @ . (lp@) (lp0@) = . depth .'  "stack underflow 7 -1 0"
+lc "a bad address behind it is what is found first"  ': t {: a :} 3 0 do 0 @ drop to a 5 loop ; 6 t
+(lp@) (lp0@) = . depth .'  "invalid memory address -1 0"
 lc "an underflow at to, behind a store"  ': t {: a :} 3 0 do 7 v ! to a 5 loop 9 v ! ; 6 t
 v @ . (lp@) (lp0@) = . depth .'  "stack underflow 7 -1 0"
 lc "an underflow at to, in front of one"  ': t {: a :} 3 0 do to a 7 v ! 5 loop ; 6 t
@@ -15231,40 +15233,52 @@ t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
 hw_check "locals: in a loop, a worker and this thread run the same one"  "$lc_thr"  "-1 -1"
 
 # --- what gets compiled ---
-# A round, from where the JNO goes back to: the instructions, with those that name the frame.
-lc_round() {  # <name> <definition of t> <the instructions> <how many stores go to the frame behind it>
-    local code round stores
-    code=$(run_forth "include $FORTH_LIB/disasm.fs
+# The last loop of a word: how many locals are loaded in front of it, a round, from where the
+# JNO goes back to, with what names the thread or the memory marked, and behind the loop how
+# often the pointer is loaded and how many locals are stored.
+lc_round() {  # <name> <definition of t> <loads> <the instructions> <pointers> <stores>
+    local got; got=$(run_forth "include $FORTH_LIB/disasm.fs
 variable v
 true (optimize) !
 : t $2 ;
-dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | sed 's/^ *//; s/  \\.*//' | tr -s ' ')
-    round=$(awk -F'\t' '{ at[NR] = $1; op[NR] = $3 }
-        $3 ~ /^jno/ { split($3, f, "0x"); for (n = 1; at[n] != f[2] ":"; n++); for (; n <= NR; n++) {
-            split(op[n], w, " "); printf "%s%s ", w[1], op[n] ~ /%fs:/ ? "-tls" : op[n] ~ /[0-9a-fx]*\(%r[sd8-9a]/ && op[n] !~ /^lea/ ? "-mem" : "" } exit }' <<< "$code")
-    stores=$(sed -n '/jno/,/pop/p' <<< "$code" | grep -c $'\tmov.*,0x[0-9a-f]*(%r[a-ds]\|\tmov.*,(%r[a-ds]')
-    hw_check "locals: a round of $1"  "$round$stores."  "$3 $4."
+dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | sed 's/^ *//; s/  \\.*//' | tr -s ' ' | awk -F'\t' '
+        { at[NR] = $1; op[NR] = $3 }
+        $3 ~ /^jno/ { end = NR; split($3, f, "0x"); head = f[2] ":" }
+        END { for (n = 1; n < end && at[n] != head; n++) {
+                  if (op[n] ~ /^push %rbx/) loads = 0
+                  if (op[n] ~ /^mov (0x[0-9a-f]+)?\(%r[a-ds]/) loads++ }
+              printf "%d ", loads
+              for (; n <= end; n++) { split(op[n], w, " ")
+                  printf "%s%s ", w[1], op[n] ~ /%fs:/ ? "-tls" : op[n] ~ /\(%/ && op[n] !~ /^lea/ ? "-mem" : "" }
+              for (; n <= NR && op[n] !~ /^pop/; n++) { pointers += op[n] ~ /%fs:/
+                  stores += op[n] ~ /^mov .*,(0x[0-9a-f]+)?\(%r[a-ds]/ }
+              printf "%d %d.", pointers, stores }')
+    hw_check "locals: a round of $1"  "$got"  "$3 $4 $5 $6."
 }
 if [ $wk_arch != arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
-    lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  "lea imul add add jno"  1
-    lc_round "two that are only read"  '{: a b :} 0 5 0 do a + b xor loop'  "add xor add jno"  0
-    lc_round "one that is only written"  '{: | a :} 5 0 do i to a loop a'  "lea add jno"  1
-    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  "mov mov add jno"  2
-    lc_round "one that is written before it is read"  '{: | a s :} 5 0 do i 3 * to a a a * s + to s loop a s'  "lea imul mov imul add add jno"  2
-    lc_round "fibonacci, by way of RDX"  '{: n | a b :} n 0 do a b dup to a + to b loop a'  "add mov mov mov add jno"  2
-    lc_round "a step from one"  '{: a c :} 0 9 0 do a + c +loop'  "add add jno"  0
-    lc_round "a step from one that changes"  '{: c :} 0 100 0 do i + c dup 2* to c +loop c'  "lea add mov add mov mov add jno"  1
-    lc_round "an address in one"  '{: a s :} 5 0 do a @ s + to s a cell+ to a loop s'  "mov-mem add add add jno"  2
-    lc_round "two on the stack and two locals"  '{: a b :} 3 0 do swap a + swap 1+ b xor loop'  "add add xor add jno"  0
-    lc_round "a result for the top, with a new value for the local"  '{: a :} 0 5 0 do a >r 5 to a r> + loop'  "add mov add jno"  1
-    lc_round "a result for the local, with the top free"  '{: a s :} 7 5 0 do drop i i * a + to a 3 loop s'  "lea imul add mov add jno"  1
-    lc_round "a sum of two that both get another value"  '{: a b :} 5 0 do a b + to a i to b loop a b'  "add lea add jno"  2
-    lc_round "a difference"  '{: a b :} 5 0 do a b - to a loop a'  "sub add jno"  1
-    lc_round "seven, two of them in registers"  '{: a b c d e f g :} 5 0 do a b + to b a c + to c a d + to d b e + to b a g + to g loop b'  "add mov-mem add mov-mem mov-mem add mov-mem mov-mem add mov-mem add mov-mem add jno"  1
-    lc_round "four on the stack, and one"  '{: a :} 3 0 do a + swap 1+ swap rot 1+ rot 1+ rot 3 pick xor loop'  "add xor add add add jno"  0
-    lc_round "leave"  '{: a :} 9 0 do a 1+ to a i 3 = if leave then loop a'  "mov-tls mov-mem add mov-mem lea cmp jne pop pop jmp add jno"  0
-    lc_round "a call"  '{: a :} 9 0 do a 1+ to a [ ] loop a'  "mov-tls mov-mem add mov-mem add jno"  0
-    lc_round "not as many at the end"  '{: a :} 9 0 do a loop a'  "mov-tls sub mov mov-mem add jno"  0
+    lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  1 "lea imul add add jno" 1 1
+    lc_round "two that are only read"  '{: a b :} 0 5 0 do a + b xor loop'  2 "add xor add jno" 0 0
+    lc_round "one that is only written"  '{: | a :} 5 0 do i to a loop a'  0 "lea add jno" 1 1
+    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "mov-mem mov add jno" 1 2
+    lc_round "one that is written before it is read"  '{: | a s :} 5 0 do i 3 * to a a a * s + to s loop a s'  1 "lea imul mov imul add add jno" 1 2
+    lc_round "fibonacci, by way of RDX"  '{: n | a b :} n 0 do a b dup to a + to b loop a'  2 "add mov mov mov add jno" 1 2
+    lc_round "a step from one"  '{: a c :} 0 9 0 do a + c +loop'  2 "add add jno" 0 0
+    lc_round "a step from one that changes"  '{: c :} 0 100 0 do i + c dup 2* to c +loop c'  1 "lea add mov add mov mov add jno" 1 1
+    lc_round "an address in one"  '{: a s :} 5 0 do a @ s + to s a cell+ to a loop s'  2 "mov-mem add add add jno" 1 2
+    lc_round "two on the stack and two locals"  '{: a b :} 3 0 do swap a + swap 1+ b xor loop'  2 "add add xor add jno" 0 0
+    lc_round "a result for the top, with a new value for the local"  '{: a :} 0 5 0 do a >r 5 to a r> + 3 xor loop'  1 "add xor mov add jno" 1 1
+    lc_round "a result for the local, with the top free"  '{: a s :} 7 5 0 do drop i i * a + to a 3 loop s'  1 "lea imul add mov add jno" 1 1
+    lc_round "a sum of two that both get another value"  '{: a b :} 5 0 do a b + to a i to b loop a b'  2 "add lea add jno" 1 2
+    lc_round "a difference"  '{: a b :} 5 0 do a b - to a loop a'  2 "sub add jno" 1 1
+    lc_round "seven, the most used in registers"  '{: a b c d e f g :} 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  1 "mov-mem mov-mem add mov-mem mov-mem add mov-mem mov-mem add mov-mem mov-mem mov-mem xor mov-mem imul add jno" 0 1
+    lc_round "four on the stack, and one"  '{: a :} 3 0 do a + swap 1+ swap rot 1+ rot 1+ rot 3 pick xor loop'  1 "add xor add add add jno" 0 0
+    lc_round "leave"  '{: a :} 9 0 do a 1+ to a i 3 = if leave then loop a'  0 "mov-tls mov-mem add mov-mem lea cmp jne pop pop jmp add jno" 0 0
+    lc_round "a call"  '{: a :} 9 0 do a 1+ to a [ ] loop a'  0 "mov-tls mov-mem add mov-mem add jno" 0 0
+    lc_round "not as many at the end"  '{: a :} 9 0 do a loop a'  0 "mov-tls sub mov-mem mov-mem add jno" 0 0
+    lc_round "one, with two on the return stack and two others"  '{: a b c :} 5 0 do a >r b >r a 1+ to c 4 to b r> r> + to a loop c'  2 "add lea mov mov add jno" 1 3
+    lc_round "a loop behind another, with one that is written first"  '{: a b :} 3 0 do a 1+ to a b 1+ to b loop 0 5 0 do i to a b + loop'  1 "add lea add jno" 1 1
+    lc_round "a loop behind another that uses others more"  '{: a b c d e f g :} 3 0 do g f to g to f g f to g to f e e to e e to e to e loop 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  1 "mov-mem mov-mem add mov-mem mov-mem add mov-mem mov-mem add mov-mem mov-mem mov-mem xor mov-mem imul add jno" 0 1
+    lc_round "a loop behind another, with no to where that has one"  '{: a :} 3 0 do a 1+ 1+ 1+ 1+ 1+ to a loop 0 5 0 do a >r 5 to a r> + loop'  1 "add mov add jno" 1 1
 fi
 
 # =========================================================================

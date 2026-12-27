@@ -38,11 +38,16 @@ With optimizations on, on both architectures:
   on ARM64 at once;
 - **`to` is one store** from the register the value is in, or of a number;
 - **the frame** takes its arguments from the registers and cells they are in, and
-  its release uses the pointer if it is still in a register.
+  its release uses the pointer if it is still in a register;
+- **on x86-64 a `do` loop whose body is one block** (no call, no branch) has its locals
+  in registers all the way round. They are loaded in front of it and those that `to`
+  changes are stored behind it, so a round has neither. If there are more than there
+  is room for, those that are used least stay in the frame.
 
 The frame, the separate stack and the unwind contract below are the same: the
-pointer in TLS and the frame in memory are up to date at every call, branch and
-fault. [Compiler.md](Compiler.md#locals) has the listings and the routines.
+pointer in TLS is up to date at every call, branch and fault, and so is the frame
+in memory, but for the locals of such a loop while it runs. A fault or a Ctrl-C there
+releases the frame, so what it has then is read by nothing. [Compiler.md](Compiler.md#locals) has the listings and the routines.
 
 What `dis` shows on ARM64, in instructions, with optimizations and without:
 
