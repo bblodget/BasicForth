@@ -7,7 +7,8 @@
 Usage: block_cases.py source <kind> [count [seed]]  > input for basicforth
        block_cases.py check <kind> [count [seed]]   < what basicforth printed
        block_cases.py show <kind> <case> [count [seed]]
-Kinds: results, deep, moves, faults, loops, loopfaults, locals, localfaults
+Kinds: results, deep, moves, faults, loops, loopfaults, locals, localfaults, localloops,
+       localloopfaults
 
 The compiler keeps the top of the stack in registers between two boundaries, and writes it
 out at each (docs/Compiler.md). So the phrases are the words that it keeps items for, with
@@ -18,14 +19,16 @@ goes to the place of another. `loops` and `loopfaults` have counted loops whose 
 one block, with addresses that go up and a step that is an item. `locals` and `localfaults`
 have `{: :}` near the start, up to 16 names, and read and write those among the other words, also
 around calls of words that have locals themselves, in branches and loops, and in front of an `exit`.
+`localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body.
 
-  results, deep, moves, loops, locals
+  results, deep, moves, loops, locals, localloops
                   Each phrase runs on four stacks of eight items. The whole stack that it
                   leaves, and the memory that it may write to, have to be the same.
-  faults, loopfaults, localfaults
+  faults, loopfaults, localfaults, localloopfaults
                   Each phrase runs with fewer items than it needs, or has a load from address
                   0 or a THROW somewhere. The message, the depth and the memory have to be the
-                  same. For localfaults so do the cells of the frame that the fault left.
+                  same. For the two with locals so do the cells of the frame that a fault left,
+                  if it was in no loop.
                   In all of them the locals pointer has to be back where it was.
 
 A longer run by hand, from the top of the repository:
@@ -283,6 +286,9 @@ class Phrase:
             self.say(self.rng.choice(("w @", "5")))
             self.items.append(None)
 
+    def around_loop(self, in_front):
+        pass
+
     def block(self, size, nested):
         r = self.rng
         for n in range(size):
@@ -319,6 +325,7 @@ class Phrase:
             elif what == 2:
                 self.items = [None] * len(self.items)
                 depth = len(self.items)
+                self.around_loop(True)
                 self.say(r.choice(BOUNDS))
                 self.loops += 1
                 self.block(r.randrange(1, 9), nested + 1)
@@ -327,6 +334,7 @@ class Phrase:
                 if r.random() < .3:
                     self.say("mem @ 3 and if leave then")
                 self.say(r.choice(("8 +loop", "16 +loop", "w @ drop 8 +loop")))
+                self.around_loop(False)
                 self.items = [None] * depth
             elif what == 3:
                 self.items = [None] * len(self.items)
@@ -539,8 +547,14 @@ class Locals(Phrase):
     """A definition with locals."""
 
     # The frame is looked at if a fault left it as it was, and not once it is released: a word
-    # that the definition ends in a jump to has its own there.
+    # that the definition ends in a jump to has its own there. A loop can have its locals in
+    # registers. Then the frame has what they were before the loop, or in some round of it, so a
+    # fault in a loop does not count either.
     OVER = "0 built !"
+
+    def around_loop(self, in_front):
+        if self.faults and self.names:
+            self.say(self.OVER if in_front else "1 built !")
 
     def block(self, size, nested):
         if not nested:
@@ -615,9 +629,6 @@ class Locals(Phrase):
 class LocalLoops(Loops, Locals):
     """Counted loops with locals in a body that is one block, in most of them."""
 
-    # A fault in such a loop leaves its locals in registers, and what the frame has then is
-    # what it had before the loop, or in some round. So it is looked at only outside of them.
-
     def block(self, size, nested):
         if nested:
             return Phrase.block(self, size, nested)
@@ -626,11 +637,9 @@ class LocalLoops(Loops, Locals):
         for _ in range(r.randrange(3)):
             self.plain()
         for _ in range(r.choice((1, 1, 2, 3))):
-            if self.faults:
-                self.say(self.OVER)
+            self.around_loop(True)
             self.loop(size)
-            if self.faults:
-                self.say("1 built !")
+            self.around_loop(False)
             for _ in range(r.randrange(3)):
                 self.plain()
             if self.faults and r.random() < .3:     # with the frame as the loop left it

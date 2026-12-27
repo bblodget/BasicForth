@@ -65,9 +65,14 @@ the same. `f-locals` and `f-juggle` are those of `tests/bench-locals.fs`:
 |---|---|---|
 | `f-locals`, `(a+b)*(b+c)` | 3.2 to 3.3 ns | 2.0 ns |
 | `f-juggle`, the same without locals | 1.5 to 1.6 ns | 1.5 to 1.6 ns |
-| the `acc` loop, 100 rounds | 91 to 93 ns | 46 ns |
+| the `acc` loop, 100 rounds, with its locals in memory | 91 to 93 ns | 46 ns |
+| the same, with them in registers | | 27 or 45 ns |
 
-The loop is `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;`.
+The loop is `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;`. A round is
+five instructions with the locals in registers, and none of them reads or writes memory. The
+two times are for where the code sits: 27 ns in two of the four positions a multiple of 16
+bytes gives it within 64 bytes, and 45 ns in the others. A loop with the sum on the stack takes
+the same: `: p 0 swap 0 do i i * + loop ;` has 27 ns in three of them, and 44 ns in one.
 
 ## What stage 3 shipped
 
