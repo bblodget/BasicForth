@@ -12,14 +12,14 @@ The ARM64 timings the note originally called for were taken on a Raspberry Pi
 was a call, and that was the wrong call", "The literal was fixed too", and "Why
 ARM64 still loses", which explains the one performance gap that remains: a
 reference costs six instructions on ARM64 to x86's four, because finding LP
-takes four instructions there and one on x86. That is measured and accounted
-for — a property to know about, not an open question or a defect.
+takes four instructions there and one on x86. All of that is about the code with
+optimizations off.
 
-**With optimizations on, x86-64 compiles less than this note describes:** a
+**With optimizations on, the compiler lays down less than this note describes:** a
 reference is one load, an item of the block model, and the locals pointer stays
-in a register between calls. See "What x86-64 compiles", next. ARM64, and x86-64
-with `BASICFORTH_OPTIMIZE=0`, compile what the rest of the note describes, and
-its x86-64 timings are of that.
+in a register between calls. See "What optimizations compile", next. With
+`BASICFORTH_OPTIMIZE=0` both architectures compile what the rest of the note
+describes, and its timings are of that.
 
 Still open by design: `does>` is refused rather than supported — deliberately,
 see below.
@@ -27,23 +27,32 @@ see below.
 This note records what the runtime-frame design costs, where it can go wrong,
 and what the building of it corrected.
 
-## What x86-64 compiles
+## What optimizations compile
 
-With optimizations on, on x86-64:
+With optimizations on, on both architectures:
 
 - **the locals pointer is loaded once in a block,** and again behind a call or a
   place where a branch lands;
-- **a reference is one load** into a register, laid down when the item is used or the
-  local changes. The word that takes it works on it there;
+- **a reference is one load** into a register, and the word that takes it works on it
+  there. On x86-64 it is laid down when the item is used or the local changes, and
+  on ARM64 at once;
 - **`to` is one store** from the register the value is in, or of a number;
 - **the frame** takes its arguments from the registers and cells they are in, and
   its release uses the pointer if it is still in a register.
 
 The frame, the separate stack and the unwind contract below are the same: the
 pointer in TLS and the frame in memory are up to date at every call, branch and
-fault. [Compiler.md](Compiler.md#locals) has the listing and the routines.
+fault. [Compiler.md](Compiler.md#locals) has the listings and the routines.
 
-Measured on a Ryzen 9 8945HS, three runs each, with these on and with the code
+What `dis` shows on ARM64, in instructions, with optimizations and without:
+
+| | on | off |
+|---|---|---|
+| finding the locals pointer | 2 | 4 |
+| `: f-locals {: a b c :} a b + b c + * ;` | 21 | 49, and three calls |
+| one round of the `acc` loop below | 11 | 21, and two calls |
+
+On x86-64, measured on a Ryzen 9 8945HS, three runs each, with these on and with the code
 described in the rest of this note in the place of them, the rest of the engine
 the same. `f-locals` and `f-juggle` are those of `tests/bench-locals.fs`:
 
