@@ -9799,10 +9799,10 @@ locals_lookup:
 # compile_local_fetch — emit an OPEN-CODED read of local RAX.
 #
 # With optimizations on it is an item of the block (local_fetch). What follows is
-# for when they are off: 23 bytes, no call, no dispatch. This is the decision the whole feature rests
-# on (docs/Locals.md): a reference that cost a create/does>-class call would
-# make locals SLOWER than the stack juggling they replace, and no correctness
-# test would ever notice.
+# for when they are off: 23 bytes, no call, no dispatch. This is the decision the
+# whole feature rests on (docs/Locals.md): a reference that cost a create/does>-class
+# call would make locals SLOWER than the stack juggling they replace, and no
+# correctness test would ever notice.
 #
 # The first 9 bytes are COPIED from lp_load_tmpl rather than hand-encoded,
 # because `mov %fs:lp@tpoff, %rax` carries a TLS relocation whose value is
