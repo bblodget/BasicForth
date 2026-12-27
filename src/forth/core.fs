@@ -4073,7 +4073,7 @@ variable (loc-args)
                 ." {: needs a name of 31 characters or fewer, and at most "
                 (loc-max) . ." locals" cr abort  then
         then
-    again ; immediate
+    again ; immediate (waits)
 
 : include ( "name" -- )
     parse-word dup 0= if  2drop ." usage: include <file>" cr exit  then

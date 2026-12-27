@@ -3003,6 +3003,7 @@ wait_forget:
     movq $0, lay_bias(%rip)
     movq $0, lay_flags(%rip)
     movq $0, carry_on(%rip)
+    movq $0, local_reg(%rip)
     ret
 
 # wait_room — is there room for whatever one word lays down, with everything written out
@@ -3942,12 +3943,16 @@ reg_own:
     jmp reg_shared
 
 # regs_used — R8 = the registers that items are in, a bit each. R14 is one until the top
-# has been taken.  Clobbers RCX, R9, R11.
+# has been taken, and so is the one with the locals pointer.  Clobbers RCX, R9, R11.
 regs_used:
     xor %r8d, %r8d
     cmpq $0, wait_taken(%rip)
     jne 1f
     mov $1 << 14, %r8d
+1:  mov local_reg(%rip), %rcx
+    test %ecx, %ecx
+    jz 1f
+    bts %ecx, %r8d
 1:  call items_all
 2:  dec %rcx
     js 3f
@@ -3986,6 +3991,8 @@ wait_ready:
     cmp $MAX_WAITING, %rcx
     jae wait_flush
     add wait_held(%rip), %rcx
+    cmpq $1, local_reg(%rip)        # the locals pointer has one of them
+    sbb $-1, %rcx
     cmp $5, %rcx                    # fewer leave two
     jb 1f
     call regs_free
@@ -4185,7 +4192,9 @@ depth_step:
     xor %eax, %eax
     cmp %r13, depth_at(%rip)
     cmove depth_known(%rip), %rax
-    movq $0, depth_at(%rip)         # until DEPTH_MARK
+    je 1f
+    movq $0, local_reg(%rip)        # what holds for the count holds for this (local_base)
+1:  movq $0, depth_at(%rip)         # until DEPTH_MARK
     cmp %rax, %rcx
     cmovb %rax, %rcx                # it has them, or it has faulted
     add %rdx, %rcx
@@ -6516,7 +6525,6 @@ interpret_more:
     cmp $-1, %rax
     je .Lil_not_local
     DROPN 2                         # drop c-addr u
-    call wait_flush                 # keeps RAX
     call compile_local_fetch
     jmp .Lil_loop
 .Lil_not_local:
@@ -8127,10 +8135,9 @@ forth_to:
     cmpq $0, tois_mode(%rip)
     jne .Lto_is_local
     DROPN 2                         # drop the name
-    call wait_flush                 # keeps RAX
-    call compile_local_store
     pop %rbx
-    ret
+    call compile_local_store
+    jmp wait_settle
 .Lto_is_local:
     mov %r14, err_token_len(%rip)
     mov (%r15), %rax
@@ -9616,6 +9623,10 @@ lp_store_tmpl:
     mov %rax, %fs:lp@tpoff
 .equ LP_STORE_LEN, . - lp_store_tmpl
 
+lp_add_tmpl:
+    addq $127, %fs:lp@tpoff
+.equ LP_ADD_LEN, . - lp_add_tmpl
+
 # ---------- Locals frame primitives ----------
 # Stage 1 of the locals work: the runtime substrate, with no syntax on top.
 # These are the words the unwind tests drive directly; the compiler will emit
@@ -9791,6 +9802,8 @@ locals_lookup:
 # have no relocations, so they are emitted directly, as compile_loop_inline
 # already does for DO/LOOP.
 compile_local_fetch:
+    cmpq $0, optimize(%rip)
+    jne local_fetch
     CHECK_CODE 23
     DEPTH 0, 0
     push %rbx
@@ -9819,6 +9832,8 @@ compile_local_fetch:
 # reason: `to x` inside a loop is as hot as reading x. Same template trick for
 # the one instruction carrying a TLS relocation.
 compile_local_store:
+    cmpq $0, optimize(%rip)
+    jne local_store
     CHECK_CODE 26
     DEPTH 0, 0
     push %rbx
@@ -9879,6 +9894,8 @@ forth_lframe_comma:
     DROPN 2
     test %rax, %rax
     jz .Llfc_done                   # no locals: emit nothing at all
+    cmpq $0, optimize(%rip)
+    jne local_frame
     # Worst case, derived rather than counted by hand: an argument pair and a
     # val store are both 8 bytes here, so the mix does not matter -- but the
     # ARM64 mirror of this line was 8 bytes short from exactly that kind of
@@ -9981,6 +9998,8 @@ compile_local_release:
     mov locals_count(%rip), %rax
     test %rax, %rax
     jz .Lclr_none
+    cmpq $0, optimize(%rip)
+    jne local_release
     CHECK_CODE 24
     push %rbx
     mov %rax, %rbx                  # RBX = n
@@ -10004,6 +10023,224 @@ compile_local_release:
     mov %rdi, %r13
     pop %rbx
 .Lclr_none:
+    ret
+
+# ---------- Locals in the block model ----------
+# With optimizations on a local is an item like any other. A reference is a load that waits
+# (wait_late), `to` stores the newest item from where it is, and {: stores its arguments from
+# where they are. So the frame in memory is up to date behind each of them, and nothing about
+# a local is pending at a call, a branch or a fault.
+#
+# The locals pointer is in a register from the first use on (local_reg), one of ITEM_REGS
+# that no item gets meanwhile (regs_used). It is good exactly as long as the count of items
+# is: where the code pointer is depth_at. A call, a label, code laid down by hand and an
+# immediate word end both, and depth_step clears local_reg when it finds that. Writing out
+# the items changes none of those registers, and neither does the branch of an IF, on the way
+# that goes on. The copied primitives leave them alone too (tests/check_copied_primitives.py).
+#
+# A loop with one of these in its body is not carried round (carry_on).
+
+# local_begin — in front of what the three do: RAX is kept. RCX = how many items it needs,
+# RDX = how many more it leaves. The probe is laid down if one is needed.
+# Clobbers RCX, RDX, R8, R9, R11.
+local_begin:
+    movq $0, carry_on(%rip)
+    call wait_flag
+    push %rax
+    push %rdx
+    push %rcx
+    call wait_room
+    call wait_ready
+    pop %rcx
+    pop %rdx
+    call depth_step                 # first: the load that waits moves the code pointer
+    jae 1f
+    call lay_late
+    call lay_probe
+1:  call lay_late
+    pop %rax
+    ret
+
+# local_base — R9 = the register with the locals pointer, which is loaded if none has it.
+#   mov %fs:lp@tpoff, reg
+# Clobbers RCX, R8, R11.
+local_base:
+    mov local_reg(%rip), %r9
+    test %r9, %r9
+    jnz 1f
+    call regs_free                  # wait_ready saw to it that there are two
+    bsf %r8d, %r9d
+    mov %r9, local_reg(%rip)
+    lea lp_load_tmpl(%rip), %r8
+    jmp lay_lp
+1:  ret
+
+# lay_lp — the template at R8, lp_load_tmpl or lp_store_tmpl, with register R9 for RAX.
+# Clobbers RCX, R8.
+.if (LP_LOAD_LEN - 9) | (LP_STORE_LEN - 9)
+    .error "the TLS templates are not 9 bytes"
+.endif
+lay_lp:
+    mov (%r8), %rcx                 # 64 REX op modrm sib disp32
+    mov %rcx, (%r13)
+    movb 8(%r8), %cl
+    movb %cl, 8(%r13)
+    mov %r9d, %ecx
+    shr $3, %ecx
+    shl $2, %ecx
+    orb %cl, 1(%r13)                # REX.R
+    mov %r9d, %ecx
+    and $7, %ecx
+    shl $3, %ecx
+    orb %cl, 3(%r13)
+    add $9, %r13
+    ret
+
+# local_fetch — a reference to local RAX.
+#   mov n(base), reg
+local_fetch:
+    push %rbx
+    push %rbp
+    xor %ecx, %ecx
+    mov $1, %edx
+    call local_begin
+    mov %rax, %rbx
+    call local_base
+    mov %r9d, %ebp
+    call reg_new
+    lea (,%rbx,CELL), %rax          # the load, as known_fetch leaves it
+    mov %ebp, %ecx
+    shl $WAIT_REG_AT, %ecx
+    or $WAIT_REG, %ecx
+    mov wait_count(%rip), %rsi
+    incq wait_count(%rip)
+    shl $4, %rsi
+    lea wait_items(%rip), %rdx
+    add %rdx, %rsi
+    mov $0x8B + OP_W, %ebp
+    call load_waits
+    DEPTH_MARK
+    pop %rbp
+    pop %rbx
+    ret
+
+# local_store — `to` local RAX.
+#   mov reg, n(base)       or  mov cell, %rcx ; mov %rcx, n(base)      or  movq $x, n(base)
+local_store:
+    push %rbx
+    push %rbp
+    mov $1, %ecx
+    mov $-1, %rdx
+    call local_begin
+    push %rax
+    call local_base
+    pop %rax
+    call local_keep
+    DEPTH_MARK
+    pop %rbp
+    pop %rbx
+    ret
+
+# local_keep — the newest item goes to local RAX, and is used up. The pointer is in a
+# register.  Clobbers all but R12, R14, R15.
+local_keep:
+    mov local_reg(%rip), %rcx
+    shl $WAIT_REG_AT, %ecx
+    or $WAIT_REG, %ecx
+    push %rcx                       # its address, as an item for store_item
+    shl $3, %rax
+    push %rax
+    mov $1, %ecx
+    call operands
+    mov %rbx, %rsi
+    mov %rsp, %rdi
+    mov $1, %r9d
+    movabs $0x89 + OP_W + ((0xC7 + OP_W + (4 << OP_IMM_AT)) << 32), %rbp
+    call store_ready
+    call store_item
+    decq wait_count(%rip)
+    pop %rax
+    pop %rax
+    ret
+
+# local_frame — the frame of {: , RSI arguments and RAX locals in all. The arguments are
+# the newest items, and the other locals start at 0.
+#   mov %fs:lp@tpoff, base ; sub $n, base ; mov base, %fs:lp@tpoff ; a store for each
+local_frame:
+    push %rbx
+    push %rbp
+    push %rsi
+    push %rax
+    mov %rsi, %rcx
+    mov %rsi, %rdx
+    neg %rdx
+    call local_begin
+    call local_base
+    mov (%rsp), %rdi
+    mov $0x28, %edx                 # sub
+    call local_move
+1:  decq (%rsp)
+    js 3f
+    mov (%rsp), %rax                # the last one first: that argument is on top
+    cmp 8(%rsp), %rax
+    jb 2f
+    xor %eax, %eax
+    xor %ecx, %ecx                  # WAIT_NUMBER
+    call wait_append
+    mov (%rsp), %rax
+2:  call local_keep
+    jmp 1b
+3:  DEPTH_MARK
+    pop %rax
+    pop %rsi
+    pop %rbp
+    pop %rbx
+    jmp wait_settle
+
+# local_move — the pointer in register R9 goes RDI locals down, or up again, and is stored.
+# EDX = 0x28 or 0: a SUB or an ADD, for lay_op_imm.  Clobbers RAX, RCX, RDI, R8, R10, R11.
+local_move:
+    shl $3, %edi
+    mov %r9d, %r10d
+    shl $WAIT_REG_AT, %r10d
+    or $WAIT_REG, %r10d
+    call lay_op_imm
+    lea lp_store_tmpl(%rip), %r8
+    jmp lay_lp
+
+# local_release — the RAX locals of the definition go, at `;` and EXIT. Nothing waits. If the
+# pointer is in a register still, that saves a load of it from memory.
+#   add $n, base ; mov base, %fs:lp@tpoff       or  addq $n, %fs:lp@tpoff
+# Keeps what compile_local_release does.
+local_release:
+    push %rax
+    CHECK_CODE 24
+    pop %rdi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    mov local_reg(%rip), %r9
+    test %r9, %r9
+    jz 1f
+    cmp %r13, depth_at(%rip)
+    jne 1f
+    xor %edx, %edx                  # add
+    call local_move
+    jmp 3f
+1:  lea lp_add_tmpl(%rip), %rsi
+    mov $LP_ADD_LEN, %ecx
+    mov %edi, %eax
+    shl $3, %eax
+    call lay_code
+    movb %al, -1(%r13)
+    cmp $128, %eax                  # one byte only as subq $-128
+    jne 3f
+    orb $0x28, 3-LP_ADD_LEN(%r13)
+3:  pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
     ret
 
 # (loc-add) ( c-addr u -- flag )  Record a local name. False if the table is
@@ -11352,6 +11589,7 @@ carry_begin:
     cmpq $0, wait_direct(%rip)      # a program runs it, and lays down the rest
     je 1f
     movq $CARRY_NOTE, carry_on(%rip)
+    movq $0, local_reg(%rip)        # the branch back lands here
     mov %r13, carry_head(%rip)
     mov %r13, carry_at(%rip)
     movq $0, carry_seen(%rip)
@@ -12548,6 +12786,8 @@ lay_bias:                           # what R15 has moved down while they are wri
     .space 8
 lay_flags:                          # true: with instructions that leave the flags alone
     .space 8
+local_reg:                          # the register that has the locals pointer, or 0. Good
+    .space 8                        #   as long as depth_known is (local_base)
 # The body of the loop that is open, if it is one block so far (carry_loop).
 carry_on:                           # 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears it
     .space 8
