@@ -701,9 +701,28 @@ carry no such limit and run in parallel freely.
             frame holds the locals of before the loop. The random cases
             no longer compare the frame for a fault inside a loop.
        3. No frame when the code from `{:` to `;` is one block: no
-          call, no branch, no `+to`. Go-ahead 2026-12-27; x86-64 first,
-          then ARM64. A word with a loop keeps its frame; so does one
-          whose only call is its last word.
+          call, no branch, no `+to`. Done on x86-64, 2026-12-27
+          (`docs/Compiler.md`, "Locals Without a Frame"); ARM64 is
+          next. `f-locals` is 7 instructions, was 20, and `f-juggle`
+          is 8. On the laptop 100 million calls take 0.16 s, took
+          0.20, and juggled 0.16. Left open:
+          - A copied primitive such as `/` ends the block, so
+            `{: a b c :} a b / c +` keeps its frame.
+          - A word with a loop keeps its frame, and so does one whose
+            only call is its last word.
+          - A word without a frame is still not copied into its
+            callers: `{:` ends the list a short word is kept in.
+          - A definition typed over several lines at the prompt keeps
+            its frame.
+          - Two guards were caught by no test when broken, both older
+            than this step: the clear of `carry_on` in `TAIL_FLOW` and
+            in `wait_forget`. The `DEPTH_MARK` in `whole_end` is caught
+            only by the random cases.
+          - After a fault in such a word the memory under the locals
+            pointer does not hold its locals. The random cases do not
+            compare it there.
+          - `tutorial Locals` still says juggling is a little faster
+            and a reference is a load. It waits for ARM64.
        4. The frame moves from the locals stack to the return stack.
           Decided 2026-12-27, to be planned as its own step after
           step 3. It matters to a word that keeps a frame: one with a
