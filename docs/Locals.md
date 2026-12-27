@@ -71,10 +71,13 @@ the same. `f-locals` and `f-juggle` are those of `tests/bench-locals.fs`:
 
 | | as below | in the block |
 |---|---|---|
-| `f-locals`, `(a+b)*(b+c)` | 3.2 to 3.3 ns | 2.0 ns |
+| `f-locals`, `(a+b)*(b+c)`, with a frame | 3.2 to 3.3 ns | 2.0 ns |
 | `f-juggle`, the same without locals | 1.5 to 1.6 ns | 1.5 to 1.6 ns |
 | the `acc` loop, 100 rounds, with its locals in memory | 91 to 93 ns | 46 ns |
 | the same, with them in registers | | 27 or 45 ns |
+
+Without a frame `f-locals` takes 1.3 ns, and in the same runs `f-juggle` 1.2 ns: five runs of
+200 million calls each.
 
 The loop is `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;`. A round is
 five instructions with the locals in registers, and none of them reads or writes memory. The
