@@ -1951,6 +1951,10 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `carry_count`, `carry_items` | x86-64: what is noted, at most 64 (`CARRY_MAX`), each a value and a type or an xt and a header |
 | `carry_sure`, `carry_under`, `carry_seen` | x86-64: how many items may be loaded in front of the loop, how many are known in front of `do`, and whether the body has used an address |
 | `carry_reads`, `carry_changed`, `carry_homes` | x86-64: the cells that the body reads and changes, a bit each, and the register of each at the head |
+| `carry_total`, `carry_number`, `carry_uses` | x86-64: how many locals the body uses, which they are, the one that is used most first, and how often |
+| `carry_first`, `carry_set` | x86-64: the locals that are read before the first `to` in a round, and those that have a `to`, a bit each |
+| `carry_want`, `carry_locals`, `carry_local_homes` | x86-64: how many of them are to be in registers, how many are among the items that `wait_held` counts, and the register of each at the head |
+| `carry_base`, `carry_to` | x86-64: the register that has the locals pointer all the way round, or 0, and whether what is noted next is a `to` |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
