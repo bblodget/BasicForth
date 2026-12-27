@@ -806,8 +806,8 @@ variable framed
   built @ framed @ and if 16 0 do sum @ 31 * (lp0@) i 1+ cells - @ + sum ! loop then
   ." = " depth . sum @ . u . (lp0@) (lp@) - . ." . " cr ;
 : clear begin depth while drop repeat ;
-\ Does the code from a to b find the locals pointer? By how it does that: mov %%fs:n,reg on
-\ x86-64, and mrs reg,tpidr_el0 on ARM64, where a word ends in the ret that arm? looks for.
+\\ Does the code from a to b find the locals pointer? By how it does that: mov %%fs:n,reg on
+\\ x86-64, and mrs reg,tpidr_el0 on ARM64, where a word ends in the ret that arm? looks for.
 : nothing ;  (code-here) 4 - l@ $D65F03C0 = constant arm?
 : arm-finds? ( a b -- f )  swap ?do i l@ $FFFFFFE0 and $D53BD040 = if unloop true exit then 4 +loop
   false ;
@@ -815,7 +815,7 @@ variable framed
   if unloop true exit then loop false ;
 : finds? ( a b -- f )  arm? if arm-finds? else x86-finds? then ;
 variable frameless  true (optimize) !
-: has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \ no: every word has one
+: has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \\ no: every word has one
 : note-frame ( xt -- )  (code-here) finds? told 0= or dup framed ! 0= 1 and frameless +! ;
 create anchor (dict-record) allot  anchor (dict-save)
 """
