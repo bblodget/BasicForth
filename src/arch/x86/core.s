@@ -2315,6 +2315,8 @@ msg_rs_none: .ascii "nothing of this word's own on the return stack (it has loca
 .equ msg_rs_none_len, . - msg_rs_none
 msg_rs_left: .ascii "something left on the return stack (this word has locals): "
 .equ msg_rs_left_len, . - msg_rs_left
+msg_rs_many: .ascii "too much on the return stack (this word has locals): "
+.equ msg_rs_many_len, . - msg_rs_many
 msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
 msg_leave_full: .ascii "too many pending (limit 32): "   # the limit is MAX_LEAVES
@@ -2756,6 +2758,7 @@ body_keep:
 .equ RS_BITS,    25
 .equ RS_LOOPS,   32                 # with more loops open than this, R> in the innermost
                                     #   ones is not kept from what the loop saved
+.equ RS_MAX,     0x7000             # rs_cells stays within this, either way: it is 16 bits
 
 # rs_find — RCX = where in rs_table the primitive RAX is, or 0.
 rs_find:
@@ -2792,10 +2795,34 @@ rs_count:
     call rs_find
     test %rcx, %rcx
     jz 1f
-    movzwl 8(%rcx), %ecx
-    add %cx, rs_cells(%rip)
+    movslq 8(%rcx), %rcx
+    call rs_step
 1:  pop %rcx
     ret
+
+# rs_step — the code laid down puts ECX more cells there, or takes that many off if it is
+# negative. The count has 16 bits, so it stays within RS_MAX: a word with locals that goes
+# past it is refused, and in any other the count is lost (rs_lost), which {: refuses. Where
+# no way leads the count is used for nothing, and stays as it is.
+# Changes no register but the flags.
+rs_step:
+    push %rax
+    movswl rs_cells(%rip), %eax
+    add %ecx, %eax
+    cmp $RS_MAX, %eax
+    jg 1f
+    cmp $-RS_MAX, %eax
+    jl 1f
+    mov %ax, rs_cells(%rip)
+    pop %rax
+    ret
+1:  pop %rax
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 2f
+    movq $1, rs_lost(%rip)
+    cmpq $0, rs_locals(%rip)
+    jne rs_many
+2:  ret
 
 # rs_check — the program refers to the primitive RAX. In a word with locals R> and the like
 # may take only what the word itself has put there, and in a loop only since the DO.
@@ -2847,6 +2874,10 @@ rs_none:
 rs_left:
     lea msg_rs_left(%rip), %rax
     mov $msg_rs_left_len, %edx
+    jmp rs_refuse
+rs_many:
+    lea msg_rs_many(%rip), %rax
+    mov $msg_rs_many_len, %edx
     jmp rs_refuse
 rs_start:
     lea msg_rs_start(%rip), %rax
@@ -3560,7 +3591,10 @@ lay_held:
 1:  cmpq $0, wait_held(%rip)
     je 9f
     decq wait_held(%rip)
-    incw rs_cells(%rip)             # one of the pushes below
+    push %rcx
+    mov $1, %ecx
+    call rs_step                    # one of the pushes below
+    pop %rcx
     sub $16, %rsi
     mov (%rsi), %rax
     mov 8(%rsi), %r10
@@ -12557,7 +12591,8 @@ forth_do:
     call compile_do                 # RAX = skip-patch address
     mov rs_note(%rip), %ecx         # that branch comes before the two pushes
     mov %ecx, (%rax)
-    addw $2, rs_cells(%rip)
+    mov $2, %ecx
+    call rs_step
     movb $0, rs_unloops(%rip)
     call carry_begin
     incq do_depth(%rip)             # track nesting for LEAVE
@@ -12716,7 +12751,8 @@ forth_leave:
     CHECK_CODE 2                    # UNLOOP (compile_branch does its own CHECK_CODE)
     movw $UNLOOP_CODE, (%r13)
     add $2, %r13
-    subw $2, rs_cells(%rip)
+    mov $-2, %ecx
+    call rs_step
     call compile_branch             # RAX = patch address of forward JMP
     mov leave_count(%rip), %rcx
     lea leave_stack(%rip), %rdx
@@ -12740,8 +12776,12 @@ forth_unloop:
     jnz 1f
     cmpw $2, rs_cells(%rip)         # it would take locals
     jl rs_none
-1:  subw $2, rs_cells(%rip)
+1:  mov $-2, %ecx
+    call rs_step
     incb rs_unloops(%rip)
+    jnz 1f
+    decb rs_unloops(%rip)           # it has 8 bits, and stays at the most they hold
+1:
     CHECK_CODE 2
     incq tail_unloops(%rip)         # one more than the loops open here takes
     mov do_depth(%rip), %rax        #   return addresses off

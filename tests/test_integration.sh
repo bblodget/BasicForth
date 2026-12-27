@@ -15611,6 +15611,33 @@ dis t")
     fi
 fi
 
+# The count of what a definition has on the return stack is 16 bits. It stays within RS_MAX
+# cells (28672) either way, so that it cannot come round to a count that is wrong: a word with
+# locals that goes past it is refused, and any other has lost its count, which {: refuses.
+# 65536 cells came round to 0, and then `;` and {: found nothing there. Until ARM64 counts too
+# this is for x86-64.
+if [ $wk_arch != arm64 ]; then
+    rs_run() { BASICFORTH_PATH="$FORTH_LIB" timeout 120 $FORTH 2>&1 | sed '/^> /d; /^\.\.\. /d; /^? /d' | tr '\n' ' '; }
+    rs_after=': w {: a b :} a >r b r> ; 1 2 w . .'
+    hw_check "locals: 65536 cells on the return stack are too much"  \
+        "$( { echo ': t {: a :}'; printf 'a a 2>r\n%.0s' {1..32768}; echo ';'; echo "$rs_after"; } | rs_run)" \
+        "too much on the return stack (this word has locals): 2>r compile only: ; 1 2"
+    hw_check "locals: ...and in front of a declaration the count is lost"  \
+        "$( { echo ': t'; printf '5 5 2>r\n%.0s' {1..32768}; echo '{: a :} a ;'; echo "$rs_after"; } | rs_run)" \
+        "the return stack is not as it was at the start of the word: {: 1 2"
+    hw_check "locals: ...and so it is with 65536 taken off"  \
+        "$( { echo ': t'; printf '2r> 2drop\n%.0s' {1..32768}; echo '{: a :} a ;'; echo "$rs_after"; } | rs_run)" \
+        "the return stack is not as it was at the start of the word: {: 1 2"
+    hw_check "locals: 1000 cells are not"  \
+        "=$( { echo ': t {: a :}'; printf 'a >r\n%.0s' {1..1000}; echo 0; printf 'r> +\n%.0s' {1..1000}; echo '; 3 t .'; } | rs_run)" \
+        "=3000 "
+    # UNLOOPs since the DO are counted in 8 bits, and stay at 255. 256 of them came round to
+    # none, and the R> behind them was kept from what the loop had saved, as if it were still open.
+    hw_check "locals: 256 times unloop in one loop"  \
+        "=$( { echo ': t {: a :} 3 0 do a if'; printf 'a a 2>r unloop\n%.0s' {1..256}; echo 'r> drop r> drop a exit then loop a ; 0 t .'; } | rs_run)" \
+        "=0 "
+fi
+
 # =========================================================================
 section "Short Words: Results"
 # =========================================================================
