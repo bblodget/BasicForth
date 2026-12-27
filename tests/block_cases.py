@@ -19,6 +19,8 @@ goes to the place of another. `loops` and `loopfaults` have counted loops whose 
 one block, with addresses that go up and a step that is an item. `locals` and `localfaults`
 have `{: :}` near the start, up to 16 names, and read and write those among the other words, also
 around calls of words that have locals themselves, in branches and loops, and in front of an `exit`.
+About half of them are one block from `{:` on, which needs no frame on x86-64, and the last line
+says how many had none. In those the memory for a frame is not compared after a fault.
 `localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body.
 
   results, deep, moves, loops, locals, localloops
@@ -543,13 +545,13 @@ class Loops(Phrase):
         self.items = [None] * len(head)
 
 
-class Locals(Phrase):
-    """A definition with locals."""
+class Locals(Loops):
+    """A definition with locals. About half are one block from {: to the end, or nearly so."""
 
     # The frame is looked at if a fault left it as it was, and not once it is released: a word
     # that the definition ends in a jump to has its own there. A loop can have its locals in
     # registers. Then the frame has what they were before the loop, or in some round of it, so a
-    # fault in a loop does not count either.
+    # fault in a loop does not count either. A word that is one block has none (`framed` in SETUP).
     OVER = "0 built !"
 
     def around_loop(self, in_front):
@@ -557,17 +559,80 @@ class Locals(Phrase):
             self.say(self.OVER if in_front else "1 built !")
 
     def block(self, size, nested):
-        if not nested:
-            self.declare()
-        Phrase.block(self, size, nested)
+        if not nested and self.rng.random() < .5:
+            self.whole(size)
+        else:
+            if not nested:
+                self.declare()
+            Phrase.block(self, size, nested)
         if self.faults and not nested:
             self.say(self.OVER)
 
-    def declare(self):
+    def whole(self, size):
+        """Only words that the compiler keeps items for"""
+        r = self.rng
+        self.names, held = [], None
+        for _ in range(r.choice((0, 0, 1, 3))):     # known arguments, and some that are worked out
+            if r.random() < .5:
+                self.say(str(self.number()))
+                self.items.append(None)
+            else:
+                self.plain()
+        if r.random() < .15:                    # an item that is held across the declaration
+            held, = self.take(1)
+            self.say(">r")
+        self.declare(front=(0,))
+        many = r.random() < .3                  # up to more in registers than there are
+        for name in self.names * many:
+            if not self.at[name]:
+                self.say(r.choice(("w @", "mem 40 + @", "v c@")), "to", name)
+        back = r.randrange(size)
+        for n in range(size):
+            if self.trap is not None and not self.trapped and n >= self.trap:
+                self.trapped = True
+                self.say(r.choice(TRAPS))
+            if n == back and self.words.count(">r") > self.words.count("r>"):
+                self.say("r>")
+                self.items.append(held)
+            self.plain()
+        for name in self.names * many:
+            self.take(1)
+            self.say(name, r.choice(BINARY))
+            self.items.append(None)
+        for name in r.sample(self.names, min(len(self.names), r.choice((0, 0, 1, 3)))):
+            self.say(name)
+            self.items.append(56 if self.at[name] else None)
+
+    def plain(self):
+        r = self.rng
+        if not self.names or r.random() < .5:
+            return Loops.plain(self)
+        name, kind = self.local(), r.random()
+        if kind < .55:
+            self.say(name)
+            self.items.append(56 if self.at[name] else None)
+        elif self.at[name]:
+            self.say("mem", str(40 + 8 * r.randrange(5)), "+ to", name)
+        elif kind < .75:
+            self.take(1)
+            self.say("to", name)
+        elif kind < .8:
+            a, = self.take(1)
+            self.say("dup to", name)
+            self.items.append(a)
+        else:
+            other = self.local()
+            self.say(*r.choice((
+                [name, "1+"], [name, "2*"], [name, other, "+"], [other, name, "-"], [other],
+                [name, "w @ xor"], [str(self.number())], ["u"], [name, other, "<"], [name, "3 max"],
+                ["mem 48 + @", name, "+"], ["5 to", name, "7"])))
+            self.say("to", name)
+
+    def declare(self, front=(0, 0, 1, 2, 4, 8)):
         r = self.rng
         self.nested = self.kept = 0
         self.names = []                         # what is in front of the declaration has none
-        for _ in range(r.choice((0, 0, 1, 2, 4, 8))):
+        for _ in range(r.choice(front)):
             self.simple()
         total = r.choice((1, 2, 2, 3, 3, 4, 5, 8, 8, 12, 16))
         args = r.choice((total, total, r.randrange(total + 1)))
@@ -626,7 +691,7 @@ class Locals(Phrase):
         self.kept -= 1
 
 
-class LocalLoops(Loops, Locals):
+class LocalLoops(Locals):
     """Counted loops with locals in a body that is one block, in most of them."""
 
     def block(self, size, nested):
@@ -736,19 +801,26 @@ create numbers %s
   128 0 do mem i + @ note  v i + @ note 8 +loop u note ;
 : compare-to (lp@) same? >r depth dup same? r> and swap 0 ?do swap same? and loop
   128 0 do mem i + @ same? and  v i + @ same? and 8 +loop u same? and ;
+variable framed
 : report 0 sum !  128 0 do sum @ 31 * mem i + @ + 31 * v i + @ + sum ! 8 +loop
-  built @ if 16 0 do sum @ 31 * (lp0@) i 1+ cells - @ + sum ! loop then
+  built @ framed @ and if 16 0 do sum @ 31 * (lp0@) i 1+ cells - @ + sum ! loop then
   ." = " depth . sum @ . u . (lp0@) (lp@) - . ." . " cr ;
 : clear begin depth while drop repeat ;
+\ Does the code from a to b use the locals pointer? By how x86-64 finds that: mov %%fs:n,reg.
+: finds? ( a b -- f )  5 - swap ?do i c@ 100 = i 1+ c@ $FB and $48 = and i 4 + c@ $25 = and
+  if unloop true exit then loop false ;
+variable frameless  true (optimize) !
+: has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \ no: every word has one
+: note-frame ( xt -- )  (code-here) finds? told 0= or dup framed ! 0= 1 and frameless +! ;
 create anchor (dict-record) allot  anchor (dict-save)
 """
 
 
-def lines(words):
-    """An input line can hold only so much."""
+def lines(words, most=100):
+    """An input line can hold only so much, and a block ends with the line."""
     line = ""
     for word in " ".join(words).split():
-        if len(line) + len(word) > 100 and not line.endswith(("to ", "['] ")) \
+        if len(line) + len(word) > most and not line.endswith(("to ", "['] ")) \
                 and "{:" not in line.rpartition(":}")[2]:
             print(line)
             line = ""
@@ -765,8 +837,14 @@ def source(kind, cases):
                           for i, a in enumerate(p.inputs))
         for off_on in ("off", "on"):
             print("%d (optimize) ! :noname" % (off_on == "on" and -1 or 0))
-            lines(p.words)
-            print("; xt-%s !" % off_on)
+            if kind in ("locals", "localfaults"):
+                lines(p.words + [";"], 180)
+                print("xt-%s !" % off_on)
+            else:
+                lines(p.words)
+                print("; xt-%s !" % off_on)
+        if kind in ("locals", "localfaults"):
+            print("xt-on @ note-frame")
         if p.faults:
             pushes = " ".join(pushes.split()) if p.caller == ITEMS else \
                 " ".join("mem %d +" % a if a is not None else "%d number" % i for i, a in
@@ -783,15 +861,19 @@ def source(kind, cases):
             print("clear all")
             print("done @ now @ 1+ <> [if] .\" case \" now @ . .\" was not done\" cr "
                   "now @ 1+ done ! [then]")
-    print('." ended" cr')
+    print('." frameless " frameless @ . cr ." ended" cr')
 
 
 def check(kind, cases):
     cases, wrong, ended, got, last = list(cases), {}, False, {}, None
+    frameless = 0
     faults = cases[0].faults
     for line in sys.stdin.read().replace("\r", "").splitlines():
         f = line.split()
         ended = ended or f[:1] == ["ended"]
+        if f[:1] == ["frameless"]:
+            frameless = int(f[1])
+            continue
         if not faults:
             if f[:1] == ["case"]:
                 wrong.setdefault(int(f[1]), " ".join(f[2:]))
@@ -811,7 +893,8 @@ def check(kind, cases):
         p = cases[n]
         print("case %d, %s: %s" % (n, wrong[n], " ".join(p.words)))
     faulted = sum("stack underflow" in line for line in got.values()) // 2
-    print("%d cases, %d wrong%s%s" % (len(cases), len(wrong), ", %d underflows" % faulted if got else "",
+    print("%d cases, %d wrong%s%s%s" % (len(cases), len(wrong), ", %d underflows" % faulted if got else "",
+                                        ", %d frameless" % frameless if frameless else "",
                                       "" if ended else ", and it did not get to the end"))
     return 1 if wrong or not ended else 0
 
