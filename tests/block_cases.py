@@ -7,7 +7,8 @@
 Usage: block_cases.py source <kind> [count [seed]]  > input for basicforth
        block_cases.py check <kind> [count [seed]]   < what basicforth printed
        block_cases.py show <kind> <case> [count [seed]]
-Kinds: results, deep, moves, faults, loops, loopfaults, locals, localfaults
+Kinds: results, deep, moves, faults, loops, loopfaults, locals, localfaults, localloops,
+       localloopfaults
 
 The compiler keeps the top of the stack in registers between two boundaries, and writes it
 out at each (docs/Compiler.md). So the phrases are the words that it keeps items for, with
@@ -18,14 +19,16 @@ goes to the place of another. `loops` and `loopfaults` have counted loops whose 
 one block, with addresses that go up and a step that is an item. `locals` and `localfaults`
 have `{: :}` near the start, up to 16 names, and read and write those among the other words, also
 around calls of words that have locals themselves, in branches and loops, and in front of an `exit`.
+`localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body.
 
-  results, deep, moves, loops, locals
+  results, deep, moves, loops, locals, localloops
                   Each phrase runs on four stacks of eight items. The whole stack that it
                   leaves, and the memory that it may write to, have to be the same.
-  faults, loopfaults, localfaults
+  faults, loopfaults, localfaults, localloopfaults
                   Each phrase runs with fewer items than it needs, or has a load from address
                   0 or a THROW somewhere. The message, the depth and the memory have to be the
-                  same. For localfaults so do the cells of the frame that the fault left.
+                  same. For the two with locals so do the cells of the frame that a fault left,
+                  if it was in no loop.
                   In all of them the locals pointer has to be back where it was.
 
 A longer run by hand, from the top of the repository:
@@ -65,7 +68,7 @@ class Phrase:
         self.inputs = list(self.items)
         self.words, self.low, self.loops = [], ITEMS, 0
         size = rng.choice((2, 4, 6, 10, 16, 30)) if kind != "deep" else rng.choice((20, 40, 60))
-        self.faults = kind in ("faults", "loopfaults", "localfaults")
+        self.faults = kind in ("faults", "loopfaults", "localfaults", "localloopfaults")
         self.trap = rng.randrange(size) if self.faults and rng.random() < .4 else None
         self.trapped = False
         self.block(size, 0)
@@ -283,6 +286,9 @@ class Phrase:
             self.say(self.rng.choice(("w @", "5")))
             self.items.append(None)
 
+    def around_loop(self, in_front):
+        pass
+
     def block(self, size, nested):
         r = self.rng
         for n in range(size):
@@ -319,6 +325,7 @@ class Phrase:
             elif what == 2:
                 self.items = [None] * len(self.items)
                 depth = len(self.items)
+                self.around_loop(True)
                 self.say(r.choice(BOUNDS))
                 self.loops += 1
                 self.block(r.randrange(1, 9), nested + 1)
@@ -327,6 +334,7 @@ class Phrase:
                 if r.random() < .3:
                     self.say("mem @ 3 and if leave then")
                 self.say(r.choice(("8 +loop", "16 +loop", "w @ drop 8 +loop")))
+                self.around_loop(False)
                 self.items = [None] * depth
             elif what == 3:
                 self.items = [None] * len(self.items)
@@ -365,6 +373,9 @@ class Loops(Phrase):
             self.loop(size)
             for _ in range(r.randrange(3)):
                 self.plain()
+
+    def local_step(self):
+        return None
 
     def address(self, at):
         return at is not None and at != STEP
@@ -515,7 +526,10 @@ class Loops(Phrase):
                 head[n] = None
         steps = [n for n, a in enumerate(reversed(self.items)) if a == STEP]
         what = r.random()
-        if down:
+        step = None if down else self.local_step()
+        if step:
+            self.say(step, "+loop")
+        elif down:
             self.say(r.choice(("-8 +loop", "w @ dup - 8 - +loop", "-16 +loop", "i dup 8 + - +loop")))
         elif steps and what < .85:
             n = r.choice(steps)
@@ -533,8 +547,14 @@ class Locals(Phrase):
     """A definition with locals."""
 
     # The frame is looked at if a fault left it as it was, and not once it is released: a word
-    # that the definition ends in a jump to has its own there.
+    # that the definition ends in a jump to has its own there. A loop can have its locals in
+    # registers. Then the frame has what they were before the loop, or in some round of it, so a
+    # fault in a loop does not count either.
     OVER = "0 built !"
+
+    def around_loop(self, in_front):
+        if self.faults and self.names:
+            self.say(self.OVER if in_front else "1 built !")
 
     def block(self, size, nested):
         if not nested:
@@ -606,10 +626,86 @@ class Locals(Phrase):
         self.kept -= 1
 
 
+class LocalLoops(Loops, Locals):
+    """Counted loops with locals in a body that is one block, in most of them."""
+
+    def block(self, size, nested):
+        if nested:
+            return Phrase.block(self, size, nested)
+        r = self.rng
+        self.declare()
+        for _ in range(r.randrange(3)):
+            self.plain()
+        for _ in range(r.choice((1, 1, 2, 3))):
+            self.around_loop(True)
+            self.loop(size)
+            self.around_loop(False)
+            for _ in range(r.randrange(3)):
+                self.plain()
+            if self.faults and r.random() < .3:     # with the frame as the loop left it
+                self.say(r.choice(TRAPS))
+                self.trapped = True
+        for name in r.sample(self.names, min(len(self.names), r.choice((0, 2, 6)))):
+            self.say(name)
+            self.items.append(None)
+        if self.faults:
+            self.say(self.OVER)
+
+    def declare(self):
+        Locals.declare(self)
+        r = self.rng
+        for name in self.names:                 # one of these is 40 to 56
+            if self.at[name]:
+                self.say("mem", str(40 + 8 * r.randrange(3)), "+ to", name)
+        self.steps = [n for n in self.names if not self.at[n]][:r.choice((0, 0, 1))]
+        for name in self.steps:
+            self.say(r.choice(("8", "16", "9")), "to", name)
+
+    def simple(self):
+        Phrase.simple(self)
+
+    def other(self):
+        Phrase.other(self)
+
+    def held(self):
+        Phrase.held(self)
+
+    def local_step(self):
+        return self.steps[0] if self.steps and self.rng.random() < .6 else None
+
+    def plain(self):
+        r = self.rng
+        if not self.names or r.random() < .45:
+            return Loops.plain(self)
+        name, kind = self.local(), r.random()
+        if kind < .4:
+            self.say(name)
+            self.items.append(56 if self.at[name] else None)
+        elif self.at[name]:
+            self.say("mem", str(40 + 8 * r.randrange(3)), "+ to", name)
+        elif name in self.steps:
+            self.say(r.choice(("8", "16", "w @ dup - 8 +")), "to", name)
+        elif kind < .6:
+            self.take(1)
+            self.say("to", name)
+        elif kind < .7:
+            a, = self.take(1)
+            self.say("dup to", name)
+            self.items.append(a)
+        else:
+            self.say(*r.choice((
+                [name, "1+"], [name, "2*"], [name, self.local(), "+"], [self.local(), name, "-"],
+                [name, "w @ xor"], [name, "negate"], [self.local()], [str(self.number())], ["u"],
+                [name, self.local(), "<"], [name, "3", "max"], ["mem 48 + @", name, "+"],
+                ["i 3 +" if self.loops else "v @"], ["i @", name, "+"] if self.loops else ["7"])))
+            self.say("to", name)
+
+
 def phrases(kind, count, seed):
     rng = random.Random("%s %d" % (kind, seed))
     while count:
-        p = (Loops if kind.startswith("loop") else Locals if kind.startswith("local") else Phrase)(rng, kind)
+        p = (Loops if kind.startswith("loop") else LocalLoops if kind.startswith("localloop") else
+             Locals if kind.startswith("local") else Phrase)(rng, kind)
         if p.faults and p.trap is None and not p.needs:
             continue
         if p.faults:

@@ -38,11 +38,16 @@ With optimizations on, on both architectures:
   on ARM64 at once;
 - **`to` is one store** from the register the value is in, or of a number;
 - **the frame** takes its arguments from the registers and cells they are in, and
-  its release uses the pointer if it is still in a register.
+  its release uses the pointer if it is still in a register;
+- **on x86-64 a `do` loop whose body is one block** (no call, no branch) has its locals
+  in registers all the way round. They are loaded in front of it and those that `to`
+  changes are stored behind it, so a round has neither. If there are more than there
+  is room for, those that are used least stay in the frame.
 
 The frame, the separate stack and the unwind contract below are the same: the
-pointer in TLS and the frame in memory are up to date at every call, branch and
-fault. [Compiler.md](Compiler.md#locals) has the listings and the routines.
+pointer in TLS is up to date at every call, branch and fault, and so is the frame
+in memory, but for the locals of such a loop while it runs. A fault or a Ctrl-C there
+releases the frame, so what it has then is read by nothing. [Compiler.md](Compiler.md#locals) has the listings and the routines.
 
 What `dis` shows on ARM64, in instructions, with optimizations and without:
 
@@ -60,9 +65,14 @@ the same. `f-locals` and `f-juggle` are those of `tests/bench-locals.fs`:
 |---|---|---|
 | `f-locals`, `(a+b)*(b+c)` | 3.2 to 3.3 ns | 2.0 ns |
 | `f-juggle`, the same without locals | 1.5 to 1.6 ns | 1.5 to 1.6 ns |
-| the `acc` loop, 100 rounds | 91 to 93 ns | 46 ns |
+| the `acc` loop, 100 rounds, with its locals in memory | 91 to 93 ns | 46 ns |
+| the same, with them in registers | | 27 or 45 ns |
 
-The loop is `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;`.
+The loop is `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;`. A round is
+five instructions with the locals in registers, and none of them reads or writes memory. The
+two times are for where the code sits: 27 ns in two of the four positions a multiple of 16
+bytes gives it within 64 bytes, and 45 ns in the others. A loop with the sum on the stack takes
+the same: `: p 0 swap 0 do i i * + loop ;` has 27 ns in three of them, and 44 ns in one.
 
 ## What stage 3 shipped
 

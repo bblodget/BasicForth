@@ -2934,6 +2934,7 @@ compile_does_ref:
 .equ WAIT_TOP,     WAIT_REG + (14 << WAIT_REG_AT)       # what was the top, in R14
 .equ MAX_WAITING,  8
 .equ MAX_HELD,     4
+.equ CARRY_LOCALS, 8                # so many locals can be in registers in a loop
 # The first two are known, and a pure word with nothing else for its inputs is worked out
 # while compiling (known_fold). An index has a scale and an offset, and what only changes
 # those lays down nothing: `arr i cells +` is one item (known_add, known_scale). So does
@@ -2947,6 +2948,8 @@ compile_does_ref:
 # - What >R took from it (wait_held), until R> puts it back. These items are in front of
 #   wait_items, the last one the lowest, so whatever looks for a register that is in use sees
 #   them all in one go (items_all). If they are written out they are pushed, the oldest first.
+#   While a loop is compiled for the second time, the locals it has in registers are the oldest
+#   of these (carry_locals).
 # - A comparison (wait_compare, its K_ code), for IF, WHILE or UNTIL to make one compare
 #   and jump of it (compile_test). Its operands are still in the queue. Anything else that
 #   touches the queue has it made a flag first (wait_flag).
@@ -3003,6 +3006,7 @@ wait_forget:
     movq $0, lay_bias(%rip)
     movq $0, lay_flags(%rip)
     movq $0, carry_on(%rip)
+    movq $0, carry_locals(%rip)
     movq $0, local_reg(%rip)
     ret
 
@@ -3121,6 +3125,7 @@ operands:
 # Clobbers all but R12, R14, R15.
 wait_write:
     movq $0, carry_on(%rip)         # the block ends here, and it was not a whole loop
+    movq $0, carry_locals(%rip)     # they are pushed with the rest: this is laid down again
     cmpq $0, wait_compare(%rip)
     je 1f
     call lay_flag
@@ -4285,6 +4290,7 @@ lay_known_word:
     call wait_ready                 # if that writes them out, there is none
     pop %rcx
     mov wait_held(%rip), %rax
+    sub carry_locals(%rip), %rax
     cmp $K_TO_R, %cl
     je 3f
     test %rax, %rax
@@ -4798,10 +4804,31 @@ alu_items:
     jne 4f
     cmp $0x28, %ebp                 # the first can stay where it is. If the second is in
     je 6f                           #   R14, that is the better place
+    mov %r9d, %r10d
     lea 16(%rbx), %rsi
     call reg_own
     jne 6f
+    cmpq $0, carry_locals(%rip)
+    jne 1f
     cmp $14, %r9d
+    jne 6f
+    jmp 5f
+1:  cmp $14, %r9d                   # Or if it is in the register that a local has all through
+    je 2f                           #   the loop. If the choice is between the two, the local
+    call carry_local_home           #   has it if a `to` is next
+    jne 6f
+    mov %r10d, %r9d
+    call carry_local_home           # both are: the first stays
+    je 6f
+    cmp $14, %r9d
+    jne 5f
+    cmpq $0, carry_to(%rip)
+    je 6f
+    jmp 5f
+2:  mov %r10d, %r9d
+    call carry_local_home
+    jne 5f
+    cmpq $0, carry_to(%rip)
     jne 6f
     jmp 5f
 4:  lea 16(%rbx), %rsi
@@ -10042,7 +10069,8 @@ compile_local_release:
 # With optimizations on a local is an item like any other. A reference is a load that waits
 # (wait_late), `to` stores the newest item from where it is, and {: stores its arguments from
 # where they are. So the frame in memory is up to date behind each of them, and nothing about
-# a local is pending at a call, a branch or a fault.
+# a local is pending at a call, a branch or a fault. A loop that has them in registers is the
+# exception (below).
 #
 # The locals pointer is in a register from the first use on (local_reg), one of ITEM_REGS
 # that no item gets meanwhile (regs_used). It is good exactly as long as the count of items
@@ -10051,13 +10079,13 @@ compile_local_release:
 # the items leaves that register alone, and so does the branch of an IF on the way that goes
 # on. The copied primitives leave them alone too (tests/check_copied_primitives.py).
 #
-# A loop with one of these in its body is not carried round (carry_on).
+# A loop that is one block has its locals in registers all the way round (carry_loop). For
+# that a reference and a `to` are noted, like all else that comes into the body.
 
 # local_begin — in front of what the three do: RAX is kept. RCX = how many items it needs,
 # RDX = how many more it leaves. The probe is laid down if one is needed.
 # Clobbers RCX, RDX, R8, R9, R11.
 local_begin:
-    movq $0, carry_on(%rip)
     call wait_flag
     push %rax
     push %rdx
@@ -10110,8 +10138,14 @@ lay_lp:
     ret
 
 # local_fetch — a reference to local RAX.
-#   mov n(base), reg
 local_fetch:
+    mov $NOTE_FETCH, %edx
+    call carry_note
+    call lay_local_fetch
+    mov %r13, carry_at(%rip)
+    ret
+#   mov n(base), reg
+lay_local_fetch:
     push %rbx
     push %rbp
     xor %ecx, %ecx
@@ -10138,8 +10172,14 @@ local_fetch:
     ret
 
 # local_store — `to` local RAX.
-#   mov reg, n(base)       or  mov cell, %rcx ; mov %rcx, n(base)      or  movq $x, n(base)
 local_store:
+    mov $NOTE_STORE, %edx
+    call carry_note
+    call lay_local_store
+    mov %r13, carry_at(%rip)
+    ret
+#   mov reg, n(base)       or  mov cell, %rcx ; mov %rcx, n(base)      or  movq $x, n(base)
+lay_local_store:
     push %rbx
     push %rbp
     mov $1, %ecx
@@ -11485,6 +11525,23 @@ compile_loop_end:
 # its first load or store at an address (carry_access). If a cell that is changed is not one
 # of those, or anything else does not fit, the loop stays as it was compiled first.
 #
+# Locals are carried in the same way. A reference and a `to` are noted, and the second time
+# each local that the loop has in a register is an item too: a reference is a copy of it, and
+# `to` puts another in its place. These items are beside the queue, the oldest of those that
+# are held (wait_held), so whatever looks for a register that is in use sees them. If it has
+# not been read before the first `to` it is not loaded in front of the loop. What `to` has
+# changed goes back to the frame when the loop is over, by way of RAX for the pointer:
+#
+#   mov %fs:lp@tpoff, %rax          in front, with the loads of the cells
+#   mov n(%rax), reg                each local that is read before it is changed
+#   ...
+#   mov %fs:lp@tpoff, %rax          behind the loop, with the stores of the cells
+#   mov reg, n(%rax)                each that `to` changes
+#
+# Those that are used most come first (carry_choose). If the body runs out of registers, the
+# last of them stays in the frame and the body is compiled once more, and so on (.Lcl_fewer).
+# As long as one is in the frame the pointer has a register all the way round (carry_base).
+#
 # carry_on is cleared by all that ends a block or has a program's code run: wait_write,
 # TAIL_FLOW, an immediate word, the end of a typed line, copy_word. Code that something else
 # lays down moves the code pointer away from carry_at.
@@ -11493,6 +11550,9 @@ compile_loop_end:
 .equ CARRY_MAX,  64                 # more than this in a body, and it is not noted
 .equ CARRY_DEEP, 6                  # the deepest cell that is carried: the queue has room
                                     #   for one more
+.equ CARRY_CELLS, 5                 # so many cells of the stack are loaded for it, at most
+.equ NOTE_FETCH, 0x40               # noted in place of a type: a reference to a local...
+.equ NOTE_STORE, 0x80               # ...and a `to`. The value is the local's number
 
 # carry_note — RAX, RDX: a primitive's xt and header.
 # carry_note_item — RAX, RCX: an item's value and type.  Change no register but the flags.
@@ -11620,16 +11680,301 @@ carry_replay:
     mov (%rbx), %rax
     mov 8(%rbx), %rdx
     add $16, %rbx
+    xor %ecx, %ecx
+    test %rbp, %rbp
+    jz 5f
+    cmpq $NOTE_STORE, 8(%rbx)
+    sete %cl
+5:  mov %rcx, carry_to(%rip)
     cmp $1 << (WAIT_REG_AT + 4), %rdx       # a type, or the address of a header?
     jb 2f
     xor %esi, %esi
     call lay_known_word
     jmp 1b
 2:  mov %rdx, %rcx
+    test $NOTE_FETCH + NOTE_STORE, %cl
+    jnz 4f
     call push_item
+    jmp 1b
+4:  call carry_local
     jmp 1b
 3:  pop %rbp
     pop %rbx
+    ret
+
+# carry_local — in carry_replay: a reference to local RAX or a `to`, as ECX says. RBX = what is
+# noted behind it, and RBP = how much that is.  Clobbers all but RBX, RBP, R12, R14, R15.
+carry_local:
+    push %rcx
+    call wait_flag                  # it may want a register: before one gets free
+    lea carry_number(%rip), %rcx
+    lea wait_items(%rip), %rdi
+    xor %edx, %edx
+1:  cmp carry_locals(%rip), %rdx
+    jae 7f
+    sub $16, %rdi                   # RDI = where its item is
+    cmp %al, (%rcx,%rdx)
+    je 2f
+    inc %edx
+    jmp 1b
+2:  pop %rcx
+    cmp $NOTE_STORE, %ecx
+    je 5f
+    # If the next thing it is used for is a `to`, this reference has the last use of the
+    # value, and may have its register.
+    mov %rbx, %rsi
+    mov %rbp, %rdx
+3:  dec %rdx
+    js 4f
+    mov 8(%rsi), %rcx
+    add $16, %rsi
+    cmp $NOTE_STORE, %rcx
+    je 1f
+    cmp $NOTE_FETCH, %rcx
+    jne 3b
+1:  cmp %rax, -16(%rsi)
+    jne 3b
+    cmp $NOTE_STORE, %rcx
+    jne 4f
+    mov (%rdi), %rax
+    mov 8(%rdi), %rcx
+    movq $0, (%rdi)                 # nothing, until then: a number has no register
+    movq $WAIT_NUMBER, 8(%rdi)
+    jmp push_item
+4:  mov (%rdi), %rax
+    mov 8(%rdi), %rcx
+    jmp push_item
+5:  push %rbx
+    push %rbp
+    push %rdi
+    call wait_room
+    mov $1, %ecx
+    mov $-1, %rdx
+    call depth_step
+    jae 6f
+    call lay_late
+    call lay_probe
+6:  mov $1, %ecx
+    call operands
+    pop %rdi
+    movups (%rbx), %xmm0
+    movups %xmm0, (%rdi)
+    decq wait_count(%rip)
+    DEPTH_MARK
+    pop %rbp
+    pop %rbx
+    ret
+7:  pop %rcx                        # it is in the frame
+    cmp $NOTE_STORE, %ecx
+    je lay_local_store
+    jmp lay_local_fetch
+
+# carry_choose — which locals the body uses: carry_total = how many, carry_number = the number
+# of each, the one that is used most first, and of two the one that came to it first. In
+# carry_first bit n is set if local n is read before the first `to`, and in carry_set if there
+# is a `to`.  Changes no register but the flags.
+carry_choose:
+    push %rax
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    movq $0, carry_total(%rip)
+    movq $0, carry_first(%rip)
+    movq $0, carry_set(%rip)
+    lea carry_number(%rip), %rdi
+    lea carry_uses(%rip), %r8
+    lea carry_items(%rip), %rsi
+    mov carry_count(%rip), %r9
+1:  dec %r9
+    js 9f
+    mov (%rsi), %rax
+    mov 8(%rsi), %rdx
+    add $16, %rsi
+    cmp $NOTE_FETCH, %rdx
+    je 2f
+    cmp $NOTE_STORE, %rdx
+    jne 1b
+    bts %rax, carry_set(%rip)
+2:  xor %ecx, %ecx
+3:  cmp carry_total(%rip), %rcx
+    je 4f
+    cmp %al, (%rdi,%rcx)
+    je 5f
+    inc %ecx
+    jmp 3b
+4:  incq carry_total(%rip)
+    movb %al, (%rdi,%rcx)
+    movb $0, (%r8,%rcx)
+    cmp $NOTE_FETCH, %rdx
+    jne 5f
+    bts %rax, carry_first(%rip)
+5:  incb (%r8,%rcx)
+6:  test %ecx, %ecx                 # it goes in front of those that are used less
+    jz 1b
+    movb (%r8,%rcx), %al
+    cmp %al, -1(%r8,%rcx)
+    jae 1b
+    xchgb %al, -1(%r8,%rcx)
+    movb %al, (%r8,%rcx)
+    movb (%rdi,%rcx), %al
+    xchgb %al, -1(%rdi,%rcx)
+    movb %al, (%rdi,%rcx)
+    dec %ecx
+    jmp 6b
+9:  pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rax
+    ret
+
+# carry_enter — in front of the loop: the pointer, and the locals that are read before they are
+# changed. EDI = the registers that are free, a bit each. Each local gets its item. Returns the
+# carry flag if there are too few registers.
+# Clobbers RAX, RCX, RDX, RSI, R8, R9, R11.
+carry_enter:
+    movq $0, carry_base(%rip)
+    mov carry_want(%rip), %rcx
+    xor %r9d, %r9d                  # RAX has the pointer if that is all it is for
+    cmp carry_total(%rip), %rcx
+    je 1f
+    bsf %edi, %r9d
+    btr %r9d, %edi
+    mov %r9, carry_base(%rip)
+    jmp 2f
+1:  cmpq $0, carry_first(%rip)
+    je 3f
+2:  lea lp_load_tmpl(%rip), %r8
+    call lay_lp
+3:  lea wait_items(%rip), %rsi
+    xor %edx, %edx
+4:  cmp carry_want(%rip), %rdx
+    jae 6f
+    sub $16, %rsi
+    lea carry_number(%rip), %rcx
+    movzbl (%rcx,%rdx), %eax
+    xor %r9d, %r9d                  # none, until there is a `to`
+    bt %rax, carry_first(%rip)
+    jnc 5f
+    bsf %edi, %r9d
+    jz 8f
+    btr %r9d, %edi
+    push %rdx
+    shl $3, %eax
+    mov carry_base(%rip), %r11
+    mov $0x8B + OP_W, %edx          # mov n(base), reg
+    call lay_rb
+    pop %rdx
+5:  lea carry_local_homes(%rip), %rcx
+    movb %r9b, (%rcx,%rdx)
+    movq $0, (%rsi)
+    shl $WAIT_REG_AT, %r9d
+    jz 7f
+    or $WAIT_REG, %r9d
+7:  mov %r9, 8(%rsi)
+    inc %edx
+    jmp 4b
+6:  mov %rdx, carry_locals(%rip)
+    mov %rdx, wait_held(%rip)
+    clc
+    ret
+8:  stc
+    ret
+
+# carry_settle — at the end of the body: a register for each local that had none at the head, to
+# be in when the loop is over. That is the one it is in, unless that is the place of another,
+# or else one that is free. `jnz` if there is none.  Clobbers all but RBX, RBP, R12-R15.
+carry_settle:
+    call regs_used
+    lea carry_homes(%rip), %rsi     # EDI = the registers that belong to something
+    mov $1 << 14, %edi
+    mov $MAX_WAITING, %ecx
+1:  movzbl -1(%rsi,%rcx), %eax
+    bts %eax, %edi
+    dec %ecx
+    jnz 1b
+    lea carry_local_homes(%rip), %rsi
+    mov carry_locals(%rip), %rcx
+2:  dec %rcx
+    js 3f
+    movzbl (%rsi,%rcx), %eax
+    bts %eax, %edi
+    jmp 2b
+3:  or %edi, %r8d                   # R8 = those, and the ones in use
+    lea wait_items(%rip), %rdx
+    xor %ecx, %ecx
+4:  cmp carry_locals(%rip), %rcx
+    je 8f
+    sub $16, %rdx
+    cmpb $0, (%rsi,%rcx)
+    jne 7f
+    mov 8(%rdx), %rax
+    testb $WAIT_REG + WAIT_CELL, %al
+    jz 5f
+    shr $WAIT_REG_AT, %eax
+    jz 5f
+    bt %eax, %edi
+    jnc 6f
+5:  mov %r8d, %eax
+    not %eax
+    and $ITEM_REGS, %eax
+    jz 9f
+    bsf %eax, %eax
+6:  bts %eax, %edi
+    bts %eax, %r8d
+    movb %al, (%rsi,%rcx)
+7:  inc %ecx
+    jmp 4b
+8:  xor %eax, %eax
+    ret
+9:  test %rsp, %rsp
+    ret
+
+# carry_leave — behind the loop: each local that `to` has changed goes to the frame.
+# Clobbers RAX, RCX, RDX, RSI, RDI, R8, R9, R11.
+carry_leave:
+    mov carry_base(%rip), %rdi      # not 0: the pointer is in register RDI, or else in RAX
+    xor %esi, %esi
+1:  cmp carry_locals(%rip), %rsi
+    je 4f
+    lea carry_number(%rip), %rcx
+    movzbl (%rcx,%rsi), %eax
+    bt %rax, carry_set(%rip)
+    jnc 3f
+    test %rdi, %rdi
+    jnz 2f
+    xor %r9d, %r9d
+    lea lp_load_tmpl(%rip), %r8
+    call lay_lp                     # once for all of them
+    mov $-1, %rdi
+2:  lea carry_local_homes(%rip), %rcx
+    movzbl (%rcx,%rsi), %r9d
+    shl $3, %eax
+    mov carry_base(%rip), %r11
+    mov $0x89 + OP_W, %edx          # mov reg, n(base)
+    call lay_rb
+3:  inc %esi
+    jmp 1b
+4:  ret
+
+# carry_local_home — `je` if register R9 is the one that a local has all through the loop.
+# Changes no register but the flags.
+carry_local_home:
+    push %rcx
+    push %rsi
+    lea carry_local_homes(%rip), %rsi
+    mov carry_locals(%rip), %rcx
+1:  dec %rcx
+    js 2f
+    cmpb %r9b, (%rsi,%rcx)
+    jne 1b
+2:  pop %rsi                        # DEC and CMP have left JNE for none
+    pop %rcx
     ret
 
 # carry_scan — what the body leaves of the RCX cells and the top that it has taken: R9 = the
@@ -11657,11 +12002,16 @@ carry_scan:
     jmp 1b
 4:  ret
 
-# carry_home — R9 = the register that item ESI of the queue has at the head of the loop, or 0 if
-# it stays in its cell.  Clobbers RCX.
+# carry_home — R9 = the register that item ESI of all (items_all) has at the head of the loop, or
+# 0 if it stays in its cell, and that is RCX. The locals come first.
 carry_home:
-    mov wait_count(%rip), %rcx
+    mov carry_locals(%rip), %rcx
     sub %rsi, %rcx
+    jbe 2f
+    lea carry_local_homes-1(%rip), %r9
+    movzbl (%r9,%rcx), %r9d
+    ret
+2:  add wait_count(%rip), %rcx
     dec %rcx
     mov $14, %r9d
     jz 1f
@@ -11669,12 +12019,12 @@ carry_home:
     movzbl (%r9,%rcx), %r9d
 1:  ret
 
-# carry_wanted — `jnz` if an item of those in EDI, but not number ESI, is in register R9.
-# Clobbers RAX, RCX, R8.
+# carry_wanted — `jnz` if an item of those in EDI, but not number ESI, is in register R9. RBX =
+# where the first of all is.  Clobbers RAX, RCX, R8.
 carry_wanted:
-    lea wait_items(%rip), %r8
+    mov %rbx, %r8
     xor %ecx, %ecx
-1:  cmp wait_count(%rip), %rcx
+1:  cmp carry_end(%rip), %rcx
     je 3f
     cmp %esi, %ecx
     je 2f
@@ -11697,12 +12047,14 @@ carry_wanted:
 # carry_back — each item goes to the register it had at the head of the loop. What others are still
 # to be read from is not written. If that holds up all that are left they go round in circles:
 # then the register that one of them goes to is copied to RDX, for those that want it.
-# `jnz` if one has to go to a cell.  Clobbers all but R12, R14, R15.
+# `jnz` if one has to go to a cell. The locals are among them.  Clobbers all but R12, R14, R15.
 carry_back:
-    lea wait_items(%rip), %rbx
+    call items_all
+    mov %r11, %rbx
+    mov %rcx, carry_end(%rip)
     xor %edi, %edi                  # those that are still to go
     xor %esi, %esi
-1:  cmp wait_count(%rip), %rsi
+1:  cmp carry_end(%rip), %rsi
     jae 4f
     call item_at
     call carry_home
@@ -11736,7 +12088,7 @@ carry_back:
     call lay_to
     btr %esi, %edi
 6:  inc %esi
-    cmp wait_count(%rip), %rsi
+    cmp carry_end(%rip), %rsi
     jb 5b
     cmp %edi, %ebp
     jne 4b
@@ -11759,12 +12111,12 @@ carry_back:
     jne 8f
     movb $2, 9(%r11)                # bits 8-15 of its type
 8:  inc %esi
-    cmp wait_count(%rip), %rsi
+    cmp carry_end(%rip), %rsi
     jb 7b
     jmp 4b
 9:  test %edi, %edi                 # none are left, or it stopped at one
     jnz 1f
-    cmp wait_count(%rip), %rsi
+    cmp carry_end(%rip), %rsi
     jae 2f
     test %rsp, %rsp
 1:  ret
@@ -11798,6 +12150,7 @@ carry_loop:
     js .Lcl_no
     cmp wait_taken(%rip), %rcx
     jne .Lcl_no
+    call carry_choose
     call carry_scan                 # RSI = what is changed
     mov %rcx, %rbx
     cmpq $0, (%rsp)
@@ -11809,7 +12162,8 @@ carry_loop:
 1:  cmpq $WAIT_NUMBER, 8(%r9)
     je 2f
     jmp 3f
-2:  test %rcx, %rcx                 # nothing on the stack has to do with it
+2:  mov carry_total(%rip), %rax     # nothing on the stack has to do with it, and no local
+    or %rcx, %rax
     jz .Lcl_no
 3:  cmpq $0, carry_seen(%rip)
     jne 4f
@@ -11839,11 +12193,20 @@ carry_loop:
     cmovb %rax, %rbx
 6:  cmp $CARRY_DEEP + 1, %rbx
     ja .Lcl_no
-    mov %rdx, %rbp                  # RBP = the cells to load
     popcnt %rdx, %rax
-    cmp $6, %rax                    # so many registers are there
-    jae .Lcl_no
+    cmp $CARRY_CELLS, %rax
+    ja .Lcl_no
+    mov %rbx, carry_begins(%rip)
+    mov %rdx, carry_load(%rip)
+    mov carry_total(%rip), %rax
+    mov $CARRY_LOCALS, %ecx
+    cmp %rcx, %rax
+    cmova %rcx, %rax
+    mov %rax, carry_want(%rip)
 
+.Lcl_try:                           # with carry_want of the locals in registers
+    mov carry_begins(%rip), %rbx
+    mov carry_load(%rip), %rbp      # RBP = the cells to load
     call wait_forget
     mov carry_head(%rip), %r13
     call wait_room
@@ -11877,7 +12240,13 @@ carry_loop:
 3:  xor %eax, %eax
     mov $WAIT_TOP, %ecx
     jmp 2b
-4:  mov carry_sure(%rip), %rax
+4:  cmpq $0, carry_total(%rip)
+    je 5f
+    call carry_enter
+    jc .Lcl_fewer
+    mov carry_base(%rip), %rax
+    mov %rax, local_reg(%rip)
+5:  mov carry_sure(%rip), %rax
     mov %rax, depth_known(%rip)
     DEPTH_MARK
     mov %r13, carry_at(%rip)        # where the loop goes back to
@@ -11888,10 +12257,21 @@ carry_loop:
     mov wait_count(%rip), %rax
     sub (%rsp), %rax
     cmp %rax, wait_taken(%rip)
-    jne .Lcl_undo
+    jne .Lcl_fewer
     cmpq $CARRY_LAY, carry_on(%rip) # was it written out on the way, for want of registers?
-    jne .Lcl_undo
-    mov %rax, wait_count(%rip)
+    jne .Lcl_fewer
+    mov carry_locals(%rip), %rcx
+    jrcxz 1f
+    push %rax
+    call carry_settle
+    pop %rax
+    jnz .Lcl_fewer
+1:  mov local_reg(%rip), %rcx       # is the pointer where the next round has it?
+    cmpq $0, carry_total(%rip)
+    je 1f
+    cmp carry_base(%rip), %rcx
+    jne .Lcl_fewer
+1:  mov %rax, wait_count(%rip)
 
     # The step stays where it is if nothing is written there, or goes to RCX. RBP = its item
     shl $4, %rax
@@ -11922,7 +12302,7 @@ carry_loop:
 3:  push %rbp
     call carry_back
     pop %rbp
-    jnz .Lcl_undo
+    jnz .Lcl_fewer
     cmpq $0, (%rsp)
     mov $1, %ecx
     je 1f
@@ -11950,7 +12330,8 @@ carry_loop:
     mov $0x89 + OP_W, %edx          # mov reg, cell
     call lay_cell
     jmp 3b
-4:  movw $UNLOOP_CODE, (%r13)
+4:  call carry_leave
+    movw $UNLOOP_CODE, (%r13)
     add $2, %r13
     call wait_forget
     mov $-1, %rsi
@@ -11960,6 +12341,9 @@ carry_loop:
     stc
     ret
 
+.Lcl_fewer:                         # one local less, if there are any
+    decq carry_want(%rip)
+    jns .Lcl_try
 .Lcl_undo:                          # as it was: the same again, from the same start
     call wait_forget
     movq $0, depth_at(%rip)
@@ -11987,11 +12371,13 @@ carry_probe:
 1:  ret
 
 # carry_kept — `jz` if register R10 is as it is now when all the items are back in theirs.
-# Clobbers RCX, RSI, R8, R9.
+# Clobbers RAX, RCX, RSI, R8, R9, R11.
 carry_kept:
+    call items_all
+    mov %r11, %r8
+    mov %rcx, %rax
     xor %esi, %esi
-    lea wait_items(%rip), %r8
-1:  cmp wait_count(%rip), %rsi
+1:  cmp %rax, %rsi
     jae 3f
     call carry_home
     cmp %r9d, %r10d
@@ -12775,7 +13161,7 @@ wait_direct:                        # true: the interpreter itself is running a
 .global wait_held
 wait_held:                          # how many items >R has taken and R> has not. They end
     .space 8                        #   where wait_items begins, the last one first
-    .space MAX_HELD * 16
+    .space (MAX_HELD + CARRY_LOCALS) * 16
 .global wait_items
 wait_items:                         # each its value and its type, oldest first
     .space (MAX_WAITING + 4) * 16   #   and room for what one word adds or pulls
@@ -12819,6 +13205,33 @@ carry_changed:                      # bit n set: it leaves another item there
     .space 8
 carry_homes:                        # the register of cell n between two rounds, or 0
     .space MAX_WAITING + 8
+carry_end:                          # how many items carry_back has to do with
+    .space 8
+carry_begins:                       # how many items are in the queue at the head...
+    .space 8
+carry_load:                         # ...and bit n set: cell n is loaded for that
+    .space 8
+# The locals of that loop (carry_choose), and the ones that are in registers
+carry_total:                        # how many the body uses
+    .space 8
+carry_want:                         # how many of them are to be in registers
+    .space 8
+carry_locals:                       # how many of what wait_held counts are locals
+    .space 8
+carry_first:                        # bit n set: local n is read before it is changed
+    .space 8
+carry_set:                          # bit n set: it is changed
+    .space 8
+carry_to:                           # true: what is noted next is a `to`
+    .space 8
+carry_base:                         # the register of the pointer in the loop, or 0
+    .space 8
+carry_number:                       # which local each of them is
+    .space LOCALS_MAX
+carry_uses:                         # how often it is used
+    .space LOCALS_MAX
+carry_local_homes:                  # the register it has between two rounds, or 0
+    .space CARRY_LOCALS
 carry_count:                        # how many things are noted
     .space 8
 carry_items:                        # a primitive's xt and its header, or an item that
