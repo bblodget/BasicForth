@@ -1338,6 +1338,87 @@ difference. On x86-64 four guards in the new code were caught by no test
 when broken on purpose. The ARM64 step wrote tests for two of them, and
 argues that no program can reach the other two (`docs/TODO.md`).
 
+### 26. A Hashed Dictionary
+
+This one is about loading, not running. A profile on 2026-12-26 put 90%
+of start-up in `forth_find` on both machines: `core.fs` is 788 words on
+top of some 270 built in, and each name in its source was looked up by a
+walk from the newest word down. The name filter of 2026-12-14 would
+have taken out only the lookups that find nothing.
+
+- **256 chains.** A word is in one of them by a hash of its name: the
+  length, then times 33 plus the character for each character, with bit
+  5 set so that the case of a letter does not count. A lookup walks one
+  chain, newest first, and compares as before.
+- **The link of the chain is in front of the header,** 8 bytes more a
+  word. Every offset from a header's address stays, so `core.fs` and
+  the tools read headers as they did.
+- **The list stays.** `words`, `marker` and whatever goes through all
+  words walk it from the newest word. Each rollback takes out of the
+  chains what it takes off the list: headers are built at rising
+  addresses and a chain has its newest first, so a chain is cut from
+  its start down to the first header below the mark.
+- **A chain holds 4 headers on average after start-up and 10 at most,**
+  and 8 and 15 with all 16 libraries loaded.
+- **One word of `core.fs` changed:** a walk of the list in Forth that
+  looked a header up by name now asks the chains.
+
+Wall time, the mean of 10 runs, three sets of each build in turn, and
+after it the share of user-mode cycles in the lookup:
+
+| | Laptop before | after | Pi 400 before | after |
+|---|---|---|---|---|
+| start, then `bye` | 11.6 ms | 2.2 ms | 52 ms | 7.1 ms |
+| start and all 16 libraries | 55 ms | 4.4 ms | 290 ms | 28 ms |
+| start and the two font files | 27.7 ms | 2.6 ms | 140 ms | 9.0 ms |
+| in the lookup, at start | 92% | about 29% | 91% | about 15% |
+
+The suite's start-up row, which is user CPU time, went from 10.2 ms to
+1.7 on the laptop and from 52 to 6.3 on the Pi.
+
+| Laptop, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 19.1 | 9.1 | 0.53 | 11.2 | 3.3 | 11.7 | 89 |
+| After | 20.6 | 9.2 | 0.49 | 13.3 | 3.8 | 12.2 | 88 |
+
+| Pi 400, ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Before | 78 | 71 | 2.6 | 104 | 22 | 61 | 410 |
+| After | 77 | 71 | 2.0 | 100 | 23 | 61 | 406 |
+
+Medians of three runs of each build in turn.
+
+- **The programs compile to the same instructions,** 112 bytes lower on
+  x86-64 and 92 on ARM64, which is what the one changed word of
+  `core.fs` lost. The scoreboard has no row for this step.
+- **`bubble` on the laptop is the address again.** Run 60 times in one
+  process it took 0.66 s before and 0.77 after. With one empty word
+  defined in front of the program, which moves it 16 bytes up, it took
+  0.66 after as well.
+- **The Pi's rows did not move.**
+- **Headers take 45,328 bytes after start-up, were 39,024.** The
+  compiler is 160 bytes longer on x86-64 and 208 on ARM64, and the
+  built-in headers 2192 bytes.
+- **`find` in a worker thread works.** It hung on x86-64 and faulted on
+  ARM64: a worker has no register that holds the newest word, and the
+  chains are not reached through one.
+- **ARM64 needed one more thing.** `>r` there writes 8 of its 16 bytes.
+  A word that leaves an item on the return stack returns to what the
+  other 8 held, and the tests expect that to be reported as a fault.
+  It was one only by what the old `find`, with its four saved pairs,
+  had left on the stack. The new one stores zeros there on purpose;
+  `>r` storing a zero itself is on the list.
+
+The worker wrote 29 tests and broke the lookup ten ways to see them
+fail, and compared the new lookup with the old walks, kept beside it in
+a scratch build, for every name in the dictionary as stored and in
+upper case and for 5000 random names: no difference on either
+architecture. The conductor ran a script of 129 lines of definitions,
+markers, given-up definitions and lookups through the build before and
+the build after on both machines, with the optimizations on and off:
+the same output but for one address. With the cut of the chains taken
+out, that script's output differs from its first lines on.
+
 ## Still Open
 
 - **`?dup`, `2>r`, `2r>` and `2r@` end a block.**

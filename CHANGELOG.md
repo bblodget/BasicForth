@@ -33,6 +33,37 @@ architectures do this.
   `leave`, `unloop`, a local or `j` in its body compiles as before, and
   so does every loop with `BASICFORTH_OPTIMIZE=0`.
 
+### Changed: a name is looked up in one of 256 chains
+
+`find`, the interpreter, `'`, `to`, `is` and `see` no longer walk the
+whole dictionary for a name. Each word is in one of 256 chains as well,
+picked by a hash of its name, and a lookup walks only that chain.
+
+- **Starting and loading are faster.** Wall time, the mean of 10 runs:
+
+  | | Laptop, before | after | Pi 400, before | after |
+  |---|---|---|---|---|
+  | start, then `bye` | 11.6 ms | 2.2 ms | 52 ms | 7.1 ms |
+  | start and all 16 libraries | 55 ms | 4.4 ms | 290 ms | 28 ms |
+  | start and the two font files | 27.7 ms | 2.6 ms | 140 ms | 9.0 ms |
+
+- **What is found is the same:** the newest word of a name, in any
+  case of its letters, and never a word that is still being defined.
+  `words` and `marker` go by the list from the newest word, as
+  before, and that list has the same order.
+- **A header is 8 bytes longer.** The link of its chain is in front of
+  it, so every offset from a header's address is what it was. A header
+  with a name of up to 6 characters takes 48 bytes of the header region.
+- **Compiled code is the same.**
+- **New word:** `(find-nt) ( c-addr u -- nt | 0 )` gives the header a
+  name is found at.
+
+### Fixed: `find` in a worker thread
+
+A thread started with `thread` could not look a name up: `find` never
+came back on x86-64, and ended the thread with `invalid memory address`
+on ARM64. It finds what the main thread finds.
+
 ## v0.31.0 — 2026-12-26
 
 ### Changed: `>r`, `r>`, `pick` and the bounds of a loop stay in registers
