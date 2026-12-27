@@ -13404,12 +13404,9 @@ carry_loop:
     ADD X10, X10, #1
     STR X10, [X9]
     B 1b
-4:  ADR X9, carry_total
-    LDR X9, [X9]
-    CBZ X9, 5f
-    BL carry_enter
+4:  BL carry_enter
     B.NE .Lcl_fewer
-5:  ADR X9, lay_cell_at             // no load in the body is to become one with these
+    ADR X9, lay_cell_at             // no load in the body is to become one with these
     STR XZR, [X9]
     ADR X9, carry_sure
     LDR X10, [X9]
