@@ -3837,10 +3837,19 @@ lay_shift:
 1:  movb $0xD1, -2(%r13)            # by one place, and that is not in it
     ret
 
-# lay_late — the load that waits, if there is one.  Changes no register but the flags.
+# lay_late — the load that waits, if there is one. The locals pointer is as good behind it as
+# it was in front.  Changes no register but the flags.
 lay_late:
     cmpq $0, wait_late(%rip)
     je 1f
+    cmp %r13, depth_at(%rip)
+    jne 2f
+    cmpq $0, local_reg(%rip)
+    je 2f
+    call 2f
+    DEPTH_MARK
+1:  ret
+2:
     push %rax
     push %rcx
     push %rdx
@@ -3861,7 +3870,7 @@ lay_late:
     pop %rdx
     pop %rcx
     pop %rax
-1:  ret
+    ret
 
 # lay_probe — read the cell that is there only if there are ECX items, for the fault. With
 # the items that wait, and those that came off, that is not cell ECX.

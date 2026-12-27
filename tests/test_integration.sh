@@ -13148,8 +13148,14 @@ tj "after a loop"                          '5 0 do p loop p'   $((1 + tj_do))
 tj "a return that leave lands on"          '5 0 do p leave loop'  $((0 + tj_do))
 tj "exit in a loop, unlooped"              '5 0 do unloop p exit loop'  $((1 + tj_do))
 tj "exit in a loop, not unlooped"          '5 0 do p exit loop'  $((1 + tj_do))
-tj "one word with locals"                  '{: a :} a p'       1
-tj "exit and end with locals"              '{: a :} a if p exit then p'  2
+# With locals more than the way out is another with the switch off. So here it is on for both,
+# and the first calls a word that no jump goes to. The `[ ]` ends the block in both.
+tj_loc() {  # <name> <body, with ~ for that word> <ways out that are jumps>
+    assert_result "$1" "$tj_pre
+true (optimize) ! : t1 ${2//\~/r} ; (code-here) ' t1 - : t2 ${2//\~/p} ; (code-here) ' t2 - - unit / 100 + ."  "$((100 + $3))"
+}
+tj_loc "one word with locals"              '{: a :} a [ ] ~'   1
+tj_loc "exit and end with locals"          '{: a :} a if [ ] ~ exit then [ ] ~'  2
 tj "recurse at the end"                    'du if mi recurse then p'  1
 tj "recurse, in the word's last place"     'mi recurse'        1
 tj "recurse in a word that is not clean"   'r recurse'   0
@@ -14425,7 +14431,7 @@ section "Stack Items In Registers"
 
 # --- random phrases, with optimizations and without ---
 # tests/block_cases.py says what is in them. The seeds are fixed.
-for w in 'results 1500' 'deep 300' 'moves 700' 'faults 800' 'loops 1000' 'loopfaults 1000'; do
+for w in 'results 1500' 'deep 300' 'moves 700' 'faults 800' 'loops 1000' 'loopfaults 1000' 'locals 1500' 'localfaults 1000'; do
     # shellcheck disable=SC2086
     st_src=$(python3 "$REPO_ROOT/tests/block_cases.py" source $w)
     # shellcheck disable=SC2086
@@ -14739,6 +14745,162 @@ wcode '$4000000000000 + 14 rshift $1000000000 - swap dup * + 65536 >' \
      498b4708 498b37 480faff6 4c03f6 4981fe00000100 410f9fc6 450fb6f6 49f7de 4983c708" \
     "f940027f d2e0008a 8b0a0294 d34efe94 d2c0020a cb0a0294
      f940067f f8408661 9b017c21 8b010294 f140429f da9fd3f4"
+# =========================================================================
+section "Locals In a Block"
+# =========================================================================
+# A reference to a local is an item, `to` stores the newest item from where it is, and the
+# locals pointer stays in a register as long as nothing is called and no branch lands
+# (docs/Compiler.md, "Locals"). A program sees nothing of that. Each of these runs with the
+# switch as it is, and again with it turned the other way.
+lb() {  # <name> <lines> <what they print>
+    wx "locals: $1"  "$2"  "$3"
+    wx "...and with the switch turned"  "(optimize) @ 0= (optimize) !
+$2"  "$3"
+}
+lb_v='variable v 40 v !'
+lb "a reference has the value of its place"  ': t {: a :} a 5 to a a + ; 1 t .'  "6"
+lb "...also when it is under others"  ': t {: a b :} a b a 7 to a b a 9 to a a ; 1 2 t . . . . . .'  "9 7 2 1 2 1"
+lb "to twice"                 ': t {: a :} a 1+ to a a 2* to a a ; 4 t .'  "10"
+lb "to twice, with nothing in between"  ': t {: a :} 5 6 to a to a a ; 4 t .'  "5"
+lb "to from what is worked out, a number, an address and the stack"  "$lb_v
+: t {: a b :} a b + to a a . -5 to a a . 5000000000 to a a . v to a a @ . to b b . ; 9 3 4 t"  "7 -5 5000000000 40 9"
+lb "to a local that others were read from"  ': t {: a b :} a b to a to b a b ; 3 4 t . .'  "3 4"
+lb "+to"                      ': t {: a :} 3 +to a a dup +to a a ; 4 t . .'  "14 7"
+lb "with stack words"         ': t {: a b c :} a b c rot over - swap 2dup * nip a -rot tuck + ; 7 8 10 t . . . .'  "-33 -30 7 8"
+lb "with what the caller has" ': t {: a b :} over a + swap b - rot ; 1 2 3 4 t . . . depth .'  "1 -2 4 0"
+lb "from items in front of the declaration"  ': t dup 1+ 5 over 2* {: a b c d :} a b c d ; 3 t . . . . depth .'  "8 5 4 3 0"
+lb "...a load, an address, an index and a wide number"  "$lb_v
+: t v @ v 5000000000 {: a b c :} a . b @ . c . ; t : u 3 1 do i loop i 1+ {: a b :} a b ; "  "40 40 5000000000"
+lb "after |"                  ': t {: a | b c :} b c a to b b 1+ to c b c ; 6 t . . . .'  "7 6 0 0"
+lb "all after |, with items waiting"  ': t 8 9 {: | a b :} a b 3 to b b ; t . . . . . depth .'  "3 0 0 9 8 0"
+lb "| is 0 the second time as well"  ': t {: a | b :} b a to b ; 5 t . 6 t .'  "0 0"
+lb "none at all"              ': t 5 {: -- x :} 6 ; t . . depth .'  "6 5 0"
+lb "eight, read backwards"    ': t {: a b c d e f g h :} h g f e d c b a ; 1 2 3 4 5 6 7 8 t . . . . . . . . depth .'  "1 2 3 4 5 6 7 8 0"
+lb "eight, more of them than there are registers"  ': t {: a b c d e f g h :} a b c d e f g h a b c d e f g h
++ + + + + + + + + + + + + + + ; 1 2 3 4 5 6 7 8 t . depth .'  "72 0"
+lb "sixteen, all changed"     ': t {: a b c d e f g h | i2 j2 k l m n o p :} h to i2 g to j2 f to k e to l d to m c to n b to o a to p
+i2 j2 k l m n o p ; 1 2 3 4 5 6 7 8 t . . . . . . . . depth (lp@) (lp0@) = . .'  "1 2 3 4 5 6 7 8 -1 0"
+lb "sixteen, and exit after a call"  ': c ; : t {: a b c2 d e f g h | i2 j2 k l m n o p :} a c2 [ ] b 0= if exit then + ;
+1 2 3 4 5 6 7 8 t . 1 0 3 4 5 6 7 8 t . . (lp@) (lp0@) = . depth .'  "4 3 1 -1 0"
+lb "around calls"             ': c {: a b :} a b - to a a b * ; : t {: a b :} a b c a b swap c + a b ; 7 5 t . . .'  "5 7 -4"
+lb "a call that uses every register"  "$lb_v
+: c 1 2 3 v @ dup rot * swap - rot + + v @ over - drop 5 swap - drop ; : t {: a b :} a [ ] c b [ ] c a b + ; 7 5 t . . . depth ."  "12 5 7 0"
+lb "around a word that divides"  ': t {: a b :} a b / a b mod to a a b ; 17 5 t . . .'  "5 2 3"
+lb "around s>d um* and pick"  ': t {: a b :} a s>d b a um* b 2 pick a ; -1 5 t . . . . . . .'  "-1 -5 5 4 -5 -1 -1"
+lb "around . and emit"        ': t {: a :} a . a 60 + emit a 1+ to a a . ; 6 t'  "6 B7"
+lb "around if else then"      ': t {: a b :} a b < if a 1+ to a a else b 1+ to b b then a b ; 1 5 t . . . 5 1 t . . .'  "5 2 2 2 5 2"
+lb "the arm that is skipped had the pointer"  ': t {: a :} dup if drop 5 to a then a ; 0 7 t . . 1 7 t .'  "7 0 5"
+lb "a flag that waits in front of a reference"  ': t {: a b :} a b < a b = 0= a 0< b ; 3 5 t . . . .'  "5 0 -1 -1"
+lb "a flag that waits in front of to"  ': t {: a b :} a b < to a a 5 b < to b b ; 3 5 t . .'  "0 -1"
+lb "a comparison of two, for a branch"  ': t {: n lo hi :} n lo < if lo exit then n hi > if hi exit then n ; 5 0 10 t . 99 0 10 t . -3 0 10 t .'  "5 10 0"
+lb "in a do loop"             ': t 0 {: n acc :} n 0 do i i * acc + to acc loop acc ; 100 t . 0 t .'  "328350 0"
+lb "in a do loop that would be carried round"  ': t {: a :} 5 0 do swap a + swap 1+ loop ; 1 2 10 t . .'  "7 51"
+lb "to in one that would be"  ': t {: a :} 5 0 do 1+ dup to a loop a ; 1 10 t . .'  "6 6"
+lb "in front of one that is carried round, and behind it"  ': t {: a :} a 5 0 do swap 1+ loop a ; 1 10 t . . .'  "10 4 12"
+lb "in a nest of loops"       ': t {: n | s :} n 0 do n 0 do s j n * i + + to s loop loop s ; 4 t .'  "120"
+lb "for the bounds and the step"  ': t {: a b c :} b a do i . c +loop ; 1 10 3 t'  "1 4 7"
+lb "in a begin loop"          ': t {: n | s :} begin n while s n + to s n 1- to n repeat s ; 10 t .'  "55"
+lb "in begin and until, read in front of it"  ': t {: a :} a begin a 1- to a a 0= until a ; 5 t . .'  "0 5"
+lb "leave and unloop"         ': t {: n :} 10 0 do i n = if leave then i . loop n 10 0 do i n = if unloop n exit then loop 99 ; 3 t . . 20 t . .'  "0 1 2 3 3 0 1 2 3 4 5 6 7 8 9 99 20"
+lb "case"                     ': t {: a :} a case 1 of a 10 + endof 2 of 7 to a a endof a swap endcase ; 1 t . 2 t . 3 t .'  "11 7 3"
+lb "exit, and what comes after it"  ': t {: a b :} a if b to a a exit then b 1+ to b b a ; 1 5 t . 0 5 t . . (lp@) (lp0@) = .'  "5 0 6 -1"
+lb "recurse"                  ': t {: n :} n 2 < if n exit then n 1- recurse n 2 - recurse + ; 20 t . (lp@) (lp0@) = .'  "6765 -1"
+lb "recurse exit"             ': t {: n acc :} n 0= if acc exit then n 1- acc n + recurse exit ; 1000 0 t . (lp@) (lp0@) = .'  "500500 -1"
+lb "recurse at the end"       ': t {: n acc :} n if n 1- acc n + recurse else acc then ; 100 0 t . (lp@) (lp0@) = .'  "5050 -1"
+lb "a call in the last place takes what the locals had"  ': c {: x y :} x y - ; : t {: a b :} b a c ; 3 10 t . (lp@) (lp0@) = .'  "7 -1"
+lb "on the return stack"      ': t {: a b :} a >r b >r 5 to a a r> r> ; 1 2 t . . . : u {: a :} a >r [ ] r@ a 1+ to a a r> ; 3 u . . .'  "1 2 5 3 4 3"
+lb "throw across frames"      ': b {: x :} x 1+ to x x throw ; : t {: a :} a 1+ to a a ['\''] b catch a (lp@) 1+ 1- ; 4 t (lp0@) = . . . drop (lp@) (lp0@) = .'  "0 5 6 -1"
+lb "throw in a loop, caught in the same word each round"  ': b {: x y :} x 2 mod throw y ; : t {: n | s :} n 0 do i 5 ['\''] b catch if 2drop else s + to s then loop s ; 10 t . (lp@) (lp0@) = .'  "25 -1"
+lb "a fault behind to: what is stored in front of it"  "$lb_v
+: t {: a :} a 1+ to a a v ! 0 @ a v ! ; 6 t
+v @ . (lp@) (lp0@) = . depth ."  "invalid memory address 7 -1 0"
+lb "an underflow in the middle"  "$lb_v
+: t {: a :} a v ! 3 to a a v +! drop 9 v ! ; 6 t
+v @ . (lp@) (lp0@) = . depth ."  "stack underflow 9 -1 0"
+lb "an underflow at to"       "$lb_v
+: t {: a :} 1 v ! to a 2 v ! ; 6 t
+v @ . (lp@) (lp0@) = ."  "stack underflow 1 -1"
+lb "an underflow at the declaration"  "$lb_v
+: t 1 v ! {: a b c :} 2 v ! ; 6 7 t
+v @ . (lp@) (lp0@) = ."  "stack underflow 1 -1"
+lb "...of a word that has some of them"  "$lb_v
+: t 1 v ! 5 6 {: a b c :} 2 v ! ; t
+v @ . (lp@) (lp0@) = . 4 t v @ . depth ."  "stack underflow 1 -1 2 0"
+lb "an underflow in a word after them"  ': t {: a b :} a b + + + ; 1 2 3 t
+depth . : u {: a :} a a ; 4 u . .'  "stack underflow 0 4 4"
+lb "locals stack overflow"    ': t {: a :} a 1+ recurse 1+ ; 1 t
+(lp@) (lp0@) = . : u {: a :} a ; 4 u .'  "locals stack overflow -1 4"
+lb "a line with an error in it leaves nothing for the next"  ': bad {: a b :} a b nosuchword
+: t {: b a :} a b - ; 1 9 t . depth .'  "? nosuchword 8 0"
+lb "a program that runs the declaration"  ': m postpone {: 5 postpone literal ; immediate : t 7 8 m a b :} a b - ; t . . depth .'  "-1 5 0"
+lb "a program that runs to"   ': m postpone to 5 postpone literal ; immediate : t {: a :} a 1+ m a a ; 7 t . . depth .'  "8 5 0"
+lb "a program that lays down the branches"  ': b, postpone begin ; immediate : u, postpone until ; immediate
+: t {: a :} a b, a 1- to a a 0= u, a ; 5 t . .'  "0 5"
+lb "evaluate, and lines at the prompt"  ': e s" a" evaluate ; immediate : t {: a b :} a
+b
++ to a
+e a
+; 4 5 t . .'  "9 9"
+lb ":noname"                  ':noname {: a b :} a b - to a a ; 9 4 rot execute .'  "5"
+wx "locals: the switch, turned in the middle"  ': t {: a b :} a [ 0 (optimize) ! ] b to a a + [ true (optimize) ! ] b a + + ; 1 2 t .'  "7"
+# In a file a block goes on from line to line.
+lb_dir="$(mktemp -d)"
+cat > "$lb_dir/l.fs" <<'EOT'
+: t ( n -- ) 5   {: a
+EOT
+cat > "$lb_dir/k.fs" <<'EOT'
+: t ( n -- n )  5
+  {: a b | c -- x :}      \ three of them
+  a b
+  +  to c   ( the sum )
+
+  c a
+  -
+  dup if to a else
+    drop then
+  a c * ;
+3 t . 4 t .
+EOT
+lb "the lines of a file"  "include $lb_dir/k.fs"  "40 45"
+wx "locals: a declaration with no end, with items in front of it"  "include $lb_dir/l.fs
+: t 6 ; t . depth ."  "{: has no closing :} 6 0"
+rm -rf "$lb_dir"
+# A worker has a locals stack of its own, and registers of its own.
+lb_thr=$(printf '%s\n' 'require threads.fs
+variable go1  variable a  variable b
+: step {: n k | s :} n k + to s s k * to n n s xor 1+ ;
+: runs {: at | s :} 100000 0 do s i step to s loop s at ! ;
+: work  1 go1 ! a runs ;
+: t  ['\''] work thread drop begin go1 @ until b runs join 2drop  a @ b @ = . a @ 0<> . ;
+t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
+hw_check "locals: a worker and this thread run the same block"  "$lb_thr"  "-1 -1"
+
+# --- what gets compiled, on x86-64 ---
+lb_dis() {  # <definition of t>, one instruction a line
+    run_forth "include $FORTH_LIB/disasm.fs
+true (optimize) !
+: f-juggle over + >r + r> * ;
+: t $1 ;
+dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | cut -f3
+}
+lb_shape() {  # <name> <definition of t> <instructions at most> <of them with %fs: at most>
+    local code n fs; code=$(lb_dis "$2"); n=$(grep -c . <<< "$code"); fs=$(grep -c '%fs:' <<< "$code")
+    local verdict=yes; [ "$n" -gt 1 ] && [ "$n" -le "$3" ] && [ "$fs" -le "$4" ] || verdict="no: $n and $fs"
+    hw_check "locals: $1 is at most $3 instructions, $4 of them for the pointer"  "$verdict"  "yes"
+}
+if [ $wk_arch = x86 ] && command -v objdump >/dev/null 2>&1; then
+    lb_shape "f-locals"  '{: a b c :} a b + b c + *'  20 3
+    lb_shape "twice"     '{: a b c :} a b c f-juggle  c b a f-juggle  +'  29 4
+    lb_shape "a to of a sum"  '{: a b :} a b + to a a'  16 3
+    lb_shape "what goes on behind an if"  '{: a :} a if 5 to a a . exit then a .'  24 5
+    lb_shape "a call in the last place"  '{: a :} a f-juggle'  9 3
+    # The load of a local is an instruction by itself. In one with the sum, `add mem, reg`, a
+    # loop that stores the sum again takes three times as long on some processors.
+    hw_check "locals: a sum in a loop: load, add, store" \
+        "$(lb_dis '0 {: n acc :} n 0 do i i * acc + to acc loop acc' | sed -n '/imul/,/jno/p' | awk '{print $1}' | tr '\n' ' ')" \
+        "imul mov mov add mov add jno "
+fi
+
 # =========================================================================
 section "Items Carried Round a Loop"
 # =========================================================================
