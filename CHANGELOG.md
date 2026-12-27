@@ -81,6 +81,31 @@ the loop. Both architectures do this.
   compiles the loop as before. Up to eight locals are kept; if the
   registers do not suffice, the ones used least stay in the frame.
 
+### Changed: a word with locals and no call or branch has no frame (x86-64)
+
+On x86-64, a definition that has no call, no branch and no loop between
+`{:` and `;` no longer builds a frame for its locals. Its arguments
+stay in the registers and stack cells they arrived in, and nothing is
+written to the locals stack. ARM64 still builds the frame.
+
+- **What it does to code:** `: f {: a b c :} a b + b c + * ;` is 7
+  instructions, where it was 20. The same word written with `over` and
+  `>r` is 8.
+- **What it does to time:** 100 million calls of it take 0.16 s on the
+  laptop, where they took 0.20; the juggled word takes 0.16.
+- **Results are the same,** and so are the messages and the stack
+  after a fault.
+- **A program that looks under the locals pointer can see a
+  difference.** After a fault in such a word that memory does not hold
+  its locals. The pointer itself is what it was. A chain of calls that
+  ends in such a word uses one frame less of the locals stack.
+- **Which words keep the frame:** one with a call, `if`, a loop,
+  `exit`, `+to`, `[ ]`, or a word that is compiled as a copy, such as
+  `/`, after `{:`; one with more than eight locals; one typed over
+  several lines at the prompt (in a file it may span lines); and any
+  word with `BASICFORTH_OPTIMIZE=0`. What comes in front of `{:` does
+  not matter.
+
 ### Changed: a name is looked up in one of 256 chains
 
 `find`, the interpreter, `'`, `to`, `is` and `see` no longer walk the

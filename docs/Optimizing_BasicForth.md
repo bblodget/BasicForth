@@ -1677,6 +1677,68 @@ needs them (`docs/TODO.md`). It ran 132,000 cases under qemu; the
 conductor ran 345,000 more on the Pi and the same words as on x86-64.
 No difference.
 
+### 29. Locals Without a Frame
+
+After steps 27 and 28 a word with locals still built a frame: fetch
+the pointer, move it, store it, store each argument, and undo that at
+the end. `f-locals` was 20 instructions on x86-64 and the same word
+with `over` and `>r` was 8.
+
+Inside one block the compiler knows where every item is, so the
+arguments of `{:` can stay where they came in. What stops that is a
+call or a branch: no word says what it does to the stack, so behind
+one the compiler cannot find a local by its depth, and the frame is
+how it finds it without knowing. So a definition that is one block
+from `{:` to `;` gets no frame:
+
+    : f-locals {: a b c :} a b + b c + * ;
+    mov  0x10(%r15),%rax         \ probe: are there three?
+    mov  0x8(%r15),%rsi          \ a b +
+    add  (%r15),%rsi
+    add  (%r15),%r14             \ b c +
+    imul %rsi,%r14               \ *
+    add  $0x10,%r15              \ two items fewer
+    ret
+
+- **It is known only at `;`.** The definition is compiled with its
+  frame and what comes after `{:` is noted, as the body of a loop is in
+  step 25. At `;`, if it all stayed one block, the compiler goes back
+  to `{:` and compiles the notes again with each local as an item.
+- **A local that is not read again has no register.** Its last
+  reference takes the item itself, and an argument nothing reads is
+  dropped.
+- **If the registers run out** it goes back once more and lays down
+  the frame as it was. That happened in 0.6% of the worker's random
+  cases.
+- **A call, a branch, a loop, `+to`, `[ ]` or a copied primitive such
+  as `/`** after `{:` keeps the frame, and the code is the same as
+  before, byte for byte.
+
+| Laptop, user seconds, 100 million calls | Before | After |
+|---|---|---|
+| `f-locals` | 0.20 | 0.16 |
+| `f-juggle` | 0.16 | 0.16 |
+| `twice`, which has two calls | 0.38 | 0.38 |
+| `sumsq`, 100 rounds, 3 million calls | 0.135 | 0.136 |
+
+Three runs of each build in turn, on one core; they spread by 0.003.
+
+- **A local now costs what the stack costs** in a word of this kind:
+  1.6 ns a call both ways.
+- **After a fault** in such a word the memory under the locals pointer
+  does not hold its locals. Nothing else differs.
+- **The engine grew by 576 bytes.**
+
+The worker broke the code 44 ways and its tests caught 42; the two
+left are guards older than this step (`docs/TODO.md`). It ran 400,000
+random cases and compared the code of 100,000 definitions that keep
+their frame with the build before: no difference. The conductor ran
+440,000 more cases on other seeds, 35 words and 10 faults of its own
+on both builds with optimizations on and off, and the gates on the
+laptop and the Pi. No difference.
+
+ARM64 has this step still to come.
+
 ## Still Open
 
 - **`?dup`, `2>r`, `2r>` and `2r@` end a block.**

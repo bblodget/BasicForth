@@ -140,6 +140,9 @@ block, saved on 2026-12-26, each from one run. No program or loop of the suite h
 `locals-loop-laptop.json` and `locals-loop-pi400.json` are the laptop and the Pi with the locals of a counted loop
 kept in registers, saved on 2026-12-26 and 2026-12-27, each from one run.
 
+`locals-noframe-laptop.json` is the laptop with no frame for the locals of a definition that is one block,
+saved on 2026-12-27 from one run.
+
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the
 machine being measured.
