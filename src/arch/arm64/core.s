@@ -204,6 +204,9 @@
     STP XZR, XZR, [X16, #16]
     STP XZR, XZR, [X16, #32]
     STP XZR, XZR, [X16, #48]
+    ADR X16, rs_note                // and rs_lost
+    STP XZR, XZR, [X16]
+    STR XZR, [X16, #16]             // rs_locals
     ADR X16, do_depth
     STR XZR, [X16]
     ADR X16, leave_count
@@ -218,7 +221,7 @@
     STR XZR, [X16]
     ADR X16, depth_at
     STR XZR, [X16]
-    ADR X16, local_reg              // and carry_on, carry_locals and carry_to
+    ADR X16, lay_local_at           // and carry_on, carry_locals and carry_to
     STP XZR, XZR, [X16]
     STP XZR, XZR, [X16, #16]
     ADR X16, body_kind              // and body_count
@@ -2265,6 +2268,16 @@ msg_is_local: .ascii "is: that name is a local, not a deferred word: "
 .equ msg_is_local_len, . - msg_is_local
 msg_does_locals: .ascii "does> cannot see the defining word's locals: "
 .equ msg_does_locals_len, . - msg_does_locals
+msg_rs_paths: .ascii "paths meet with unequal return stacks (this word has locals): "
+.equ msg_rs_paths_len, . - msg_rs_paths
+msg_rs_start: .ascii "the return stack is not as it was at the start of the word: "
+.equ msg_rs_start_len, . - msg_rs_start
+msg_rs_none: .ascii "nothing of this word's own on the return stack (it has locals): "
+.equ msg_rs_none_len, . - msg_rs_none
+msg_rs_left: .ascii "something left on the return stack (this word has locals): "
+.equ msg_rs_left_len, . - msg_rs_left
+msg_rs_many: .ascii "too much on the return stack (this word has locals): "
+.equ msg_rs_many_len, . - msg_rs_many
 msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
 msg_leave_full: .ascii "too many pending (limit 32): "   // the limit is MAX_LEAVES
@@ -2359,6 +2372,9 @@ compile_word:
 
 .global compile_ref
 compile_ref:
+    STP X29, X30, [SP, #-16]!
+    BL rs_check                     // keeps X0 and X1
+    LDP X29, X30, [SP], #16
     CBNZ X1, 1f
     ADR X9, tail_unclean            // an xt alone could be any word
     MOV X10, #1
@@ -2369,7 +2385,7 @@ compile_ref:
     LDP X29, X30, [SP], #16
     ADR X9, optimize
     LDR X9, [X9]
-    CBZ X9, compile_call
+    CBZ X9, 2f
     CMP X1, X22
     B.EQ .Lcref_call
     LDRB W9, [X1, #9]              // Flags2
@@ -2380,6 +2396,9 @@ compile_ref:
 .Lcref_call:
     STP X29, X30, [SP, #-16]!
     BL wait_flush                   // keeps X0
+    LDP X29, X30, [SP], #16
+2:  STP X29, X30, [SP, #-16]!
+    BL rs_count
     LDP X29, X30, [SP], #16
     B compile_call
 
@@ -2724,6 +2743,253 @@ body_keep:
     STR X12, [X9]
 2:  RET
 
+// ---------- What a definition has on the return stack ----------
+// The locals of a definition with a frame are on the return stack, under all that the
+// definition puts there after {: . So a reference has to know how much that is: rs_slots,
+// the slots of 16 bytes that the code laid down so far has pushed and not taken off again. An
+// item of >R has one to itself, and so has the pair of registers that a DO saves. It goes up
+// and down where that code is laid down: for the six words of rs_table (rs_count), for what
+// >R took and is pushed when the block is written out (lay_held), and for a DO. What >R took
+// and is still held is not in it, and is not on the return stack either.
+//
+// The count is for every way to a place, so all that meet there have to agree. A forward branch
+// has a note of it from when it is laid down until it is patched. The field for its offset may
+// have 19 bits, which is too few, so the whole word is the note and what the instruction is to
+// be (rs_put, rs_take). A CF_DEST has the note in the tag, above the lowest byte. Both go where
+// the address goes, in whatever order a program has them on the stack. A path that has ended
+// (RS_DEAD: behind EXIT, AGAIN, LEAVE and the jump of ELSE, REPEAT and ENDOF) does not count
+// where another goes on.
+//
+// It is kept in every definition, from `:` on, since {: needs to know. But only one with
+// locals (rs_locals) is refused if something is wrong with it: anything else may do what it
+// likes with the return stack. That is noted (rs_lost), and {: refuses then.
+//
+// What makes rs_note, and a note of it: rs_slots in bits 0-15, rs_unloops in 16-23, and
+.equ RS_DEAD_BIT, 24                // no way leads here
+.equ RS_DEAD,    1 << RS_DEAD_BIT
+.equ RS_BITS,    25
+.equ RS_LOOPS,   32                 // with more loops open than this, R> in the innermost
+                                    //   ones is not kept from what the loop saved
+.equ RS_MAX,     0x7000             // rs_slots stays within this, either way: it is 16 bits
+
+// rs_find — X9 = where in rs_table the primitive X0 is, or 0.  Clobbers X10.
+rs_find:
+    ADR X9, rs_table
+1:  LDR X10, [X9]
+    CBZ X10, 2f
+    CMP X10, X0
+    B.EQ 3f
+    ADD X9, X9, #16
+    B 1b
+2:  MOV X9, XZR
+3:  RET
+.section .data.rel.ro,"aw"
+.balign 8
+rs_table:                           // how many slots it puts there, and how many it needs
+    .quad forth_to_r
+    .word 1, 0
+    .quad forth_r_from
+    .word -1, 1
+    .quad forth_r_fetch
+    .word 0, 1
+    .quad forth_two_to_r
+    .word 2, 0
+    .quad forth_two_r_from
+    .word -2, 2
+    .quad forth_two_r_fetch
+    .word 0, 2
+    .quad 0
+.text
+
+// rs_count — a copy of the primitive X0 is laid down, or a call to it.  Clobbers X9, X10.
+rs_count:
+    STP X29, X30, [SP, #-16]!
+    BL rs_find
+    LDP X29, X30, [SP], #16
+    CBZ X9, 2f
+    LDRSW X10, [X9, #8]
+    // fall through
+
+// rs_step — the code laid down puts X10 more slots there, or takes that many off if it is
+// negative. The count has 16 bits, so it stays within RS_MAX: a word with locals that goes
+// past it is refused, and in any other the count is lost (rs_lost), which {: refuses. Where
+// no way leads the count is used for nothing, and stays as it is.  Clobbers X9, X10.
+rs_step:
+    ADR X9, rs_slots
+    LDRSH X9, [X9]
+    ADD X10, X10, X9
+    CMP X10, #RS_MAX
+    B.GT 1f
+    CMN X10, #RS_MAX
+    B.LT 1f
+    ADR X9, rs_slots
+    STRH W10, [X9]
+2:  RET
+1:  ADR X9, rs_note
+    LDR W10, [X9]
+    TBNZ W10, #RS_DEAD_BIT, 2b
+    MOV X10, #1
+    STR X10, [X9, #8]               // rs_lost
+    LDR X10, [X9, #16]              // rs_locals
+    CBNZ X10, rs_many
+    RET
+
+// rs_check — the program refers to the primitive X0. In a word with locals R> and the like
+// may take only what the word itself has put there, and in a loop only since the DO.
+// Clobbers X9-X13.
+rs_check:
+    ADR X9, rs_locals
+    LDR X9, [X9]
+    CBZ X9, 9f
+    ADR X9, rs_note
+    LDR W9, [X9]
+    TBNZ W9, #RS_DEAD_BIT, 9f
+    STP X29, X30, [SP, #-16]!
+    BL rs_find
+    LDP X29, X30, [SP], #16
+    CBZ X9, 9f
+    LDR W13, [X9, #12]
+    CBZ W13, 9f                     // X13 = how many it needs
+    ADR X9, rs_note
+    LDRSH X10, [X9]                 // rs_slots
+    LDRB W11, [X9, #2]              // rs_unloops
+    ADR X9, wait_held
+    LDR X9, [X9]
+    ADD X10, X10, X9                // X10 = what the program sees there
+    ADR X9, do_depth
+    LDR X9, [X9]
+    SUBS X11, X9, X11               // the loop it is in, not counting those UNLOOP has left
+    B.LE 2f
+    CMP X11, #RS_LOOPS
+    B.HI 2f
+    ADR X12, rs_floors - CELL
+1:  LDR X9, [X12, X11, LSL #3]
+    CMP X10, X9                     // it can have left the loop around this one before
+    B.GE 3f
+    SUBS X11, X11, #1
+    B.NE 1b
+    MOV X9, XZR
+3:  SUB X10, X10, X9
+2:  CMP X10, X13
+    B.LT rs_none
+9:  RET
+
+// The refusals. The word that the interpreter has at hand is named behind them.
+rs_none:
+    ADR X9, msg_rs_none
+    MOV X10, #msg_rs_none_len
+    B rs_refuse
+rs_left:
+    ADR X9, msg_rs_left
+    MOV X10, #msg_rs_left_len
+    B rs_refuse
+rs_many:
+    ADR X9, msg_rs_many
+    MOV X10, #msg_rs_many_len
+    B rs_refuse
+rs_start:
+    ADR X9, msg_rs_start
+    MOV X10, #msg_rs_start_len
+rs_refuse:
+    ADR X11, err_pfx_addr
+    STR X9, [X11]
+    ADR X11, err_pfx_len
+    STR X10, [X11]
+    TAIL_RESET                      // something may be waiting
+    B .Lcf_abort
+
+// rs_put — the branch at X0, which has no offset yet, becomes the note of the return stack
+// here, from bit 7 on, and in the bits below what it is:
+//   CBZ, CBNZ      bit 6, bit 5 for CBNZ, and the register in bits 0-4
+//   B.cond         the condition in bits 0-3
+//   B              bit 4
+// Clobbers X9-X11.
+rs_put:
+    LDR W9, [X0]
+    AND W10, W9, #31
+    TBNZ W9, #31, 1f                // CBZ and CBNZ
+    TBNZ W9, #30, 2f                // B.cond
+    MOV W10, #(1 << 4)
+    B 2f
+1:  UBFX W11, W9, #24, #1
+    ORR W10, W10, W11, LSL #5
+    ORR W10, W10, #(1 << 6)
+2:  ADR X9, rs_note
+    LDR W9, [X9]
+    ORR W10, W10, W9, LSL #7
+    STR W10, [X0]
+    RET
+
+// rs_take — it is the branch again, with offset 0, and X13 = the note.  Clobbers X9-X11.
+rs_take:
+    LDR W9, [X0]
+    LSR W13, W9, #7
+    AND W10, W9, #31
+    TBNZ W9, #6, 1f
+    MOV W11, #INSN_B
+    TBNZ W9, #4, 2f
+    MOV W11, #INSN_BEQ_0
+    ORR W11, W11, W10
+    B 2f
+1:  MOV W11, #INSN_CBZ
+    UBFX W9, W9, #5, #1
+    ORR W11, W11, W9, LSL #24
+    ORR W11, W11, W10
+2:  STR W11, [X0]
+    RET
+
+// rs_join — a branch with the note X13 lands here.  Clobbers X9-X11.
+rs_join:
+    TBNZ W13, #RS_DEAD_BIT, 9f
+    ADR X10, rs_note
+    LDR W9, [X10]
+    TBNZ W9, #RS_DEAD_BIT, 2f
+rs_differ:                          // W9 = rs_note
+    EOR W9, W9, W13
+    TST W9, #0xFFFF                 // rs_slots
+    B.EQ 9f
+    ADR X9, rs_lost
+    MOV X10, #1
+    STR X10, [X9]
+    ADR X9, rs_locals
+    LDR X9, [X9]
+    CBZ X9, 9f
+    ADR X9, msg_rs_paths
+    MOV X10, #msg_rs_paths_len
+    B rs_refuse
+2:  STR W13, [X10]                  // the only way to come here
+9:  RET
+
+// rs_back — a branch goes back to the place whose tag cf_check_tag saw last. If no way led to
+// that place, a program has mixed up the branches so that one now does: then what was compiled
+// there went by a count that nobody knows to be right, and that is a mismatch too.
+// Clobbers X9-X11, X13.
+rs_back:
+    ADR X9, rs_note
+    LDR W9, [X9]
+    TBNZ W9, #RS_DEAD_BIT, 9b
+    ADR X13, rs_dest
+    LDR W13, [X13]
+    TBZ W13, #RS_DEAD_BIT, rs_differ
+    MVN W13, W9
+    B rs_differ
+
+// rs_dead — no way leads on from here.  Clobbers X9, X10.
+rs_dead:
+    ADR X9, rs_note
+    LDR W10, [X9]
+    ORR W10, W10, #RS_DEAD
+    STR W10, [X9]
+    RET
+
+// rs_tag — X9 = the tag of a CF_DEST that is here.
+rs_tag:
+    ADR X9, rs_note
+    LDR W9, [X9]
+    LSL X9, X9, #8
+    ORR X9, X9, #CF_DEST
+    RET
+
 // ---------- compile_return (internal) ----------
 // Compile the way out of a definition, for `;` and EXIT: release the locals,
 // restore the return address and return. If the last thing compiled is a call
@@ -2741,6 +3007,15 @@ body_keep:
 //
 // In: X1 = 1 at `;`, 0 at EXIT.  Clobbers X0, X2, X9-X13, X16, X17.
 compile_return:
+    ADR X9, rs_note
+    LDR W10, [X9]
+    LDR X11, [X9, #16]              // rs_locals
+    CBZ X11, 1f
+    TBNZ W10, #RS_DEAD_BIT, 1f
+    TST W10, #0xFFFF                // rs_slots: with locals nothing else may be left there
+    B.NE rs_left
+1:  ORR W10, W10, #RS_DEAD
+    STR W10, [X9]
     ADR X9, tail_unloops            // what follows is reached some other way
     STR XZR, [X9]
     ADR X9, optimize
@@ -3128,7 +3403,7 @@ wait_forget:
     STP XZR, XZR, [X16, #64]
     ADR X16, wait_held
     STR XZR, [X16]
-    ADR X16, local_reg              // and carry_on, carry_locals and carry_to
+    ADR X16, lay_local_at           // and carry_on, carry_locals and carry_to
     STP XZR, XZR, [X16]
     STP XZR, XZR, [X16, #16]
     RET
@@ -3312,7 +3587,17 @@ wait_write:
     LDR W6, [X21, #-4]!
     MOV W9, #20
     BFI W6, W9, #0, #5
+    ADR X9, wait_held
+    LDR X8, [X9]
     BL lay_held
+    MOV W9, #0x03E0                 // is it the load of a local? What was pushed just now is
+    MOVK W9, #0xFFC0, LSL #16       //   on top of that
+    AND W9, W6, W9
+    LDR W10, local_get_tmpl
+    CMP W9, W10
+    B.NE .Lww_places
+    ADD W6, W6, W8, LSL #11         // two cells each
+    BL local_not_r
     B .Lww_places                   // it may read any of the registers: leave them as they are
 
     // What two items have to have worked out, the same for both, is done once.
@@ -3484,6 +3769,8 @@ lay_held:
     LDR W9, lay_held_tmpl
     ORR W9, W9, W2
     STR W9, [X21], #4
+    MOV X10, #1
+    BL rs_step
     SUBS X4, X4, #1
     B.NE 1b
     ADR X9, wait_held
@@ -3571,7 +3858,7 @@ top_wanted:
 
 // ---------- Registers for items ----------
 // regs_used — X9 = the registers that items are in, a bit each. X20 is one until the top
-// has been taken, and so are those in lay_keep and the one with the locals pointer.
+// has been taken, and so are those in lay_keep.
 // Clobbers X10-X12, X14.
 regs_used:
     ADR X10, wait_count
@@ -3579,12 +3866,7 @@ regs_used:
     LDR X12, [X10, #16]             // wait_taken
     CBNZ X12, 1f
     ORR X14, X14, #(1 << 20)
-1:  ADR X12, local_reg
-    LDR X12, [X12]
-    MOV X11, #1
-    LSL X12, X11, X12               // 0 if there is none
-    ORR X14, X14, X12
-    ITEMS_ALL
+1:  ITEMS_ALL
 2:  CBZ X9, 3f
     SUB X9, X9, #1
     LDR X12, [X10, #8]
@@ -3670,10 +3952,6 @@ wait_ready:
     ADR X11, wait_held
     LDR X11, [X11]
     ADD X10, X10, X11
-    ADR X11, local_reg              // the locals pointer has one of them
-    LDR X11, [X11]
-    CMP X11, #0
-    CINC X10, X10, NE
     CMP X10, #6                     // fewer leave three
     B.LO 1f
     STP X29, X30, [SP, #-16]!
@@ -4438,6 +4716,9 @@ lay_at_item:
 // does.
 // Clobbers X0, X9, X10, X16, X17.
 copy_word:
+    STP X29, X30, [SP, #-16]!
+    BL rs_count
+    LDP X29, X30, [SP], #16
     AND X9, X2, #0xFF
     SUB X9, X9, #1                  // 0 is over the limit too
     CMP X9, #COPY_MAX
@@ -4482,7 +4763,7 @@ depth_step:
     CMP X10, X21
     STR XZR, [X9]                   // until DEPTH_MARK
     B.EQ 1f
-    ADR X10, local_reg              // what holds for the count holds for this (local_base)
+    ADR X10, lay_local_at           // what holds for the count holds for this (local_put)
     STR XZR, [X10]
 1:  LDR X10, [X9, #-CELL]           // depth_known
     CSEL X10, X10, XZR, EQ
@@ -5878,10 +6159,12 @@ compile_literal:
 
 
 .equ INSN_B,                 0x14000000
+.equ INSN_CBZ,               0xB4000000     // CBZ X0, +0
+.equ INSN_BEQ_0,             0x54000000     // B.EQ +0
 
 // compile_0branch — emit forward conditional branch with placeholder.
 // The path that does not jump goes on with what is known of the stack.
-// Returns: X0 = address of the CBZ instruction (for patching).
+// Returns: X0 = address of the CBZ instruction, which is a note until it is patched (rs_put).
 compile_0branch:
     CHECK_CODE 12
     DEPTH 1, -1
@@ -5890,14 +6173,14 @@ compile_0branch:
     LAY kt_cbz                     // CBZ X9, +0 (placeholder)
     DEPTH_MARK
     SUB X0, X21, #4                // X0 = address of CBZ instruction
-    RET
+    B rs_put
 
 // compile_test — what IF, WHILE and UNTIL compile: a conditional branch with a
 // placeholder, taken when what is tested is false. If a comparison waits it is
 // used up here. Anything else is compared with 0. What else waits is written out between
 // the compare and the branch, which leaves the flags alone. If what is compared with 0 is in
 // a register that this leaves alone too, that is tested by the branch itself (lay_keep).
-// Returns: X0 = address of the branch instruction (for patching).
+// Returns: X0 = address of the branch, which is a note until it is patched (rs_put).
 compile_test:
     ADR X9, optimize
     LDR X9, [X9]
@@ -5979,12 +6262,12 @@ compile_test:
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
-    RET
+    B rs_put
 lay_cbz_tmpl:
     CBZ X0, .
 
 // compile_branch — emit forward unconditional branch with placeholder.
-// Returns: X0 = address of the B instruction (for patching).
+// Returns: X0 = address of the B instruction, which is a note until it is patched (rs_put).
 compile_branch:
     CHECK_CODE 4
     TAIL_FLOW
@@ -5993,15 +6276,22 @@ compile_branch:
     MOV X0, X21                    // X0 = address of B instruction
     STR W9, [X21]
     ADD X21, X21, #4
-    RET
+    STP X29, X30, [SP, #-16]!
+    BL rs_put
+    LDP X29, X30, [SP], #16
+    B rs_dead
 
 // patch_forward — patch a forward branch to jump to the current code pointer.
-// Input: X0 = address of the branch instruction to patch.
+// Input: X0 = address of the branch instruction to patch, as rs_put left it.
 // Detects instruction type:
 //   B (unconditional): bits [31:29] = 000 → 26-bit offset in [25:0]
 //   CBZ / B.cond:      everything else    → 19-bit offset in [23:5]
 patch_forward:
     TAIL_FLOW
+    STP X29, X30, [SP, #-16]!
+    BL rs_take
+    BL rs_join
+    LDP X29, X30, [SP], #16
     ADR X9, tail_join              // a return compiled here has two ways in
     STR X21, [X9]
     LDR W9, [X0]                   // read instruction
@@ -6037,7 +6327,7 @@ compile_branch_back:
     ORR W9, W9, W10                 // insert offset
     STR W9, [X21]
     ADD X21, X21, #4
-    RET
+    B rs_dead
 
 // ---------- source-metadata helpers ----------
 
@@ -8477,7 +8767,8 @@ restore_colon_stack:
     MOV X19, X9
 1:  RET
 
-// cf_check_tag — verify top of stack matches expected tag.
+// cf_check_tag — verify top of stack matches expected tag. A CF_DEST has a note of the return
+// stack above its lowest byte, and that goes to rs_dest.
 // Input: X0 = expected tag.  On mismatch, aborts compilation and
 // jumps directly to repl_loop (does not return to caller).
 cf_check_tag:
@@ -8489,8 +8780,19 @@ cf_check_tag:
     LDR X9, [X9]
     CMP X19, X9
     B.HS .Lcf_mismatch
+    CMP X0, #CF_DEST
+    B.EQ 1f
     CMP X20, X0
     B.NE .Lcf_mismatch
+    RET
+1:  AND X9, X20, #0xFF
+    CMP X9, X0
+    B.NE .Lcf_mismatch
+    LSR X9, X20, #8
+    LSR X10, X9, #RS_BITS           // more than that is a number, or an address
+    CBNZ X10, .Lcf_mismatch
+    ADR X10, rs_dest
+    STR X9, [X10]
     RET
 .Lcf_mismatch:
     // The offending token is already in err_token: forth_interpret_line stores
@@ -8607,7 +8909,9 @@ forth_begin:
     ADR X9, tail_join               // the branch back lands here
     STR X21, [X9]
     PUSH X21                       // push the code pointer
-    MOV X9, #CF_DEST
+    STP X29, X30, [SP, #-16]!
+    BL rs_tag
+    LDP X29, X30, [SP], #16
     PUSH X9                        // push tag
     RET
 
@@ -8621,6 +8925,8 @@ forth_until:
     POP X9                         // pop begin-addr
     STR X9, [SP, #-16]!
     BL compile_test                 // X0 = the branch
+    BL rs_take                      // it is patched here
+    BL rs_back
     LDR X10, [SP], #16
     LDP X29, X30, [SP], #16
     SUB X10, X10, X0
@@ -8636,6 +8942,7 @@ forth_again:
     BL cf_check_tag
     DROPN 1                         // drop tag
     POP X0                         // pop begin-addr
+    BL rs_back
     BL compile_branch_back
     LDP X29, X30, [SP], #16
     RET
@@ -8656,11 +8963,10 @@ forth_while:
     BL compile_test                 // X0 = while-patch
     LDR X10, [X19]                  // begin-addr
     STR X0, [X19]                   // while-patch and its tag go below it
-    MOV X9, #CF_ORIG
-    MOV X20, X9
+    MOV X11, X20                    // BEGIN's tag, with its note
+    MOV X20, #CF_ORIG
     PUSH X10                       // the loop's start stays on top
-    MOV X9, #CF_DEST
-    PUSH X9                        // push tag
+    PUSH X11                       // push tag
     LDP X29, X30, [SP], #16
     RET
 
@@ -8682,6 +8988,7 @@ forth_repeat:
     // earlier loop. Only a WHILE of this loop branches from after its start.
     CMP X23, X24
     B.LO .Lcf_mismatch
+    BL rs_back
     MOV X0, X24                     // X0 = begin-addr
     BL compile_branch_back          // B back to begin
     MOV X0, X23                     // X0 = while-patch
@@ -10425,6 +10732,8 @@ forth_does:
     BL compile_prolog
     // Does-body starts here. Subsequent words compile into it.
     // ; will close it with epilog+RET.
+    ADR X9, rs_note                 // and finds nothing on the return stack
+    STP XZR, XZR, [X9]              // and rs_lost
     LDP X29, X30, [SP], #16
     B body_does
 
@@ -10632,109 +10941,40 @@ forth_source:
 .equ LOCAL_NAME_MAX,  31
 .equ LOCAL_ENTRY,     32            // 1 length byte + 31 name bytes
 
-// The template compile_local_fetch copies, written as real instructions so the
-// assembler and linker resolve the TLS relocations. Six instructions:
-//   0..2  TLS_ADDR X9, lp      -- address of this thread's LP
-//   3     LDR X9, [X9]         -- LP itself
-//   4     STR X20, [X19, #-8]! -- the top item to memory
-//   5     LDR X20, [X9]        -- the local; imm12 PATCHED with the index
-// Only word 5 is patched, and only its imm12 field, so nothing here is
-// hand-encoded -- the whole point of copying a template rather than emitting
-// bytes on an architecture where every instruction is a bitfield.
-local_fetch_tmpl:
-    TLS_ADDR X9, lp
-    LDR X9, [X9]
-    SAVE_TOP
-    LDR X20, [X9]
-.equ LOCAL_FETCH_LEN, . - local_fetch_tmpl
-.equ LOCAL_FETCH_PATCH, 5           // index of the word whose imm12 we set
+// ---------- frame build templates ----------
+// Every piece is a template with a zero immediate. The imm12 is at bits 10-21 in ADD and SUB
+// and in the unsigned-offset form of LDR and STR alike. In a load or a store of 64 bits it is
+// scaled by 8, so there the field is the number of the cell, and in ADD and SUB it is a count
+// of bytes.
+lframe_sp_tmpl:
+    SUB SP, SP, #0
+    ADD SP, SP, #0
 
-// The write side, same shape: word 6's imm12 carries the index.
-//   0..2  TLS_ADDR X9, lp
-//   3     LDR X9, [X9]         -- LP
-//   4..5  MOV X10, X20 ; LDR X20, [X19], #8  -- pop the value
-//   6     STR X10, [X9]        -- imm12 PATCHED with the index
-local_store_tmpl:
-    TLS_ADDR X9, lp
-    LDR X9, [X9]
-    POP X10
-    STR X10, [X9]
-.equ LOCAL_STORE_LEN, . - local_store_tmpl
-.equ LOCAL_STORE_PATCH, 6
-
-// ---------- frame build/release templates ----------
-// The frame used to be `n (lframe)` -- a LITERAL and a call, twice per
-// invocation, plus one more literal per uninitialized val. The count is known
-// while {: is running, so none of it needed to travel at run time; a literal
-// costs 10.6 ns here (~19 cycles) because forth_lit reaches its operand through
-// its own return address and returns past it, mispredicting every time.
-//
-// Every piece is a TEMPLATE with a zero immediate, patched the same way the
-// reference templates are: the imm12 sits at bits 10-21 in ADD/SUB and in the
-// unsigned-offset form of LDR/STR alike, and for a 64-bit access the field IS
-// the slot index because the offset is scaled by 8. Nothing here is
-// hand-encoded, on an architecture where every instruction is a bitfield.
-//
-// X10 holds the new LP across the whole sequence; X11 carries each argument.
-// Both are scratch in compiled code -- X19 (DSP), X20 (the top item), X21 (the code
-// pointer) and X22 (LATEST) are the ones a compiled word must leave alone.
-
-// LP -= ntotal cells. The SUB is word 4 (TLS_ADDR is three instructions), and
-// its immediate is UNSCALED -- a byte count -- so the emitter shifts the cell
-// count itself. The LDR/STR templates below are the opposite: scaled by 8, so
-// there the field is the slot index unshifted. Getting these two backwards is
-// the mistake this comment exists to prevent.
-lframe_head_tmpl:
-    TLS_ADDR X9, lp
-    LDR X10, [X9]
-    SUB X10, X10, #0
-    STR X10, [X9]
-.equ LFRAME_HEAD_LEN, . - lframe_head_tmpl
-.equ LFRAME_HEAD_PATCH, 4           // the SUB
-
-// One argument: read it from the data stack, write it to its slot. Both imm12s
-// are scaled indices, so both take a slot/stack number directly. The last one is
+// One argument: read it from the data stack, write it to its place. The last one is
 // the top of the stack, and in X20.
 lframe_top_tmpl:
-    STR X20, [X10, #0]
+    STR X20, [SP, #0]
 lframe_arg_tmpl:
     LDR X11, [X19, #0]
-    STR X11, [X10, #0]
-.equ LFRAME_ARG_LEN, . - lframe_arg_tmpl
+    STR X11, [SP, #0]
 
-// One uninitialized local: zeroed rather than left dirty. The standard says
-// merely uninitialized; a store of XZR is cheaper than the push it replaces.
+// One of those behind the |: zeroed rather than left dirty.
 lframe_val_tmpl:
-    STR XZR, [X10, #0]
-.equ LFRAME_VAL_LEN, . - lframe_val_tmpl
+    STR XZR, [SP, #0]
 
-// Drop the arguments: the new top is under the last of them, a scaled index. The
-// ADD's immediate is unscaled, like the SUB above.
+// Drop the arguments: the new top is under the last of them.
 lframe_dsp_tmpl:
     LDR X20, [X19, #0]
     ADD X19, X19, #0
-.equ LFRAME_DSP_LEN, . - lframe_dsp_tmpl
-
-// LP += n cells, at `;` and at every `exit`.
-lunframe_tmpl:
-    TLS_ADDR X9, lp
-    LDR X10, [X9]
-    ADD X10, X10, #0
-    STR X10, [X9]
-.equ LUNFRAME_LEN, . - lunframe_tmpl
-.equ LUNFRAME_PATCH, 4              // the ADD
 
 // ---------- Locals frame primitives ----------
-// Stage 1 of the locals work: the runtime substrate, with no syntax on top.
-// These are the words the unwind tests drive directly; the compiler will emit
-// the same operations inline (see docs/Locals.md -- a local reference that
-// costs a create/does>-class call would make locals SLOWER than the stack
-// juggling they replace, so the compiled form must open-code, not call these).
+// Frames on a stack of their own, with no syntax on top: for a program that calls
+// these words. What the compiler lays down for {: does not use them. The frame of
+// a word with locals is on the return stack (compile_local_fetch, rs_note).
 //
 // The frame is n cells at LP, first-declared local at offset 0. Teardown is a
 // fixed add, because n is known at compile time -- so no per-frame size field
-// and no saved-LP cell. That is what makes a definition WITHOUT locals cost
-// exactly nothing.
+// and no saved-LP cell.
 
 // (lframe) ( x1 .. xn n -- )  Push a frame of n cells; x1 becomes local 0.
 .global forth_lframe
@@ -10875,72 +11115,119 @@ locals_lookup:
     MOV X0, #-1
     RET
 
-// compile_local_fetch — emit an OPEN-CODED read of local X0.
-//
-// With optimizations on it is an item of the block (local_fetch). What follows is for when
-// they are off: 24 bytes, no call, no dispatch. This is the decision the whole feature rests
-// on (docs/Locals.md): a reference costing a create/does>-class call would make
-// locals SLOWER than the juggling they replace, and no correctness test would
-// notice. The template is copied whole and one imm12 field patched.
+// compile_local_fetch — a reference to local X0. With optimizations on it is an item of the
+// block (local_fetch). With them off it is a push and a load: no call, no dispatch. This is the
+// decision the whole feature rests on (docs/Locals.md): a reference that cost a
+// create/does>-class call would make locals SLOWER than the stack juggling they replace, and no
+// correctness test would ever notice.
+//   STR X20, [X19, #-8]! ; LDR X20, [SP, #n]                      2 instructions, or 3
 compile_local_fetch:
     ADR X9, optimize
     LDR X9, [X9]
     CBNZ X9, local_fetch
-    CHECK_CODE LOCAL_FETCH_LEN
+    CHECK_CODE 12
     DEPTH 0, 1
-    ADR X9, local_fetch_tmpl
-    MOV X10, X21                    // code pointer
-    MOV X11, #LOCAL_FETCH_LEN
-.Lclf_copy:
-    LDR W12, [X9], #4
-    STR W12, [X10], #4
-    SUBS X11, X11, #4
-    B.NE .Lclf_copy
-    // Patch the index into the second LDR's imm12. The offset is scaled by 8
-    // for a 64-bit load, so the field IS the index -- no shift of our own.
-    ADD X10, X21, #(LOCAL_FETCH_PATCH * 4)
-    LDR W12, [X10]
-    ORR W12, W12, W0, LSL #10
-    STR W12, [X10]
-    ADD X21, X21, #LOCAL_FETCH_LEN
+    STP X29, X30, [SP, #-16]!
+    LAY kt_save
+    MOV X2, #20
+    LDR W1, local_get_tmpl
+    BL lay_local
     DEPTH_MARK
+    LDP X29, X30, [SP], #16
     RET
 
-// compile_local_store — emit an OPEN-CODED write to local X0, or with optimizations on,
-// local_store.
-// The mirror of compile_local_fetch, open-coded for the same reason: `to x`
-// inside a loop is as hot as reading x.
+// compile_local_store — `to` local X0: local_store, or with optimizations off a store and a drop.
+//   STR X20, [SP, #n] ; LDR X20, [X19], #8                        2 instructions, or 3
 compile_local_store:
     ADR X9, optimize
     LDR X9, [X9]
     CBNZ X9, local_store
-    CHECK_CODE LOCAL_STORE_LEN
+    CHECK_CODE 12
     DEPTH 1, -1
-    ADR X9, local_store_tmpl
-    MOV X10, X21                    // code pointer
-    MOV X11, #LOCAL_STORE_LEN
-.Lcls_copy:
-    LDR W12, [X9], #4
-    STR W12, [X10], #4
-    SUBS X11, X11, #4
-    B.NE .Lcls_copy
-    // Patch the index into the STR's imm12 -- scaled by 8 for a 64-bit store,
-    // so the field IS the index.
-    ADD X10, X21, #(LOCAL_STORE_PATCH * 4)
-    LDR W12, [X10]
-    ORR W12, W12, W0, LSL #10
-    STR W12, [X10]
-    ADD X21, X21, #LOCAL_STORE_LEN
+    STP X29, X30, [SP, #-16]!
+    MOV X2, #20
+    LDR W1, local_put_tmpl
+    BL lay_local
+    LAY kt_drop
     DEPTH_MARK
+    LDP X29, X30, [SP], #16
+    RET
+kt_drop:
+    LDR X20, [X19], #CELL
+
+// local_cell — X9 = how many cells above SP local X0 is: two for each slot that the definition
+// has pushed on top of the locals.
+local_cell:
+    ADR X9, rs_slots
+    LDRSH X9, [X9]
+    BIC X9, X9, X9, ASR #63         // less than none is only where no way leads
+    ADD X9, X0, X9, LSL #1
     RET
 
-// (lframe,) ( nargs ntotal -- )  Emit an OPEN-CODED frame build.
-// See the templates above for why this is not `n (lframe)` any more. A
-// zero-cell frame emits NOTHING, matching (lframe)'s own no-op case. With optimizations
-// on it is local_frame.
+// lay_local — the load or the store W1 of register X2, with local X0 as its operand.
+//   LDR X1, [SP, #n]        or if that is too far:  ADD X1, SP, #high ; LDR X1, [X1, #low]
+// A store has the address in X10 then.  Clobbers X1, X9-X12.
+.equ LOCAL_NEAR, 4000               // LDR has room for 4095 cells, and what is taken back
+                                    //   may have to go further (wait_write)
+lay_local:
+    STP X29, X30, [SP, #-16]!
+    BL local_cell
+    ORR W1, W1, W2
+    CMP X9, #LOCAL_NEAR
+    B.HI 1f
+    ORR W1, W1, W9, LSL #10
+    STP X6, XZR, [SP, #-16]!
+    MOV W6, W1
+    BL local_not_r
+    STR W6, [X21], #4
+    LDP X6, XZR, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+1:  MOV X10, #10
+    TST W1, #(1 << 22)              // a load?
+    CSEL X10, X10, X2, EQ
+    LDR W11, local_far_tmpl
+    ORR W11, W11, W10
+    LSR X12, X9, #9                 // in steps of 4096 bytes
+    ORR W11, W11, W12, LSL #10
+    AND X9, X9, #0x1FF
+    BFI W1, W10, #5, #5
+    ORR W1, W1, W9, LSL #10
+    STP W11, W1, [X21], #8
+    LDP X29, X30, [SP], #16
+    RET
+local_far_tmpl:
+    ADD X0, SP, #0, LSL #12
+
+// local_not_r — if the load W6 is LDR X20, [SP], have it the other way that can be written: a
+// push of the top in front of it would make it the code of R@, and DIS would say so.
+// Clobbers W9.
+local_not_r:
+    LDR W9, local_top_tmpl
+    CMP W6, W9
+    B.NE 1f
+    LDR W6, local_top_tmpl + 4
+1:  RET
+local_top_tmpl:
+    LDR X20, [SP]
+    LDUR X20, [SP]
+
+// (lframe,) ( nargs ntotal -- )  Lay down the frame of {: . The return stack has to be as it was
+// at the start of the definition, so that all that is on it above the frame is known (rs_note).
+// With optimizations on it is local_frame. With them off, for nargs arguments and ntotal-nargs
+// others:
 //
-//   X23 = ntotal, X24 = nargs, X25 = walking index. All callee-saved, because
-//   the copy helper below clobbers the low scratch registers.
+//   SUB SP, SP, #n                      n = ntotal cells, and one more if that is odd
+//   LDR X11, [X19, #(nargs-2-j)*8]    ] per argument j but the last -- x1 is
+//   STR X11, [SP, #j*8]               ] DEEPEST and must land in slot 0
+//   STR X20, [SP, #(nargs-1)*8]         the last, which is the top item
+//   STR XZR, [SP, #k*8]                 the others: zeroed, not left dirty
+//   LDR X20, [X19, #(nargs-1)*8]        drop the arguments: a stack underflow
+//   ADD X19, X19, #nargs*8              if there were not that many
+//
+// A zero-cell frame emits NOTHING, matching (lframe)'s own no-op case.
+//
+//   X23 = ntotal, X24 = nargs, X25 = walking index.
 .global forth_lframe_comma
 forth_lframe_comma:
     STP X29, X30, [SP, #-16]!
@@ -10949,127 +11236,93 @@ forth_lframe_comma:
     POP X23                         // ntotal
     POP X24                         // nargs
     CBZ X23, .Llfc_done             // no locals: emit nothing at all
+    ADR X9, rs_lost
+    LDR X9, [X9]
+    CBNZ X9, rs_start
+    ADR X9, rs_note
+    LDR W10, [X9]
+    TBNZ W10, #RS_DEAD_BIT, 1f      // behind an EXIT
+    LDRSH X10, [X9]                 // rs_slots
+    ADR X9, wait_held
+    LDR X9, [X9]
+    ADDS X10, X10, X9
+    B.NE rs_start
+    CBZ X9, 1f                      // `r> >r`: what the first took is held
+    BL wait_flush
+1:  ADR X9, rs_locals
+    MOV X10, #1
+    STR X10, [X9]
     ADR X9, optimize
     LDR X9, [X9]
     CBNZ X9, local_frame
-    // Worst case is every local an ARGUMENT: a val is one instruction where an
-    // argument is two. DERIVED from the template lengths rather than written
-    // out, because the hand-computed version was 8 bytes short -- TLS_ADDR is
-    // three instructions, so the head is 24 bytes and not 16.
-    CHECK_CODE (LFRAME_HEAD_LEN + LOCALS_MAX * LFRAME_ARG_LEN + LFRAME_DSP_LEN)
-    // --- head: LP -= ntotal cells (SUB immediate is a BYTE count)
-    ADR X9, lframe_head_tmpl
-    MOV X11, #LFRAME_HEAD_LEN
-    BL .Llfc_copy
-    ADD X10, X21, #(LFRAME_HEAD_PATCH * 4)
-    LDR W12, [X10]
-    LSL X26, X23, #3                // ntotal * CELL
-    ORR W12, W12, W26, LSL #10
-    STR W12, [X10]
-    ADD X21, X21, #LFRAME_HEAD_LEN
-    // --- one pair per argument: slot j takes the value (nargs-1-j) deep
+    CHECK_CODE (4 + LOCALS_MAX * 8 + 8)     // an argument is two instructions, another one
+    MOV X0, X23
+    LDR W1, lframe_sp_tmpl
+    BL lay_frame_move
     MOV X25, XZR                    // j = 0
 .Llfc_args:
     CMP X25, X24
     B.HS .Llfc_vals
-    ADR X9, lframe_arg_tmpl
-    MOV X11, #LFRAME_ARG_LEN
-    BL .Llfc_copy
     SUB X26, X24, X25
-    SUBS X26, X26, #2               // nargs-2-j, a SCALED index: [X19] is 1 deep
+    SUBS X26, X26, #2               // nargs-2-j, a scaled index: [X19] is 1 deep
     B.LO .Llfc_top
-    LDR W12, [X21]                  // the LDR from the data stack
+    LDR W12, lframe_arg_tmpl
     ORR W12, W12, W26, LSL #10
-    STR W12, [X21]
-    LDR W12, [X21, #4]              // the STR into the slot
-    ORR W12, W12, W25, LSL #10
-    STR W12, [X21, #4]
-    ADD X21, X21, #LFRAME_ARG_LEN
+    LDR W11, lframe_arg_tmpl + 4
+    ORR W11, W11, W25, LSL #10
+    STP W12, W11, [X21], #8
     ADD X25, X25, #1
     B .Llfc_args
 .Llfc_top:                          // the last argument: X20
     LDR W12, lframe_top_tmpl
     ORR W12, W12, W25, LSL #10
     STR W12, [X21], #4
-    // --- one store per uninitialized local
+    ADD X25, X25, #1
 .Llfc_vals:
-    MOV X25, X24                    // k = nargs
-.Llfc_valloop:
     CMP X25, X23
     B.HS .Llfc_dsp
-    ADR X9, lframe_val_tmpl
-    MOV X11, #LFRAME_VAL_LEN
-    BL .Llfc_copy
-    LDR W12, [X21]
+    LDR W12, lframe_val_tmpl
     ORR W12, W12, W25, LSL #10
-    STR W12, [X21]
-    ADD X21, X21, #LFRAME_VAL_LEN
+    STR W12, [X21], #4
     ADD X25, X25, #1
-    B .Llfc_valloop
-    // --- drop the arguments; `{: | a b :}` consumes nothing
+    B .Llfc_vals
 .Llfc_dsp:
-    CBZ X24, .Llfc_done
-    ADR X9, lframe_dsp_tmpl
-    MOV X11, #LFRAME_DSP_LEN
-    BL .Llfc_copy
-    SUB X26, X24, #1                // nargs-1, a scaled index
-    LDR W12, [X21]
+    CBZ X24, .Llfc_done             // `{: | a b :}` consumes nothing
+    SUB X26, X24, #1
+    LDR W12, lframe_dsp_tmpl
     ORR W12, W12, W26, LSL #10
-    STR W12, [X21]
-    LSL X26, X24, #3                // nargs * CELL, unscaled immediate
-    LDR W12, [X21, #4]
-    ORR W12, W12, W26, LSL #10
-    STR W12, [X21, #4]
-    ADD X21, X21, #LFRAME_DSP_LEN
+    LDR W11, lframe_dsp_tmpl + 4
+    ORR W11, W11, W24, LSL #13      // in bytes
+    STP W12, W11, [X21], #8
 .Llfc_done:
     LDP X25, X26, [SP], #16
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
 
-// Copy X11 bytes of template from X9 to the code pointer, which is NOT advanced -- the
-// caller patches in place first and advances afterwards.
-.Llfc_copy:
-    MOV X10, X21
-.Llfc_copy_loop:
-    LDR W12, [X9], #4
-    STR W12, [X10], #4
-    SUBS X11, X11, #4
-    B.NE .Llfc_copy_loop
+// lay_frame_move — the instruction W1, one of lframe_sp_tmpl: the return stack goes down by X0
+// locals, or up again. SP is always at a multiple of 16.  Clobbers X0, X1.
+//   SUB SP, SP, #n       or  ADD SP, SP, #n
+lay_frame_move:
+    ADD X0, X0, #1
+    LSR X0, X0, #1
+    ORR W1, W1, W0, LSL #14         // 16 bytes for two of them
+    STR W1, [X21], #4
     RET
 
-// compile_local_release — emit an OPEN-CODED frame release if this definition
-// has locals. Open-coded for the same reason as the build: the call was never
-// the cost, the LITERAL in front of it was. Emits nothing at all when none were
-// declared, which is what keeps an ordinary definition byte-for-byte unchanged.
-// Runs at `;` and at every `exit`. With optimizations on it is local_release.
-// Clobbers X0, X2, X9-X13.
+// compile_local_release — the frame of the definition goes, at `;` and EXIT, if it has one. That
+// is in front of the LDP that restores X30, which is under it.
+// Clobbers X0, X9, X10.
 compile_local_release:
-    STP X29, X30, [SP, #-16]!
     ADR X9, locals_count
     LDR X0, [X9]
-    CBZ X0, .Lclr_none
-    ADR X9, optimize
-    LDR X9, [X9]
-    CBNZ X9, local_release
-    CHECK_CODE LUNFRAME_LEN
-    ADR X9, lunframe_tmpl
-    MOV X10, X21
-    MOV X11, #LUNFRAME_LEN
-.Lclr_copy:
-    LDR W12, [X9], #4
-    STR W12, [X10], #4
-    SUBS X11, X11, #4
-    B.NE .Lclr_copy
-    ADD X10, X21, #(LUNFRAME_PATCH * 4)
-    LDR W12, [X10]
-    LSL X0, X0, #3                  // n * CELL: the ADD immediate is unscaled
-    ORR W12, W12, W0, LSL #10
-    STR W12, [X10]
-    ADD X21, X21, #LUNFRAME_LEN
-.Lclr_none:
-    LDP X29, X30, [SP], #16
-    RET
+    CBZ X0, 1f
+    CHECK_CODE 4
+    STP X1, X30, [SP, #-16]!
+    LDR W1, lframe_sp_tmpl + 4
+    BL lay_frame_move
+    LDP X1, X30, [SP], #16
+1:  RET
 
 // ---------- Locals in the block model ----------
 // With optimizations on a local is an item like any other. A reference is a load into a
@@ -11078,31 +11331,19 @@ compile_local_release:
 // and nothing about a local is pending at a call, a branch or a fault. A loop that has them in
 // registers is an exception, and so is a definition that has no frame (both below).
 //
-// The locals pointer is in a register from the first use on (local_reg), one of ITEM_REGS
-// that no item gets meanwhile (regs_used). It is good exactly as long as the count of items
-// is: where the code pointer is depth_at. A call, a label, code laid down by hand and an
-// immediate word end both, and depth_step clears local_reg when it finds that. Writing out
-// the items leaves that register alone, and so does the branch of an IF on the way that goes
-// on. The copied primitives leave them alone too (tests/check_copied_primitives.py).
-//
-// The cell that the pointer comes from is at an offset from TPIDR_EL0 that a load or a store
-// has room for, so its address is never made. The linker refuses an offset with no room.
+// Local n is at 8*n in the frame, and how far that is from SP is counted where the instruction
+// is laid down (local_cell). A load that is taken back, and laid down again behind the pushes of
+// what >R took, is corrected for those (wait_write).
 //
 // A loop that is one block has its locals in registers all the way round (carry_loop). For
 // that a reference and a `to` are noted, like all else that comes into the body. So they are
 // from {: on, and a definition that is one block from there to its end has no frame (whole_end).
-lp_base_tmpl:
-    MRS X9, TPIDR_EL0
-lp_load_tmpl:
-    LDR X0, [X9, #:tprel_lo12:lp]
-lp_store_tmpl:
-    STR X0, [X9, #:tprel_lo12:lp]
 local_get_tmpl:
-    LDR X0, [X0]
+    LDR X0, [SP]
 local_put_tmpl:
-    STR X0, [X0]
+    STR X0, [SP]
 local_puts_tmpl:
-    STP X0, X0, [X0]
+    STP X0, X0, [SP]
 
 // local_begin — in front of what the three do: X0 is kept. X16 = how many items it needs,
 // X17 = how many more it leaves. The probe is laid down if one is needed.
@@ -11124,78 +11365,63 @@ local_begin:
     LDP X29, X30, [SP], #16
     RET
 
-// lay_lp — the locals pointer in register X5.  Clobbers X9, X10.
-//   MRS X9, TPIDR_EL0 ; LDR X1, [X9, #offset]
-lay_lp:
-    LDR W9, lp_base_tmpl
-    LDR W10, lp_load_tmpl
-    ORR W10, W10, W5
-    STP W9, W10, [X21], #8
-    RET
-
-// local_base — X5 = the register with the locals pointer, which is loaded if none has it.
-// Clobbers X9-X12, X14.
-local_base:
-    ADR X9, local_reg
-    LDR X5, [X9]
-    CBNZ X5, 1f
-    STP X29, X30, [SP, #-16]!
-    BL regs_free                    // wait_ready saw to it that there are three
-    RBIT X5, X9
-    CLZ X5, X5
-    ADR X9, local_reg
-    STR X5, [X9]
-    BL lay_lp
-    LDP X29, X30, [SP], #16
-1:  RET
-
-// local_put — register X2 to local X0. The locals pointer is in register X5. If the
-// instruction in front of it stores the local beside that, the two become one. That one is
-// of the same block: the pointer would have been loaded behind a label.
-//   STR X2, [X5, #n]       or  STP X1, X2, [X5, #n]
-// local_get — the same for a load of it, in front of a loop (carry_enter). The register of
-// the pointer is no other's then, and the load of the pointer itself is from X9.
-// Both clobber X2, X9-X12.
+// local_put — register X2 to local X0. If the instruction in front of it stores the local beside
+// that, the two become one. That one is of the same block, or lay_local_at would be 0
+// (depth_step).
+//   STR X2, [SP, #n]       or  STP X1, X2, [SP, #n]
+// local_get — the same for a load of it, in front of a loop (carry_enter).
+// Both clobber X1, X2, X9-X12.
 local_get:
-    LDR W9, local_get_tmpl
+    LDR W1, local_get_tmpl
     B 4f
 local_put:
-    LDR W9, local_put_tmpl
-4:  ORR W9, W9, W5, LSL #5
-    LDUR W10, [X21, #-4]
-    AND W11, W10, #0xFFC003FF       // but for the offset and the register
-    AND W11, W11, #0xFFFFFFE0
-    CMP W11, W9
+    LDR W1, local_put_tmpl
+4:  STP X29, X30, [SP, #-16]!
+    BL local_cell
+    CMP X9, #63                     // as far as STP reaches
+    B.HI 3f
+    ADR X10, lay_local_at
+    LDR X10, [X10]
+    ADD X10, X10, #4
+    CMP X10, X21
     B.NE 3f
-    UBFX W11, W10, #10, #12         // which local that is
-    SUB W12, W0, W11
+    LDUR W10, [X21, #-4]
+    MOV W11, #0x03E0                // but for the offset and the register
+    MOVK W11, #0xFFC0, LSL #16
+    AND W11, W10, W11
+    CMP W11, W1
+    B.NE 3f
+    UBFX W11, W10, #10, #12         // which cell that is
+    SUB W12, W9, W11
     CMP W12, #1
     B.EQ 1f
     CMN W12, #1
     B.NE 3f
-    MOV W11, W0                     // this one is the lower
+    MOV W11, W9                     // this one is the lower
     BFI W2, W10, #5, #5             // X2 = both, the upper in bits 5-9
     B 2f
 1:  AND W10, W10, #31
     ORR W2, W10, W2, LSL #5
-2:  AND W12, W9, #(1 << 22)         // STP, or with that bit LDP
+2:  AND W12, W1, #(1 << 22)         // STP, or with that bit LDP
     LDR W9, local_puts_tmpl
     ORR W9, W9, W12
-    ORR W9, W9, W5, LSL #5
     ORR W9, W9, W11, LSL #15
     AND W10, W2, #31
     ORR W9, W9, W10
     UBFX W10, W2, #5, #5
     ORR W9, W9, W10, LSL #10
     STUR W9, [X21, #-4]
+    LDP X29, X30, [SP], #16
     RET
-3:  ORR W9, W9, W0, LSL #10
-    ORR W9, W9, W2
-    STR W9, [X21], #4
+3:  BL lay_local
+    SUB X9, X21, #4
+    ADR X10, lay_local_at
+    STR X9, [X10]
+    LDP X29, X30, [SP], #16
     RET
 
 // local_fetch — a reference to local X0.
-//   LDR X20, [X5, #n]
+//   LDR X20, [SP, #n]
 // local_store — `to` local X0.
 local_fetch:
     STP X29, X30, [SP, #-16]!
@@ -11217,13 +11443,10 @@ lay_local_fetch:
     MOV X16, #0
     MOV X17, #1
     BL local_begin
-    BL local_base
     BL reg_result
-    MOV X1, X0
-    LDR W0, local_get_tmpl
-    ORR W0, W0, W5, LSL #5
-    ORR W0, W0, W1, LSL #10
-    BL lay_result
+    LDR W1, local_get_tmpl
+    BL lay_local
+    BL lay_noted
     MOV X0, XZR
     MOV X1, #WAIT_REG
     ORR X1, X1, X2, LSL #WAIT_REG_AT
@@ -11238,7 +11461,6 @@ lay_local_store:
     MOV X16, #1
     MOV X17, #-1
     BL local_begin
-    BL local_base
     MOV X2, #1
     BL operands
     MOV X3, X23
@@ -11266,23 +11488,16 @@ local_frame:
     B wait_settle
 // The highest is stored first, two at a time, but the last argument by itself if their number is
 // odd: it is mostly in X20, and the two under it are one LDP.
-//   MRS X9, TPIDR_EL0 ; LDR X1, [X9, #offset] ; SUB X1, X1, #n ; STR X1, [X9, #offset]
+//   SUB SP, SP, #32 ; STR X20, [SP, #16] ; LDP X12, X9, [X19] ; STP X9, X12, [SP]
 // Clobbers X0-X14, X16, X17, X23, X24.
 lay_local_frame:
     STP X29, X30, [SP, #-16]!
     MOV X16, X24
     NEG X17, X24
     BL local_begin
-    ADR X9, local_reg               // X9 is wanted too
-    STR XZR, [X9]
-    BL local_base
-    NEG X0, X23, LSL #3
-    MOV X2, X5
-    MOV X13, X5
-    BL lay_add
-    LDR W9, lp_store_tmpl
-    ORR W9, W9, W5
-    STR W9, [X21], #4
+    MOV X0, X23
+    LDR W1, lframe_sp_tmpl
+    BL lay_frame_move
 1:  CMP X23, X24
     B.EQ 2f
     SUB X23, X23, #1
@@ -11324,36 +11539,10 @@ lay_local_frame:
     LDP X29, X30, [SP], #16
     RET
 
-// local_release — the rest of compile_local_release: X0 locals go. Nothing waits. If the
-// pointer is in a register still, that saves a load of it.
-//   MRS X9, TPIDR_EL0 ; LDR X10, [X9, #offset] ; ADD X10, X10, #n ; STR X10, [X9, #offset]
-local_release:
-    CHECK_CODE 16
-    LAY lp_base_tmpl
-    ADR X9, local_reg
-    LDR X2, [X9]
-    CBZ X2, 1f
-    ADR X9, depth_at
-    LDR X9, [X9]
-    ADD X9, X9, #4
-    CMP X9, X21
-    B.EQ 2f
-1:  MOV X2, #10
-    LDR W9, lp_load_tmpl
-    ORR W9, W9, W2
-    STR W9, [X21], #4
-2:  LSL X0, X0, #3
-    MOV X13, X2
-    BL lay_add
-    LDR W9, lp_store_tmpl
-    ORR W9, W9, W2
-    STR W9, [X21], #4
-    LDP X29, X30, [SP], #16
-    RET
-
 // (cf-open?) ( -- flag )  Is anything on the compile-time stack?
 // `{:` uses this: the frame is built where {: appears but released once at `;`,
-// so a {: reached conditionally unbalances the pair.
+// so a {: reached conditionally unbalances the pair, and the return address would
+// not be where the LDP looks.
 .global forth_cf_open
 forth_cf_open:
     MOV X10, XZR                    // assume nothing open
@@ -12499,8 +12688,6 @@ forth_dot_quote:
 // Return stack during a loop, two cells: [SP] = X27 and [SP, #8] = X28 of the loop
 // around it, which J adds up. They are above the frame of the definition.
 
-.equ INSN_BEQ_0,              0x54000000   // B.EQ +0 (placeholder)
-
 // compile_do_inline — emit the code of DO and ?DO (28 bytes, 7 instructions). It
 // branches before it saves the registers, so a loop with equal bounds is skipped
 // with nothing to undo.
@@ -12669,17 +12856,15 @@ unloop_tmpl:
 // `to` puts another in its place. These items are beside the queue, the oldest of those that
 // are held (wait_held), so whatever looks for a register that is in use sees them. If it has
 // not been read before the first `to` it is not loaded in front of the loop. What `to` has
-// changed goes back to the frame when the loop is over, with X10 for the pointer:
+// changed goes back to the frame when the loop is over:
 //
-//   MRS X9, TPIDR_EL0 ; LDR X10, [X9, #offset]      in front, with the loads of the cells
-//   LDR X1, [X10, #n]               each local that is read before it is changed, two by LDP
-//   ...
-//   MRS X9, TPIDR_EL0 ; LDR X10, [X9, #offset]      behind the loop, with the stores
-//   STR X1, [X10, #n]               each that `to` changes, two by STP
+//   LDR X1, [SP, #n]                in front, with the loads of the cells: each local that is
+//   ...                             read before it is changed, two by LDP
+//   STR X1, [SP, #n]                behind the loop, with the stores of the cells: each that
+//                                   `to` changes, two by STP
 //
 // Those that are used most come first (carry_choose). If the body runs out of registers, the
 // last of them stays in the frame and the body is compiled once more, and so on (.Lcl_fewer).
-// As long as one is in the frame the pointer has a register all the way round (carry_base).
 //
 // carry_on is cleared by all that ends a block or has a program's code run: wait_write,
 // TAIL_FLOW, an immediate word, the end of a typed line, copy_word. Code that something else
@@ -13037,30 +13222,16 @@ carry_choose:
     STP X13, X14, [X9]              // and carry_set
     RET
 
-// carry_enter — in front of the loop: the pointer, and the locals that are read before they are
-// changed, in the order of the frame, for LDP. X25 = the registers that are free, a bit each.
-// Each local gets its item. NE if there are too few registers.  Clobbers X0-X5, X9-X14, X23-X25.
+// carry_enter — in front of the loop: the locals that are read before they are changed, in the
+// order of the frame, for LDP. X25 = the registers that are free, a bit each. Each local gets
+// its item. NE if there are too few registers.  Clobbers X0-X3, X9-X14, X23-X25.
 carry_enter:
     STP X29, X30, [SP, #-16]!
-    ADR X9, carry_total
-    LDP X10, X23, [X9]              // and carry_want
+    ADR X9, carry_want
+    LDR X23, [X9]
     ADR X9, carry_first
     LDR X24, [X9]
-    MOV X5, #10                     // X10 has the pointer if that is all it is for
-    CMP X10, X23
-    B.EQ 1f
-    RBIT X5, X25
-    CLZ X5, X5
-    SUB X9, X25, #1
-    AND X25, X25, X9
-    ADR X9, carry_base
-    STR X5, [X9]
-    ADR X9, local_reg
-    STR X5, [X9]
-    B 2f
-1:  CBZ X24, 3f
-2:  BL lay_lp
-3:  ADR X9, carry_locals
+    ADR X9, carry_locals
     STR X23, [X9]
     ADR X9, wait_held
     STR X23, [X9]
@@ -13150,13 +13321,11 @@ carry_settle:
     RET
 
 // carry_leave — behind the loop: each local that `to` has changed goes to the frame, in the
-// order of that, for STP.  Clobbers X0, X2, X5, X9-X12, X23, X24.
+// order of that, for STP.  Clobbers X0-X2, X9-X12, X24.
 carry_leave:
     STP X29, X30, [SP, #-16]!
     ADR X9, carry_set
     LDR X24, [X9]
-    ADR X9, carry_base
-    LDR X23, [X9]                   // is the pointer in a register?
 1:  CBZ X24, 3f
     RBIT X0, X24
     CLZ X0, X0
@@ -13167,12 +13336,7 @@ carry_leave:
     B.NE 1b
     ADR X9, carry_local_homes
     LDRB W2, [X9, X10]
-    MOV X5, X23
-    CBNZ X23, 2f
-    MOV X5, #10
-    MOV X23, X5
-    BL lay_lp                       // once for all of them
-2:  BL local_put
+    BL local_put
     B 1b
 3:  LDP X29, X30, [SP], #16
     RET
@@ -13346,7 +13510,8 @@ carry_loop:
     LDR X10, [X19]                  // what DO left for LOOP
     CMP X9, X10
     B.NE .Lcl_no
-    CMP X20, #CF_DEST
+    AND X10, X20, #0xFF
+    CMP X10, #CF_DEST
     B.NE .Lcl_no
     BL wait_flag
     ADR X9, wait_held
@@ -13411,11 +13576,19 @@ carry_loop:
     CMP X10, X11
     CSEL X10, X10, X11, LO
     STR X10, [X9, #8]               // carry_want
+    ADR X9, rs_note
+    LDR W10, [X9]
+    ADR X9, carry_rs
+    STR X10, [X9]
 
 .Lcl_try:                           // with carry_want of the locals in registers
     ADR X9, carry_begins
     LDP X23, X24, [X9]
     BL wait_forget
+    ADR X9, carry_rs                // the last try may have pushed something
+    LDR X10, [X9]
+    ADR X9, rs_note
+    STR W10, [X9]
     ADR X9, carry_head
     LDR X21, [X9]
     BL wait_room
@@ -13424,7 +13597,7 @@ carry_loop:
     STR X10, [X9]
     ADR X9, carry_homes
     STP XZR, XZR, [X9]
-    STP XZR, XZR, [X9, #16]         // carry_local_homes and carry_base
+    STR XZR, [X9, #16]              // carry_local_homes
     BL carry_probe
     MOV X25, #ITEM_REGS             // those that are free
 1:  SUBS X23, X23, #1
@@ -13480,12 +13653,6 @@ carry_loop:
     CMP X11, #CARRY_LAY
     B.NE .Lcl_fewer
     BL carry_settle
-    B.NE .Lcl_fewer
-    ADR X9, local_reg               // is the pointer where the next round has it?
-    LDR X9, [X9]
-    ADR X10, carry_base
-    LDR X10, [X10]
-    CMP X9, X10
     B.NE .Lcl_fewer
     ADR X9, wait_count
     LDR X10, [X9, #16]              // wait_taken: without the step
@@ -13559,6 +13726,10 @@ carry_loop:
     BL wait_forget
     ADR X9, depth_at
     STR XZR, [X9]
+    ADR X9, carry_rs
+    LDR X10, [X9]
+    ADR X9, rs_note
+    STR W10, [X9]
     ADR X9, carry_head
     LDR X21, [X9]
     BL carry_replay
@@ -13633,8 +13804,8 @@ carry_kept:
 // Two instructions in front of the code pointer are of it: the last can become one with what
 // comes behind it or be taken back, and the last that had to do with a stack cell can be made
 // to move X19 (lay_cell, wait_write, lay_shrink).
-// whole_back — go back to it, with no locals in registers. That is in front of `;`, which runs
-// with wait_direct 0.
+// whole_back — go back to it, with no locals in registers. Nothing is on the return stack there.
+// That is in front of `;`, which runs with wait_direct 0.
 // Both clobber X9-X13.
 whole_keep:
     ADR X9, whole_args
@@ -13654,6 +13825,8 @@ whole_keep:
 whole_back:
     ADR X9, carry_locals
     STR XZR, [X9]
+    ADR X9, rs_slots
+    STRH WZR, [X9]
     ADR X9, whole_head
     LDP X21, X10, [X9]
     LDP W11, W12, [X9, #16]
@@ -13720,22 +13893,11 @@ whole_end:
     ADR X2, whole_args
     LDR X2, [X2]
     BL operands                     // X23 = the first argument
-    ADR X9, wait_held               // what >R took in front of {: makes room for them
-    LDR X10, [X9]
     ADR X11, whole_total
     LDR X11, [X11]
-    ADD X12, X10, X11
-    STR X12, [X9]
-    ADR X9, wait_items
-    SUB X9, X9, X10, LSL #4
-2:  CBZ X10, 3f
-    SUB X10, X10, #1
-    LDP X12, X13, [X9]
-    SUB X14, X9, X11, LSL #4
-    STP X12, X13, [X14]
-    ADD X9, X9, #16
-    B 2b
-3:  ADR X3, wait_items
+    ADR X9, wait_held               // nothing is held: {: saw to that
+    STR X11, [X9]
+    ADR X3, wait_items
     MOV X0, XZR
 4:  ADR X9, whole_args
     LDP X9, X10, [X9]               // and whole_total
@@ -13789,12 +13951,24 @@ forth_do:
     STP X29, X30, [SP, #-16]!
     BL carry_before
     BL compile_do                   // X0 = B.EQ patch address
+    BL rs_put                       // that branch comes before the push
+    MOV X10, #1
+    BL rs_step
+    ADR X9, rs_unloops
+    STRB WZR, [X9]
     BL carry_begin                  // keeps X0
     // Track nesting for LEAVE validation
     ADR X9, do_depth
     LDR X10, [X9]
     ADD X10, X10, #1
     STR X10, [X9]
+    CMP X10, #RS_LOOPS
+    B.HI 1f
+    ADR X9, rs_slots
+    LDRSH X9, [X9]
+    ADR X11, rs_floors - CELL
+    STR X9, [X11, X10, LSL #3]      // R> goes no further down in this loop
+1:
     // Push (skip-patch CF_ORIG) (saved-leave CF_LEAVE) (body-addr CF_DEST)
     SUB X19, X19, #6*CELL
     STR X20, [X19, #5*CELL]        // what was the top
@@ -13807,7 +13981,8 @@ forth_do:
     MOV X9, #CF_LEAVE
     STR X9, [X19, #CELL]           // tag
     STR X21, [X19]                 // body address = the code pointer
-    MOV X20, #CF_DEST              // tag
+    BL rs_tag
+    MOV X20, X9                    // tag: CF_DEST
     LDP X29, X30, [SP], #16
     RET
 
@@ -13868,6 +14043,7 @@ close_loop:
     MOV X26, X2
     MOV X0, #CF_DEST
     BL cf_check_tag
+    BL rs_back
     DROPN 1                         // drop tag
     POP X23                        // body address
     MOV X0, #CF_LEAVE
@@ -13898,7 +14074,8 @@ close_loop:
     STR W9, [X21], #4
     LAY unloop_tmpl
 3:  POP X0                          // skip-patch address
-    BL patch_forward
+    BL rs_dead                      // what the loop saved is off again: as before the DO,
+    BL patch_forward                //   and DO's branch has the note of that
     // Patch all LEAVEs for this loop
     ADR X26, leave_count
     LDR X23, [X26]                  // current count
@@ -13988,6 +14165,8 @@ forth_leave:
     STP X29, X30, [SP, #-16]!
     CHECK_CODE 4                    // UNLOOP = 4 bytes (compile_branch does its own)
     LAY unloop_tmpl
+    MOV X10, #-1
+    BL rs_step
     // Emit forward B
     BL compile_branch               // X0 = patch address
     // Store in leave array
@@ -14011,6 +14190,23 @@ forth_leave:
 // UNLOOP ( -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 .global forth_unloop
 forth_unloop:
+    ADR X9, rs_note
+    LDR W10, [X9]
+    LDR X11, [X9, #16]              // rs_locals
+    CBZ X11, 2f
+    TBNZ W10, #RS_DEAD_BIT, 2f
+    LDRSH X11, [X9]
+    CMP X11, #1                     // it would take locals
+    B.LT rs_none
+2:  STP X29, X30, [SP, #-16]!
+    MOV X10, #-1
+    BL rs_step
+    LDP X29, X30, [SP], #16
+    ADR X9, rs_unloops
+    LDRB W10, [X9]
+    CMP W10, #255                   // it has 8 bits, and stays at the most they hold
+    CINC W10, W10, NE
+    STRB W10, [X9]
     CHECK_CODE 4
     ADR X9, tail_unloops            // one more than the loops open here takes
     LDR X10, [X9]                   //   return addresses off
@@ -14588,6 +14784,22 @@ tail_restores:                      // how many LDP X29, X30 the definition has
 .global tail_self_sites
 tail_self_sites:                    // ...each its call and its return
     .space MAX_SELF_EXITS * 16
+// What it has on the return stack (rs_count). TAIL_RESET clears the first three cells, and
+// others count on their order.
+rs_note:                            // all of this in 32 bits, with RS_DEAD
+rs_slots:                           // how many slots of 16 bytes
+    .space 2
+rs_unloops:                         // UNLOOPs since the innermost DO, on the way here
+    .space 1
+    .space 5
+rs_lost:                            // true: paths have met that do not agree on it, or it went
+    .space 8                        //   past RS_MAX
+rs_locals:                          // true: the definition has locals, in a frame or not
+    .space 8
+rs_dest:                            // the note in the tag that cf_check_tag saw last
+    .space 8
+rs_floors:                          // rs_slots behind each DO that is open
+    .space RS_LOOPS * 8
 // What is waiting to be compiled (wait_push). TAIL_RESET forgets it, and counts
 // on the order of these ten. All of it from here to wait_state_end is what whole_keep keeps.
 wait_state:
@@ -14630,8 +14842,8 @@ wait_items:                         // each its value and its type, oldest first
     .space (MAX_WAITING + 4) * 16   //   and room for what one word adds or pulls
 // The body of the loop that is open, if it is one block so far (carry_loop). Some of these are
 // used in pairs, in this order.
-local_reg:                          // the register that has the locals pointer, or 0. Good
-    .space 8                        //   as long as depth_known is (local_base)
+lay_local_at:                       // the last instruction that stores a local, or loads one in
+    .space 8                        //   front of a loop, or 0. Good as long as depth_known is
 wait_state_end:
 .equ WAIT_STATE_SIZE, wait_state_end - wait_state
 carry_on:                           // 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears these
@@ -14658,7 +14870,7 @@ carry_homes:                        // the register of cell n between two rounds
     .space MAX_WAITING + 8
 carry_local_homes:                  // the register of each local between two rounds, or 0
     .space CARRY_LOCALS
-carry_base:                         // the register of the pointer in the loop, or 0
+carry_rs:                           // rs_note at the head of the loop
     .space 8
 carry_begins:                       // how many items are in the queue at the head...
     .space 8
