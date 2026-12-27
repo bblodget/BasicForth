@@ -1442,7 +1442,8 @@ that day's code, laptop and Pi:
 
 The work was split in three: a local as an item inside a block, locals
 carried round a counted loop, and no frame for a word with no call or
-branch. This section is the first, on x86-64.
+branch. This section is the first. x86-64 went in first and ARM64 the
+same day, built from the design that the x86-64 step wrote down.
 
 - **A reference is a load that waits,** as a fetch from a variable
   is: one `mov` into a register when the item is used, or in front of
@@ -1500,8 +1501,57 @@ one core, three runs of each build in turn; the middle one.
 - **The programs of the suite did not move:** none has a local, and
   `core.fs` compiles to the same 79044 bytes. Sixteen words of `pkg.fs`
   have locals, and each is shorter.
-- **ARM64 has one instruction more in `{:`** and compiles locals as
-  before; its turn is next.
+
+Where ARM64 differs:
+
+- **Finding the pointer is two instructions, was four.** The offset of
+  its cell from `tpidr_el0` fits in the load, so the address of the
+  cell is never made: `mrs x9, tpidr_el0` and `ldr x1, [x9, #56]`.
+- **A reference is loaded at once,** not when it is used.
+- **Two stores to locals side by side are one `stp`,** and `{:` takes
+  two arguments from the stack with one `ldp`.
+- **The release finds `tpidr_el0` again** for its store: three
+  instructions with the pointer in its register, four without.
+
+`f-locals` there is 21 instructions, was 52, and a round of the loop of
+`sumsq` nine, was 20:
+
+    nop
+    ldr  xzr, [x19, #16]         \ the probe
+    mrs  x9, tpidr_el0
+    ldr  x1, [x9, #56]           \ the pointer, once
+    sub  x1, x1, #0x18
+    str  x1, [x9, #56]
+    str  x20, [x1, #16]          \ c
+    ldp  x12, x9, [x19], #16
+    stp  x9, x12, [x1]           \ a and b
+    ldr  x20, [x1]               \ a
+    ldr  x2, [x1, #8]            \ b
+    add  x20, x20, x2            \ +
+    ldr  x2, [x1, #8]            \ b
+    ldr  x3, [x1, #16]           \ c
+    add  x2, x2, x3              \ +
+    mul  x20, x20, x2            \ *
+    mrs  x9, tpidr_el0
+    add  x1, x1, #0x18
+    str  x1, [x9, #56]
+    nop
+    ret
+
+| Pi 400, a call | f-juggle | f-locals | sumsq, 100 rounds | twice |
+|---|---|---|---|---|
+| Before | 5.9 ns | 19.9 ns | 584 ns | 29.7 ns |
+| After | 5.9 ns | 11.7 ns | 399 ns | 25.4 ns |
+| Ratio | | 0.59 | 0.68 | 0.86 |
+| The kernel said | | 0.51 | 0.56 | 0.82 |
+
+Each word called 30 million times from a loop, `sumsq` one million,
+three runs of each build in turn; the middle one.
+
+- **The Pi gained a little less than its kernels said** on all three.
+  The kernel of `sumsq` loaded the pointer with four instructions a
+  round and still came to 0.56.
+- **`core.fs` compiles to the same 73616 bytes on ARM64.**
 
 The generator got two kinds, words with locals and the same with too
 few items or a bad address. The worker ran 418,000 of them and broke
@@ -1509,7 +1559,10 @@ the new code 21 ways: 15 were caught by the new tests, one only by the
 random cases, and five by nothing (`docs/TODO.md`). The conductor ran
 580,000 cases with other seeds on x86-64 and 120,000 on the Pi, and a
 script of 31 words with locals through the builds before and after on
-both machines, with the optimizations on and off. No difference.
+both machines, with the optimizations on and off. No difference. For
+ARM64 the worker ran 240,000 cases under qemu and broke the code 34
+ways, 28 caught and six not; the conductor ran 320,000 more on the Pi
+and the same script again.
 
 ## Still Open
 

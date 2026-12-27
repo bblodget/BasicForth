@@ -644,11 +644,12 @@ carry no such limit and run in parallel freely.
        **Plan agreed that day, in three steps:**
        1. A local is a register item inside a block: the pointer is
           loaded once in a block, a reference is no push, and `to`
-          stores from where the item is. Done on x86-64, 2026-12-26
-          (`docs/Compiler.md`, "Locals"); ARM64 follows. On the laptop,
+          stores from where the item is. Done on both architectures,
+          2026-12-26 (`docs/Compiler.md`, "Locals"). On the laptop,
           a call of `f-locals` went from 3.2 ns to 2.0, of `sumsq`
           from 90 ns to 47 and of `twice` from 4.3 to 3.7; `f-juggle`
-          is 1.5. The kernel's 1.42 was the add taking the local as a
+          is 1.5. On the Pi, from 19.9 ns to 11.7, from 584 to 399 and
+          from 29.7 to 25.4; `f-juggle` is 5.9. The kernel's 1.42 was the add taking the local as a
           memory operand in front of the store to the same cell; a
           reference is always a load of its own. Left open:
           - Five guards in the new code were caught by no test when
@@ -660,8 +661,18 @@ carry no such limit and run in parallel freely.
             and not shown to be.
           - Each arm of an `if`, and the code after a call, loads the
             pointer again, and a loop loads it once a round.
-          - The sentence in `tutorial Locals` waits for ARM64 and the
-            other two steps.
+          - On ARM64 six guards were caught by no test when broken:
+            the count of the pointer's register in `wait_ready`, the
+            clear of `carry_on` and the `wait_room` in `local_begin`,
+            forgetting an old pointer in `local_frame`, and the clears
+            of `local_reg` in `wait_forget` and `TAIL_RESET`. All are
+            kept, each with a reason that is argued and not shown.
+          - On ARM64 two loads of locals side by side are not paired
+            into an `ldp`, for fear of a slow load of two cells that
+            two stores wrote. Not measured.
+          - The sentence in `tutorial Locals` waits for the other two
+            steps. The gap is 0.5 ns a call on the laptop and 5.8 on
+            the Pi.
        2. A counted loop carries locals in registers, as it carries
           stack items.
        3. No frame when the word has no call and no branch after `{:`.
