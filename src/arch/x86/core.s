@@ -2522,7 +2522,7 @@ tail_judge:
 # Nothing has to say that it does not belong in a list. body_count is -1 except in a
 # definition that `:` began, and becomes -1 for good when an immediate word runs other
 # than a comment or `;`, and when the code pointer is not where the last item left it
-# (body_at): then something else has laid down code, a local for one.
+# (body_at): then something else has laid down code. A definition with locals has run {: .
 #
 # `does>` starts a new list, of the code after it, and `;` keeps that one. A second does>
 # in the definition ends it for good: from a child it could not be told whose it is.
@@ -2907,7 +2907,7 @@ compile_does_ref:
 # a SWAP lay down nothing, and R15 stays where it is until the items are written out.
 #
 # The rule: everything waiting is written out (wait_flush) before any call or branch, any
-# place a branch lands, any immediate word without F2_WAITS, a local, a word that has no
+# place a branch lands, any immediate word without F2_WAITS, a word that has no
 # K_ code, and the end of a line that is not one of a file. Then the stack is what it always
 # is: the top in R14, the rest in memory, R15 at the second item. So nothing waits whenever
 # anything but the outer interpreter's own loop is running, and the code pointer can be
@@ -3887,8 +3887,8 @@ lay_probe_to:
     jmp lay_cell
 1:  ret
 
-# The emitters for the code of a value, a local and J, which push and pop as the
-# primitives do.
+# The emitters for the code of a value, a local with optimizations off, and J, which push
+# and pop as the primitives do.
 # lay_save_top — sub $8,%r15 ; mov %r14,(%r15)                         7 bytes
 # Changes no register but R13. The caller has seen that there is room.
 lay_save_top:
@@ -9798,7 +9798,8 @@ locals_lookup:
 
 # compile_local_fetch — emit an OPEN-CODED read of local RAX.
 #
-# 23 bytes, no call, no dispatch. This is the decision the whole feature rests
+# With optimizations on it is an item of the block (local_fetch). What follows is
+# for when they are off: 23 bytes, no call, no dispatch. This is the decision the whole feature rests
 # on (docs/Locals.md): a reference that cost a create/does>-class call would
 # make locals SLOWER than the stack juggling they replace, and no correctness
 # test would ever notice.
@@ -9835,7 +9836,8 @@ compile_local_fetch:
     pop %rbx
     ret
 
-# compile_local_store — emit an OPEN-CODED write to local RAX.
+# compile_local_store — emit an OPEN-CODED write to local RAX, or with optimizations
+# on, local_store.
 #
 # 26 bytes, the mirror of compile_local_fetch, and open-coded for the same
 # reason: `to x` inside a loop is as hot as reading x. Same template trick for
@@ -9880,7 +9882,8 @@ compile_local_store:
 # that flatness was the tell that the fixed part, not the copying, dominated.
 # Each uninitialized val cost a further literal to push its zero.
 #
-# Emitted, for nargs arguments and ntotal-nargs vals:
+# Emitted, for nargs arguments and ntotal-nargs vals, with optimizations off. With
+# them on it is local_frame:
 #
 #   mov %fs:lp@tpoff, %rax              template (carries the TLS relocation)
 #   sub $ntotal*CELL, %rax
@@ -10002,7 +10005,8 @@ forth_lframe_comma:
 # has locals. Open-coded for the same reason as the build: the call was never
 # the cost, the LITERAL in front of it was. Emits nothing at all when no locals
 # were declared, which is what keeps an ordinary definition byte-for-byte
-# unchanged. Runs at `;` and at every `exit`.
+# unchanged. Runs at `;` and at every `exit`. With optimizations on it is local_release.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
 compile_local_release:
     mov locals_count(%rip), %rax
     test %rax, %rax
@@ -10044,8 +10048,8 @@ compile_local_release:
 # that no item gets meanwhile (regs_used). It is good exactly as long as the count of items
 # is: where the code pointer is depth_at. A call, a label, code laid down by hand and an
 # immediate word end both, and depth_step clears local_reg when it finds that. Writing out
-# the items changes none of those registers, and neither does the branch of an IF, on the way
-# that goes on. The copied primitives leave them alone too (tests/check_copied_primitives.py).
+# the items leaves that register alone, and so does the branch of an IF on the way that goes
+# on. The copied primitives leave them alone too (tests/check_copied_primitives.py).
 #
 # A loop with one of these in its body is not carried round (carry_on).
 
@@ -11598,7 +11602,6 @@ carry_begin:
     cmpq $0, wait_direct(%rip)      # a program runs it, and lays down the rest
     je 1f
     movq $CARRY_NOTE, carry_on(%rip)
-    movq $0, local_reg(%rip)        # the branch back lands here
     mov %r13, carry_head(%rip)
     mov %r13, carry_at(%rip)
     movq $0, carry_seen(%rip)

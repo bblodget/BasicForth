@@ -3973,6 +3973,9 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
 \ resolves a local before it consults the dictionary, and open-codes the read
 \ (compile_local_fetch in core.s), so a reference costs a load rather than a
 \ call. That is the whole reason locals are worth having -- see docs/Locals.md.
+\
+\ {: is one of the (waits) words: what waits in front of it is what (lframe,)
+\ takes its arguments from, on x86-64, or has written out first, on ARM64.
 
 \ Is this name already a word? `find` is asymmetric -- a hit REPLACES the name
 \ with ( xt flag ), a miss KEEPS it -- so the two arms clean up differently.

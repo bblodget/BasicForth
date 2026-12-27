@@ -14787,6 +14787,8 @@ lb "a call that uses every register"  "$lb_v
 : c 1 2 3 v @ dup rot * swap - rot + + v @ over - drop 5 swap - drop ; : t {: a b :} a [ ] c b [ ] c a b + ; 7 5 t . . . depth ."  "12 5 7 0"
 lb "around a word that divides"  ': t {: a b :} a b / a b mod to a a b ; 17 5 t . . .'  "5 2 3"
 lb "around s>d um* and pick"  ': t {: a b :} a s>d b a um* b 2 pick a ; -1 5 t . . . . . . .'  "-1 -5 5 4 -5 -1 -1"
+lb "first read when others have the first registers"  "$lb_v
+: t {: a b :} [ ] v @ v @ 1+ v @ 2 + a b 9 to a a ; 7 8 t . . . . . . depth ."  "9 8 7 42 41 40 0"
 lb "around . and emit"        ': t {: a :} a . a 60 + emit a 1+ to a a . ; 6 t'  "6 B7"
 lb "around if else then"      ': t {: a b :} a b < if a 1+ to a a else b 1+ to b b then a b ; 1 5 t . . . 5 1 t . . .'  "5 2 2 2 5 2"
 lb "the arm that is skipped had the pointer"  ': t {: a :} dup if drop 5 to a then a ; 0 7 t . . 1 7 t .'  "7 0 5"
@@ -14876,6 +14878,12 @@ t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
 hw_check "locals: a worker and this thread run the same block"  "$lb_thr"  "-1 -1"
 
 # --- what gets compiled, on x86-64 ---
+# When a program runs `to` or `{:` the stack is as it should be behind it, for code that the
+# program lays down itself: this is a `neg` of the top.
+if [ $wk_arch = x86 ]; then
+    lb "code laid by hand behind a program's to"  ': m postpone to $DEF749 3 (code,) ; immediate : t {: a :} m a a ; 5 8 3 t . . depth .'  "8 -5 0"
+    lb "...and behind its declaration"  ': m postpone {: $DEF749 3 (code,) ; immediate : t m a :} a ; 5 3 t . . depth .'  "3 -5 0"
+fi
 lb_dis() {  # <definition of t>, one instruction a line
     run_forth "include $FORTH_LIB/disasm.fs
 true (optimize) !
