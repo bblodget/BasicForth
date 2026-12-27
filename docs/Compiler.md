@@ -624,7 +624,7 @@ Nineteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
 `loop` and `+loop` first see if [the loop can keep its items in
 registers](#items-carried-round-a-loop), and then nothing is written out until it is over.
-On x86-64 `;` first sees if [the definition can do without a frame](#locals-without-a-frame) in the
+`;` first sees if [the definition can do without a frame](#locals-without-a-frame) in the
 same way, and has what is left written out.
 `do` and `?do` [take the limit and the start](#the-bounds-of-a-loop), and write out the rest.
 `i` joins the queue. `{:` [takes its arguments](#locals) and leaves the rest waiting. `of` compiles `over = if drop` as if
@@ -1351,9 +1351,9 @@ All of it is behind the branch for equal bounds, so a loop that has no round tou
 
 #### Locals
 
-**A local is an item,** and the locals pointer stays in a register. On x86-64 that is so in a
+**A local is an item,** and the locals pointer stays in a register. That is so in a
 definition that has a call, a branch or a loop behind `{:`. One that has none
-[has no frame at all](#locals-without-a-frame). With a call at the end:
+[has no frame at all](#locals-without-a-frame). With a call at the end, on x86-64:
 
 ```
 : f ( a b c -- )  {: a b c :} a b + b c + * . ;
@@ -1587,9 +1587,9 @@ the stores.
 
 #### Locals Without a Frame
 
-**On x86-64 a definition that is one block from `{:` to `;` has no frame.** The locals pointer is
+**A definition that is one block from `{:` to `;` has no frame.** The locals pointer is
 not loaded, moved or stored, and nothing goes to the locals stack. The arguments are items where they
-are:
+are. On x86-64:
 
 ```
 : g ( a b c -- n )  {: a b c :} a b + b c + * ;
@@ -1599,6 +1599,19 @@ are:
   add  (%r15),%r14                     \ b c +
   imul %rsi,%r14                       \ *
   add  $0x10,%r15                      \ two items fewer
+  ret
+```
+
+and on ARM64:
+
+```
+  nop                                  \ no return address to save
+  ldr  xzr, [x19, #16]                 \ probe: are there three?
+  ldp  x1, x2, [x19], #16              \ b and a, and two items fewer
+  add  x2, x2, x1                      \ a b +
+  add  x20, x1, x20                    \ b c +
+  mul  x20, x2, x20                    \ *
+  nop
   ret
 ```
 
@@ -1640,6 +1653,18 @@ What comes in front of `{:` does not matter: it may have calls and branches.
 **What can be seen.** After a fault the memory under the locals pointer does not have the locals of such a
 word. The pointer is what it was, and the stack, the message and the stores in front of the fault are the
 same. A chain of calls that ends in such a word takes that much less of the locals stack.
+
+**What ARM64 does its own way:**
+
+- **`whole_keep` keeps two instructions as well,** the last one in front of `{:` and the last that had to do
+  with a stack cell (`lay_cell_at`), and `whole_back` puts them back. What is laid down behind them can
+  change both: the last result is taken back when the items are
+  [written out](#writing-out), and a load can become an `LDP` or be made to move X19.
+- **Nothing says where a value for `to` is to go** (`carry_to` is 0). There is no head of a loop to be ready for, so
+  `reg_result` takes the register that any result gets, X20 if it is free.
+- **Such a word has no BL,** unless there is one in front of `{:`, and so
+  [saves no return address](#arm64-no-saved-return-address-without-a-call). The same holds as for any other
+  word: one with `>r`, `r>` or `r@` does save it.
 
 The kinds `locals` and `localfaults` of `tests/block_cases.py` have about as many words that are one block
 as others, and say how many had no frame.

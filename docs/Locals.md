@@ -29,14 +29,14 @@ and what the building of it corrected.
 
 ## What optimizations compile
 
-With optimizations on, on x86-64, **a definition that is one block from `{:` to `;`** (no call,
+With optimizations on, **a definition that is one block from `{:` to `;`** (no call,
 no branch, no loop) **has no frame.** Its locals are items of the block model from start to end: an
 argument stays in the register or the cell it came in, a reference is a copy of the item, and `to` puts
-another in its place. Nothing is written to the locals stack, and the pointer is not touched. On
-ARM64 it has a frame as any other. [Compiler.md](Compiler.md#locals-without-a-frame) says which
+another in its place. Nothing is written to the locals stack, and the pointer is not touched.
+[Compiler.md](Compiler.md#locals-without-a-frame) says which
 definitions keep theirs.
 
-In all others, on both architectures:
+In all others:
 
 - **the locals pointer is loaded once in a block,** and again behind a call or a
   place where a branch lands;
@@ -61,7 +61,8 @@ What `dis` shows on ARM64, in instructions, with optimizations and without:
 | | on | off |
 |---|---|---|
 | finding the locals pointer | 2 | 4 |
-| `: f-locals {: a b c :} a b + b c + * ;` | 21 | 49, and three calls |
+| `: f-locals {: a b c :} a b + b c + * ;`, which has no frame | 8, two of them `nop` | 49, and three calls |
+| the same with a `[ ]` in front of the `;`, which gives it one | 22 | 49, and three calls |
 | one round of the `acc` loop below | 5 | 21, and two calls |
 | the same with its locals in memory | 9 | |
 
