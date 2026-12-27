@@ -29,7 +29,14 @@ and what the building of it corrected.
 
 ## What optimizations compile
 
-With optimizations on, on both architectures:
+With optimizations on, on x86-64, **a definition that is one block from `{:` to `;`** (no call,
+no branch, no loop) **has no frame.** Its locals are items of the block model from start to end: an
+argument stays in the register or the cell it came in, a reference is a copy of the item, and `to` puts
+another in its place. Nothing is written to the locals stack, and the pointer is not touched. On
+ARM64 it has a frame as any other. [Compiler.md](Compiler.md#locals-without-a-frame) says which
+definitions keep theirs.
+
+In all others, on both architectures:
 
 - **the locals pointer is loaded once in a block,** and again behind a call or a
   place where a branch lands;
