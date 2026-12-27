@@ -50,7 +50,7 @@ What `dis` shows on ARM64, in instructions, with optimizations and without:
 |---|---|---|
 | finding the locals pointer | 2 | 4 |
 | `: f-locals {: a b c :} a b + b c + * ;` | 21 | 49, and three calls |
-| one round of the `acc` loop below | 11 | 21, and two calls |
+| one round of the `acc` loop below | 9 | 21, and two calls |
 
 On x86-64, measured on a Ryzen 9 8945HS, three runs each, with these on and with the code
 described in the rest of this note in the place of them, the rest of the engine

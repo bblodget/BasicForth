@@ -134,8 +134,8 @@ from round to round, saved on 2026-12-26, each the first of three runs.
 saved on 2026-12-26, each the first of three runs. The programs compile to the same instructions as in the pair
 before; the start-up row is what changed.
 
-`locals-laptop.json` is the laptop with a local kept in a register inside a block, x86-64 only, saved on 2026-12-26
-from one run. No program or loop of the suite has a local in it.
+`locals-laptop.json` and `locals-pi400.json` are the laptop and the Pi with a local kept in a register inside a
+block, saved on 2026-12-26, each from one run. No program or loop of the suite has a local in it.
 
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the

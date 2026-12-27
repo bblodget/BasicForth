@@ -33,10 +33,10 @@ architectures do this.
   `leave`, `unloop`, a local or `j` in its body compiles as before, and
   so does every loop with `BASICFORTH_OPTIMIZE=0`.
 
-### Changed: a local is kept in a register between two calls (x86-64)
+### Changed: a local is kept in a register between two calls
 
-A word that declares locals with `{:` compiles to less code on x86-64.
-ARM64 compiles locals as before.
+A word that declares locals with `{:` compiles to less code, on both
+architectures.
 
 - **A reference is one load,** into a register, with no push through
   the data stack. The pointer to the locals is fetched once in a stretch
@@ -45,10 +45,11 @@ ARM64 compiles locals as before.
 - **`to` stores the value from where it is,** and `{:` takes its
   arguments from where they are.
 - **What it does to code:** `: f {: a b c :} a b + b c + * ;` is 20
-  instructions, was 33. Called from a loop it takes 2.0 ns a call on
-  the laptop, was 3.2; the same word written with `over`, `>r` and `r>`
-  takes 1.5. A word whose loop adds to a local each round takes half
-  the time it took.
+  instructions on x86-64, was 33, and 21 on ARM64, was 52. Called from
+  a loop it takes 2.0 ns a call on the laptop, was 3.2, and 11.7 ns on
+  the Pi 400, was 19.9; the same word written with `over`, `>r` and
+  `r>` takes 1.5 and 5.9. A word whose loop adds to a local each round
+  takes half the time it took on the laptop and two thirds on the Pi.
 - **Results are the same,** and so are the messages and what is stored
   before a fault. With `BASICFORTH_OPTIMIZE=0` locals compile as before.
 
