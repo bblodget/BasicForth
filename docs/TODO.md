@@ -700,16 +700,25 @@ carry no such limit and run in parallel freely.
           - After a fault or a caught Ctrl-C in such a loop the released
             frame holds the locals of before the loop. The random cases
             no longer compare the frame for a fault inside a loop.
-       3. No frame when the word has no call and no branch after `{:`.
-       **Open, Brandon's to decide:** whether the frame moves from the
-       locals stack to the return stack. He leans toward it
-       (2026-12-26), since the standard does not let a program depend
-       on `r>` reaching the return address. Faster in a word with
-       calls, most on the Pi; `throw` unwinds it for free; an unmatched
-       `r>` or `r@` in a word with locals would get a local. The
-       compiler then has to know the depth of the return stack at each
-       reference, and on ARM64 a frame is a multiple of 16 bytes.
-       Step 1 is the same work either way.
+       3. No frame when the code from `{:` to `;` is one block: no
+          call, no branch, no `+to`. Go-ahead 2026-12-27; x86-64 first,
+          then ARM64. A word with a loop keeps its frame; so does one
+          whose only call is its last word.
+       4. The frame moves from the locals stack to the return stack.
+          Decided 2026-12-27, to be planned as its own step after
+          step 3. It matters to a word that keeps a frame: one with a
+          call or a branch. The `twice` kernel ran at 0.69 of the
+          original on the laptop and 0.55 on the Pi, against 0.81 and
+          0.82 after step 1. The locals stack (16 KB a thread), its
+          guard pages, its pointer and its place in the frame of
+          `catch` go; `throw` unwinds the frame with the return stack.
+          An unmatched `r>` or `r@` in a word with locals then gets a
+          local: the standard does not let a program depend on `r>`
+          reaching the return address. The compiler has to know the
+          depth of the return stack at each reference, through `>r`
+          and nested `do`, with optimizations on and off; what to do
+          with code that leaves two depths on two paths is open. On
+          ARM64 a frame is a multiple of 16 bytes.
     4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64, `>r` on ARM64 storing a zero in the half it
