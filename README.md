@@ -12,6 +12,11 @@ Threaded Code (STC) with 64-bit cells.
 Goal:  Fun, retro-inspired Forth environment for graphics, sounds, games
 and robotics on modern ARM64 and x86-64 hardware.
 
+**New here?** Watch [Introducing BasicForth](https://youtu.be/CuPTiRLcroM)
+(41 minutes): a tour of the system and a short Forth primer that builds a
+shimmering hello-world one word at a time. The finished program is
+`examples/intro.fs`.
+
 ## Quick Install
 
 Debian or Ubuntu, including Raspberry Pi OS:
