@@ -1172,10 +1172,10 @@ local, following the same resolution order as reading one.
 
 A reference is **open-coded** — a memory load written into your word, never a
 call — which is what makes locals worth having at all: a call there would have
-made them far slower than the juggling they replace. They do cost something: four
-instructions on x86-64 and six on ARM64, where `dup` is at most three and two, and the
-frame has to be built and released. So a small word is larger with locals, and
-somewhat slower: a word of three arguments took 3.5 ns against 2.2 ns on a laptop.
+made them far slower than the juggling they replace. They do cost something: the
+frame has to be built and released, and a reference is a load, which on ARM64 takes four more
+instructions to find the frame. So a small word is larger with locals, and
+somewhat slower: a word of three arguments took 2.0 ns against 1.6 ns on an x86-64 laptop.
 `dis` shows both, and `tests/bench-locals.fs` measures them.
 
 Locals live on their own per-thread stack, so they neither use nor disturb the
