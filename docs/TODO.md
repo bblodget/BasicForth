@@ -589,8 +589,29 @@ carry no such limit and run in parallel freely.
        - When two results change places in a round (`over + swap`),
          three `mov`s stay in it.
        - `begin` loops carry nothing.
-    2. **The hashed dictionary** ("Dictionary lookup is most of load
-       time", below).
+    2. **The hashed dictionary.** Done on both architectures,
+       2026-12-26 (`docs/Dictionary.md`, "The Chains"). Start-up went
+       from 11.6 ms to 2.2 on the laptop and from 52 to 7.1 on the Pi;
+       "Dictionary lookup is most of load time", below, has the table.
+       Left open:
+       - On ARM64 `>r` writes 8 of its 16 bytes, so a word that leaves
+         an item on the return stack returns to what the other 8 held.
+         The tests expect a fault there, and got one only because of
+         what the old `find` had left on the stack. `forth_find` now
+         stores zeros there on purpose. Cleaner: `>r` stores a zero in
+         the other half (`stp` in place of `str`, one instruction
+         either way), and `forth_find` drops its zeros. It changes
+         compiled code, so it goes with the small batch.
+       - A Ctrl-C in the middle of a rollback to a `marker` can leave
+         words in `words` that `find` does not find. Reasoned from the
+         code, not tested.
+       - A header goes into its chain with a store-release on ARM64,
+         but `;` clears HIDDEN with a plain store. A worker thread
+         could in theory find a word before its code is visible. Not
+         tested.
+       - `bubble` on the laptop ran in 13.3 ms after the step and 11.2
+         before, with the same instructions 112 bytes lower. With one
+         empty word defined in front of it, it ran as before.
     3. **Locals in the register model.** Added 2026-12-26. Timed on the
        laptop that day with the pair from `tutorial Locals`, 100 million
        calls each: `f-locals` 325 ms, `f-juggle` 127 ms; with
@@ -608,7 +629,8 @@ carry no such limit and run in parallel freely.
        quiet machine and correct it.
     4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
-       for a loop on ARM64.
+       for a loop on ARM64, `>r` on ARM64 storing a zero in the half it
+       does not use (item 2).
   - The idea came from a talk at SVFIG, November 2026, on Machine
     Forth for RISC-V, sent by the papers session on 2026-12-23; static
     stack caching, as in the 2005 paper by Ertl and Gregg.
@@ -1703,10 +1725,10 @@ carry no such limit and run in parallel freely.
       library from different paths gives a line per word. Private
       `(parenthesized)` names are not exempt, on purpose.
 
-- [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Scheduled
-      2026-12-26: the hashed dictionary, after items in registers across
-      a loop's branch back. The figures here are from before the regions
-      were split; measure again first. Measured 2026-12-14 to answer whether a name filter was worth building.
+- [x] **`[ENGINE]` Dictionary lookup is most of load time.** DONE
+      2026-12-26, both architectures: the hashed dictionary. The table
+      of that day, measured again after it, is at the end of this item.
+      Measured 2026-12-14 to answer whether a name filter was worth building.
       Method: two scratch engines, one repeating every `find` walk that misses
       and one repeating every walk that hits, so the added time is what those
       walks cost. Min wall time, ms:
@@ -1741,15 +1763,31 @@ carry no such limit and run in parallel freely.
       | boot + all 16 libraries   | 60 ms   | 91%       | 290 ms | 89%       |
       | boot + the two font files | 30 ms   | 95%       | 139 ms | 95%       |
 
-      **Plan agreed that day, in work on branch `engine/hashed-dictionary`:**
-      256 chains, newest first, by a hash of the case-folded name. The
-      chain link goes in front of each header, 8 more bytes a word, so
-      every offset `core.fs` reads stays where it is. The old list stays
-      for `words`, `marker`, `see` and the session log; `find` and the
-      metadata lookup use the chains. `marker`, forgetting and an aborted
-      definition trim the chains. Hidden entries, shadowing,
-      case-insensitive lookup and `words` order do not change. A wordlist
-      would later get chains of its own.
+      **Built that day:** 256 chains, newest first, by a hash of the
+      case-folded name. The chain link is in front of each header, 8
+      more bytes a word, so every offset `core.fs` reads stays where it
+      is. The old list stays for `words`, `marker` and whatever walks
+      all words; every lookup by name uses the chains. A rollback
+      (`marker`, the end of a session, a definition given up) trims the
+      chains. Hidden entries, shadowing, case-insensitive lookup and
+      `words` order did not change. A wordlist would later get chains
+      of its own, through the one pointer everything reaches them by.
+
+      **Measured after it,** the same way, three sets on each machine:
+
+      | Run                       | Laptop | in lookup | Pi 400  | in lookup |
+      |---------------------------|--------|-----------|---------|-----------|
+      | boot                      | 2.2 ms | about 29% | 7.1 ms  | about 15% |
+      | boot + all 16 libraries   | 4.4 ms | about 26% | 28 ms   | about 18% |
+      | boot + the two font files | 2.6 ms | not read  | 9.0 ms  | about 33% |
+
+      The same day's runs of `staging` before it gave 11.6, 55 and 27.7
+      ms on the laptop and 52, 290 and 140 on the Pi. The shares add
+      `forth_find`, `name_lookup` and `name_chain`; the runs are short
+      now and a profile has few samples, so they are rough, and the
+      laptop's profile of the fonts had too few to read. A chain holds
+      4 headers on average after boot and 10 at most; with all
+      libraries 8 and 15.
 
 - [x] **`[ENGINE]` Propagate errors out of `EVALUATE`.** DONE 2026-08-16,
       both arches, all eight suite runs green. Mechanism: a `THROW` of `-260`,
