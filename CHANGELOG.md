@@ -30,8 +30,7 @@ architectures do this.
   loop needs one cell of stack less.
 - **Which loops:** the body must leave the stack as deep as it found it,
   and work no deeper than six cells down. A loop with a call, a branch,
-  `leave`, `unloop` or `j` in its body compiles as before, on ARM64
-  one with a local too, and
+  `leave`, `unloop` or `j` in its body compiles as before, and
   so does every loop with `BASICFORTH_OPTIMIZE=0`.
 
 ### Changed: a local is kept in a register between two calls
@@ -54,21 +53,22 @@ architectures.
 - **Results are the same,** and so are the messages and what is stored
   before a fault. With `BASICFORTH_OPTIMIZE=0` locals compile as before.
 
-### Changed: a counted loop keeps its locals in registers (x86-64)
+### Changed: a counted loop keeps its locals in registers
 
 A `do` or `?do` loop whose body has no call and no branch in it loads
 the locals it reads once, in front of the loop, keeps them in registers
 from round to round, and stores those that `to` changed once, behind
-the loop. This is on x86-64; ARM64 compiles such a loop as before.
+the loop. Both architectures do this.
 
 - **What it does to code:** the loop of
   `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;` is five
   instructions a round and none of them reads or writes memory, where
-  it was seven with a load and a store of `acc` and a fetch of the
-  pointer.
-- **What it does to time:** with 1000 rounds a call the word takes
-  0.65 of the time it took. With 100 it takes 0.60 or 0.97, by where
-  the code of the loop happens to lie.
+  it was seven on x86-64 and nine on ARM64, with a load and a store of
+  `acc` and a fetch of the pointer.
+- **What it does to time:** on the Pi 400 the word takes about half
+  the time it took, with 100 rounds a call and with 1000. On the laptop
+  it takes 0.65 of it with 1000 rounds; with 100 it takes 0.60 or 0.97,
+  by where the code of the loop happens to lie.
 - **Results are the same,** and so are the messages. A loop that has no
   round changes no local.
 - **A program that reads a frame after it was released can see a

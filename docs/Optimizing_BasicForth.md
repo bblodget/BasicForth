@@ -1630,7 +1630,52 @@ same with faults. The worker ran 510,000 cases and broke the new code
 60 ways: 55 were caught and five were not (`docs/TODO.md`). The
 conductor ran 580,000 cases with other seeds, and 34 words of its own
 and three with faults through the builds before and after, with the
-optimizations on and off. No difference. ARM64 is next.
+optimizations on and off. No difference.
+
+ARM64 followed a day later, by the same scheme. A round there is five
+instructions too, was nine:
+
+    mrs  x9, tpidr_el0
+    ldr  x10, [x9, #56]
+    ldr  x1, [x10, #8]           \ acc, once
+    add  x2, x27, x28            \ i            <- the round
+    mul  x2, x2, x2              \ *
+    add  x1, x2, x1              \ acc + to acc
+    adds x27, x27, #0x1
+    b.vc round
+    mrs  x9, tpidr_el0
+    ldr  x10, [x9, #56]
+    str  x1, [x10, #8]           \ acc, once
+
+- **A result goes straight to the register of the local** that the
+  next `to` is for, since an instruction there names its target. x86-64
+  chooses which operand stays.
+- **Two locals side by side are loaded by one `ldp`** in front and
+  stored by one `stp` behind.
+
+| Pi 400, user seconds | Before | After | Ratio |
+|---|---|---|---|
+| `sumsq`, 1000 rounds, 100,000 calls | 0.38 | 0.17 | 0.45 |
+| `sumsq`, 100 rounds, a million calls | 0.36 | 0.19 | 0.53 |
+| the same, one empty word defined in front | 0.39 | 0.19 | 0.49 |
+| two | 0.39 | 0.19 | 0.49 |
+| three | 0.35 | 0.19 | 0.56 |
+| `f-locals`, 30 million calls | 0.35 | 0.35 | |
+
+Three runs of each build in turn; the middle one. The runs before
+spread from 0.31 to 0.41, those after from 0.19 to 0.20.
+
+- **The Pi gains at every position.** A call with 100 rounds takes
+  193 ns; it took 584 before step 27, which makes 0.33, and the kernel
+  said 0.30.
+- **The engine grew by 1400 bytes** on ARM64. `core.fs` compiles to the
+  same 73616.
+
+The worker broke the ARM64 code 101 ways: 92 were caught, one guard
+proved needless and was removed, and eight are kept with no test that
+needs them (`docs/TODO.md`). It ran 132,000 cases under qemu; the
+conductor ran 345,000 more on the Pi and the same words as on x86-64.
+No difference.
 
 ## Still Open
 
