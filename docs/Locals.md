@@ -29,7 +29,14 @@ and what the building of it corrected.
 
 ## What optimizations compile
 
-With optimizations on, on both architectures:
+With optimizations on, on x86-64, **a definition that is one block from `{:` to `;`** (no call,
+no branch, no loop) **has no frame.** Its locals are items of the block model from start to end: an
+argument stays in the register or the cell it came in, a reference is a copy of the item, and `to` puts
+another in its place. Nothing is written to the locals stack, and the pointer is not touched. On
+ARM64 it has a frame as any other. [Compiler.md](Compiler.md#locals-without-a-frame) says which
+definitions keep theirs.
+
+In all others, on both architectures:
 
 - **the locals pointer is loaded once in a block,** and again behind a call or a
   place where a branch lands;
@@ -64,10 +71,13 @@ the same. `f-locals` and `f-juggle` are those of `tests/bench-locals.fs`:
 
 | | as below | in the block |
 |---|---|---|
-| `f-locals`, `(a+b)*(b+c)` | 3.2 to 3.3 ns | 2.0 ns |
+| `f-locals`, `(a+b)*(b+c)`, with a frame | 3.2 to 3.3 ns | 2.0 ns |
 | `f-juggle`, the same without locals | 1.5 to 1.6 ns | 1.5 to 1.6 ns |
 | the `acc` loop, 100 rounds, with its locals in memory | 91 to 93 ns | 46 ns |
 | the same, with them in registers | | 27 or 45 ns |
+
+Without a frame `f-locals` takes 1.3 ns, and in the same runs `f-juggle` 1.2 ns: five runs of
+200 million calls each.
 
 The loop is `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;`. A round is
 five instructions with the locals in registers, and none of them reads or writes memory. The

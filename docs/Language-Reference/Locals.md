@@ -45,7 +45,7 @@ the case that otherwise costs a `dup` and a `rot` to set up:
     5 0 10 clamp .         \ 5
     99 0 10 clamp .        \ 10
 
-A local is read just by writing it. Reading one costs a memory load, not a
+A local is read just by writing it. Reading one costs at most a memory load, not a
 call — the compiler resolves the name while compiling and emits the load
 directly. That is about the cost of a `dup`.
 

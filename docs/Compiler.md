@@ -624,6 +624,8 @@ Nineteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
 `loop` and `+loop` first see if [the loop can keep its items in
 registers](#items-carried-round-a-loop), and then nothing is written out until it is over.
+On x86-64 `;` first sees if [the definition can do without a frame](#locals-without-a-frame) in the
+same way, and has what is left written out.
 `do` and `?do` [take the limit and the start](#the-bounds-of-a-loop), and write out the rest.
 `i` joins the queue. `{:` [takes its arguments](#locals) and leaves the rest waiting. `of` compiles `over = if drop` as if
 it were typed. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `case` `(` and `\`
@@ -1349,10 +1351,12 @@ All of it is behind the branch for equal bounds, so a loop that has no round tou
 
 #### Locals
 
-**A local is an item,** and the locals pointer stays in a register. On x86-64:
+**A local is an item,** and the locals pointer stays in a register. On x86-64 that is so in a
+definition that has a call, a branch or a loop behind `{:`. One that has none
+[has no frame at all](#locals-without-a-frame). With a call at the end:
 
 ```
-: f ( a b c -- n )  {: a b c :} a b + b c + * ;
+: f ( a b c -- )  {: a b c :} a b + b c + * . ;
   mov  0x10(%r15),%rax                 \ probe: are there three?
   mov  %fs:0xffffffffffffffe0,%rsi     \ the locals pointer
   sub  $0x18,%rsi                      \ three cells down
@@ -1370,12 +1374,12 @@ All of it is behind the branch for equal bounds, so a loop that has no round tou
   add  %r8,%rdi
   imul %rdi,%r14                       \ *
   add  $0x10,%r15                      \ two items fewer
-  add  $0x18,%rsi                      \ the frame goes
-  mov  %rsi,%fs:0xffffffffffffffe0
+  call .
+  addq $0x18,%fs:0xffffffffffffffe0    \ the frame goes
   ret
 ```
 
-and the same on ARM64, between the two NOPs:
+and the same on ARM64, between the `STP` and the `LDP` of X30:
 
 ```
   ldr  xzr, [x19, #16]                 \ probe: are there three?
@@ -1393,9 +1397,11 @@ and the same on ARM64, between the two NOPs:
   ldr  x3, [x1, #16]
   add  x2, x2, x3
   mul  x20, x20, x2                    \ *
+  bl   .
   mrs  x9, tpidr_el0                   \ the frame goes
-  add  x1, x1, #0x18
-  str  x1, [x9, #56]
+  ldr  x10, [x9, #56]
+  add  x10, x10, #0x18
+  str  x10, [x9, #56]
 ```
 
 Local `n` is the cell at `8*n` from the pointer. Between the frame and the release three things
@@ -1414,7 +1420,8 @@ a release that stand by themselves.
 
 **The frame in memory is up to date at every boundary.** `to` stores at once, so nothing about a
 local is pending at a call, a branch, a fault, a `throw` or a Ctrl-C. A loop that
-[carries its locals](#locals-carried-round-a-loop) is the exception. A reference has the value the local has
+[carries its locals](#locals-carried-round-a-loop) is an exception, and a definition
+[without a frame](#locals-without-a-frame) has none to keep up to date. A reference has the value the local has
 at that place: on x86-64 the load that waits is laid down in front of the next `to`.
 So `: t {: a :} a 5 to a a + ;` gives 6 for `1 t`.
 
@@ -1577,6 +1584,65 @@ the stores.
   takes none.
 
 `tests/block_cases.py` has two kinds for these, `localloops` and `localloopfaults`.
+
+#### Locals Without a Frame
+
+**On x86-64 a definition that is one block from `{:` to `;` has no frame.** The locals pointer is
+not loaded, moved or stored, and nothing goes to the locals stack. The arguments are items where they
+are:
+
+```
+: g ( a b c -- n )  {: a b c :} a b + b c + * ;
+  mov  0x10(%r15),%rax                 \ probe: are there three?
+  mov  0x8(%r15),%rsi                  \ a b +
+  add  (%r15),%rsi
+  add  (%r15),%r14                     \ b c +
+  imul %rsi,%r14                       \ *
+  add  $0x10,%r15                      \ two items fewer
+  ret
+```
+
+It is what the body of a [loop that carries its locals](#locals-carried-round-a-loop) does, for all
+that comes after `{:`, and it uses the same notes:
+
+1. **At `{:`** `whole_keep` copies the state of the queue, all from `wait_state` to `wait_state_end`, and
+   the code pointer. The frame is laid down as [above](#locals), and `whole_begin` starts the
+   notes, with `carry_on` = `CARRY_NOTE` + `CARRY_WHOLE`.
+2. **Up to `;`** the code is the one with the frame. All that ends a block clears `carry_on`, as it does
+   for a loop, and a loop takes the notes for itself.
+3. **At `;`,** which the interpreter lets find the queue as it is, `whole_end` goes back to that state. It lays
+   down the probe for the arguments if one is needed, and moves them from the queue to the items that are
+   held, as the oldest of them (`carry_locals`). What `>r` took in front of `{:` moves up behind
+   them. A local after the `|` is the number 0. Then `carry_replay` compiles what is noted, with
+   `carry_on` = `CARRY_LAY` + `CARRY_WHOLE`.
+4. **Behind that** the locals are forgotten. `locals_count` is 0, so `compile_return` has nothing to
+   release, and what is left in the queue is written out as at any `;`.
+
+A reference is a copy of the item, and `to` puts the newest item in its place. So a local can be a cell,
+a number or a sum, and `5 7 {: a b :} a b *` compiles as `35`. **A local that is not read any
+more has no register:** its last reference before a `to`, or before the end, takes the item itself, and
+an argument or a value from `to` that nothing reads is dropped (`local_next`, `local_unread`). Its probe or its load
+is laid down all the same.
+
+**The definition keeps its frame,** and its code is the one it has without all this, if
+
+- there is a call, a branch, a loop, an `exit`, `+to`, `[ ]`, a copied primitive such as `/`, or anything else behind
+  `{:` that [ends a block](#writing-out), the end of a typed line among them. In a file the
+  definition can go on over lines;
+- it has more than eight locals (`CARRY_LOCALS`), or more than 64 items and words behind `{:` (`CARRY_MAX`);
+- it runs out of registers the second time, so that something is written out on the way, or something that `>r` took
+  is still held at the end. Then `whole_end` goes back once more, and lays down the frame and what is noted
+  as it was the first time;
+- a program runs `{:`, or optimizations are off.
+
+What comes in front of `{:` does not matter: it may have calls and branches.
+
+**What can be seen.** After a fault the memory under the locals pointer does not have the locals of such a
+word. The pointer is what it was, and the stack, the message and the stores in front of the fault are the
+same. A chain of calls that ends in such a word takes that much less of the locals stack.
+
+The kinds `locals` and `localfaults` of `tests/block_cases.py` have about as many words that are one block
+as others, and say how many had no frame.
 
 #### Adding a Word
 
