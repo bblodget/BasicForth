@@ -7186,7 +7186,12 @@ interpret_more:
     ADD X9, X9, :lo12:dict_loop
     CMP X1, X9
     B.EQ 4f
-    ADR X9, carry_on
+    ADRP X9, dict_semicolon
+    ADD X9, X9, :lo12:dict_semicolon
+    CMP X1, X9
+    B.NE 2f
+    BL whole_end                    // with all of it in one block, it needs no frame
+2:  ADR X9, carry_on
     STR XZR, [X9]
     BL body_flush                   // keeps X1
     ADRP X9, dict_semicolon
@@ -11071,7 +11076,7 @@ compile_local_release:
 // register for items, `to` stores the newest item from where it is, and {: stores its
 // arguments from where they are. So the frame in memory is up to date behind each of them,
 // and nothing about a local is pending at a call, a branch or a fault. A loop that has them in
-// registers is the exception (below).
+// registers is an exception, and so is a definition that has no frame (both below).
 //
 // The locals pointer is in a register from the first use on (local_reg), one of ITEM_REGS
 // that no item gets meanwhile (regs_used). It is good exactly as long as the count of items
@@ -11084,7 +11089,8 @@ compile_local_release:
 // has room for, so its address is never made. The linker refuses an offset with no room.
 //
 // A loop that is one block has its locals in registers all the way round (carry_loop). For
-// that a reference and a `to` are noted, like all else that comes into the body.
+// that a reference and a `to` are noted, like all else that comes into the body. So they are
+// from {: on, and a definition that is one block from there to its end has no frame (whole_end).
 lp_base_tmpl:
     MRS X9, TPIDR_EL0
 lp_load_tmpl:
@@ -11248,11 +11254,22 @@ lay_local_store:
     RET
 
 // local_frame — the rest of (lframe,): X24 arguments and X23 locals in all. The arguments are
-// the newest items, and the other locals start at 0. The highest is stored first, two at a
-// time, but the last argument by itself if their number is odd: it is mostly in X20, and the
-// two under it are one LDP.
-//   MRS X9, TPIDR_EL0 ; LDR X1, [X9, #offset] ; SUB X1, X1, #n ; STR X1, [X9, #offset]
+// the newest items, and the other locals start at 0.
+// If there is nothing but this block up to `;` it is taken back (whole_end).
 local_frame:
+    BL whole_keep
+    BL lay_local_frame
+    BL whole_begin
+    LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    B wait_settle
+// The highest is stored first, two at a time, but the last argument by itself if their number is
+// odd: it is mostly in X20, and the two under it are one LDP.
+//   MRS X9, TPIDR_EL0 ; LDR X1, [X9, #offset] ; SUB X1, X1, #n ; STR X1, [X9, #offset]
+// Clobbers X0-X14, X16, X17, X23, X24.
+lay_local_frame:
+    STP X29, X30, [SP, #-16]!
     MOV X16, X24
     NEG X17, X24
     BL local_begin
@@ -11304,10 +11321,8 @@ local_frame:
     BL wait_less
     B 3b
 4:  DEPTH_MARK
-    LDP X25, X26, [SP], #16
-    LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
-    B wait_settle
+    RET
 
 // local_release — the rest of compile_local_release: X0 locals go. Nothing waits. If the
 // pointer is in a register still, that saves a load of it.
@@ -12670,6 +12685,9 @@ unloop_tmpl:
 // lays down moves the code pointer away from carry_at.
 .equ CARRY_NOTE, 1                  // the body is being noted
 .equ CARRY_LAY,  2                  // it is compiled again, with items in registers
+.equ CARRY_WHOLE, 4                 // with one of those: it is no loop, but all that comes
+                                    //   after {: (whole_begin)
+.equ CARRY_WHOLE_BIT, 2
 .equ CARRY_MAX,  64                 // more than this in a body, and it is not noted
 .equ CARRY_DEEP, 6                  // the deepest cell that is carried: the queue has room
                                     //   for one more
@@ -12683,8 +12701,8 @@ unloop_tmpl:
 carry_note:
     ADR X9, carry_on
     LDR X10, [X9]
-    CMP X10, #CARRY_NOTE
-    B.NE 9f
+    TST X10, #CARRY_NOTE
+    B.EQ 9f
     ADR X10, carry_at
     LDR X10, [X10]
     CMP X10, X21
@@ -12834,6 +12852,9 @@ carry_replay:
     LDP X9, X10, [X23]
     CMP X10, #NOTE_STORE
     B.NE 5f
+    ADR X10, carry_on               // with no loop there is no head to be ready for
+    LDR X10, [X10]
+    TBNZ X10, #CARRY_WHOLE_BIT, 5f
     BL carry_find
     B.NE 5f
     ADR X13, carry_local_homes
@@ -12885,27 +12906,25 @@ carry_local:
     CMP X1, #NOTE_STORE
     B.EQ 5f
     // If the next thing it is used for is a `to`, this reference has the last use of the
-    // value, and may have its register.
+    // value, and may have its register. A loop has another round, so there it does not if
+    // there is nothing.
     MOV X9, X23
     MOV X10, X24
-1:  CBZ X10, 4f
-    SUB X10, X10, #1
-    LDP X11, X12, [X9], #16
-    CMP X12, #NOTE_STORE
-    B.EQ 2f
+    BL local_next
     CMP X12, #NOTE_FETCH
-    B.NE 1b
-2:  CMP X11, X0
-    B.NE 1b
-    CMP X12, #NOTE_STORE
-    B.NE 4f
-    LDP X0, X1, [X3]
+    B.EQ 4f
+    CBNZ X12, 1f
+    ADR X9, carry_on
+    LDR X9, [X9]
+    TBZ X9, #CARRY_WHOLE_BIT, 4f
+1:  LDP X0, X1, [X3]
     STP XZR, XZR, [X3]              // nothing, until then: a number has no register
     B 3f
 4:  LDP X0, X1, [X3]
 3:  LDP X29, X30, [SP], #16
     B push_item
 5:  STP X23, X3, [SP, #-16]!
+    STP X0, XZR, [SP, #-16]!
     BL wait_room
     MOV X16, #1
     MOV X17, #-1
@@ -12916,17 +12935,48 @@ carry_local:
 6:  MOV X2, #1
     BL operands
     LDP X9, X10, [X23]
+    LDP X0, XZR, [SP], #16
     LDP X23, X3, [SP], #16
     STP X9, X10, [X3]
     MOV X2, #1
     BL wait_less
     DEPTH_MARK
     LDP X29, X30, [SP], #16
-    RET
+    ADR X9, carry_on
+    LDR X9, [X9]
+    TBZ X9, #CARRY_WHOLE_BIT, 9f
+    MOV X9, X23
+    MOV X10, X24
+// local_unread — nothing in the local at X3, if local X0 is not read before the next `to` in the
+// X10 things noted from X9 on: then it keeps no register.  Clobbers X9-X12.
+local_unread:
+    STP X29, X30, [SP, #-16]!
+    BL local_next
+    LDP X29, X30, [SP], #16
+    CMP X12, #NOTE_FETCH
+    B.EQ 9f
+    STP XZR, XZR, [X3]
+9:  RET
 7:  LDP X29, X30, [SP], #16         // it is in the frame
     CMP X1, #NOTE_STORE
     B.EQ lay_local_store
     B lay_local_fetch
+
+// local_next — X12 = what comes first for local X0 in the X10 things noted from X9 on:
+// NOTE_FETCH, NOTE_STORE, or 0 for neither.  Clobbers X9-X11.
+local_next:
+    CBZ X10, 2f
+    SUB X10, X10, #1
+    LDP X11, X12, [X9], #16
+    CMP X12, #NOTE_STORE
+    B.EQ 1f
+    CMP X12, #NOTE_FETCH
+    B.NE local_next
+1:  CMP X11, X0
+    B.NE local_next
+    RET
+2:  MOV X12, XZR
+    RET
 
 // carry_choose — which locals the body uses: carry_total = how many, carry_number = the number
 // of each, the one that is used most first, and of two the one that came to it first. In
@@ -13558,6 +13608,179 @@ carry_kept:
     CCMP X0, #0, #0, EQ
 2:  LDP X29, X30, [SP], #16
     RET
+
+// ---------- A definition without a frame ----------
+// If all that comes from {: to `;` is one block, the locals need no frame: each is an item
+// from start to end, as in the body of a loop that is carried. That is known at `;`. So the
+// definition is compiled with a frame, and what comes after {: is noted (carry_note). The
+// state in front of {: is kept (whole_keep). At `;` whole_end goes back to that, and compiles
+// what is noted again, with the arguments as items where they are:
+//
+//   LDR XZR, [X19, #n]              the probe, if it is not known that the arguments are there
+//   <the rest>
+//
+// The locals are the oldest of the items that are held (carry_locals). A reference is a copy of
+// the item, or the item itself if that is the last use of it, and `to` puts another in its place.
+// At the end they are forgotten, and there is nothing to release. If it runs out of registers,
+// so that something is written out on the way, all goes back once more and the code is what it
+// was, frame and all.
+//
+// carry_on is CARRY_NOTE or CARRY_LAY for this too, with CARRY_WHOLE, and what clears it for a
+// loop clears it for this. A loop in the definition ends the block, and has the notes for itself.
+
+// whole_keep — in front of {: , with X24 arguments and X23 locals in all: keep the state there.
+// Two instructions in front of the code pointer are of it: the last can become one with what
+// comes behind it or be taken back, and the last that had to do with a stack cell can be made
+// to move X19 (lay_cell, wait_write, lay_shrink).
+// whole_back — go back to it, with no locals in registers. That is in front of `;`, which runs
+// with wait_direct 0.
+// Both clobber X9-X13.
+whole_keep:
+    ADR X9, whole_args
+    STP X24, X23, [X9]              // and whole_total
+    ADR X10, lay_cell_at
+    LDR X10, [X10]
+    SUB X12, X21, #4
+    CMP X10, #0
+    CSEL X10, X10, X12, NE
+    LDR W11, [X10]
+    LDR W12, [X12]
+    STP X21, X10, [X9, #16]         // whole_head, whole_cell_at
+    STP W11, W12, [X9, #32]         // whole_code
+    ADR X9, wait_state
+    ADR X10, whole_state
+    B 1f
+whole_back:
+    ADR X9, carry_locals
+    STR XZR, [X9]
+    ADR X9, whole_head
+    LDP X21, X10, [X9]
+    LDP W11, W12, [X9, #16]
+    STR W11, [X10]
+    STR W12, [X21, #-4]
+    ADR X9, whole_state
+    STR XZR, [X9, #(wait_direct - wait_state)]
+    ADR X10, wait_state
+1:  MOV X11, #(WAIT_STATE_SIZE / 8)
+2:  LDR X12, [X9], #8
+    STR X12, [X10], #8
+    SUBS X11, X11, #1
+    B.NE 2b
+    RET
+
+// whole_begin — behind the frame: from here on it is noted, unless a program runs {: , or there
+// are more locals than there is room for.  Clobbers X9, X10.
+whole_begin:
+    ADR X9, wait_direct
+    LDR X9, [X9]
+    CBZ X9, 1f
+    ADR X9, whole_total
+    LDR X9, [X9]
+    CMP X9, #CARRY_LOCALS
+    B.HI 1f
+    ADR X9, carry_on
+    MOV X10, #(CARRY_NOTE + CARRY_WHOLE)
+    STR X10, [X9]
+    ADR X9, carry_at
+    STR X21, [X9]
+    ADR X9, carry_count
+    STR XZR, [X9]
+1:  RET
+
+// whole_end — at `;`, with nothing written out yet: if all since {: is one block, compile it
+// again as said above. Then the definition has no locals any more, and what it leaves waits.
+// Keeps X1.  Clobbers X0, X2-X17.
+whole_end:
+    ADR X9, carry_on
+    LDR X10, [X9]
+    CMP X10, #(CARRY_NOTE + CARRY_WHOLE)
+    B.NE 9f
+    ADR X10, carry_at
+    LDR X10, [X10]
+    CMP X10, X21
+    B.NE 9f
+    STP X29, X30, [SP, #-16]!
+    STP X1, XZR, [SP, #-16]!
+    STP X23, X24, [SP, #-16]!
+    BL whole_back
+    ADR X9, carry_on
+    MOV X10, #(CARRY_LAY + CARRY_WHOLE)
+    STR X10, [X9]
+    BL wait_flag
+    ADR X16, whole_args
+    LDR X16, [X16]
+    NEG X17, X16
+    BL depth_step
+    B.HS 1f
+    ADR X0, whole_args
+    LDR X0, [X0]
+    BL lay_probe
+1:  DEPTH_MARK
+    ADR X2, whole_args
+    LDR X2, [X2]
+    BL operands                     // X23 = the first argument
+    ADR X9, wait_held               // what >R took in front of {: makes room for them
+    LDR X10, [X9]
+    ADR X11, whole_total
+    LDR X11, [X11]
+    ADD X12, X10, X11
+    STR X12, [X9]
+    ADR X9, wait_items
+    SUB X9, X9, X10, LSL #4
+2:  CBZ X10, 3f
+    SUB X10, X10, #1
+    LDP X12, X13, [X9]
+    SUB X14, X9, X11, LSL #4
+    STP X12, X13, [X14]
+    ADD X9, X9, #16
+    B 2b
+3:  ADR X3, wait_items
+    MOV X0, XZR
+4:  ADR X9, whole_args
+    LDP X9, X10, [X9]               // and whole_total
+    CMP X0, X10
+    B.EQ 6f
+    ADR X10, carry_number
+    STRB W0, [X10, X0]
+    STP XZR, XZR, [X3, #-16]!       // the number 0
+    CMP X0, X9
+    B.HS 5f
+    LDP X9, X10, [X23], #16
+    STP X9, X10, [X3]
+5:  ADR X9, carry_items
+    ADR X10, carry_count
+    LDR X10, [X10]
+    BL local_unread
+    ADD X0, X0, #1
+    B 4b
+6:  ADR X10, carry_locals
+    STR X0, [X10]
+    MOV X2, X9
+    BL wait_less
+    BL carry_replay
+    ADR X9, carry_on
+    LDR X9, [X9]
+    CMP X9, #(CARRY_LAY + CARRY_WHOLE)
+    B.NE 7f                         // it was written out on the way
+    ADR X9, carry_locals
+    LDR X10, [X9]
+    ADR X11, wait_held
+    LDR X12, [X11]
+    CMP X12, X10
+    B.NE 7f                         // a >R without its R>
+    STR XZR, [X11]
+    ADR X9, locals_count            // nothing to release
+    STR XZR, [X9]
+    B 8f
+7:  BL whole_back                   // as it was: the same again, from the same start
+    ADR X24, whole_args
+    LDP X24, X23, [X24]             // and whole_total
+    BL lay_local_frame
+    BL carry_replay
+8:  LDP X23, X24, [SP], #16
+    LDP X1, XZR, [SP], #16
+    LDP X29, X30, [SP], #16
+9:  RET
 
 // DO ( limit index -- ) (R: -- x1 x2)  IMMEDIATE, COMPILE_ONLY
 .global forth_do
@@ -14365,7 +14588,8 @@ tail_restores:                      // how many LDP X29, X30 the definition has
 tail_self_sites:                    // ...each its call and its return
     .space MAX_SELF_EXITS * 16
 // What is waiting to be compiled (wait_push). TAIL_RESET forgets it, and counts
-// on the order of these ten.
+// on the order of these ten. All of it from here to wait_state_end is what whole_keep keeps.
+wait_state:
 .global wait_count
 wait_count:                         // how many items
     .space 8
@@ -14407,6 +14631,8 @@ wait_items:                         // each its value and its type, oldest first
 // used in pairs, in this order.
 local_reg:                          // the register that has the locals pointer, or 0. Good
     .space 8                        //   as long as depth_known is (local_base)
+wait_state_end:
+.equ WAIT_STATE_SIZE, wait_state_end - wait_state
 carry_on:                           // 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears these
     .space 8                        //   four
 carry_locals:                       // how many of what wait_held counts are locals
@@ -14454,6 +14680,20 @@ carry_count:                        // how many things are noted
     .space 8
 carry_items:                        // a primitive's xt and its header, or an item that
     .space CARRY_MAX * 16           //   joined the queue: its value and its type
+// In front of {: , for a definition that may need no frame (whole_end). The first six are used
+// in pairs, in this order.
+whole_args:                         // how many arguments it has...
+    .space 8
+whole_total:                        // ...and how many locals in all
+    .space 8
+whole_head:                         // the code pointer
+    .space 8
+whole_cell_at:                      // where the last instruction is that had to do with a stack
+    .space 8                        //   cell, or else the last of all
+whole_code:                         // what is there, and the last of all
+    .space 8
+whole_state:                        // and the state of what waited there
+    .space WAIT_STATE_SIZE
 // What the definition is made of so far, for `;` to keep if it is short (body_ref).
 // TAIL_RESET forgets it. These five are used in this order.
 .global body_kind
