@@ -89,8 +89,9 @@ ARM64 offsets are encoded as bitfields within the instruction word:
 branch as one. [Compiler.md](Compiler.md) has every form, under "A Comparison and
 Its Branch".
 
-Patching reads the instruction, tells B from the others by its top three bits,
-calculates the word offset, and encodes it into the appropriate bitfield.
+Until it is patched, a branch forward has a note of the compiler's in its place
+([Compiler.md](Compiler.md#what-is-on-the-return-stack)). Patching makes the instruction of that,
+tells B from the others by its top three bits, calculates the word offset, and encodes it into the appropriate bitfield.
 
 ## Compile-Time Stack Tags
 
@@ -103,10 +104,10 @@ control flow word pushes a **tag** alongside its address:
 | CF_DEST  | 2     | BEGIN, DO              | UNTIL, AGAIN, WHILE, REPEAT, LOOP |
 | CF_LEAVE | 3     | DO (saved leave count) | LOOP, +LOOP                    |
 
-On x86-64 only the lowest byte of a CF_DEST tag is the 2. Above it is a note of what the
+Only the lowest byte of a CF_DEST tag is the 2. Above it is a note of what the
 definition has on the return stack at that place, which a branch back is compared with
 ([Compiler.md](Compiler.md#what-is-on-the-return-stack)). A branch forward has that note in its
-offset until it is patched.
+offset until it is patched, and on ARM64 in the whole instruction.
 
 The compile-time stack for `: test IF 42 THEN ;` looks like:
 

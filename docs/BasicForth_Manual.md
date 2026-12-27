@@ -1175,8 +1175,7 @@ call — which is what makes locals worth having at all: a call there would have
 made them far slower than the juggling they replace. A word with no call, branch or
 loop after `{:` as a rule pays nothing for them: its locals stay in the registers and stack cells they came in.
 Any other word does pay something: the
-frame has to be built and released, and a reference is a load, with two instructions more
-on ARM64 for the first one after a call or a branch, to find the frame.
+frame has to be built and released, and a reference is a load.
 `dis` shows both, and `tests/bench-locals.fs` measures them.
 
 `>r` and `r>` work beside locals, and a worker cannot reach another thread's frames. `{:` may appear

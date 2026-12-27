@@ -129,7 +129,7 @@ Those stacks are **fenced**: run off either end — too deep a recursion, or one
 writing its other stack. It says why, and `join` gives a code. Worker stacks are a
 fixed size and do not grow.
 
-    -3    stack overflow, or on ARM64 locals stack overflow
+    -3    stack overflow
     -4    stack underflow
     -5    return stack overflow
     -9    invalid memory address
