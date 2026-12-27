@@ -674,11 +674,13 @@ carry no such limit and run in parallel freely.
             steps. The gap is 0.5 ns a call on the laptop and 5.8 on
             the Pi.
        2. A counted loop carries locals in registers, as it carries
-          stack items. Done on x86-64, 2026-12-26 (`docs/Compiler.md`);
-          ARM64 follows. A round of `sumsq` is five instructions, was
-          seven, and touches no memory. On the laptop 1000 rounds take
-          0.65 of the time; 100 rounds take 0.60 or 0.97 by where the
-          code lies. Left open:
+          stack items. Done on both architectures, 2026-12-27
+          (`docs/Compiler.md`). A round of `sumsq` is five
+          instructions, was seven on x86-64 and nine on ARM64, and
+          touches no memory. On the laptop 1000 rounds take 0.65 of the
+          time; 100 rounds take 0.60 or 0.97 by where the code lies. On
+          the Pi both take about half, at every position tried. Left
+          open:
           - Why the position matters: a loop with the sum on the stack
             and no locals shows the same two speeds. Aligning loop
             heads was not tried.
@@ -688,6 +690,13 @@ carry no such limit and run in parallel freely.
             that the pointer's register is the same at the end.
           - `+to` in the body rules the loop out, since it runs
             `evaluate`.
+          - On ARM64 eight guards were caught by no test: `TAIL_RESET`
+            clearing `carry_locals`, `carry_to` for a local in the
+            frame, `wait_room` in `to`, `carry_enter` telling of too
+            few registers, the answer of `carry_settle`, the pointer
+            check at the end, and two of step 25 (`carry_back` failing,
+            `lay_cell_at` at the head).
+          - On ARM64 `i 1+ dup to c +loop` works the index out twice.
           - After a fault or a caught Ctrl-C in such a loop the released
             frame holds the locals of before the loop. The random cases
             no longer compare the frame for a fault inside a loop.
