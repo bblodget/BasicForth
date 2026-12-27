@@ -15983,6 +15983,12 @@ fd "what takes a name goes by the same word, before a marker and after it"  '5 v
 m
 v . '"'"' one execute . : t ['"'"'] one execute . ; t : p postpone one ; immediate : t p . ; t
 '"'"' one is d d . 8 to v v . s" one" find . execute .'  "2 2 2 2 2 7 5 1 1 1 1 8 -1 1"
+# A worker thread has no LATEST of its own, and the chains are not reached through one.
+fd "a worker thread finds a word, and does not find a name that is none"  'require threads.fs
+variable r1 variable r2
+: w s" dup" find r1 ! drop s" nosuchword" find r2 ! 2drop ;
+: go s" w" find drop thread throw join throw throw r1 @ . r2 @ . ;
+go'  "-1 0"
 fd_words=$(run_forth ': zz1 ; : zz2 ; : zz1 ; :noname ; drop : ZZ3 ;
 words' | sed -n '/^zz3/s/ *ok$//p')
 hw_check "find: words lists the newest first, the shadowed ones too"  "[${fd_words:0:29}]"  "[zz3 zz1 zz2 zz1 (mod-src1!) w]"
