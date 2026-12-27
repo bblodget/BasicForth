@@ -15234,26 +15234,35 @@ hw_check "locals: in a loop, a worker and this thread run the same one"  "$lc_th
 
 # --- what gets compiled ---
 # The last loop of a word: how many locals are loaded in front of it, a round, from where the
-# JNO goes back to, with what names the thread or the memory marked, and behind the loop how
-# often the pointer is loaded and how many locals are stored.
-lc_round() {  # <name> <definition of t> <loads> <the instructions> <pointers> <stores>
+# JNO or B.VC goes back to, with what names the thread or the memory marked, and behind the loop
+# how often the pointer is loaded and how many locals are stored. On ARM64 one instruction may
+# be for two locals, and with a sixth argument it is said how many instructions those loads and
+# stores are.
+lc_round() {  # <name> <definition of t> <loads> <the instructions> <pointers> <stores> [<loads>+<stores>]
     local got; got=$(run_forth "include $FORTH_LIB/disasm.fs
 variable v
 true (optimize) !
 : t $2 ;
-dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | sed 's/^ *//; s/  \\.*//' | tr -s ' ' | awk -F'\t' '
-        { at[NR] = $1; op[NR] = $3 }
-        $3 ~ /^jno/ { end = NR; split($3, f, "0x"); head = f[2] ":" }
-        END { for (n = 1; n < end && at[n] != head; n++) {
-                  if (op[n] ~ /^push %rbx/) loads = 0
-                  if (op[n] ~ /^mov (0x[0-9a-f]+)?\(%r[a-ds]/) loads++ }
+dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | sed 's/^ *//; s/  \\.*//' | tr -s ' ' | awk -F'\t' \
+            -v arm=$([ $wk_arch = arm64 ] && echo 1 || echo 0) -v pairs="${7:+1}" '
+        function locals(o, get) {       # how many of them an instruction loads, or stores
+            if (!arm) return get ? o ~ /^mov (0x[0-9a-f]+)?\(%r[a-ds]/ : o ~ /^mov .*,(0x[0-9a-f]+)?\(%r[a-ds]/
+            if (o !~ /\[x([1-8]|10)(,|\])/) return 0
+            return get ? (o ~ /^ldr /) + 2 * (o ~ /^ldp /) : (o ~ /^str /) + 2 * (o ~ /^stp /) }
+        { at[NR] = $1; op[NR] = $3 (NF > 3 ? " " $4 : "") }
+        $3 ~ /^(jno|b\.vc)/ { end = NR; split(op[NR], f, "0x"); head = f[2] ":" }
+        END { tls = arm ? "tpidr_el0" : "%fs:"
+              for (n = 1; n < end && at[n] != head; n++) {
+                  if (op[n] ~ /^(push %rbx|stp x27)/) loads = gets = 0
+                  loads += locals(op[n], 1); gets += locals(op[n], 1) > 0 }
               printf "%d ", loads
               for (; n <= end; n++) { split(op[n], w, " ")
-                  printf "%s%s ", w[1], op[n] ~ /%fs:/ ? "-tls" : op[n] ~ /\(%/ && op[n] !~ /^lea/ ? "-mem" : "" }
-              for (; n <= NR && op[n] !~ /^pop/; n++) { pointers += op[n] ~ /%fs:/
-                  stores += op[n] ~ /^mov .*,(0x[0-9a-f]+)?\(%r[a-ds]/ }
-              printf "%d %d.", pointers, stores }')
-    hw_check "locals: a round of $1"  "$got"  "$3 $4 $5 $6."
+                  printf "%s%s ", w[1], op[n] ~ tls ? "-tls" : op[n] ~ /\(%|\[/ && op[n] !~ /^lea/ ? "-mem" : "" }
+              for (; n <= NR && op[n] !~ /^(pop|ldp x27)/; n++) { pointers += op[n] ~ tls
+                  stores += locals(op[n], 0); puts += locals(op[n], 0) > 0 }
+              printf "%d %d.", pointers, stores
+              if (pairs) printf " %d+%d", gets, puts }')
+    hw_check "locals: a round of $1"  "$got"  "$3 $4 $5 $6.${7:+ $7}"
 }
 if [ $wk_arch != arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  1 "lea imul add add jno" 1 1
@@ -15279,6 +15288,47 @@ if [ $wk_arch != arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "a loop behind another, with one that is written first"  '{: a b :} 3 0 do a 1+ to a b 1+ to b loop 0 5 0 do i to a b + loop'  1 "add lea add jno" 1 1
     lc_round "a loop behind another that uses others more"  '{: a b c d e f g :} 3 0 do g f to g to f g f to g to f e e to e e to e to e loop 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  1 "mov-mem mov-mem add mov-mem mov-mem add mov-mem mov-mem add mov-mem mov-mem mov-mem xor mov-mem imul add jno" 0 1
     lc_round "a loop behind another, with no to where that has one"  '{: a :} 3 0 do a 1+ 1+ 1+ 1+ 1+ to a loop 0 5 0 do a >r 5 to a r> + loop'  1 "add mov add jno" 1 1
+fi
+if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
+    lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  1 "add mul add adds b.vc" 1 1
+    lc_round "two that are only read"  '{: a b :} 0 5 0 do a + b xor loop'  2 "add eor adds b.vc" 0 0
+    lc_round "one that is only written"  '{: | a :} 5 0 do i to a loop a'  0 "add adds b.vc" 1 1
+    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "adrp ldr-mem mov adds b.vc" 1 2
+    lc_round "one that is written before it is read"  '{: | a s :} 5 0 do i 3 * to a a a * s + to s loop a s'  1 "mov add mul mul add adds b.vc" 1 2
+    lc_round "fibonacci"  '{: n | a b :} n 0 do a b dup to a + to b loop a'  2 "add mov mov adds b.vc" 1 2 1+1
+    lc_round "a step from one"  '{: a c :} 0 9 0 do a + c +loop'  2 "add adds b.vc" 0 0
+    lc_round "a step from one that changes"  '{: c :} 0 100 0 do i + c dup 2* to c +loop c'  1 "add add lsl mov mov adds b.vc" 1 1
+    lc_round "an address in one"  '{: a s :} 5 0 do a @ s + to s a cell+ to a loop s'  2 "ldr-mem add add adds b.vc" 1 2
+    lc_round "two on the stack and two locals"  '{: a b :} 3 0 do swap a + swap 1+ b xor loop'  2 "add add eor adds b.vc" 0 0
+    lc_round "a result for the top, with a new value for the local"  '{: a :} 0 5 0 do a >r 5 to a r> + 3 xor loop'  1 "add eor mov adds b.vc" 1 1
+    lc_round "a result for the local, with the top free"  '{: a s :} 7 5 0 do drop i i * a + to a 3 loop s'  1 "add mul add mov adds b.vc" 1 1
+    lc_round "a sum of two that both get another value"  '{: a b :} 5 0 do a b + to a i to b loop a b'  2 "add add adds b.vc" 1 2
+    lc_round "a difference"  '{: a b :} 5 0 do a b - to a loop a'  2 "sub adds b.vc" 1 1
+    lc_round "seven, the most used in registers"  '{: a b c d e f g :} 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  3 "ldr-mem add ldr-mem add ldr-mem add ldr-mem eor mul adds b.vc" 0 3
+    lc_round "four on the stack, and one"  '{: a :} 3 0 do a + swap 1+ swap rot 1+ rot 1+ rot 3 pick xor loop'  1 "add eor add add adds b.vc" 0 0
+    lc_round "leave"  '{: a :} 9 0 do a 1+ to a i 3 = if leave then loop a'  0 "mrs-tls ldr-mem ldr-mem add str-mem add cmp b.ne ldp-mem b adds b.vc" 0 0
+    lc_round "a call"  '{: a :} 9 0 do a 1+ to a [ ] loop a'  0 "mrs-tls ldr-mem ldr-mem add str-mem adds b.vc" 0 0
+    lc_round "not as many at the end"  '{: a :} 9 0 do a loop a'  0 "mrs-tls ldr-mem str-mem ldr-mem adds b.vc" 0 0
+    lc_round "one, with two on the return stack and two others"  '{: a b c :} 5 0 do a >r b >r a 1+ to c 4 to b r> r> + to a loop c'  2 "add add mov mov adds b.vc" 1 3
+    lc_round "a loop behind another, with one that is written first"  '{: a b :} 3 0 do a 1+ to a b 1+ to b loop 0 5 0 do i to a b + loop'  1 "add add adds b.vc" 1 1
+    lc_round "a loop behind another that uses others more"  '{: a b c d e f g :} 3 0 do g f to g to f g f to g to f e e to e e to e to e loop 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  3 "ldr-mem add ldr-mem add ldr-mem add ldr-mem eor mul adds b.vc" 0 3
+    lc_round "a loop behind another, with no to where that has one"  '{: a :} 3 0 do a 1+ 1+ 1+ 1+ 1+ to a loop 0 5 0 do a >r 5 to a r> + loop'  1 "add mov adds b.vc" 1 1
+    # What a word works out for a `to` that is next goes to the register of that local at once,
+    # or if that is in use, to one that is no other's. Neighbors in the frame are one LDP or STP.
+    lc_round "neighbors, loaded and stored two at a time"  '{: a b c :} 5 0 do c 1+ to c b c xor to b a b + to a loop a'  3 "add eor add adds b.vc" 1 3 2+2
+    lc_round "neighbors, used in the other order, and one on its own"  '{: a b c d :} 5 0 do d a + to d b d xor to b a b + to a loop a'  3 "add eor add adds b.vc" 1 3 2+2
+    lc_round "a result for a local that is written first, with the top free"  '{: | a :} 7 5 0 do drop i i * to a a a + a xor loop a'  0 "add mul add eor adds b.vc" 1 1
+    lc_round "a load for a local"  '{: a s :} 5 0 do s a @ to a a + to s loop s'  2 "ldr-mem add adds b.vc" 1 2
+    lc_round "a load for a local, with the top free"  '{: a s :} 7 5 0 do drop a @ to a a s + to s 3 loop s'  2 "ldr-mem add mov adds b.vc" 1 2
+    lc_round "one from the frame for one in a register, with the top free"  '{: a b c d e f g :} 7 5 0 do drop a c + to c d f + to f e g + to g b g xor to g f f * to f a to c 3 loop g'  3 "ldr-mem add ldr-mem add ldr-mem add ldr-mem eor mul ldr-mem mov mov adds b.vc" 0 3
+    lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov adrp str-mem ldr-mem ldr-mem adds b.vc" 1 1
+    lc_round "two that change places"  '{: a b :} 5 0 do a b to a to b loop a'  2 "mov mov mov adds b.vc" 1 2 1+1
+    lc_round "a circle of a local and the top"  '{: a :} 5 0 do a swap to a loop a'  1 "mov mov mov adds b.vc" 1 1
+    lc_round "a sum for the top, while a local is free"  '{: a :} 0 5 0 do a 1+ 3 xor to a a + loop'  1 "add eor add adds b.vc" 1 1
+    lc_round "eight"  '{: a b c d e f g h :} 5 0 do a b + to c d e + to f g h + to a c f + to b loop a'  2 "add ldr-mem ldr-mem add ldr-mem ldr-mem add add adds b.vc" 0 4 1+3
+    lc_round "eight that are only written"  '{: a b c d e f g h :} 5 0 do i to a i to b i 1+ to c i 2* to d i to e 7 to f i to g i to h loop a'  0 "add add mov add add lsl add add add add adds b.vc" 1 8 0+4
+    lc_round "a step that a local gets as well"  '{: | c :} 0 100 0 do i + i 1+ dup to c +loop c'  0 "add add add add add add adds b.vc" 1 1
+    lc_round "five on the stack, and one"  '{: a :} 3 0 do a + swap 1+ swap rot 1+ rot 1+ rot 4 pick xor 5 pick + loop'  1 "add eor add add add adds b.vc" 0 0
 fi
 
 # =========================================================================

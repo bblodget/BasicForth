@@ -218,8 +218,9 @@
     STR XZR, [X16]
     ADR X16, depth_at
     STR XZR, [X16]
-    ADR X16, local_reg              // and carry_on
+    ADR X16, local_reg              // and carry_on, carry_locals and carry_to
     STP XZR, XZR, [X16]
+    STP XZR, XZR, [X16, #16]
     ADR X16, body_kind              // and body_count
     MOV X17, #-1
     STP XZR, X17, [X16]
@@ -3026,6 +3027,7 @@ ref_blr_tmpl:
 .equ WAIT_TOP,     WAIT_REG + (20 << WAIT_REG_AT)       // what was the top, in X20
 .equ MAX_WAITING,  8
 .equ MAX_HELD,     4
+.equ CARRY_LOCALS, 8                // so many locals can be in registers in a loop
 .equ MAX_TAKEN,    128              // more off the stack than this, and all is written out:
                                     //   an instruction can hold only so much of an offset
 // The first two are known, and a pure word with nothing else for its inputs is worked out
@@ -3046,6 +3048,8 @@ ref_blr_tmpl:
 // - What >R took from it (wait_held), until R> puts it back. These items are in front of
 //   wait_items, the last one the lowest, so whatever looks for a register that is in use sees
 //   them all in one go (ITEMS_ALL). If they are written out they are pushed, the oldest first.
+//   While a loop is compiled for the second time, the locals it has in registers are the oldest
+//   of these (carry_locals).
 // - A comparison (wait_compare, its K_ code), for IF, WHILE or UNTIL to make one compare
 //   and branch of it (compile_test). Its operands are still in the queue. Anything else that
 //   touches the queue has it made a flag first (wait_flag).
@@ -3124,8 +3128,9 @@ wait_forget:
     STP XZR, XZR, [X16, #64]
     ADR X16, wait_held
     STR XZR, [X16]
-    ADR X16, local_reg              // and carry_on
+    ADR X16, local_reg              // and carry_on, carry_locals and carry_to
     STP XZR, XZR, [X16]
+    STP XZR, XZR, [X16, #16]
     RET
 
 // wait_room — is there room for whatever one word lays down, with everything written out
@@ -3257,8 +3262,9 @@ wait_less:
 // back, or 0. X26 = is the count of items (depth_step) good?
 wait_write:
     STP X29, X30, [SP, #-16]!
-    ADR X9, carry_on                // the block ends here, and it was not a whole loop
-    STR XZR, [X9]
+    ADR X9, carry_on                // the block ends here, and it was not a whole loop. The
+    STP XZR, XZR, [X9]              //   locals it had are pushed with the rest: this is laid
+                                    //   down again (carry_locals)
     ADR X9, wait_compare
     LDR X9, [X9]
     CBZ X9, 1f
@@ -3622,6 +3628,33 @@ reg_new:
 1:  LDP X29, X30, [SP], #16
     RET
 
+// reg_result — reg_new for what a word works out. If a `to` is next, for a local that is in a
+// register all through the loop, that is the one the local has at the head of it (carry_to). If
+// that is in use still, or the local has none yet, it is one that has no other owner there, so
+// that nothing has to make way at the end of the round.  Clobbers X9-X14.
+reg_result:
+    ADR X9, carry_to
+    LDR X9, [X9]
+    CBZ X9, reg_new
+    STP X29, X30, [SP, #-16]!
+    LDRB W2, [X9]
+    BL regs_used
+    CBZ X2, 1f
+    LSR X10, X9, X2
+    TBZ X10, #0, 2f
+1:  MOV X14, X9
+    BL carry_owned
+    ORR X9, X13, X14
+    MOV X10, #ITEM_REGS
+    BICS X9, X10, X9
+    B.EQ 3f
+    RBIT X9, X9
+    CLZ X2, X9
+2:  LDP X29, X30, [SP], #16
+    RET
+3:  LDP X29, X30, [SP], #16
+    B reg_new
+
 // wait_ready — room in the queue for what a word adds, and registers for what it works out:
 // three, for operands that are in cells or have something to be added, and for the
 // result. If not, everything is written out, as it is if very much has come off the
@@ -3854,7 +3887,7 @@ lay_over:
     STP X29, X30, [SP, #-16]!
     MOV X2, X6
     BL wait_less
-    BL reg_new                      // it can be one that they were in
+    BL reg_result                   // it can be one that they were in
     MOV W0, W5
     BL lay_result
     MOV X3, X23
@@ -4532,6 +4565,9 @@ lay_known_word:
     BL wait_ready                   // if that writes them out, there is none
     ADR X9, wait_held
     LDR X9, [X9]
+    ADR X10, carry_locals
+    LDR X10, [X10]
+    SUB X9, X9, X10
     CMP X13, #K_TO_R
     B.EQ 4f
     CBZ X9, .Lkw_none
@@ -5476,7 +5512,7 @@ known_fetch:
     BL known_address
     MOV X2, #1
     BL wait_less
-    BL reg_new                      // it can be the one that the address is in
+    BL reg_result                   // it can be the one that the address is in
     MOV X7, X2
     LDR W4, [X24]
     ORR W4, W4, W2
@@ -11034,7 +11070,8 @@ compile_local_release:
 // With optimizations on a local is an item like any other. A reference is a load into a
 // register for items, `to` stores the newest item from where it is, and {: stores its
 // arguments from where they are. So the frame in memory is up to date behind each of them,
-// and nothing about a local is pending at a call, a branch or a fault.
+// and nothing about a local is pending at a call, a branch or a fault. A loop that has them in
+// registers is the exception (below).
 //
 // The locals pointer is in a register from the first use on (local_reg), one of ITEM_REGS
 // that no item gets meanwhile (regs_used). It is good exactly as long as the count of items
@@ -11046,7 +11083,8 @@ compile_local_release:
 // The cell that the pointer comes from is at an offset from TPIDR_EL0 that a load or a store
 // has room for, so its address is never made. The linker refuses an offset with no room.
 //
-// A loop with one of these in its body is not carried round (carry_on).
+// A loop that is one block has its locals in registers all the way round (carry_loop). For
+// that a reference and a `to` are noted, like all else that comes into the body.
 lp_base_tmpl:
     MRS X9, TPIDR_EL0
 lp_load_tmpl:
@@ -11067,8 +11105,6 @@ local_begin:
     STP X29, X30, [SP, #-16]!
     STP X16, X17, [SP, #-16]!
     STP X0, X16, [SP, #-16]!
-    ADR X9, carry_on
-    STR XZR, [X9]
     BL wait_flag
     BL wait_room
     BL wait_ready
@@ -11082,8 +11118,16 @@ local_begin:
     LDP X29, X30, [SP], #16
     RET
 
-// local_base — X5 = the register with the locals pointer, which is loaded if none has it.
+// lay_lp — the locals pointer in register X5.  Clobbers X9, X10.
 //   MRS X9, TPIDR_EL0 ; LDR X1, [X9, #offset]
+lay_lp:
+    LDR W9, lp_base_tmpl
+    LDR W10, lp_load_tmpl
+    ORR W10, W10, W5
+    STP W9, W10, [X21], #8
+    RET
+
+// local_base — X5 = the register with the locals pointer, which is loaded if none has it.
 // Clobbers X9-X12, X14.
 local_base:
     ADR X9, local_reg
@@ -11095,10 +11139,7 @@ local_base:
     CLZ X5, X5
     ADR X9, local_reg
     STR X5, [X9]
-    LDR W9, lp_base_tmpl
-    LDR W10, lp_load_tmpl
-    ORR W10, W10, W5
-    STP W9, W10, [X21], #8
+    BL lay_lp
     LDP X29, X30, [SP], #16
 1:  RET
 
@@ -11106,10 +11147,15 @@ local_base:
 // instruction in front of it stores the local beside that, the two become one. That one is
 // of the same block: the pointer would have been loaded behind a label.
 //   STR X2, [X5, #n]       or  STP X1, X2, [X5, #n]
-// Clobbers X9-X12.
+// local_get — the same for a load of it, in front of a loop (carry_enter). The register of
+// the pointer is no other's then, and the load of the pointer itself is from X9.
+// Both clobber X2, X9-X12.
+local_get:
+    LDR W9, local_get_tmpl
+    B 4f
 local_put:
     LDR W9, local_put_tmpl
-    ORR W9, W9, W5, LSL #5
+4:  ORR W9, W9, W5, LSL #5
     LDUR W10, [X21, #-4]
     AND W11, W10, #0xFFC003FF       // but for the offset and the register
     AND W11, W11, #0xFFFFFFE0
@@ -11126,7 +11172,9 @@ local_put:
     B 2f
 1:  AND W10, W10, #31
     ORR W2, W10, W2, LSL #5
-2:  LDR W9, local_puts_tmpl
+2:  AND W12, W9, #(1 << 22)         // STP, or with that bit LDP
+    LDR W9, local_puts_tmpl
+    ORR W9, W9, W12
     ORR W9, W9, W5, LSL #5
     ORR W9, W9, W11, LSL #15
     AND W10, W2, #31
@@ -11142,13 +11190,29 @@ local_put:
 
 // local_fetch — a reference to local X0.
 //   LDR X20, [X5, #n]
+// local_store — `to` local X0.
 local_fetch:
+    STP X29, X30, [SP, #-16]!
+    MOV X1, #NOTE_FETCH
+    BL carry_note                   // keeps X0
+    BL lay_local_fetch
+1:  ADR X9, carry_at
+    STR X21, [X9]
+    LDP X29, X30, [SP], #16
+    RET
+local_store:
+    STP X29, X30, [SP, #-16]!
+    MOV X1, #NOTE_STORE
+    BL carry_note
+    BL lay_local_store
+    B 1b
+lay_local_fetch:
     STP X29, X30, [SP, #-16]!
     MOV X16, #0
     MOV X17, #1
     BL local_begin
     BL local_base
-    BL reg_new
+    BL reg_result
     MOV X1, X0
     LDR W0, local_get_tmpl
     ORR W0, W0, W5, LSL #5
@@ -11162,8 +11226,7 @@ local_fetch:
     LDP X29, X30, [SP], #16
     RET
 
-// local_store — `to` local X0.
-local_store:
+lay_local_store:
     STP X29, X30, [SP, #-16]!
     STP X23, X0, [SP, #-16]!
     MOV X16, #1
@@ -12585,6 +12648,23 @@ unloop_tmpl:
 // its first load or store at an address (carry_access). If a cell that is changed is not one
 // of those, or anything else does not fit, the loop stays as it was compiled first.
 //
+// Locals are carried in the same way. A reference and a `to` are noted, and the second time
+// each local that the loop has in a register is an item too: a reference is a copy of it, and
+// `to` puts another in its place. These items are beside the queue, the oldest of those that
+// are held (wait_held), so whatever looks for a register that is in use sees them. If it has
+// not been read before the first `to` it is not loaded in front of the loop. What `to` has
+// changed goes back to the frame when the loop is over, with X10 for the pointer:
+//
+//   MRS X9, TPIDR_EL0 ; LDR X10, [X9, #offset]      in front, with the loads of the cells
+//   LDR X1, [X10, #n]               each local that is read before it is changed, two by LDP
+//   ...
+//   MRS X9, TPIDR_EL0 ; LDR X10, [X9, #offset]      behind the loop, with the stores
+//   STR X1, [X10, #n]               each that `to` changes, two by STP
+//
+// Those that are used most come first (carry_choose). If the body runs out of registers, the
+// last of them stays in the frame and the body is compiled once more, and so on (.Lcl_fewer).
+// As long as one is in the frame the pointer has a register all the way round (carry_base).
+//
 // carry_on is cleared by all that ends a block or has a program's code run: wait_write,
 // TAIL_FLOW, an immediate word, the end of a typed line, copy_word. Code that something else
 // lays down moves the code pointer away from carry_at.
@@ -12594,8 +12674,11 @@ unloop_tmpl:
 .equ CARRY_DEEP, 6                  // the deepest cell that is carried: the queue has room
                                     //   for one more
 .equ CARRY_CELLS, (2 << CARRY_DEEP) - 2     // the bits of cells 1 to CARRY_DEEP
+.equ NOTE_FETCH, 0x40               // noted in place of a type: a reference to a local...
+.equ NOTE_STORE, 0x80               // ...and a `to`. The value is the local's number
 
-// carry_note — X0, X1: a primitive's xt and header, or an item's value and type.
+// carry_note — X0, X1: a primitive's xt and header, or an item's value and type, or a local's
+// number and NOTE_FETCH or NOTE_STORE.
 // Clobbers X9-X11.
 carry_note:
     ADR X9, carry_on
@@ -12746,15 +12829,301 @@ carry_replay:
 1:  SUBS X24, X24, #1
     B.LO 3f
     LDP X0, X1, [X23], #16
+    MOV X13, XZR                    // is a `to` next?
+    CBZ X24, 5f
+    LDP X9, X10, [X23]
+    CMP X10, #NOTE_STORE
+    B.NE 5f
+    BL carry_find
+    B.NE 5f
+    ADR X13, carry_local_homes
+    ADD X13, X13, X10
+5:  ADR X9, carry_to
+    STR X13, [X9]
     CMP X1, #(1 << (WAIT_REG_AT + 5))       // a type, or the address of a header?
     B.LO 2f
     MOV X12, XZR
     BL lay_known_word
     B 1b
-2:  BL push_item
+2:  TST X1, #(NOTE_FETCH + NOTE_STORE)
+    B.NE 4f
+    BL push_item
+    B 1b
+4:  BL carry_local
     B 1b
 3:  LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
+    RET
+
+// carry_find — X10 = which of the locals that are in registers local X9 is, in the order of
+// carry_number. NE if it is none of them.  Clobbers X11, X12.
+carry_find:
+    ADR X11, carry_locals
+    LDR X11, [X11]
+    MOV X10, XZR
+1:  CMP X10, X11
+    B.HS 2f
+    ADR X12, carry_number
+    LDRB W12, [X12, X10]
+    CMP X12, X9
+    B.EQ 3f
+    ADD X10, X10, #1
+    B 1b
+2:  CMP SP, #0                      // NE
+3:  RET
+
+// carry_local — in carry_replay: a reference to local X0 or a `to`, as X1 says. X23 = what is
+// noted behind it, and X24 = how much that is.  Clobbers X0-X17.
+carry_local:
+    STP X29, X30, [SP, #-16]!
+    BL wait_flag                    // it may want a register: before one gets free
+    MOV X9, X0
+    BL carry_find
+    B.NE 7f
+    ADR X3, wait_items - 16         // X3 = where its item is
+    SUB X3, X3, X10, LSL #4
+    CMP X1, #NOTE_STORE
+    B.EQ 5f
+    // If the next thing it is used for is a `to`, this reference has the last use of the
+    // value, and may have its register.
+    MOV X9, X23
+    MOV X10, X24
+1:  CBZ X10, 4f
+    SUB X10, X10, #1
+    LDP X11, X12, [X9], #16
+    CMP X12, #NOTE_STORE
+    B.EQ 2f
+    CMP X12, #NOTE_FETCH
+    B.NE 1b
+2:  CMP X11, X0
+    B.NE 1b
+    CMP X12, #NOTE_STORE
+    B.NE 4f
+    LDP X0, X1, [X3]
+    STP XZR, XZR, [X3]              // nothing, until then: a number has no register
+    B 3f
+4:  LDP X0, X1, [X3]
+3:  LDP X29, X30, [SP], #16
+    B push_item
+5:  STP X23, X3, [SP, #-16]!
+    BL wait_room
+    MOV X16, #1
+    MOV X17, #-1
+    BL depth_step
+    B.HS 6f
+    MOV X0, #1
+    BL lay_probe
+6:  MOV X2, #1
+    BL operands
+    LDP X9, X10, [X23]
+    LDP X23, X3, [SP], #16
+    STP X9, X10, [X3]
+    MOV X2, #1
+    BL wait_less
+    DEPTH_MARK
+    LDP X29, X30, [SP], #16
+    RET
+7:  LDP X29, X30, [SP], #16         // it is in the frame
+    CMP X1, #NOTE_STORE
+    B.EQ lay_local_store
+    B lay_local_fetch
+
+// carry_choose — which locals the body uses: carry_total = how many, carry_number = the number
+// of each, the one that is used most first, and of two the one that came to it first. In
+// carry_first bit n is set if local n is read before the first `to`, and in carry_set if there
+// is a `to`.  Clobbers X0-X5, X9-X16.
+carry_choose:
+    ADR X10, carry_number
+    ADR X11, carry_uses
+    MOV X12, XZR                    // carry_total
+    MOV X13, XZR                    // carry_first
+    MOV X14, XZR                    // carry_set
+    ADR X15, carry_items
+    ADR X16, carry_count
+    LDR X16, [X16]
+1:  SUBS X16, X16, #1
+    B.LO 9f
+    LDP X0, X1, [X15], #16
+    MOV X9, #1
+    LSL X9, X9, X0
+    CMP X1, #NOTE_FETCH
+    B.EQ 2f
+    CMP X1, #NOTE_STORE
+    B.NE 1b
+    ORR X14, X14, X9
+2:  MOV X2, XZR
+3:  CMP X2, X12
+    B.EQ 4f
+    LDRB W3, [X10, X2]
+    CMP X3, X0
+    B.EQ 5f
+    ADD X2, X2, #1
+    B 3b
+4:  ADD X12, X12, #1
+    STRB W0, [X10, X2]
+    STRB WZR, [X11, X2]
+    CMP X1, #NOTE_FETCH
+    B.NE 5f
+    ORR X13, X13, X9
+5:  LDRB W3, [X11, X2]
+    ADD W3, W3, #1
+    STRB W3, [X11, X2]
+6:  CBZ X2, 1b                      // it goes in front of those that are used less
+    SUB X4, X2, #1
+    LDRB W5, [X11, X4]
+    CMP W5, W3
+    B.HS 1b
+    STRB W3, [X11, X4]
+    STRB W5, [X11, X2]
+    LDRB W5, [X10, X4]
+    STRB W0, [X10, X4]
+    STRB W5, [X10, X2]
+    MOV X2, X4
+    B 6b
+9:  ADR X9, carry_total
+    STR X12, [X9]
+    ADR X9, carry_first
+    STP X13, X14, [X9]              // and carry_set
+    RET
+
+// carry_enter — in front of the loop: the pointer, and the locals that are read before they are
+// changed, in the order of the frame, for LDP. X25 = the registers that are free, a bit each.
+// Each local gets its item. NE if there are too few registers.  Clobbers X0-X5, X9-X14, X23-X25.
+carry_enter:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, carry_total
+    LDP X10, X23, [X9]              // and carry_want
+    ADR X9, carry_first
+    LDR X24, [X9]
+    MOV X5, #10                     // X10 has the pointer if that is all it is for
+    CMP X10, X23
+    B.EQ 1f
+    RBIT X5, X25
+    CLZ X5, X5
+    SUB X9, X25, #1
+    AND X25, X25, X9
+    ADR X9, carry_base
+    STR X5, [X9]
+    ADR X9, local_reg
+    STR X5, [X9]
+    B 2f
+1:  CBZ X24, 3f
+2:  BL lay_lp
+3:  ADR X9, carry_locals
+    STR X23, [X9]
+    ADR X9, wait_held
+    STR X23, [X9]
+    ADR X9, wait_items              // none has a register, until it is loaded or there is a `to`
+4:  STP XZR, XZR, [X9, #-16]!
+    SUBS X23, X23, #1
+    B.HI 4b
+5:  CBZ X24, 6f
+    RBIT X0, X24
+    CLZ X0, X0                      // the lowest number that is left
+    SUB X9, X24, #1
+    AND X24, X24, X9
+    MOV X9, X0
+    BL carry_find
+    B.NE 5b
+    CBZ X25, 7f
+    RBIT X2, X25
+    CLZ X2, X2
+    SUB X9, X25, #1
+    AND X25, X25, X9
+    ADR X9, carry_local_homes
+    STRB W2, [X9, X10]
+    ADR X9, wait_items - 16
+    SUB X3, X9, X10, LSL #4
+    BL item_in
+    BL local_get
+    B 5b
+6:  CMP X9, X9                      // EQ
+    LDP X29, X30, [SP], #16
+    RET
+7:  CMP SP, #0                      // NE
+    LDP X29, X30, [SP], #16
+    RET
+
+// carry_owned — X13 = the registers that something is in at the head of the loop, a bit each.
+// Clobbers X9-X11.
+carry_owned:
+    ADR X9, carry_homes             // and carry_local_homes
+    MOV X10, #(MAX_WAITING + 8 + CARRY_LOCALS)
+    MOV X13, #(1 << 20)
+1:  SUBS X10, X10, #1
+    LDRB W11, [X9, X10]
+    MOV X12, #1
+    LSL X12, X12, X11               // bit 0 for none
+    ORR X13, X13, X12
+    B.NE 1b
+    RET
+
+// carry_settle — at the end of the body: a register for each local that had none at the head, to
+// be in when the loop is over. That is the one it is in, unless that is the place of another,
+// or else one that is free. NE if there is none.  Clobbers X0-X4, X9-X14.
+carry_settle:
+    STP X29, X30, [SP, #-16]!
+    BL regs_used
+    MOV X4, X9
+    BL carry_owned
+    ORR X4, X4, X13                 // X4 = those, and the ones in use
+    ADR X0, carry_local_homes
+    ADR X1, carry_locals
+    LDR X1, [X1]
+    ADR X3, wait_items
+1:  CBZ X1, 4f
+    SUB X1, X1, #1
+    LDR X9, [X3, #-8]
+    SUB X3, X3, #16
+    LDRB W2, [X0], #1
+    CBNZ X2, 1b
+    LSR X2, X9, #WAIT_REG_AT        // 0 if it is in none, and that has a bit in X13
+    LSR X10, X13, X2
+    TBZ X10, #0, 3f
+    MOV X9, #ITEM_REGS
+    BICS X9, X9, X4
+    B.EQ 5f
+    RBIT X2, X9
+    CLZ X2, X2
+3:  STRB W2, [X0, #-1]
+    MOV X9, #1
+    LSL X9, X9, X2
+    ORR X13, X13, X9
+    ORR X4, X4, X9
+    B 1b
+4:  CMP X1, #0                      // EQ
+    LDP X29, X30, [SP], #16
+    RET
+5:  CMP SP, #0                      // NE
+    LDP X29, X30, [SP], #16
+    RET
+
+// carry_leave — behind the loop: each local that `to` has changed goes to the frame, in the
+// order of that, for STP.  Clobbers X0, X2, X5, X9-X12, X23, X24.
+carry_leave:
+    STP X29, X30, [SP, #-16]!
+    ADR X9, carry_set
+    LDR X24, [X9]
+    ADR X9, carry_base
+    LDR X23, [X9]                   // is the pointer in a register?
+1:  CBZ X24, 3f
+    RBIT X0, X24
+    CLZ X0, X0
+    SUB X9, X24, #1
+    AND X24, X24, X9
+    MOV X9, X0
+    BL carry_find
+    B.NE 1b
+    ADR X9, carry_local_homes
+    LDRB W2, [X9, X10]
+    MOV X5, X23
+    CBNZ X23, 2f
+    MOV X5, #10
+    MOV X23, X5
+    BL lay_lp                       // once for all of them
+2:  BL local_put
+    B 1b
+3:  LDP X29, X30, [SP], #16
     RET
 
 // carry_scan — what the body leaves of the X2 cells and the top that it has taken: X3 = the
@@ -12780,12 +13149,19 @@ carry_scan:
 4:  LDP X29, X30, [SP], #16
     RET
 
-// carry_home — X6 = the register that item X4 of the queue has at the head of the loop, or 0
-// if it stays in its cell.  Clobbers X9.
+// carry_home — X6 = the register that item X4 of all (ITEMS_ALL) has at the head of the loop, or
+// 0 if it stays in its cell, and that is X9 then. The locals come first.
 carry_home:
-    ADR X9, wait_count
+    ADR X9, carry_locals
     LDR X9, [X9]
-    SUB X9, X9, X4
+    SUBS X9, X9, X4
+    B.LS 2f
+    ADR X6, carry_local_homes - 1
+    LDRB W6, [X6, X9]
+    RET
+2:  ADR X6, wait_count
+    LDR X6, [X6]
+    ADD X9, X9, X6
     MOV X6, #20
     SUBS X9, X9, #1
     B.EQ 1f
@@ -12794,11 +13170,10 @@ carry_home:
 1:  RET
 
 // carry_wanted — NE if an item of those in X5, but not number X4, is in register X6.
-// Clobbers X9-X12.
+// Clobbers X9-X13.
 carry_wanted:
-    ADR X12, wait_count
-    LDR X12, [X12]
-    ADR X10, wait_items
+    ITEMS_ALL
+    MOV X12, X9
     MOV X9, XZR
 1:  CMP X9, X12
     B.EQ 3f                         // EQ
@@ -12818,26 +13193,24 @@ carry_wanted:
 // carry_back — each item goes to the register it had at the head of the loop. What others are
 // still to be read from is not written. If that holds up all that are left they go round in
 // circles: then the register that one of them goes to is copied to X12, for those that want it.
-// NE if one has to go to a cell.  Clobbers X0-X14.
+// NE if one has to go to a cell. The locals are among them.  Clobbers X0-X14.
 //
-// X4 = the number of an item, X5 = those that are still to go, a bit each, X6 = where it goes.
+// X4 = the number of an item, X5 = those that are still to go, a bit each, X6 = where it goes,
+// X7 = where the first of all is.
 carry_back:
     STP X29, X30, [SP, #-16]!
-    ADR X7, wait_items
+    ITEMS_ALL
+    MOV X7, X10
+    MOV X8, X9
     MOV X5, XZR
     MOV X4, XZR
-1:  ADR X9, wait_count
-    LDR X9, [X9]
-    CMP X4, X9
+1:  CMP X4, X8
     B.HS 4f
-    LDP X0, X1, [X7]
+    ADD X9, X7, X4, LSL #4
+    LDP X0, X1, [X9]
     BL carry_home
     CBNZ X6, 2f
     TBZ X1, #WAIT_CELL_BIT, 9f
-    ADR X9, wait_count
-    LDR X9, [X9]
-    SUB X9, X9, X4
-    SUB X9, X9, #1                  // the cell
     CMP X0, X9
     B.NE 9f
     B 3f
@@ -12849,8 +13222,7 @@ carry_back:
     MOV X9, #1
     LSL X9, X9, X4
     ORR X5, X5, X9
-3:  ADD X7, X7, #16
-    ADD X4, X4, #1
+3:  ADD X4, X4, #1
     B 1b
 
 4:  CMP X5, #0
@@ -12863,8 +13235,7 @@ carry_back:
     BL carry_home
     BL carry_wanted
     B.NE 6f
-    ADR X3, wait_items
-    ADD X3, X3, X4, LSL #4
+    ADD X3, X7, X4, LSL #4
     MOV X2, X6
     BL item_to
     MOV X9, #1
@@ -12881,7 +13252,7 @@ carry_back:
     ORR W9, W9, W6, LSL #16
     ORR W9, W9, #12
     STR W9, [X21], #4
-    ADR X3, wait_items
+    MOV X3, X7
     MOV X9, X5
 8:  CBZ X9, 4b
     LDR X10, [X3, #8]
@@ -12937,6 +13308,7 @@ carry_loop:
     B.MI .Lcl_no
     CMP X23, X11
     B.NE .Lcl_no
+    BL carry_choose
     MOV X2, X23
     BL carry_scan                   // X4 = what is changed
     CBZ X26, 2f
@@ -12945,7 +13317,10 @@ carry_loop:
     B.NE 1f
     BL carry_read
 1:  CBNZ X1, 3f                     // WAIT_NUMBER
-2:  CBZ X23, .Lcl_no                // nothing on the stack has to do with it
+2:  ADR X9, carry_total             // nothing on the stack has to do with it, and no local
+    LDR X9, [X9]
+    ORR X9, X9, X23
+    CBZ X9, .Lcl_no
 3:  ADR X9, carry_seen
     LDR X9, [X9]
     CBNZ X9, 4f
@@ -12977,7 +13352,18 @@ carry_loop:
     CSEL X23, X23, X9, HI
 6:  CMP X23, #(CARRY_DEEP + 1)
     B.HI .Lcl_no
+    ADR X9, carry_begins
+    STP X23, X24, [X9]              // and carry_load
+    ADR X9, carry_total
+    LDR X10, [X9]
+    MOV X11, #CARRY_LOCALS
+    CMP X10, X11
+    CSEL X10, X10, X11, LO
+    STR X10, [X9, #8]               // carry_want
 
+.Lcl_try:                           // with carry_want of the locals in registers
+    ADR X9, carry_begins
+    LDP X23, X24, [X9]
     BL wait_forget
     ADR X9, carry_head
     LDR X21, [X9]
@@ -12987,6 +13373,7 @@ carry_loop:
     STR X10, [X9]
     ADR X9, carry_homes
     STP XZR, XZR, [X9]
+    STP XZR, XZR, [X9, #16]         // carry_local_homes and carry_base
     BL carry_probe
     MOV X25, #ITEM_REGS             // those that are free
 1:  SUBS X23, X23, #1
@@ -13017,7 +13404,12 @@ carry_loop:
     ADD X10, X10, #1
     STR X10, [X9]
     B 1b
-4:  ADR X9, lay_cell_at             // no load in the body is to become one with these
+4:  ADR X9, carry_total
+    LDR X9, [X9]
+    CBZ X9, 5f
+    BL carry_enter
+    B.NE .Lcl_fewer
+5:  ADR X9, lay_cell_at             // no load in the body is to become one with these
     STR XZR, [X9]
     ADR X9, carry_sure
     LDR X10, [X9]
@@ -13034,11 +13426,21 @@ carry_loop:
     LDR X11, [X9, #16]              // wait_taken
     SUB X10, X10, X26
     CMP X10, X11
-    B.NE .Lcl_undo
+    B.NE .Lcl_fewer
     ADR X11, carry_on               // was it written out on the way, for want of registers?
     LDR X11, [X11]
     CMP X11, #CARRY_LAY
-    B.NE .Lcl_undo
+    B.NE .Lcl_fewer
+    BL carry_settle
+    B.NE .Lcl_fewer
+    ADR X9, local_reg               // is the pointer where the next round has it?
+    LDR X9, [X9]
+    ADR X10, carry_base
+    LDR X10, [X10]
+    CMP X9, X10
+    B.NE .Lcl_fewer
+    ADR X9, wait_count
+    LDR X10, [X9, #16]              // wait_taken: without the step
     STR X10, [X9]
 
     // The step stays where it is if nothing is written there, or goes to X10. LOOP has a
@@ -13061,7 +13463,7 @@ carry_loop:
     BL item_to
     MOV X24, #(WAIT_REG + (10 << WAIT_REG_AT))
 3:  BL carry_back
-    B.NE .Lcl_undo
+    B.NE .Lcl_fewer
     TST X24, #WAIT_REG + WAIT_CELL
     B.EQ 1f
     LSR X10, X24, #WAIT_REG_AT
@@ -13093,11 +13495,18 @@ carry_loop:
     ORR W0, W0, W9
     BL lay_cell
     B 3b
-4:  LAY unloop_tmpl
+4:  BL carry_leave
+    LAY unloop_tmpl
     BL wait_forget
     MOV X2, #-1
     B .Lcl_out
 
+.Lcl_fewer:                         // one local less, if there are any
+    ADR X9, carry_want
+    LDR X10, [X9]
+    SUBS X10, X10, #1
+    STR X10, [X9]
+    B.PL .Lcl_try
 .Lcl_undo:                          // as it was: the same again, from the same start
     BL wait_forget
     ADR X9, depth_at
@@ -13131,22 +13540,21 @@ carry_probe:
 1:  RET
 
 // carry_kept — EQ if register X6 is as it is now when all the items are back in theirs.
-// Clobbers X0, X1, X4, X6, X7, X9.
+// Clobbers X0, X1, X4-X11.
 carry_kept:
     STP X29, X30, [SP, #-16]!
+    ITEMS_ALL
+    MOV X5, X10
+    MOV X8, X9
     MOV X7, X6
     MOV X4, XZR
-1:  ADR X9, wait_count
-    LDR X9, [X9]
-    CMP X4, X9
+1:  CMP X4, X8
     B.EQ 2f                         // EQ
     BL carry_home
-    CMP X6, X7
+    LDP X0, X1, [X5], #16
     ADD X4, X4, #1
+    CMP X6, X7
     B.NE 1b
-    ADR X9, wait_items - 2*CELL
-    ADD X9, X9, X4, LSL #4
-    LDP X0, X1, [X9]
     MOV X9, #WAIT_REG
     ORR X9, X9, X6, LSL #WAIT_REG_AT
     CMP X1, X9
@@ -13994,16 +14402,20 @@ depth_at:                           // ...where the code pointer is this, and on
 .global wait_held
 wait_held:                          // how many items >R has taken and R> has not. They end
     .space 8                        //   where wait_items begins, the last one first
-    .space MAX_HELD * 16
+    .space (MAX_HELD + CARRY_LOCALS) * 16
 .global wait_items
 wait_items:                         // each its value and its type, oldest first
     .space (MAX_WAITING + 4) * 16   //   and room for what one word adds or pulls
 // The body of the loop that is open, if it is one block so far (carry_loop). Some of these are
 // used in pairs, in this order.
 local_reg:                          // the register that has the locals pointer, or 0. Good
-    .space 8                        //   as long as depth_known is (local_base). With the next
-carry_on:                           // 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears it
+    .space 8                        //   as long as depth_known is (local_base)
+carry_on:                           // 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears these
+    .space 8                        //   four
+carry_locals:                       // how many of what wait_held counts are locals
     .space 8
+carry_to:                           // if what is noted next is a `to` for one of those, where in
+    .space 8                        //   carry_local_homes its register is. Else 0
 carry_head:                         // where the body begins
     .space 8
 carry_at:                           // the code pointer behind the last thing noted
@@ -14020,6 +14432,27 @@ carry_changed:                      // bit n set: it leaves another item there
     .space 8
 carry_homes:                        // the register of cell n between two rounds, or 0
     .space MAX_WAITING + 8
+carry_local_homes:                  // the register of each local between two rounds, or 0
+    .space CARRY_LOCALS
+carry_base:                         // the register of the pointer in the loop, or 0
+    .space 8
+carry_begins:                       // how many items are in the queue at the head...
+    .space 8
+carry_load:                         // ...and bit n set: cell n is loaded for that
+    .space 8
+// The locals of that loop (carry_choose)
+carry_total:                        // how many the body uses...
+    .space 8
+carry_want:                         // ...and how many of them are to be in registers
+    .space 8
+carry_first:                        // bit n set: local n is read before it is changed
+    .space 8
+carry_set:                          // bit n set: it is changed
+    .space 8
+carry_number:                       // which local each of them is
+    .space LOCALS_MAX
+carry_uses:                         // how often it is used
+    .space LOCALS_MAX
 carry_count:                        // how many things are noted
     .space 8
 carry_items:                        // a primitive's xt and its header, or an item that
