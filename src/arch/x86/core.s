@@ -6611,7 +6611,11 @@ interpret_more:
     lea dict_loop(%rip), %rcx       # LOOP sees to the waiting too (carry_loop)
     cmp %rcx, %rdx
     je 4f
-    movq $0, carry_on(%rip)
+    lea dict_semicolon(%rip), %rcx
+    cmp %rcx, %rdx
+    jne 2f
+    call whole_end                  # with all of it in one block, it needs no frame
+2:  movq $0, carry_on(%rip)
     call body_flush
     lea dict_semicolon(%rip), %rcx
     cmp %rcx, %rdx
@@ -10069,8 +10073,8 @@ compile_local_release:
 # With optimizations on a local is an item like any other. A reference is a load that waits
 # (wait_late), `to` stores the newest item from where it is, and {: stores its arguments from
 # where they are. So the frame in memory is up to date behind each of them, and nothing about
-# a local is pending at a call, a branch or a fault. A loop that has them in registers is the
-# exception (below).
+# a local is pending at a call, a branch or a fault. A loop that has them in registers is an
+# exception, and so is a definition that has no frame (both below).
 #
 # The locals pointer is in a register from the first use on (local_reg), one of ITEM_REGS
 # that no item gets meanwhile (regs_used). It is good exactly as long as the count of items
@@ -10080,7 +10084,8 @@ compile_local_release:
 # on. The copied primitives leave them alone too (tests/check_copied_primitives.py).
 #
 # A loop that is one block has its locals in registers all the way round (carry_loop). For
-# that a reference and a `to` are noted, like all else that comes into the body.
+# that a reference and a `to` are noted, like all else that comes into the body. So they are
+# from {: on, and a definition that is one block from there to its end has no frame (whole_end).
 
 # local_begin — in front of what the three do: RAX is kept. RCX = how many items it needs,
 # RDX = how many more it leaves. The probe is laid down if one is needed.
@@ -10218,8 +10223,14 @@ local_keep:
 
 # local_frame — the frame of {: , RSI arguments and RAX locals in all. The arguments are
 # the newest items, and the other locals start at 0.
-#   mov %fs:lp@tpoff, base ; sub $n, base ; mov base, %fs:lp@tpoff ; a store for each
+# If there is nothing but this block up to `;` it is taken back (whole_end).
 local_frame:
+    call whole_keep
+    call lay_local_frame
+    call whole_begin
+    jmp wait_settle
+#   mov %fs:lp@tpoff, base ; sub $n, base ; mov base, %fs:lp@tpoff ; a store for each
+lay_local_frame:
     push %rbx
     push %rbp
     push %rsi
@@ -10248,7 +10259,7 @@ local_frame:
     pop %rsi
     pop %rbp
     pop %rbx
-    jmp wait_settle
+    ret
 
 # local_move — the pointer in register R9 goes RDI locals down, or up again, and is stored.
 # EDX = 0x28 or 0: a SUB or an ADD, for lay_op_imm.  Clobbers RAX, RCX, RDI, R8, R10, R11.
@@ -11547,6 +11558,8 @@ compile_loop_end:
 # lays down moves the code pointer away from carry_at.
 .equ CARRY_NOTE, 1                  # the body is being noted
 .equ CARRY_LAY,  2                  # it is compiled again, with items in registers
+.equ CARRY_WHOLE, 4                 # with one of those: it is no loop, but all that comes
+                                    #   after {: (whole_begin)
 .equ CARRY_MAX,  64                 # more than this in a body, and it is not noted
 .equ CARRY_DEEP, 6                  # the deepest cell that is carried: the queue has room
                                     #   for one more
@@ -11563,8 +11576,8 @@ carry_note_item:
     pop %rdx
     ret
 carry_note:
-    cmpq $CARRY_NOTE, carry_on(%rip)
-    jne 9f
+    testb $CARRY_NOTE, carry_on(%rip)
+    jz 9f
     cmp %r13, carry_at(%rip)
     jne 8f
     cmpq $CARRY_MAX, carry_count(%rip)
@@ -11721,22 +11734,18 @@ carry_local:
     cmp $NOTE_STORE, %ecx
     je 5f
     # If the next thing it is used for is a `to`, this reference has the last use of the
-    # value, and may have its register.
+    # value, and may have its register. A loop has another round, so there it does not if
+    # there is nothing.
     mov %rbx, %rsi
     mov %rbp, %rdx
-3:  dec %rdx
-    js 4f
-    mov 8(%rsi), %rcx
-    add $16, %rsi
-    cmp $NOTE_STORE, %rcx
-    je 1f
-    cmp $NOTE_FETCH, %rcx
-    jne 3b
-1:  cmp %rax, -16(%rsi)
-    jne 3b
-    cmp $NOTE_STORE, %rcx
-    jne 4f
-    mov (%rdi), %rax
+    call local_next
+    cmp $NOTE_FETCH, %ecx
+    je 4f
+    test %ecx, %ecx
+    jnz 3f
+    testb $CARRY_WHOLE, carry_on(%rip)
+    jz 4f
+3:  mov (%rdi), %rax
     mov 8(%rdi), %rcx
     movq $0, (%rdi)                 # nothing, until then: a number has no register
     movq $WAIT_NUMBER, 8(%rdi)
@@ -11746,6 +11755,7 @@ carry_local:
     jmp push_item
 5:  push %rbx
     push %rbp
+    push %rax
     push %rdi
     call wait_room
     mov $1, %ecx
@@ -11757,17 +11767,47 @@ carry_local:
 6:  mov $1, %ecx
     call operands
     pop %rdi
+    pop %rax
     movups (%rbx), %xmm0
     movups %xmm0, (%rdi)
     decq wait_count(%rip)
     DEPTH_MARK
     pop %rbp
     pop %rbx
-    ret
+    testb $CARRY_WHOLE, carry_on(%rip)
+    jz 8f
+    mov %rbx, %rsi
+    mov %rbp, %rdx
+# local_unread — nothing in the local at RDI, if local RAX is not read before the next `to` in
+# the RDX things noted from RSI on: then it keeps no register.  Clobbers RCX, RDX, RSI.
+local_unread:
+    call local_next
+    cmp $NOTE_FETCH, %ecx
+    je 8f
+    movq $0, (%rdi)
+    movq $WAIT_NUMBER, 8(%rdi)
+8:  ret
 7:  pop %rcx                        # it is in the frame
     cmp $NOTE_STORE, %ecx
     je lay_local_store
     jmp lay_local_fetch
+
+# local_next — ECX = what comes first for local RAX in the RDX things noted from RSI on:
+# NOTE_FETCH, NOTE_STORE, or 0 for neither.  Clobbers RDX, RSI.
+local_next:
+    dec %rdx
+    js 2f
+    mov 8(%rsi), %rcx
+    add $16, %rsi
+    cmp $NOTE_STORE, %rcx
+    je 1f
+    cmp $NOTE_FETCH, %rcx
+    jne local_next
+1:  cmp %rax, -16(%rsi)
+    jne local_next
+    ret
+2:  xor %ecx, %ecx
+    ret
 
 # carry_choose — which locals the body uses: carry_total = how many, carry_number = the number
 # of each, the one that is used most first, and of two the one that came to it first. In
@@ -12393,6 +12433,137 @@ carry_kept:
     jmp 1b
 3:  xor %ecx, %ecx
 4:  ret
+
+# ---------- A definition without a frame ----------
+# If all that comes from {: to `;` is one block, the locals need no frame: each is an item
+# from start to end, as in the body of a loop that is carried. That is known at `;`. So the
+# definition is compiled with a frame, and what comes after {: is noted (carry_note). The
+# state in front of {: is kept (whole_keep). At `;` whole_end goes back to that, and compiles
+# what is noted again, with the arguments as items where they are:
+#
+#   mov n(%r15), %rax               the probe, if it is not known that the arguments are there
+#   <the rest>
+#
+# The locals are the oldest of the items that are held (carry_locals). A reference is a copy of
+# the item, or the item itself if that is the last use of it, and `to` puts another in its place.
+# At the end they are forgotten, and there is nothing to release. If it runs out of registers,
+# so that something is written out on the way, all goes back once more and the code is what it
+# was, frame and all.
+#
+# carry_on is CARRY_NOTE or CARRY_LAY for this too, with CARRY_WHOLE, and what clears it for a
+# loop clears it for this. A loop in the definition ends the block, and has the notes for itself.
+
+# whole_keep — in front of {: , with RSI arguments and RAX locals in all: keep the state there.
+# whole_back — go back to it, with no locals in registers.
+# Neither changes RAX, RDX or RSI.
+whole_keep:
+    mov %rsi, whole_args(%rip)
+    mov %rax, whole_total(%rip)
+    mov %r13, whole_head(%rip)
+    push %rsi
+    lea wait_state(%rip), %rsi
+    lea whole_state(%rip), %rdi
+    jmp 1f
+whole_back:
+    movq $0, carry_locals(%rip)
+    mov whole_head(%rip), %r13
+    push %rsi
+    lea whole_state(%rip), %rsi
+    lea wait_state(%rip), %rdi
+1:  mov $WAIT_STATE_SIZE / 8, %ecx
+    cld
+    rep movsq
+    pop %rsi
+    ret
+
+# whole_begin — behind the frame: from here on it is noted, unless a program runs {: , or there
+# are more locals than there is room for.  Changes no register but the flags.
+whole_begin:
+    cmpq $0, wait_direct(%rip)
+    je 1f
+    cmpq $CARRY_LOCALS, whole_total(%rip)
+    ja 1f
+    movq $CARRY_NOTE + CARRY_WHOLE, carry_on(%rip)
+    mov %r13, carry_at(%rip)
+    movq $0, carry_count(%rip)
+1:  ret
+
+# whole_end — at `;`, with nothing written out yet: if all since {: is one block, compile it
+# again as said above. Then the definition has no locals any more, and what it leaves waits.
+# Keeps RDX.  Clobbers the others but RBX, RBP, R12, R14, R15.
+whole_end:
+    cmpq $CARRY_NOTE + CARRY_WHOLE, carry_on(%rip)
+    jne 9f
+    cmp %r13, carry_at(%rip)
+    jne 9f
+    push %rbx
+    push %rbp
+    push %rdx
+    call whole_back
+    movq $CARRY_LAY + CARRY_WHOLE, carry_on(%rip)
+    call wait_flag
+    mov whole_args(%rip), %rcx
+    mov %rcx, %rdx
+    neg %rdx
+    call depth_step
+    jae 1f
+    call lay_late
+    call lay_probe
+1:  DEPTH_MARK
+    mov whole_args(%rip), %rcx
+    call operands                   # RBX = the first argument
+    mov wait_held(%rip), %rcx       # what >R took in front of {: makes room for them
+    shl $1, %rcx
+    lea wait_items(%rip), %rsi
+    lea (,%rcx,8), %rax
+    sub %rax, %rsi
+    mov whole_total(%rip), %rdi
+    shl $4, %rdi
+    neg %rdi
+    add %rsi, %rdi
+    cld
+    rep movsq
+    lea wait_items(%rip), %rdi
+    xor %eax, %eax
+2:  cmp whole_total(%rip), %rax
+    je 4f
+    lea carry_number(%rip), %rcx
+    movb %al, (%rcx,%rax)
+    sub $16, %rdi
+    xorps %xmm0, %xmm0              # the number 0
+    cmp whole_args(%rip), %rax
+    jae 3f
+    movups (%rbx), %xmm0
+    add $16, %rbx
+3:  movups %xmm0, (%rdi)
+    lea carry_items(%rip), %rsi
+    mov carry_count(%rip), %rdx
+    call local_unread
+    inc %eax
+    jmp 2b
+4:  mov %rax, carry_locals(%rip)
+    add %rax, wait_held(%rip)
+    mov whole_args(%rip), %rax
+    sub %rax, wait_count(%rip)
+    movq $0, carry_local_homes(%rip)        # alu_items asks for them: there are none
+    call carry_replay
+    mov carry_locals(%rip), %rax
+    cmpq $CARRY_LAY + CARRY_WHOLE, carry_on(%rip)
+    jne 5f                          # it was written out on the way
+    cmp %rax, wait_held(%rip)
+    jne 5f                          # a >R without its R>
+    movq $0, wait_held(%rip)
+    movq $0, locals_count(%rip)     # nothing to release
+    jmp 6f
+5:  call whole_back                 # as it was: the same again, from the same start
+    mov whole_args(%rip), %rsi
+    mov whole_total(%rip), %rax
+    call lay_local_frame
+    call carry_replay
+6:  pop %rdx
+    pop %rbp
+    pop %rbx
+9:  ret
 
 # DO ( limit index -- ) (R: -- x1 x2)  IMMEDIATE, COMPILE_ONLY
 .balign 16
@@ -13145,7 +13316,12 @@ tail_self_count:                    # `recurse exit`s waiting for `;`...
 .global tail_self_sites
 tail_self_sites:                    # ...each its call and its return
     .space MAX_SELF_EXITS * 16
-# What is waiting to be compiled (wait_push). tail_reset forgets it.
+.global wait_direct
+wait_direct:                        # true: the interpreter itself is running a
+    .space 8                        #   word with F2_WAITS, so it may leave some
+# What is waiting to be compiled (wait_push). tail_reset forgets it. All of it from here to
+# wait_state_end is what whole_keep keeps.
+wait_state:
 .global wait_count
 wait_count:                         # how many items
     .space 8
@@ -13155,9 +13331,6 @@ depth_known:                        # how many items are known to be on the stac
 .global depth_at
 depth_at:                           # ...where the code pointer is this, and only
     .space 8                        #   there. 0: nowhere
-.global wait_direct
-wait_direct:                        # true: the interpreter itself is running a
-    .space 8                        #   word with F2_WAITS, so it may leave some
 .global wait_held
 wait_held:                          # how many items >R has taken and R> has not. They end
     .space 8                        #   where wait_items begins, the last one first
@@ -13186,6 +13359,8 @@ lay_flags:                          # true: with instructions that leave the fla
     .space 8
 local_reg:                          # the register that has the locals pointer, or 0. Good
     .space 8                        #   as long as depth_known is (local_base)
+wait_state_end:
+.equ WAIT_STATE_SIZE, wait_state_end - wait_state
 # The body of the loop that is open, if it is one block so far (carry_loop).
 carry_on:                           # 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears it
     .space 8
@@ -13236,6 +13411,15 @@ carry_count:                        # how many things are noted
     .space 8
 carry_items:                        # a primitive's xt and its header, or an item that
     .space CARRY_MAX * 16           #   joined the queue: its value and its type
+# In front of {: , for a definition that may need no frame (whole_end)
+whole_args:                         # how many arguments it has...
+    .space 8
+whole_total:                        # ...and how many locals in all
+    .space 8
+whole_head:                         # the code pointer
+    .space 8
+whole_state:                        # and the state of what waited there
+    .space WAIT_STATE_SIZE
 # What the definition is made of so far, for `;` to keep if it is short (body_ref).
 # tail_reset forgets it.
 .global body_kind
