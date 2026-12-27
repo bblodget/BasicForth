@@ -745,9 +745,23 @@ carry no such limit and run in parallel freely.
           local: the standard does not let a program depend on `r>`
           reaching the return address. The compiler has to know the
           depth of the return stack at each reference, through `>r`
-          and nested `do`, with optimizations on and off; what to do
-          with code that leaves two depths on two paths is open. On
-          ARM64 a frame is a multiple of 16 bytes.
+          and nested `do`, with optimizations on and off. On ARM64 a
+          frame is a multiple of 16 bytes.
+          Plan agreed 2026-12-27, in three merges: (1) x86-64, the
+          count and the frame, under way; (2) ARM64, the same; (3) on
+          both, the locals stack, its guard pages, its pointer, the
+          place in the frame of `catch` and the test words `(lp@)`,
+          `(lframe)` and the others go, and the unwind tests and
+          `docs/Locals.md` are rewritten.
+          Decided with it, each a refusal while compiling and only in
+          a word with locals: two paths that meet with different
+          counts of `>r` (a path that ends in `exit` does not count);
+          `{:` while a `>r` is still held; an `r>` or `r@` with
+          nothing of the word's own there, and `;` or `exit` with
+          something still there. The return stack of a worker thread
+          goes from 64 KB to 80 KB. A called word that changes the
+          return stack of its caller cannot be seen and breaks the
+          locals of the caller: for the docs and the changelog.
     4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64, `>r` on ARM64 storing a zero in the half it
