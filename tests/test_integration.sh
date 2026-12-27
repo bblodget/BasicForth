@@ -14893,7 +14893,7 @@ lb_dis() {  # <definition of t>, one instruction a line
     run_forth "include $FORTH_LIB/disasm.fs
 true (optimize) !
 : f-juggle over + >r + r> * ;
-: warm {: p q r :} 0 5 0 do p + q + dup to r loop r ;
+: warm {: p q r :} 0 5 0 do p + q + dup to r loop r ;  variable w
 : t $1 ;
 dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | cut -f3-
 }
@@ -14906,9 +14906,9 @@ lb_shape() {  # <name> <definition of t> <x86-64: instructions, and how many nam
 }
 lb_objdump=objdump; [[ "$FORTH" == *qemu* ]] && lb_objdump=aarch64-linux-gnu-objdump
 if command -v $lb_objdump >/dev/null 2>&1; then
-    lb_shape "f-locals"  '{: a b c :} a b + b c + *'  7 0  21 2
+    lb_shape "f-locals"  '{: a b c :} a b + b c + *'  7 0  8 0
     lb_shape "twice"     '{: a b c :} a b c f-juggle  c b a f-juggle  +'  29 4  31 3
-    lb_shape "a to of a sum"  '{: a b :} a b + to a a'  4 0  18 2
+    lb_shape "a to of a sum"  '{: a b :} a b + to a a'  4 0  6 0
     lb_shape "what goes on behind an if"  '{: a :} a if 5 to a a . exit then a .'  24 5  33 4
     lb_shape "a call in the last place"  '{: a :} a f-juggle'  9 3  15 2
     # The load of a local is an instruction by itself. In one with the sum, `add mem, reg`, a
@@ -14920,7 +14920,7 @@ if command -v $lb_objdump >/dev/null 2>&1; then
         "$lb_loop"
 fi
 # --- no frame ---
-# On x86-64 a definition that is one block from `{:` to `;` has no frame: its locals are items
+# A definition that is one block from `{:` to `;` has no frame: its locals are items
 # from start to end (docs/Compiler.md, "Locals Without a Frame").
 lb "no frame, items in front"  ': t dup 1+ swap 2* {: a b :} a b - a ; 3 4 t . . . depth .'  "5 -3 3 0"
 lb "no frame, one that is known and one that is not"  ': t 5 {: a b | c :} b 2 + to c a c * b ; 3 t . . depth .'  "5 21 0"
@@ -14948,27 +14948,35 @@ v @ . depth ."  "invalid memory address 1 0"
 lb "no frame, an underflow behind a store"  "$lb_v
 : t {: a b :} a v ! + b v ! ; 1 2 t
 v @ . (lp@) (lp0@) = . depth ."  "stack underflow 1 -1 0"
+lb "no frame, a to from under the arguments"  ': t {: a b :} to a a b ; 7 8 9 t . . depth .'  "9 7 0"
+# On ARM64 the writing out can change what is in front of `{:`: it takes back the last result, or
+# has the last load from the stack move the stack pointer. In the first of these it runs at `{:`,
+# and in the second when the registers run out and the definition gets its frame after all. What
+# is compiled again needs both as they were.
+lb "no frame, behind a result that was written out"  ': t dup 2* dup 2* dup 2* dup 2* dup 2* dup 2* {: a b :} a b + ; 3 t .s'  "<6> 3 6 12 24 48 288"
+lb "a frame after all, behind a load from the stack"  'variable w 1 w !
+: t drop drop drop w @ drop {: | a b c d e f g h :} w @ 1 xor to a w @ 2* to b w @ negate to c w @ invert to d w @ 2/ to e w @ negate to f w @ 2* to g a b - c + d - e + f - g + h + ; 1 2 3 4 5 t .s'  "<3> 1 2 2"
 lb_same() {  # <what> <definition of t> <x86-64: instructions, and how many name the thread> <ARM64: the same>
     local want="=$3="; [ $wk_arch = arm64 ] && want="=$4="
     local code; code=$(lb_dis "$2")
     hw_check "locals: $1 keeps its frame: $want"  "=$(grep -c . <<< "$code") $(grep -c "$lb_tls" <<< "$code")="  "$want"
 }
 if command -v $lb_objdump >/dev/null 2>&1; then
-    lb_shape "no frame, not first"  'dup {: a b :} a b +'  3 0  15 2
-    lb_shape "no frame, numbers for arguments"  '5 7 {: a b | c :} a b * to c c c +'  4 0  22 2
-    lb_shape "no frame, a flag"  '1 = {: f :} f 1+ f'  9 0  18 2
-    lb_shape "no frame, held across the declaration"  '>r {: a :} a a * r> a +'  7 0  19 2
-    lb_shape "no frame, four held and eight locals"  '4 3 2 1 >r >r >r >r {: | a b c d e f g h :} 5 to a 6 to h r> r> a + r> h r> b'  9 0  29 2
-    lb_shape "no frame, six arguments"  '{: x1 y1 r1 x2 y2 r2 :} x2 x1 - dup * y2 y1 - dup * + r1 r2 + dup * <='  16 0  33 2
+    lb_shape "no frame, not first"  'dup {: a b :} a b +'  3 0  5 0
+    lb_shape "no frame, numbers for arguments"  '5 7 {: a b | c :} a b * to c c c +'  4 0  5 0
+    lb_shape "no frame, a flag"  '1 = {: f :} f 1+ f'  9 0  8 0
+    lb_shape "no frame, held across the declaration"  '>r {: a :} a a * r> a +'  7 0  8 0
+    lb_shape "no frame, four held and eight locals"  '4 3 2 1 >r >r >r >r {: | a b c d e f g h :} 5 to a 6 to h r> r> a + r> h r> b'  9 0  14 0
+    lb_shape "no frame, six arguments"  '{: x1 y1 r1 x2 y2 r2 :} x2 x1 - dup * y2 y1 - dup * + r1 r2 + dup * <='  16 0  19 0
     # One that is not read, or not before the next `to`, has no register, and the last
     # reference has the one of the local.
-    lb_shape "no frame, one of three is used"  '{: a b c :} b'  4 0  15 2
-    lb_shape "no frame, the last use of each"  '{: a b :} a 1+ to b b 2* to a a b * to b a'  9 0  24 2
-    lb_shape "no frame, the top is not used"  '{: a b c :} a b +'  5 0  17 2
-    lb_shape "no frame, a value from to is not used"  '{: a b c :} c to b c 3 xor'  4 0  18 2
-    lb_shape "no frame, behind a loop that had locals in registers"  '{: a b c :} a b swap + c * to a a'  6 0  21 2
-    lb_shape "no frame, one that is written over"  '{: a b :} b 3 * to a a a *'  5 0  20 2
-    lb_shape "no frame, one that is not read after to"  '{: a b :} b 3 * to b b a xor'  5 0  20 2
+    lb_shape "no frame, one of three is used"  '{: a b c :} b'  4 0  5 0
+    lb_shape "no frame, the last use of each"  '{: a b :} a 1+ to b b 2* to a a b * to b a'  9 0  9 0
+    lb_shape "no frame, the top is not used"  '{: a b c :} a b +'  5 0  6 0
+    lb_shape "no frame, a value from to is not used"  '{: a b c :} c to b c 3 xor'  4 0  5 0
+    lb_shape "no frame, behind a loop that had locals in registers"  '{: a b c :} a b swap + c * to a a'  6 0  7 0
+    lb_shape "no frame, one that is written over"  '{: a b :} b 3 * to a a a *'  5 0  7 0
+    lb_shape "no frame, one that is not read after to"  '{: a b :} b 3 * to b b a xor'  5 0  8 0
     lb_same "a call in the middle"     '{: a b c :} [ ] a b + b c + *'            "25 4"  "26 3"
     lb_same "[ ] at the end"           '{: a b c :} a b + b c + * [ ]'            "19 3"  "22 2"
     lb_same "+to"                      '{: a :} a 1+ +to a a'                     "25 6"  "29 5"
@@ -14980,8 +14988,21 @@ if command -v $lb_objdump >/dev/null 2>&1; then
 fi
 
 if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
+    # A probe, two cells with one load, and no return address saved: the two NOPs.
+    hw_check "locals: no frame, and nothing else that is not needed"  \
+        "=$(lb_dis '{: a b c :} a b + b c + *' | awk '{print $1}' | tr '\n' ' ')="  "=nop ldr ldp add add mul nop ret ="
+    hw_check "locals: no frame, and what is known to be under the arguments has no probe"  \
+        "=$(lb_dis 'over over {: a b :} + a *' | awk '{print $1}' | tr '\n' ' ')="  "=nop ldr ldr add mul nop ret ="
+    # One that nothing reads would take a register that others need. Both would have a frame then.
+    lb_shape "no frame, five in registers that are not read"  'w @ dup 2* dup 2* dup 2* dup 2* {: a b c d e :} w @ w @ 2* w @ 2/ + + *'  - -  21 0
+    lb_shape "no frame, seven from to that are not read"  '{: | a b c d e f g h :} w @ to a w @ 2* to b w @ 2/ to c w @ negate to d w @ invert to e w @ 5 * to f w @ 6 * to g w @ 7 *'  - -  30 0
+    # The loop in `warm` had its locals in registers, and that says nothing about this one.
+    lb_shape "no frame, a value from to that can be in X20"  '{: a :} w @ to a a 0< a + a'  - -  9 0
+    # Not to be run: it returns to a number.
+    hw_check "locals: >r without its r> keeps the frame"  \
+        "=$(lb_dis '{: a :} a >r a 1+' | awk '{print $1}' | tr '\n' ' ')="  "=stp ldr mrs ldr sub str str ldr ldr str add mrs add str ldp ret ="
     hw_check "locals: five arguments and two more are four stores"  \
-        "$(lb_dis '{: a b c d e | f g :} a' | grep -c '^st[rp].*\[x1\(,\|\]\)')"  "4"
+        "$(lb_dis '{: a b c d e | f g :} a [ ]' | grep -c '^st[rp].*\[x1\(,\|\]\)')"  "4"
     hw_check "locals: a store that goes with the one in front"  \
         "$(lb_dis '{: a b c :} [ ] 0 to b 0 to a 0 to c' | grep -c '^str.*xzr\|^stp.*xzr, xzr')"  "2"
 fi

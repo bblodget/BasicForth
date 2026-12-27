@@ -1172,9 +1172,9 @@ local, following the same resolution order as reading one.
 
 A reference is **open-coded** — a memory load written into your word, never a
 call — which is what makes locals worth having at all: a call there would have
-made them far slower than the juggling they replace. On x86-64 a word with no call, branch or
+made them far slower than the juggling they replace. A word with no call, branch or
 loop after `{:` as a rule pays nothing for them: its locals stay in the registers and stack cells they came in.
-Any other word, and every word on ARM64, does pay something: the
+Any other word does pay something: the
 frame has to be built and released, and a reference is a load, with one instruction more on x86-64
 and two on ARM64 for the first one after a call or a branch, to find the frame.
 `dis` shows both, and `tests/bench-locals.fs` measures them.

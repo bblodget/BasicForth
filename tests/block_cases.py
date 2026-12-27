@@ -19,7 +19,7 @@ goes to the place of another. `loops` and `loopfaults` have counted loops whose 
 one block, with addresses that go up and a step that is an item. `locals` and `localfaults`
 have `{: :}` near the start, up to 16 names, and read and write those among the other words, also
 around calls of words that have locals themselves, in branches and loops, and in front of an `exit`.
-About half of them are one block from `{:` on, which needs no frame on x86-64, and the last line
+About half of them are one block from `{:` on, which as a rule needs no frame, and the last line
 says how many had none. In those the memory for a frame is not compared after a fault.
 `localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body.
 
@@ -806,11 +806,16 @@ variable framed
   built @ framed @ and if 16 0 do sum @ 31 * (lp0@) i 1+ cells - @ + sum ! loop then
   ." = " depth . sum @ . u . (lp0@) (lp@) - . ." . " cr ;
 : clear begin depth while drop repeat ;
-\ Does the code from a to b use the locals pointer? By how x86-64 finds that: mov %%fs:n,reg.
-: finds? ( a b -- f )  5 - swap ?do i c@ 100 = i 1+ c@ $FB and $48 = and i 4 + c@ $25 = and
+\\ Does the code from a to b find the locals pointer? By how it does that: mov %%fs:n,reg on
+\\ x86-64, and mrs reg,tpidr_el0 on ARM64, where a word ends in the ret that arm? looks for.
+: nothing ;  (code-here) 4 - l@ $D65F03C0 = constant arm?
+: arm-finds? ( a b -- f )  swap ?do i l@ $FFFFFFE0 and $D53BD040 = if unloop true exit then 4 +loop
+  false ;
+: x86-finds? ( a b -- f )  5 - swap ?do i c@ 100 = i 1+ c@ $FB and $48 = and i 4 + c@ $25 = and
   if unloop true exit then loop false ;
+: finds? ( a b -- f )  arm? if arm-finds? else x86-finds? then ;
 variable frameless  true (optimize) !
-: has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \ no: every word has one
+: has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \\ no: every word has one
 : note-frame ( xt -- )  (code-here) finds? told 0= or dup framed ! 0= 1 and frameless +! ;
 create anchor (dict-record) allot  anchor (dict-save)
 """
