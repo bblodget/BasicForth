@@ -2147,13 +2147,34 @@ parked here so they stay visible without pretending to be queue items.
   - Smaller: `/proc/self/exe` has no equivalent path, libraries are
     `.dylib`, SDL wants its window on the main thread. `X18`, which Apple
     reserves, is not used anywhere in the ARM64 source.
-  - It needs a Mac to test on; qemu on Linux cannot run a macOS program.
+  - It needs a Mac to test on; qemu on Linux cannot run a macOS program
+    by itself. PureDarwin in QEMU could stand in for the first stage,
+    see below.
+
+  **PureDarwin, read 2026-12-27, not tried.** Its site
+  (puredarwin.org) says: release 2026.12.1 of December 18, 2026, the
+  first line of releases in about eight years, built on Darwin 25.5,
+  the kernel behind macOS 26.5; x86-64 images that run in QEMU, and an
+  arm64 image for QEMU's virt machine that boots to a shell on the
+  serial console; zsh, dyld, sshd, and clang running in the guest;
+  started through Nix (`nix run .#vm`, `.#kvm`, `.#arm64-virt`). It
+  calls itself experimental.
+  - What it could test on the laptop: the Mach-O build, a Darwin
+    platform layer that calls the system library, the terminal and
+    memory mapping, on x86-64 under KVM and on arm64 emulated.
+  - What it would leave open: whether a QEMU arm64 guest enforces the
+    rule against writable and executable memory and the code signing
+    that macOS on Apple hardware does (the site does not say); SDL3,
+    sound and graphics (Foundation and AppKit are listed as partial).
+  - It needs Nix installed on the laptop: Brandon's to decide when the
+    port is planned.
 
   The order, if it leaves research: (1) split code from data on Linux,
   where `mprotect` can enforce the same rule and the gates already run;
-  (2) build and run the suites on GitHub's ARM64 Mac runners, free for a
-  public repo; (3) hardware only when the port needs daily debugging: a
-  borrowed Mac first, then perhaps a used Mac mini.
+  (2) perhaps a first build under PureDarwin in QEMU; (3) build and run
+  the suites on GitHub's ARM64 Mac runners, free for a public repo;
+  (4) hardware only when the port needs daily debugging: a borrowed Mac
+  first, then perhaps a used Mac mini.
 
   Step 1 pays on Linux whether or not a Mac ever follows:
   - *Speed.* A store into a cell in the same cache line as code that just
