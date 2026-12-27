@@ -674,7 +674,23 @@ carry no such limit and run in parallel freely.
             steps. The gap is 0.5 ns a call on the laptop and 5.8 on
             the Pi.
        2. A counted loop carries locals in registers, as it carries
-          stack items.
+          stack items. Done on x86-64, 2026-12-26 (`docs/Compiler.md`);
+          ARM64 follows. A round of `sumsq` is five instructions, was
+          seven, and touches no memory. On the laptop 1000 rounds take
+          0.65 of the time; 100 rounds take 0.60 or 0.97 by where the
+          code lies. Left open:
+          - Why the position matters: a loop with the sum on the stack
+            and no locals shows the same two speeds. Aligning loop
+            heads was not tried.
+          - Five guards were caught by no test when broken: the room
+            check in `to`, a free register in `carry_enter` and in
+            `carry_settle`, the result of `carry_settle`, and the check
+            that the pointer's register is the same at the end.
+          - `+to` in the body rules the loop out, since it runs
+            `evaluate`.
+          - After a fault or a caught Ctrl-C in such a loop the released
+            frame holds the locals of before the loop. The random cases
+            no longer compare the frame for a fault inside a loop.
        3. No frame when the word has no call and no branch after `{:`.
        **Open, Brandon's to decide:** whether the frame moves from the
        locals stack to the return stack. He leans toward it

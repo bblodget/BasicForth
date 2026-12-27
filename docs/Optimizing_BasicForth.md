@@ -1564,6 +1564,74 @@ ARM64 the worker ran 240,000 cases under qemu and broke the code 34
 ways, 28 caught and six not; the conductor ran 320,000 more on the Pi
 and the same script again.
 
+### 28. Locals Round a Loop
+
+Step 27 left a loop with a local in its body out of step 25: the
+pointer was fetched every round, and each reference and each `to` was a
+load or a store. On x86-64 a round of
+
+    : sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;
+
+was seven instructions. Now the body of such a loop is compiled twice,
+as step 25 does it, and the second time each local is an item with a
+register of its own:
+
+    mov  %fs:lp,%rax
+    mov  0x8(%rax),%rsi          \ acc, once
+    lea  (%rbx,%rbp,1),%rdi      \ i            <- the round
+    imul %rdi,%rdi               \ *
+    add  %rdi,%rsi               \ acc + to acc
+    add  $0x1,%rbx
+    jno  round
+    mov  %fs:lp,%rax
+    mov  %rsi,0x8(%rax)          \ acc, once
+
+- **A reference is a copy of the item** and `to` puts the newest item
+  in its place. The last reference before a `to` hands its register
+  over, so `acc + to acc` is one `add`.
+- **A local that is written before it is read is not loaded,** and one
+  that is only read is not stored.
+- **The six registers go to the stack items first,** then to the locals,
+  the most used first. If the body runs out, the least used local goes
+  back to the frame and the body is compiled again; the pointer then
+  has a register for the whole loop.
+- **The frame is behind while the loop runs.** A fault or a Ctrl-C
+  there releases it, so nothing that is still running reads it. A
+  program that looks under the locals pointer afterwards finds the
+  locals of before the loop.
+
+| Laptop, user seconds | Before | After | Ratio |
+|---|---|---|---|
+| `sumsq`, 1000 rounds, a million calls | 0.40 | 0.26 | 0.65 |
+| `sumsq`, 100 rounds, 3 million calls | 0.14 | 0.14 | 0.97 |
+| the same, one empty word defined in front | 0.14 | 0.086 | 0.60 |
+| two | 0.13 | 0.086 | 0.66 |
+| three | 0.14 | 0.14 | 0.97 |
+| `f-locals`, 100 million calls | 0.20 | 0.20 | |
+
+Three runs of each build in turn, on one core; the middle one.
+
+- **The kernel said 0.30** of the time before step 27, and step 27 had
+  reached 0.52. From there 0.30 would be 0.58: two of the four
+  positions get it and two get nothing.
+- **Where the code lies decides it at 100 rounds.** The worker saw the
+  same two speeds in a loop that keeps its sum on the stack and has no
+  local. At 1000 rounds both positions that were tried gain alike.
+  This is the third time the laptop has shown it, after `bubble` and
+  `fib`.
+- **The instructions went from 25.1 to 16.2 billion** in ten times the
+  calls at the slow position, the worker found, and the cycles stayed
+  at 6.9 billion.
+- **The engine grew by 1320 bytes.** `core.fs` compiles to the same
+  79044.
+
+The generator got two more kinds, loops with locals in the body and the
+same with faults. The worker ran 510,000 cases and broke the new code
+60 ways: 55 were caught and five were not (`docs/TODO.md`). The
+conductor ran 580,000 cases with other seeds, and 34 words of its own
+and three with faults through the builds before and after, with the
+optimizations on and off. No difference. ARM64 is next.
+
 ## Still Open
 
 - **`?dup`, `2>r`, `2r>` and `2r@` end a block.**
