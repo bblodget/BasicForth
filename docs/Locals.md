@@ -39,7 +39,7 @@ With optimizations on, on both architectures:
 - **`to` is one store** from the register the value is in, or of a number;
 - **the frame** takes its arguments from the registers and cells they are in, and
   its release uses the pointer if it is still in a register;
-- **on x86-64 a `do` loop whose body is one block** (no call, no branch) has its locals
+- **a `do` loop whose body is one block** (no call, no branch) has its locals
   in registers all the way round. They are loaded in front of it and those that `to`
   changes are stored behind it, so a round has neither. If there are more than there
   is room for, those that are used least stay in the frame.
@@ -55,7 +55,8 @@ What `dis` shows on ARM64, in instructions, with optimizations and without:
 |---|---|---|
 | finding the locals pointer | 2 | 4 |
 | `: f-locals {: a b c :} a b + b c + * ;` | 21 | 49, and three calls |
-| one round of the `acc` loop below | 9 | 21, and two calls |
+| one round of the `acc` loop below | 5 | 21, and two calls |
+| the same with its locals in memory | 9 | |
 
 On x86-64, measured on a Ryzen 9 8945HS, three runs each, with these on and with the code
 described in the rest of this note in the place of them, the rest of the engine
