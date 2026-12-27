@@ -781,6 +781,10 @@ carry no such limit and run in parallel freely.
           - A frame is stored and then loaded again where the first
             reference follows `{:` (`mov %r14,(%rsp)`, `mov
             (%rsp),%r14`), as it was with the locals stack.
+          - The count has 16 bits and is kept within 28672 cells
+            (`RS_MAX`, `rs_step`), and the count of `unloop`s stays at
+            255: both came round before, found by the review at the
+            end of the session. ARM64 needs the same bound.
           - For merge 2: an ARM64 branch has no room for the note in
             its offset, so the note needs another place there; the
             tests under `[ $wk_arch != arm64 ]` in the section "Locals
