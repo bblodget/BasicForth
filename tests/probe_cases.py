@@ -335,7 +335,9 @@ def cases(group):
                     dups[0] = "item @"
                 ways = [("", loads, "")]
                 if inside:
-                    ways += [("", dups, ""), ("item @ >r", ["r@"] * inside, "r> drop")]
+                    ways += [("", dups, "")]
+                if inside and "{:" not in phrase:       # that wants nothing on the return stack
+                    ways += [("item @ >r", ["r@"] * inside, "r> drop")]
                 for before, pushes, after in ways:
                     def text(follow):
                         return " ".join([before] + pushes + [phrase, follow, end, after])
