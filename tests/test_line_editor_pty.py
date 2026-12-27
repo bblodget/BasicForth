@@ -607,6 +607,14 @@ for i in range(5):
     held = t.stop(b"-28 3  ok\r\n> ", 0.05 + 0.017 * i) and held
     t.run(b"empty")
 report("a caught ctrl-c gives back the depth in a counted loop", held, t.last)
+# So it has its locals. They go with their frame, and the word with the CATCH has its own.
+t.run(b": spins {: a b :} 1 0 do a 1+ to a b a xor to b 0 +loop a ;")
+t.run(b": held3 {: a b :} a 1+ to a a b ['] spins catch . 2drop a . b . ;")
+held = True
+for i in range(5):
+    t.keys(b"5 9 held3 (lp@) (lp0@) = . depth .\r")
+    held = t.stop(b"-28 6 9 -1 0  ok\r\n> ", 0.05 + 0.017 * i) and held
+report("a caught ctrl-c in a loop with locals leaves those of the catcher", held, t.last)
 t.keys(b"5 6 7 turning\r")
 report("ctrl-c stops a counted loop, and empties the stack",
        t.stop() and t.alive(b"depth 7500 + .", b"7500  ok"), t.last)
