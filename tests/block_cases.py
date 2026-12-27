@@ -19,9 +19,12 @@ goes to the place of another. `loops` and `loopfaults` have counted loops whose 
 one block, with addresses that go up and a step that is an item. `locals` and `localfaults`
 have `{: :}` near the start, up to 16 names, and read and write those among the other words, also
 around calls of words that have locals themselves, in branches and loops, and in front of an `exit`.
+Some have loops up to four deep, with items on the return stack around and between them, a reference at
+each depth, and a way out from the middle by `leave` or `exit`.
 About half of them are one block from `{:` on, which as a rule needs no frame, and the last line
 says how many had none. In those the memory for a frame is not compared after a fault.
-`localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body.
+`localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body,
+and the deep ones.
 
   results, deep, moves, loops, locals, localloops
                   Each phrase runs on four stacks of eight items. The whole stack that it
@@ -30,7 +33,8 @@ says how many had none. In those the memory for a frame is not compared after a 
                   Each phrase runs with fewer items than it needs, or has a load from address
                   0 or a THROW somewhere. The message, the depth and the memory have to be the
                   same. For the two with locals so do the cells of the frame that a fault left,
-                  if it was in no loop.
+                  if it was in no loop. That goes for ARM64: on x86-64 the frame is on the return
+                  stack, and the prompt has written over it.
                   In all of them the locals pointer has to be back where it was.
 
 A longer run by hand, from the top of the repository:
@@ -565,35 +569,100 @@ class Locals(Loops):
             if not nested:
                 self.declare()
             Phrase.block(self, size, nested)
+            if not nested and self.rng.random() < .3:
+                self.deep()
         if self.faults and not nested:
             self.say(self.OVER)
+
+    def deep(self):
+        """Loops in loops, with things on the return stack around them"""
+        r = self.rng
+        self.around_loop(True)
+        self.kept += 1                          # no `exit` but the ones from here
+        self.nested = 2
+        self.nest(r.choice((1, 2, 2, 3, 3, 4)), [])
+        self.kept -= 1
+        self.nested = 0
+        self.around_loop(False)
+        for _ in range(r.randrange(4)):
+            self.simple()
+
+    def nest(self, levels, there):
+        """THERE is what is on the return stack: the words that take it off again"""
+        r = self.rng
+        held = r.choice((0, 0, 1, 1, 2, 3))
+        for _ in range(held):
+            self.use()
+            self.take(1)
+            self.say(">r")
+            there = there + ["r> drop"]
+        self.use()
+        if levels:
+            self.items = [None] * len(self.items)
+            depth = len(self.items)
+            self.say(r.choice(("mem 80 + mem 40 + do", "mem 40 + dup 40 + swap ?do",
+                               "mem 56 + mem 40 + do", "mem 40 + dup do", "mem 40 + dup ?do")))
+            self.loops += 1
+            self.nest(levels - 1, there + ["unloop"])
+            if r.random() < .3:
+                self.level(depth)
+                self.say(r.choice(("mem", "v", "w")), "@ 3 and if")
+                if r.random() < .5:
+                    self.say("leave")
+                else:
+                    self.say(self.local(), *reversed(there + ["unloop"]), "exit")
+                self.say("then")
+            self.use()
+            self.level(depth)
+            self.loops -= 1
+            self.say(r.choice(("8 +loop", "16 +loop", "16 +loop", "w @ drop 16 +loop")))
+            self.items = [None] * depth
+        elif self.trap is not None and not self.trapped:
+            self.trapped = True
+            self.say(r.choice(TRAPS))
+        for n in range(held):
+            self.use()
+            if r.random() < .3:
+                self.say("r@ xor" if self.items else "r@")
+                self.items = self.items[:-1] + [None]
+                self.low = min(self.low, len(self.items) - 1)
+            self.say("r>")
+            self.items.append(None)
+
+    def use(self):
+        """Locals, among other things"""
+        r = self.rng
+        for _ in range(r.randrange(3)):
+            self.simple()
+        name = self.local()
+        self.say(name)
+        self.items.append(56 if self.at[name] else None)
+        if self.loops and r.random() < .3:
+            self.say("i")
+            self.items.append(56)
+        if not self.at[name] and r.random() < .5:
+            self.take(1)
+            self.say("w @ + to", name)
 
     def whole(self, size):
         """Only words that the compiler keeps items for"""
         r = self.rng
-        self.names, held = [], None
+        self.names = []
         for _ in range(r.choice((0, 0, 1, 3))):     # known arguments, and some that are worked out
             if r.random() < .5:
                 self.say(str(self.number()))
                 self.items.append(None)
             else:
                 self.plain()
-        if r.random() < .15:                    # an item that is held across the declaration
-            held, = self.take(1)
-            self.say(">r")
         self.declare(front=(0,))
         many = r.random() < .3                  # up to more in registers than there are
         for name in self.names * many:
             if not self.at[name]:
                 self.say(r.choice(("w @", "mem 40 + @", "v c@")), "to", name)
-        back = r.randrange(size)
         for n in range(size):
             if self.trap is not None and not self.trapped and n >= self.trap:
                 self.trapped = True
                 self.say(r.choice(TRAPS))
-            if n == back and self.words.count(">r") > self.words.count("r>"):
-                self.say("r>")
-                self.items.append(held)
             self.plain()
         for name in self.names * many:
             self.take(1)
@@ -710,6 +779,8 @@ class LocalLoops(Locals):
             if self.faults and r.random() < .3:     # with the frame as the loop left it
                 self.say(r.choice(TRAPS))
                 self.trapped = True
+        if r.random() < .25:
+            self.deep()
         for name in r.sample(self.names, min(len(self.names), r.choice((0, 2, 6)))):
             self.say(name)
             self.items.append(None)
@@ -806,17 +877,17 @@ variable framed
   built @ framed @ and if 16 0 do sum @ 31 * (lp0@) i 1+ cells - @ + sum ! loop then
   ." = " depth . sum @ . u . (lp0@) (lp@) - . ." . " cr ;
 : clear begin depth while drop repeat ;
-\\ Does the code from a to b find the locals pointer? By how it does that: mov %%fs:n,reg on
-\\ x86-64, and mrs reg,tpidr_el0 on ARM64, where a word ends in the ret that arm? looks for.
+\\ Is there a frame in the code from a to b? On x86-64 that is sub $n,%%rsp, and on ARM64 it
+\\ takes mrs reg,tpidr_el0 to find the locals pointer. A word ends there in the ret that arm? looks for.
 : nothing ;  (code-here) 4 - l@ $D65F03C0 = constant arm?
 : arm-finds? ( a b -- f )  swap ?do i l@ $FFFFFFE0 and $D53BD040 = if unloop true exit then 4 +loop
   false ;
-: x86-finds? ( a b -- f )  5 - swap ?do i c@ 100 = i 1+ c@ $FB and $48 = and i 4 + c@ $25 = and
+: x86-finds? ( a b -- f )  3 - swap ?do i l@ $FFFFFF and dup $EC8348 = swap $EC8148 = or
   if unloop true exit then loop false ;
 : finds? ( a b -- f )  arm? if arm-finds? else x86-finds? then ;
 variable frameless  true (optimize) !
 : has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \\ no: every word has one
-: note-frame ( xt -- )  (code-here) finds? told 0= or dup framed ! 0= 1 and frameless +! ;
+: note-frame ( xt -- )  (code-here) finds? told 0= or dup arm? and framed ! 0= 1 and frameless +! ;
 create anchor (dict-record) allot  anchor (dict-save)
 """
 

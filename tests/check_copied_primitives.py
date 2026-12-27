@@ -19,7 +19,7 @@ address. On x86-64 that is other code than the routine's, COPY_FORM, laid down
 after it. On ARM64 the routine leaves X30 alone and is copied as it is.
 
 A copy may not change the registers that items are kept in either: the locals pointer
-stays in one of them across it (docs/Compiler.md, "Locals").
+of ARM64 stays in one of them across it (docs/Compiler.md, "Locals").
 
 So this assembles each core.s and disassembles what comes out: the same code that
 is linked into the binary, with a relocation left in it wherever an instruction
