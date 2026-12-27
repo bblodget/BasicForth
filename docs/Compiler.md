@@ -162,7 +162,7 @@ which is right for any word. It never searches the dictionary for one.
 
 These emit calls that are not references to a word, and use `compile_call` or
 `compile_call_tail` directly: literals (`forth_lit`), `does>`, the `type` of `."`, `to`,
-what an uninitialized deferred word runs, locals, and
+what an uninitialized deferred word runs, and
 `recurse`, whose target is always the open definition.
 
 ### Words Compiled in Place
@@ -602,8 +602,8 @@ still inside the dictionary, so `buf 16 +` is an address and `end buf -` a numbe
 `wait_flush` writes out everything that waits: [each item goes to its
 place](#writing-out). **It runs before
 anything that could tell the difference:** a call, a branch, a place where a branch
-lands, a local, a deferred word, any immediate word, and the end of
-the line. A value is none of them: it is the `@` of its cell. The queue is
+lands, a deferred word, any immediate word, and the end of
+the line. A value is none of them: it is the `@` of its cell. A [local](#locals) is one on ARM64. The queue is
 empty whenever anything but the interpreter's own loop runs, so a program that looks at the
 code pointer, or lays down code, sees what it would have seen without a queue.
 
@@ -615,18 +615,19 @@ it. A line that is typed, and the text of an `evaluate`, end with it.
 | Where | What it covers |
 |---|---|
 | the outer interpreter, before an immediate word | `[` `;` `exit` `else` `then` `begin` `do` `loop` `leave` `unloop` `j` `does>` `recurse` `[']`, `."`, `abort"`, and every immediate word of a program's |
-| the outer interpreter, before a local | reading one |
+| the outer interpreter, before a local | reading one, on ARM64, or with optimizations off |
 | the outer interpreter, at the end of a line, but not of one in a file | what runs between lines |
 | `compile_ref` | calls, copied primitives, deferred words, `does>` words that are called. Not a short word or the code after a `does>`: what it is made of comes through here itself |
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
-Eighteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
+Nineteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
 7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
 `loop` and `+loop` first see if [the loop can keep its items in
 registers](#items-carried-round-a-loop), and then nothing is written out until it is over.
 `do` and `?do` [take the limit and the start](#the-bounds-of-a-loop), and write out the rest.
-`i` joins the queue. `of` compiles `over = if drop` as if
+`i` joins the queue. `{:` [takes its arguments](#locals) and writes out the rest. On ARM64 it writes out
+everything. `of` compiles `over = if drop` as if
 it were typed. `literal` `[char]` `to` `is` `s"` `s\"` `c"` `case` `(` and `\`
 either add an item or have nothing to do with the code, so `5 ( five ) +` is still
 one add. While the interpreter runs one of them, `wait_direct` is true. When a program runs one
@@ -1153,7 +1154,7 @@ nothing is laid down between them. A probe stays by itself.
 
 **What ends a block:** all that is in [the table above](#when-items-are-written-out): a call,
 a copied primitive, a branch and a place where one lands, an immediate word but for the
-eighteen, a local, and the end of a line. Besides those
+nineteen, and the end of a line. A local does on ARM64. Besides those
 
 - `if` `while` and `until` write out what is under their operands, between the compare and the
   jump, and so do `do` and `?do`, in front of the compare;
@@ -1342,6 +1343,92 @@ All of it is behind the branch for equal bounds, so a loop that has no round tou
   loop that has one is compiled like this.
 
 `tests/block_cases.py` has two kinds for loops, `loops` and `loopfaults`.
+
+#### Locals
+
+**On x86-64 a local is an item,** and the locals pointer stays in a register:
+
+```
+: f ( a b c -- n )  {: a b c :} a b + b c + * ;
+  mov  0x10(%r15),%rax                 \ probe: are there three?
+  mov  %fs:0xffffffffffffffe0,%rsi     \ the locals pointer
+  sub  $0x18,%rsi                      \ three cells down
+  mov  %rsi,%fs:0xffffffffffffffe0
+  mov  %r14,0x10(%rsi)                 \ c
+  mov  (%r15),%rcx                     \ b
+  mov  %rcx,0x8(%rsi)
+  mov  0x8(%r15),%rcx                  \ a
+  mov  %rcx,(%rsi)
+  mov  (%rsi),%r14                     \ a b +
+  mov  0x8(%rsi),%rdi
+  add  %rdi,%r14
+  mov  0x8(%rsi),%rdi                  \ b c +
+  mov  0x10(%rsi),%r8
+  add  %r8,%rdi
+  imul %rdi,%r14                       \ *
+  add  $0x10,%r15                      \ two items fewer
+  add  $0x18,%rsi                      \ the frame goes
+  mov  %rsi,%fs:0xffffffffffffffe0
+  ret
+```
+
+Local `n` is the cell at `8*n` from the pointer. Between the frame and the release three things
+are laid down for locals, all in the block:
+
+| Source | Routine | What it does |
+|---|---|---|
+| `a` | `local_fetch` | lays down nothing yet. The load [waits](#items-in-registers) (`wait_late`) with a new register for its result, and that is the item |
+| `to a` | `local_store` | stores the newest item from the register, cell or number it is in, and takes it off the queue |
+| `{: a b \| c :}` | `local_frame` | moves the pointer and stores it, then stores each argument from where it is, the last one first, and a 0 for each local after the `\|` |
+| `;` `exit` | `local_release` | moves the pointer back and stores it |
+
+`compile_local_fetch`, `compile_local_store`, `(lframe,)` and `compile_local_release` go to these
+when optimizations are on. With them off they lay down the code of a reference, a store, a frame and
+a release that stand by themselves.
+
+**The frame in memory is always up to date.** `to` stores at once, so nothing about a local is
+pending at a call, a branch, a fault, a `throw` or a Ctrl-C. A reference has the value the local has
+at that place: the load that waits is laid down in front of the next `to`.
+So `: t {: a :} a 5 to a a + ;` gives 6 for `1 t`.
+
+**In front of each** `local_begin` does what is done for a word with a `K_` code:
+a comparison that waits is made a flag, `wait_room` and `wait_ready` see that there is room in the queue
+and in the registers, and the probe is laid down if the arguments of `{:` or the value for `to` are
+not known to be there. `depth_step` comes before the load that waits, since that load
+moves the code pointer, and the count and the pointer hold only where that is `depth_at`.
+`local_begin` clears `carry_on` as well, so a loop with a local in its body is not
+[carried round](#which-loops).
+
+**The locals pointer** (`local_reg`):
+
+- `local_base` loads it when it is first needed, into one of the item registers. The cell has its number,
+  or 0. `regs_used` counts that register as taken, so no item gets it, and `wait_ready` allows for it.
+- **It holds as long as the [count of items](#probes-left-out) does,** where the code pointer is
+  `depth_at`. `depth_step` clears it when it finds that the count does not hold. So a call, a
+  place where a branch lands, an immediate word and code laid down by a program end it, and
+  say nothing about it.
+- `wait_forget` clears it, and so do `tail_reset` and every path that gives up a definition,
+  which run that.
+- Writing out the items leaves it alone, and so do the copied primitives.
+  `tests/check_copied_primitives.py` sees that none of those changes a register for items, on both
+  architectures.
+- It stays good behind an `if`, on the way that does not jump. The other way loads it again.
+- `lay_late` marks the count behind the load it lays down (`DEPTH_MARK`), if a pointer is held.
+
+`local_release` uses the register if it is good there, and otherwise adds to the cell in memory:
+`addq $24,%fs:0xffffffffffffffe0`.
+
+**A reference is a load by itself,** also where the word that takes it could have the cell as
+its operand: `mov 0x8(%rsi),%rdi` and `add %rdi,%r14`, and not `add 0x8(%rsi),%r14`. In a loop that
+adds to a local and stores it again, 100 rounds of the second form took 127 ns on a Ryzen 9 8945HS, and
+of the first 45 ns.
+
+**When a program runs `to` or `{:`,** both end with `wait_settle`, and nothing waits behind them.
+
+**On ARM64 a local ends the block.** A reference and a `to` load the pointer each time, and
+`(lframe,)` runs `wait_flush` first.
+
+`tests/block_cases.py` has two kinds for locals, `locals` and `localfaults`.
 
 #### Adding a Word
 
@@ -1747,6 +1834,7 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `wait_late`, `wait_late_reg`, `wait_late_item`, `lay_flags` | x86-64: the load that waits, its opcode, where to, and where from, and that the flags are kept while items are written out |
 | `lay_cell_at`, `lay_result_at`, `lay_result_reg`, `lay_keep` | ARM64: the last instruction that has to do with a cell, the end of the last result and its register, and which registers are still wanted when all is written out, a bit each |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
+| `local_reg`          | x86-64: the register with the [locals pointer](#locals), or 0. Good only where `depth_known` is |
 | `carry_on`, `carry_head`, `carry_at` | x86-64: whether the body of a loop is being noted or compiled again, where it begins, and where the code pointer was after the last word of it |
 | `carry_count`, `carry_items` | x86-64: what is noted, at most 64 (`CARRY_MAX`), each a value and a type or an xt and a header |
 | `carry_sure`, `carry_under`, `carry_seen` | x86-64: how many items may be loaded in front of the loop, how many are known in front of `do`, and whether the body has used an address |

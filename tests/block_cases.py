@@ -7,7 +7,7 @@
 Usage: block_cases.py source <kind> [count [seed]]  > input for basicforth
        block_cases.py check <kind> [count [seed]]   < what basicforth printed
        block_cases.py show <kind> <case> [count [seed]]
-Kinds: results, deep, moves, faults, loops, loopfaults
+Kinds: results, deep, moves, faults, loops, loopfaults, locals, localfaults
 
 The compiler keeps the top of the stack in registers between two boundaries, and writes it
 out at each (docs/Compiler.md). So the phrases are the words that it keeps items for, with
@@ -15,15 +15,18 @@ numbers, variables, the index of a loop, words it knows nothing of, and boundari
 them, also while >R has items on the other side. `deep` has more items at once than there are
 registers, and `moves` has little more than the stack words, so that at the end every item
 goes to the place of another. `loops` and `loopfaults` have counted loops whose body is mostly
-one block, with addresses that go up and a step that is an item.
+one block, with addresses that go up and a step that is an item. `locals` and `localfaults`
+have `{: :}` near the start, up to 16 names, and read and write those among the other words, also
+around calls of words that have locals themselves, in branches and loops, and in front of an `exit`.
 
-  results, deep, moves, loops
+  results, deep, moves, loops, locals
                   Each phrase runs on four stacks of eight items. The whole stack that it
                   leaves, and the memory that it may write to, have to be the same.
-  faults, loopfaults
+  faults, loopfaults, localfaults
                   Each phrase runs with fewer items than it needs, or has a load from address
                   0 or a THROW somewhere. The message, the depth and the memory have to be the
-                  same.
+                  same. For localfaults so do the cells of the frame that the fault left.
+                  In all of them the locals pointer has to be back where it was.
 
 A longer run by hand, from the top of the repository:
 
@@ -62,7 +65,7 @@ class Phrase:
         self.inputs = list(self.items)
         self.words, self.low, self.loops = [], ITEMS, 0
         size = rng.choice((2, 4, 6, 10, 16, 30)) if kind != "deep" else rng.choice((20, 40, 60))
-        self.faults = kind in ("faults", "loopfaults")
+        self.faults = kind in ("faults", "loopfaults", "localfaults")
         self.trap = rng.randrange(size) if self.faults and rng.random() < .4 else None
         self.trapped = False
         self.block(size, 0)
@@ -526,10 +529,87 @@ class Loops(Phrase):
         self.items = [None] * len(head)
 
 
+class Locals(Phrase):
+    """A definition with locals."""
+
+    # The frame is looked at if a fault left it as it was, and not once it is released: a word
+    # that the definition ends in a jump to has its own there.
+    OVER = "0 built !"
+
+    def block(self, size, nested):
+        if not nested:
+            self.declare()
+        Phrase.block(self, size, nested)
+        if self.faults and not nested:
+            self.say(self.OVER)
+
+    def declare(self):
+        r = self.rng
+        self.nested = self.kept = 0
+        self.names = []                         # what is in front of the declaration has none
+        for _ in range(r.choice((0, 0, 1, 2, 4, 8))):
+            self.simple()
+        total = r.choice((1, 2, 2, 3, 3, 4, 5, 8, 8, 12, 16))
+        args = r.choice((total, total, r.randrange(total + 1)))
+        names = ["l" + c for c in "abcdefghijklmnop"[:total]]
+        # A local that was an address when it was declared is one always.
+        self.at = {n: a is not None and 40 <= a <= 72 for n, a in zip(names, self.take(args))}
+        self.at.update((n, False) for n in names[args:])
+        self.say("{:", *names[:args], *(["|"] + names[args:] if args < total else []), ":}")
+        self.names = names
+        if self.faults:
+            self.say("1 built !")
+
+    def local(self):
+        """One of them, and mostly one of the first few"""
+        return self.names[min(self.rng.randrange(len(self.names)), self.rng.randrange(6))]
+
+    def simple(self):
+        r = self.rng
+        if not self.names or r.random() < .5:
+            return Phrase.simple(self)
+        kind, name = r.random(), self.local()
+        if kind < .55:
+            self.say(name)
+            self.items.append(56 if self.at[name] else None)
+        elif kind < .85:
+            if self.at[name]:
+                self.say("mem", str(40 + 8 * r.randrange(5)), "+")
+            elif r.random() < .8:
+                self.take(1)
+            else:
+                self.say(r.choice(("5", "u", "w @", "i 3 +" if self.loops else "-1")))
+            self.say("to", name)
+        elif kind < .91:
+            if not self.at[name]:
+                self.say(name, r.choice(("1+", "2*", "w @ +", "w @ swap -", name + " xor")), "to", name)
+        elif kind < .94:
+            if not self.at[name]:
+                self.take(1)
+                self.say("+to", name)
+        elif kind < .97:
+            a, = self.take(1)
+            word = r.choice(("l.one", "l.sum", "['] l.throws catch"))
+            self.say(word)
+            self.items += [None] * (1 if word != "['] l.throws catch" else 2)
+        elif self.nested and not self.kept:
+            self.say(*[self.OVER] * self.faults, "unloop " * self.loops + "exit")
+
+    def held(self):
+        self.kept += 1
+        Phrase.held(self)
+        self.kept -= 1
+
+    def other(self):                            # 2>r is one of these
+        self.kept += 1
+        Phrase.other(self)
+        self.kept -= 1
+
+
 def phrases(kind, count, seed):
     rng = random.Random("%s %d" % (kind, seed))
     while count:
-        p = (Loops if kind.startswith("loop") else Phrase)(rng, kind)
+        p = (Loops if kind.startswith("loop") else Locals if kind.startswith("local") else Phrase)(rng, kind)
         if p.faults and p.trap is None and not p.needs:
             continue
         if p.faults:
@@ -543,6 +623,10 @@ create mem 128 allot  create v 128 allot  0 value u  variable count
 variable w  12345 w !  1000003 constant k
 : s.1+ 1+ ;  : s.over over ;
 : called 1 2 3 w @ dup rot * swap - rot + + w @ over - drop 5 swap - drop ;
+variable built
+: l.one {: p :} p 3 + to p p p xor p + ;
+: l.sum {: p | q r :} 4 0 do p i + dup to q r + to r loop q r + l.one ;
+: l.throws {: p | q :} p to q q 1 and throw q p + ;
 create kept 2048 allot  variable odd  variable now  variable done
 variable xt-off  variable xt-on  variable seed  variable sum
 : fill-one 128 0 do i 2654435761 * seed @ + i 5 lshift xor over i + c! loop drop ;
@@ -552,12 +636,13 @@ variable xt-off  variable xt-on  variable seed  variable sum
 : value-of seed @ + 7919 * 2147483648 - ;
 create numbers %s
 : number seed @ 5 * + %d mod cells numbers + @ ;
-: keep depth dup note 0 ?do note loop
+: keep (lp@) note depth dup note 0 ?do note loop
   128 0 do mem i + @ note  v i + @ note 8 +loop u note ;
-: compare-to depth dup same? swap 0 ?do swap same? and loop
+: compare-to (lp@) same? >r depth dup same? r> and swap 0 ?do swap same? and loop
   128 0 do mem i + @ same? and  v i + @ same? and 8 +loop u same? and ;
 : report 0 sum !  128 0 do sum @ 31 * mem i + @ + 31 * v i + @ + sum ! 8 +loop
-  ." = " depth . sum @ . u . ." . " cr ;
+  built @ if 16 0 do sum @ 31 * (lp0@) i 1+ cells - @ + sum ! loop then
+  ." = " depth . sum @ . u . (lp0@) (lp@) - . ." . " cr ;
 : clear begin depth while drop repeat ;
 create anchor (dict-record) allot  anchor (dict-save)
 """
@@ -567,7 +652,8 @@ def lines(words):
     """An input line can hold only so much."""
     line = ""
     for word in " ".join(words).split():
-        if len(line) + len(word) > 100 and not line.endswith("to "):
+        if len(line) + len(word) > 100 and not line.endswith(("to ", "['] ")) \
+                and "{:" not in line.rpartition(":}")[2]:
             print(line)
             line = ""
         line += word + " "
@@ -590,7 +676,7 @@ def source(kind, cases):
                 " ".join("mem %d +" % a if a is not None else "%d number" % i for i, a in
                          list(enumerate(p.inputs))[ITEMS - p.caller:])
             for off_on in ("off", "on"):
-                print("clear fill-mem .\" case %d %s \"" % (n, off_on))
+                print("clear fill-mem 0 built ! (lp0@) 128 - 128 0 fill .\" case %d %s \"" % (n, off_on))
                 lines([pushes, "xt-%s @ execute" % off_on])
                 print("report")
         else:

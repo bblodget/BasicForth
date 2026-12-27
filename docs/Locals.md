@@ -15,11 +15,45 @@ reference costs six instructions on ARM64 to x86's four, because finding LP
 takes four instructions there and one on x86. That is measured and accounted
 for — a property to know about, not an open question or a defect.
 
+**With optimizations on, x86-64 compiles less than this note describes:** a
+reference is one load, an item of the block model, and the locals pointer stays
+in a register between calls. See "What x86-64 compiles", next. ARM64, and x86-64
+with `BASICFORTH_OPTIMIZE=0`, compile what the rest of the note describes, and
+its x86-64 timings are of that.
+
 Still open by design: `does>` is refused rather than supported — deliberately,
 see below.
 
 This note records what the runtime-frame design costs, where it can go wrong,
 and what the building of it corrected.
+
+## What x86-64 compiles
+
+With optimizations on, on x86-64:
+
+- **the locals pointer is loaded once in a block,** and again behind a call or a
+  place where a branch lands;
+- **a reference is one load** into a register, laid down when the item is used or the
+  local changes. The word that takes it works on it there;
+- **`to` is one store** from the register the value is in, or of a number;
+- **the frame** takes its arguments from the registers and cells they are in, and
+  its release uses the pointer if it is still in a register.
+
+The frame, the separate stack and the unwind contract below are the same: the
+pointer in TLS and the frame in memory are up to date at every call, branch and
+fault. [Compiler.md](Compiler.md#locals) has the listing and the routines.
+
+Measured on a Ryzen 9 8945HS, three runs each, with these on and with the code
+described in the rest of this note in the place of them, the rest of the engine
+the same. `f-locals` and `f-juggle` are those of `tests/bench-locals.fs`:
+
+| | as below | in the block |
+|---|---|---|
+| `f-locals`, `(a+b)*(b+c)` | 3.2 to 3.3 ns | 2.0 ns |
+| `f-juggle`, the same without locals | 1.5 to 1.6 ns | 1.5 to 1.6 ns |
+| the `acc` loop, 100 rounds | 91 to 93 ns | 46 ns |
+
+The loop is `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;`.
 
 ## What stage 3 shipped
 

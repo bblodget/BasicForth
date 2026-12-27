@@ -10882,6 +10882,7 @@ forth_lframe_comma:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
+    BL wait_flush                   // {: has F2_WAITS: what waits is still to be written out
     POP X23                         // ntotal
     POP X24                         // nargs
     CBZ X23, .Llfc_done             // no locals: emit nothing at all

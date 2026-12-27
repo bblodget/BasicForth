@@ -18,6 +18,9 @@ the last of these. What is copied may use it, but may not look for a return
 address. On x86-64 that is other code than the routine's, COPY_FORM, laid down
 after it. On ARM64 the routine leaves X30 alone and is copied as it is.
 
+A copy may not change the registers that items are kept in either: the locals pointer
+stays in one of them across it (docs/Compiler.md, "Locals").
+
 So this assembles each core.s and disassembles what comes out: the same code that
 is linked into the binary, with a relocation left in it wherever an instruction
 holds an address. It checks each marked primitive, that the number of bytes
@@ -241,6 +244,8 @@ def body(code, arm, rstack):
             return "uses the return address: `%s`" % text, length
         if not rstack and re.search(r"\bsp\b" if arm else r"%[er]?[sb]pl?\b", args):
             return "uses the return stack: `%s`" % text, length
+        if re.search(r"\b[xw][1-8]\b" if arm else r"%(r8|r9|r1[01]|[re]?[sd]i)[bwdl]?\b", args):
+            return "uses a register for items: `%s`" % text, length
         if arm and op == "ldr" and "[" not in args:
             return "holds an address: `%s`" % text, length
     return "has no return", length
