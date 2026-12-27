@@ -14877,36 +14877,50 @@ variable go1  variable a  variable b
 t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
 hw_check "locals: a worker and this thread run the same block"  "$lb_thr"  "-1 -1"
 
-# --- what gets compiled, on x86-64 ---
+# --- what gets compiled ---
 # When a program runs `to` or `{:` the stack is as it should be behind it, for code that the
-# program lays down itself: this is a `neg` of the top.
-if [ $wk_arch = x86 ]; then
-    lb "code laid by hand behind a program's to"  ': m postpone to $DEF749 3 (code,) ; immediate : t {: a :} m a a ; 5 8 3 t . . depth .'  "8 -5 0"
-    lb "...and behind its declaration"  ': m postpone {: $DEF749 3 (code,) ; immediate : t m a :} a ; 5 3 t . . depth .'  "3 -5 0"
-fi
+# program lays down itself: this negates the top.
+lb_neg='$DEF749 3 (code,)'; [ $wk_arch = arm64 ] && lb_neg='$CB1403F4 4 (code,)'
+lb "code laid by hand behind a program's to"  ": m postpone to $lb_neg ; immediate : t {: a :} m a a ; 5 8 3 t . . depth ."  "8 -5 0"
+lb "...and behind its declaration"  ": m postpone {: $lb_neg ; immediate : t m a :} a ; 5 3 t . . depth ."  "3 -5 0"
+# Stores side by side are one on ARM64, whichever comes first, and with a 0.
+lb "to neighbors, in both orders"  ': t {: a b c d :} 1 2 3 4 to a to b to d to c a b c d ; 6 7 8 9 t . . . .'  "2 1 3 4"
+lb "to the same one twice, and to one that is no neighbor"  ': t {: a b c d :} 0 to b 0 to b 0 to d a b c d ; 6 7 8 9 t . . . .'  "0 8 0 6"
+lb "arguments that are sums, numbers and cells, in pairs"  ': t 1+ 7 5000000000 {: a b c d :} a b c d ; 3 4 t . . . . depth .'  "5000000000 7 5 3 0"
+lb "arguments that are an index and a flag"  ': t i 5 + i 1 = i 0 {: a b c d | e :} a b c d e ; : u 2 1 do t loop ; u . . . . . depth .'  "0 0 1 -1 6 0"
 lb_dis() {  # <definition of t>, one instruction a line
     run_forth "include $FORTH_LIB/disasm.fs
 true (optimize) !
 : f-juggle over + >r + r> * ;
 : t $1 ;
-dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | cut -f3
+dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | cut -f3-
 }
-lb_shape() {  # <name> <definition of t> <instructions at most> <of them with %fs: at most>
-    local code n fs; code=$(lb_dis "$2"); n=$(grep -c . <<< "$code"); fs=$(grep -c '%fs:' <<< "$code")
-    local verdict=yes; [ "$n" -gt 1 ] && [ "$n" -le "$3" ] && [ "$fs" -le "$4" ] || verdict="no: $n and $fs"
-    hw_check "locals: $1 is at most $3 instructions, $4 of them for the pointer"  "$verdict"  "yes"
+lb_tls='%fs:'; [ $wk_arch = arm64 ] && lb_tls='tpidr_el0'
+lb_shape() {  # <name> <definition of t> <x86-64: instructions, and how many name the thread> <ARM64: the same>
+    local most=$3 threads=$4; [ $wk_arch = arm64 ] && most=$5 threads=$6
+    local code n fs; code=$(lb_dis "$2"); n=$(grep -c . <<< "$code"); fs=$(grep -c "$lb_tls" <<< "$code")
+    local verdict=yes; [ "$n" -gt 1 ] && [ "$n" -le "$most" ] && [ "$fs" -le "$threads" ] || verdict="no: $n and $fs"
+    hw_check "locals: $1 is at most $most instructions, $threads of them for the pointer"  "$verdict"  "yes"
 }
-if [ $wk_arch = x86 ] && command -v objdump >/dev/null 2>&1; then
-    lb_shape "f-locals"  '{: a b c :} a b + b c + *'  20 3
-    lb_shape "twice"     '{: a b c :} a b c f-juggle  c b a f-juggle  +'  29 4
-    lb_shape "a to of a sum"  '{: a b :} a b + to a a'  16 3
-    lb_shape "what goes on behind an if"  '{: a :} a if 5 to a a . exit then a .'  24 5
-    lb_shape "a call in the last place"  '{: a :} a f-juggle'  9 3
+lb_objdump=objdump; [[ "$FORTH" == *qemu* ]] && lb_objdump=aarch64-linux-gnu-objdump
+if command -v $lb_objdump >/dev/null 2>&1; then
+    lb_shape "f-locals"  '{: a b c :} a b + b c + *'  20 3  21 2
+    lb_shape "twice"     '{: a b c :} a b c f-juggle  c b a f-juggle  +'  29 4  31 3
+    lb_shape "a to of a sum"  '{: a b :} a b + to a a'  16 3  18 2
+    lb_shape "what goes on behind an if"  '{: a :} a if 5 to a a . exit then a .'  24 5  33 4
+    lb_shape "a call in the last place"  '{: a :} a f-juggle'  9 3  15 2
     # The load of a local is an instruction by itself. In one with the sum, `add mem, reg`, a
     # loop that stores the sum again takes three times as long on some processors.
+    lb_loop='imul mov mov add mov add jno '; [ $wk_arch = arm64 ] && lb_loop='mul mrs ldr ldr add str adds b.vc '
     hw_check "locals: a sum in a loop: load, add, store" \
-        "$(lb_dis '0 {: n acc :} n 0 do i i * acc + to acc loop acc' | sed -n '/imul/,/jno/p' | awk '{print $1}' | tr '\n' ' ')" \
-        "imul mov mov add mov add jno "
+        "$(lb_dis '0 {: n acc :} n 0 do i i * acc + to acc loop acc' | awk '{print $1}' | sed -n '/mul/,/^jno\|^b.vc/p' | tr '\n' ' ')" \
+        "$lb_loop"
+fi
+if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
+    hw_check "locals: five arguments and two more are four stores"  \
+        "$(lb_dis '{: a b c d e | f g :} a' | grep -c '^st[rp].*\[x1\(,\|\]\)')"  "4"
+    hw_check "locals: a store that goes with the one in front"  \
+        "$(lb_dis '{: a b c :} [ ] 0 to b 0 to a 0 to c' | grep -c '^str.*xzr\|^stp.*xzr, xzr')"  "2"
 fi
 
 # =========================================================================

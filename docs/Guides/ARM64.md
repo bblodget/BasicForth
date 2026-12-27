@@ -404,19 +404,30 @@ array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
     add x10, x10, #0xad0
     str x9, [x10, x11, lsl #3]     // nothing on the stack here either
 
-Locals reach their frame through a TLS slot, so they are per-thread. This
-is the one place ARM64 is conspicuously wordier:
+Locals reach their frame through a TLS slot, so they are per-thread:
 
     mrs x9, tpidr_el0          // thread pointer
-    add x9, x9, #0x0, lsl #12  // ...plus the module offset
-    add x9, x9, #0x38          // ...plus this variable's slot
-    ldr x9, [x9]               // the locals pointer at last
+    ldr x1, [x9, #56]          // this thread's locals pointer
 
-Four instructions where x86 needs one `mov %fs:...`. A definition using
-locals repeats that sequence per access, which is why a listing with locals
-looks so much longer than the source suggests. The cost has been measured;
-it is real but small, and an attempt to cache the pointer in a register showed no
-improvement on a real workload and was discarded.
+Two instructions to find the frame, where x86 needs one `mov %fs:...`, then an ordinary
+offset load for each local. The pointer stays in its register until a call, or until a place
+where a branch lands.
+
+This is `: f {: a b :} a b + ;`, between the two NOPs:
+
+    ldr xzr, [x19, #8]         // are there two?
+    mrs x9, tpidr_el0
+    ldr x1, [x9, #56]          // this thread's locals pointer
+    sub x1, x1, #0x10          // room for two
+    str x1, [x9, #56]
+    ldr x9, [x19], #8          // a, and one item fewer
+    stp x9, x20, [x1]          // a and b
+    ldr x20, [x1]              // a b +
+    ldr x2, [x1, #8]
+    add x20, x20, x2
+    mrs x9, tpidr_el0          // the frame goes
+    add x1, x1, #0x10
+    str x1, [x9, #56]
 
 **A `b` where you expect a `ret`** ends a definition whose last word is a call:
 it goes to that word, named beside it.
