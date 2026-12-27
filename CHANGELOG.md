@@ -33,6 +33,25 @@ architectures do this.
   `leave`, `unloop`, a local or `j` in its body compiles as before, and
   so does every loop with `BASICFORTH_OPTIMIZE=0`.
 
+### Changed: a local is kept in a register between two calls (x86-64)
+
+A word that declares locals with `{:` compiles to less code on x86-64.
+ARM64 compiles locals as before.
+
+- **A reference is one load,** into a register, with no push through
+  the data stack. The pointer to the locals is fetched once in a stretch
+  of code with no call and no label in it, where each reference fetched
+  it again.
+- **`to` stores the value from where it is,** and `{:` takes its
+  arguments from where they are.
+- **What it does to code:** `: f {: a b c :} a b + b c + * ;` is 20
+  instructions, was 33. Called from a loop it takes 2.0 ns a call on
+  the laptop, was 3.2; the same word written with `over`, `>r` and `r>`
+  takes 1.5. A word whose loop adds to a local each round takes half
+  the time it took.
+- **Results are the same,** and so are the messages and what is stored
+  before a fault. With `BASICFORTH_OPTIMIZE=0` locals compile as before.
+
 ### Changed: a name is looked up in one of 256 chains
 
 `find`, the interpreter, `'`, `to`, `is` and `see` no longer walk the

@@ -1419,6 +1419,98 @@ the build after on both machines, with the optimizations on and off:
 the same output but for one address. With the cut of the chains taken
 out, that script's output differs from its first lines on.
 
+### 27. Locals in a Block
+
+The steps before this one left locals where they were in August: each
+reference fetched the pointer to the locals from thread-local storage,
+pushed the top of the stack through memory and loaded the local, and
+the frame was built and released by code of its own. The pair from
+`tutorial Locals`, timed on the laptop on 2026-12-26, took 3.2 ns a
+call with locals and 1.3 juggled. In August, when every stack word was
+a call, the word with locals was the faster of the two.
+No program in the suite uses a local, so nothing had shown it.
+
+Kernels came first (`scratch/locals/RESULTS.md` on the branch
+`scratch/locals-kernels`), three words written four ways. As ratios to
+that day's code, laptop and Pi:
+
+| | no call in the word | a local written in a loop | two calls |
+|---|---|---|---|
+| The pointer loaded once in a block | 0.74, 0.51 | 1.42 or 0.28, 0.56 or 0.68 | 0.81, 0.82 |
+| Locals in registers, no frame | 0.54, 0.23 | 0.30, 0.30 | |
+| The frame on the return stack | 0.54, 0.34 | 0.28, 0.68 | 0.69, 0.55 |
+
+The work was split in three: a local as an item inside a block, locals
+carried round a counted loop, and no frame for a word with no call or
+branch. This section is the first, on x86-64.
+
+- **A reference is a load that waits,** as a fetch from a variable
+  is: one `mov` into a register when the item is used, or in front of
+  the next `to`, so that a reference sees the value of its own moment.
+- **The pointer has a register of its own from the first use on,** and
+  no item gets that register meanwhile. It is good as long as the known
+  count of items is: a call, a label and an immediate word end both.
+- **`to` stores at once,** from the register, cell or number its value
+  is in. The frame in memory is always up to date, and nothing about a
+  local is pending at a call, a branch or a fault.
+- **`{:` stores its arguments from where they are,** and the release
+  at `;` is two instructions with the pointer still in its register
+  and one, an add to the cell in thread-local storage, without.
+
+`: f-locals {: a b c :} a b + b c + * ;` is 20 instructions, was 33:
+
+    mov  0x10(%r15),%rax         \ the probe: three items are there
+    mov  %fs:lp,%rsi             \ the pointer, once
+    sub  $0x18,%rsi
+    mov  %rsi,%fs:lp
+    mov  %r14,0x10(%rsi)         \ c
+    mov  (%r15),%rcx
+    mov  %rcx,0x8(%rsi)          \ b
+    mov  0x8(%r15),%rcx
+    mov  %rcx,(%rsi)             \ a
+    mov  (%rsi),%r14             \ a
+    mov  0x8(%rsi),%rdi          \ b
+    add  %rdi,%r14               \ +
+    mov  0x8(%rsi),%rdi          \ b
+    mov  0x10(%rsi),%r8          \ c
+    add  %r8,%rdi                \ +
+    imul %rdi,%r14               \ *
+    add  $0x10,%r15
+    add  $0x18,%rsi
+    mov  %rsi,%fs:lp
+    ret
+
+| Laptop, a call | f-juggle | f-locals | sumsq, 100 rounds | twice |
+|---|---|---|---|---|
+| Before | 1.5 ns | 3.2 ns | 90 ns | 4.3 ns |
+| After | 1.5 ns | 2.0 ns | 47 ns | 3.7 ns |
+| Ratio | | 0.62 | 0.52 | 0.86 |
+| The kernel said | | 0.74 | | 0.81 |
+
+Each word called 100 million times from a loop, `sumsq` 3 million, on
+one core, three runs of each build in turn; the middle one.
+
+- **The slow kernel was one instruction form.** The 1.42 came from the
+  add taking the local as an operand in memory right in front of the
+  store to the same cell: 127 ns in a kernel rebuilt for it, against 45
+  with the load as an instruction of its own. So a reference is never
+  folded into another instruction, and a test holds that.
+- **`f-locals` did better than its kernel said,** and `twice` a little
+  worse.
+- **The programs of the suite did not move:** none has a local, and
+  `core.fs` compiles to the same 79044 bytes. Sixteen words of `pkg.fs`
+  have locals, and each is shorter.
+- **ARM64 has one instruction more in `{:`** and compiles locals as
+  before; its turn is next.
+
+The generator got two kinds, words with locals and the same with too
+few items or a bad address. The worker ran 418,000 of them and broke
+the new code 21 ways: 15 were caught by the new tests, one only by the
+random cases, and five by nothing (`docs/TODO.md`). The conductor ran
+580,000 cases with other seeds on x86-64 and 120,000 on the Pi, and a
+script of 31 words with locals through the builds before and after on
+both machines, with the optimizations on and off. No difference.
+
 ## Still Open
 
 - **`?dup`, `2>r`, `2r>` and `2r@` end a block.**

@@ -644,8 +644,24 @@ carry no such limit and run in parallel freely.
        **Plan agreed that day, in three steps:**
        1. A local is a register item inside a block: the pointer is
           loaded once in a block, a reference is no push, and `to`
-          stores from where the item is. In work, x86-64 first, on
-          branch `engine/locals-items-x86`.
+          stores from where the item is. Done on x86-64, 2026-12-26
+          (`docs/Compiler.md`, "Locals"); ARM64 follows. On the laptop,
+          a call of `f-locals` went from 3.2 ns to 2.0, of `sumsq`
+          from 90 ns to 47 and of `twice` from 4.3 to 3.7; `f-juggle`
+          is 1.5. The kernel's 1.42 was the add taking the local as a
+          memory operand in front of the store to the same cell; a
+          reference is always a load of its own. Left open:
+          - Five guards in the new code were caught by no test when
+            broken on purpose. One was redundant and is gone. Three
+            are kept and argued to be covered elsewhere: the clear of
+            `carry_on` in `local_begin`, the clear of the pointer in
+            `wait_forget`, a check in `lay_late`. The fifth, counting
+            the pointer's register in `wait_ready`, is believed needed
+            and not shown to be.
+          - Each arm of an `if`, and the code after a call, loads the
+            pointer again, and a loop loads it once a round.
+          - The sentence in `tutorial Locals` waits for ARM64 and the
+            other two steps.
        2. A counted loop carries locals in registers, as it carries
           stack items.
        3. No frame when the word has no call and no branch after `{:`.
