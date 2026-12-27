@@ -13111,9 +13111,6 @@ case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
-# On ARM64 the frame is not on the return stack. On x86-64 this would return to a local.
-[ $wk_arch != arm64 ] || tc "locals and a word that returns past its caller" \
-    ': c pa r> drop ; : t {: x :} x . c ; : u 7 t pb ; : v u pc ; [[ v ]]'  "[7 ABC]"
 tj_do=30; [ $wk_arch = arm64 ] && tj_do=5
 tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=1
 tj_pre=': p [ ] 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
@@ -14832,9 +14829,8 @@ lb "...of a word that has some of them"  "$lb_v
 v @ . (lp@) (lp0@) = . 4 t v @ . depth ."  "stack underflow 1 -1 2 0"
 lb "an underflow in a word after them"  ': t {: a b :} a b + + + ; 1 2 3 t
 depth . : u {: a :} a a ; 4 u . .'  "stack underflow 0 4 4"
-lb_full=return; [ $wk_arch = arm64 ] && lb_full=locals
-lb "$lb_full stack overflow"    ': t {: a :} a 1+ recurse 1+ ; 1 t
-(lp@) (lp0@) = . : u {: a :} a ; 4 u .'  "$lb_full stack overflow -1 4"
+lb "return stack overflow"    ': t {: a :} a 1+ recurse 1+ ; 1 t
+(lp@) (lp0@) = . : u {: a :} a ; 4 u .'  "return stack overflow -1 4"
 lb "a line with an error in it leaves nothing for the next"  ': bad {: a b :} a b nosuchword
 : t {: b a :} a b - ; 1 9 t . depth .'  "? nosuchword 8 0"
 lb "a program that runs the declaration"  ': m postpone {: 5 postpone literal ; immediate : t 7 8 m a b :} a b - ; t . . depth .'  "-1 5 0"
@@ -14916,7 +14912,7 @@ if command -v $lb_objdump >/dev/null 2>&1; then
     # The load of a local is an instruction by itself. In one with the sum, `add mem, reg`, a
     # loop that stores the sum again takes three times as long on some processors. The [ ] has
     # the locals stay in memory.
-    lb_loop='imul mov add mov add jno '; [ $wk_arch = arm64 ] && lb_loop='mul mrs ldr ldr add str adds b.vc '
+    lb_loop='imul mov add mov add jno '; [ $wk_arch = arm64 ] && lb_loop='mul ldr add str adds b.vc '
     hw_check "locals: a sum in a loop: load, add, store" \
         "$(lb_dis '0 {: n acc :} n 0 do [ ] i i * acc + to acc loop acc' | awk '{print $1}' | sed -n '/mul/,/^jno\|^b.vc/p' | tr '\n' ' ')" \
         "$lb_loop"
@@ -14926,8 +14922,6 @@ fi
 # from start to end (docs/Compiler.md, "Locals Without a Frame").
 lb "no frame, items in front"  ': t dup 1+ swap 2* {: a b :} a b - a ; 3 4 t . . . depth .'  "5 -3 3 0"
 lb "no frame, one that is known and one that is not"  ': t 5 {: a b | c :} b 2 + to c a c * b ; 3 t . . depth .'  "5 21 0"
-[ $wk_arch != arm64 ] || lb "no frame, >r in front of the declaration and r> behind it"  ': t >r 1+ {: a :} a a * r> a + ; 3 4 t . . depth .'  "8 16 0"
-[ $wk_arch != arm64 ] || lb "no frame, four on the return stack and eight locals"  ': t 4 3 2 1 >r >r >r >r {: | a b c d e f g h :} 5 to a 6 to h r> r> a + r> h r> b ; t .s'  "<6> 4 8 2 6 1 0"
 lb "no frame, a comparison waits at the declaration"  ': t 1 = {: f :} f 1+ f ; 1 t . . 2 t . . depth .'  "-1 0 0 1 0"
 lb "no frame, each a copy of the last"  ': t {: a b :} b to a a 1+ to b b to a a b * a ; 9 4 t . . depth .'  "5 25 0"
 lb "no frame, a reference that is in use at to"  ': t {: a :} a 2* a a 3 + to a a 1+ to a a ; 5 t . . . depth .'  "9 5 10 0"
@@ -14965,8 +14959,6 @@ if command -v $lb_objdump >/dev/null 2>&1; then
     lb_shape "no frame, not first"  'dup {: a b :} a b +'  3 0  5 0
     lb_shape "no frame, numbers for arguments"  '5 7 {: a b | c :} a b * to c c c +'  4 0  5 0
     lb_shape "no frame, a flag"  '1 = {: f :} f 1+ f'  9 0  8 0
-    [ $wk_arch != arm64 ] || lb_shape "no frame, held across the declaration"  '>r {: a :} a a * r> a +'  7 0  8 0
-    [ $wk_arch != arm64 ] || lb_shape "no frame, four held and eight locals"  '4 3 2 1 >r >r >r >r {: | a b c d e f g h :} 5 to a 6 to h r> r> a + r> h r> b'  9 0  14 0
     lb_shape "no frame, six arguments"  '{: x1 y1 r1 x2 y2 r2 :} x2 x1 - dup * y2 y1 - dup * + r1 r2 + dup * <='  16 0  19 0
     # One that is not read, or not before the next `to`, has no register, and the last
     # reference has the one of the local.
@@ -14977,14 +14969,14 @@ if command -v $lb_objdump >/dev/null 2>&1; then
     lb_shape "no frame, behind a loop that had locals in registers"  '{: a b c :} a b swap + c * to a a'  6 0  7 0
     lb_shape "no frame, one that is written over"  '{: a b :} b 3 * to a a a *'  5 0  7 0
     lb_shape "no frame, one that is not read after to"  '{: a b :} b 3 * to b b a xor'  5 0  8 0
-    lb_same "a call in the middle"     '{: a b c :} [ ] a b + b c + *'            "21 0"  "26 3"
-    lb_same "[ ] at the end"           '{: a b c :} a b + b c + * [ ]'            "17 0"  "22 2"
-    lb_same "+to"                      '{: a :} a 1+ +to a a'                     "19 0"  "29 5"
-    lb_same "an if"                    '{: a :} a if 5 to a then a'               "14 0"  "22 3"
-    lb_same "a loop"                   '{: a :} 0 5 0 do a + loop'                "22 0"  "27 3"
-    lb_same "a loop with to in it"     '{: a :} 0 5 0 do a + dup to a loop a'     "27 0"  "34 5"
-    lb_same "a word that is copied"    '{: a b c :} a b / c +'                    "18 0"  "23 3"
-    lb_same "nine locals"              '{: | a b c d e f g h k :} 9 to k k'       "16 0"  "19 2"
+    lb_same "a call in the middle"     '{: a b c :} [ ] a b + b c + *'            "21 0"  "19 0"
+    lb_same "[ ] at the end"           '{: a b c :} a b + b c + * [ ]'            "17 0"  "16 0"
+    lb_same "+to"                      '{: a :} a 1+ +to a a'                     "19 0"  "18 0"
+    lb_same "an if"                    '{: a :} a if 5 to a then a'               "14 0"  "15 0"
+    lb_same "a loop"                   '{: a :} 0 5 0 do a + loop'                "22 0"  "19 0"
+    lb_same "a loop with to in it"     '{: a :} 0 5 0 do a + dup to a loop a'     "27 0"  "23 0"
+    lb_same "a word that is copied"    '{: a b c :} a b / c +'                    "18 0"  "16 0"
+    lb_same "nine locals"              '{: | a b c d e f g h k :} 9 to k k'       "16 0"  "14 0"
 fi
 
 if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
@@ -14998,11 +14990,8 @@ if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lb_shape "no frame, seven from to that are not read"  '{: | a b c d e f g h :} w @ to a w @ 2* to b w @ 2/ to c w @ negate to d w @ invert to e w @ 5 * to f w @ 6 * to g w @ 7 *'  - -  30 0
     # The loop in `warm` had its locals in registers, and that says nothing about this one.
     lb_shape "no frame, a value from to that can be in X20"  '{: a :} w @ to a a 0< a + a'  - -  9 0
-    # Not to be run: it returns to a number.
-    hw_check "locals: >r without its r> keeps the frame"  \
-        "=$(lb_dis '{: a :} a >r a 1+' | awk '{print $1}' | tr '\n' ' ')="  "=stp ldr mrs ldr sub str str ldr ldr str add mrs add str ldp ret ="
     hw_check "locals: five arguments and two more are four stores"  \
-        "$(lb_dis '{: a b c d e | f g :} a [ ]' | grep -c '^st[rp].*\[x1\(,\|\]\)')"  "4"
+        "$(lb_dis '{: a b c d e | f g :} a [ ]' | grep -c '^st[rp].*\[sp\(,\|\]\)')"  "4"
     hw_check "locals: a store that goes with the one in front"  \
         "$(lb_dis '{: a b c :} [ ] 0 to b 0 to a 0 to c' | grep -c '^str.*xzr\|^stp.*xzr, xzr')"  "2"
 fi
@@ -15333,7 +15322,7 @@ dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | sed 's/^ *//; s/  \\.*//' | tr -s ' ' 
             -v arm=$([ $wk_arch = arm64 ] && echo 1 || echo 0) -v pairs="${7:+1}" '
         function locals(o, get) {       # how many of them an instruction loads, or stores
             if (!arm) return get ? o ~ /^mov (0x[0-9a-f]+)?\(%r[a-ds]/ : o ~ /^mov .*,(0x[0-9a-f]+)?\(%r[a-ds]/
-            if (o !~ /\[x([1-8]|10)(,|\])/) return 0
+            if (o !~ /\[sp(,|\])/) return 0
             return get ? (o ~ /^ldr /) + 2 * (o ~ /^ldp /) : (o ~ /^str /) + 2 * (o ~ /^stp /) }
         { at[NR] = $1; op[NR] = $3 (NF > 3 ? " " $4 : "") }
         $3 ~ /^(jno|b\.vc)/ { end = NR; split(op[NR], f, "0x"); head = f[2] ":" }
@@ -15377,60 +15366,59 @@ if [ $wk_arch != arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "a loop behind another, with no to where that has one"  '{: a :} 3 0 do a 1+ 1+ 1+ 1+ 1+ to a loop 0 5 0 do a >r 5 to a r> + loop'  1 "add mov add jno" 0 1
 fi
 if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
-    lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  1 "add mul add adds b.vc" 1 1
+    lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  1 "add mul add adds b.vc" 0 1
     lc_round "two that are only read"  '{: a b :} 0 5 0 do a + b xor loop'  2 "add eor adds b.vc" 0 0
-    lc_round "one that is only written"  '{: | a :} 5 0 do i to a loop a'  0 "add adds b.vc" 1 1 0,0+1
-    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "adrp ldr-mem mov adds b.vc" 1 2
-    lc_round "one that is written before it is read"  '{: | a s :} 5 0 do i 3 * to a a a * s + to s loop a s'  1 "mov add mul mul add adds b.vc" 1 2
-    lc_round "fibonacci"  '{: n | a b :} n 0 do a b dup to a + to b loop a'  2 "add mov mov adds b.vc" 1 2 1,1+1
+    lc_round "one that is only written"  '{: | a :} 5 0 do i to a loop a'  0 "add adds b.vc" 0 1 0,0+1
+    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "adrp ldr-mem mov adds b.vc" 0 2
+    lc_round "one that is written before it is read"  '{: | a s :} 5 0 do i 3 * to a a a * s + to s loop a s'  1 "mov add mul mul add adds b.vc" 0 2
+    lc_round "fibonacci"  '{: n | a b :} n 0 do a b dup to a + to b loop a'  2 "add mov mov adds b.vc" 0 2 0,1+1
     lc_round "a step from one"  '{: a c :} 0 9 0 do a + c +loop'  2 "add adds b.vc" 0 0
-    lc_round "a step from one that changes"  '{: c :} 0 100 0 do i + c dup 2* to c +loop c'  1 "add add lsl mov mov adds b.vc" 1 1
-    lc_round "an address in one"  '{: a s :} 5 0 do a @ s + to s a cell+ to a loop s'  2 "ldr-mem add add adds b.vc" 1 2
+    lc_round "a step from one that changes"  '{: c :} 0 100 0 do i + c dup 2* to c +loop c'  1 "add add lsl mov mov adds b.vc" 0 1
+    lc_round "an address in one"  '{: a s :} 5 0 do a @ s + to s a cell+ to a loop s'  2 "ldr-mem add add adds b.vc" 0 2
     lc_round "two on the stack and two locals"  '{: a b :} 3 0 do swap a + swap 1+ b xor loop'  2 "add add eor adds b.vc" 0 0
-    lc_round "a result for the top, with a new value for the local"  '{: a :} 0 5 0 do a >r 5 to a r> + 3 xor loop'  1 "add eor mov adds b.vc" 1 1
-    lc_round "a result for the local, with the top free"  '{: a s :} 7 5 0 do drop i i * a + to a 3 loop s'  1 "add mul add mov adds b.vc" 1 1
-    lc_round "a sum of two that both get another value"  '{: a b :} 5 0 do a b + to a i to b loop a b'  2 "add add adds b.vc" 1 2
-    lc_round "a difference"  '{: a b :} 5 0 do a b - to a loop a'  2 "sub adds b.vc" 1 1
-    lc_round "seven, the most used in registers"  '{: a b c d e f g :} 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  3 "ldr-mem add ldr-mem add ldr-mem add ldr-mem eor mul adds b.vc" 0 3
+    lc_round "a result for the top, with a new value for the local"  '{: a :} 0 5 0 do a >r 5 to a r> + 3 xor loop'  1 "add eor mov adds b.vc" 0 1
+    lc_round "a result for the local, with the top free"  '{: a s :} 7 5 0 do drop i i * a + to a 3 loop s'  1 "add mul add mov adds b.vc" 0 1
+    lc_round "a sum of two that both get another value"  '{: a b :} 5 0 do a b + to a i to b loop a b'  2 "add add adds b.vc" 0 2
+    lc_round "a difference"  '{: a b :} 5 0 do a b - to a loop a'  2 "sub adds b.vc" 0 1
+    lc_round "seven, the most used in registers"  '{: a b c d e f g :} 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  4 "add ldr-mem add ldr-mem add ldr-mem eor mul adds b.vc" 0 3
     lc_round "four on the stack, and one"  '{: a :} 3 0 do a + swap 1+ swap rot 1+ rot 1+ rot 3 pick xor loop'  1 "add eor add add adds b.vc" 0 0
-    lc_round "leave"  '{: a :} 9 0 do a 1+ to a i 3 = if leave then loop a'  0 "mrs-tls ldr-mem ldr-mem add str-mem add cmp b.ne ldp-mem b adds b.vc" 0 0
-    lc_round "a call"  '{: a :} 9 0 do a 1+ to a [ ] loop a'  0 "mrs-tls ldr-mem ldr-mem add str-mem adds b.vc" 0 0
-    lc_round "not as many at the end"  '{: a :} 9 0 do a loop a'  0 "mrs-tls ldr-mem str-mem ldr-mem adds b.vc" 0 0
-    lc_round "one, with two on the return stack and two others"  '{: a b c :} 5 0 do a >r b >r a 1+ to c 4 to b r> r> + to a loop c'  2 "add add mov mov adds b.vc" 1 3
-    lc_round "a loop behind another, with one that is written first"  '{: a b :} 3 0 do a 1+ to a b 1+ to b loop 0 5 0 do i to a b + loop'  1 "add add adds b.vc" 1 1
-    lc_round "a loop behind another that uses others more"  '{: a b c d e f g :} 3 0 do g f to g to f g f to g to f e e to e e to e to e loop 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  3 "ldr-mem add ldr-mem add ldr-mem add ldr-mem eor mul adds b.vc" 0 3
-    lc_round "a loop behind another, with no to where that has one"  '{: a :} 3 0 do a 1+ 1+ 1+ 1+ 1+ to a loop 0 5 0 do a >r 5 to a r> + loop'  1 "add mov adds b.vc" 1 1
+    lc_round "leave"  '{: a :} 9 0 do a 1+ to a i 3 = if leave then loop a'  0 "ldr-mem add str-mem add cmp b.ne ldp-mem b adds b.vc" 0 0
+    lc_round "a call"  '{: a :} 9 0 do a 1+ to a [ ] loop a'  0 "ldr-mem add str-mem adds b.vc" 0 0
+    lc_round "not as many at the end"  '{: a :} 9 0 do a loop a'  0 "str-mem ldr-mem adds b.vc" 0 0
+    lc_round "one, with two on the return stack and two others"  '{: a b c :} 5 0 do a >r b >r a 1+ to c 4 to b r> r> + to a loop c'  2 "add add mov mov adds b.vc" 0 3
+    lc_round "a loop behind another, with one that is written first"  '{: a b :} 3 0 do a 1+ to a b 1+ to b loop 0 5 0 do i to a b + loop'  1 "add add adds b.vc" 0 1
+    lc_round "a loop behind another that uses others more"  '{: a b c d e f g :} 3 0 do g f to g to f g f to g to f e e to e e to e to e loop 5 0 do a c + to c d f + to f e g + to g b g xor to g f f * to f loop g'  4 "add ldr-mem add ldr-mem add ldr-mem eor mul adds b.vc" 0 3
+    lc_round "a loop behind another, with no to where that has one"  '{: a :} 3 0 do a 1+ 1+ 1+ 1+ 1+ to a loop 0 5 0 do a >r 5 to a r> + loop'  1 "add mov adds b.vc" 0 1
     # What a word works out for a `to` that is next goes to the register of that local at once,
     # or if that is in use, to one that is no other's. Neighbors in the frame are one LDP or STP.
-    lc_round "neighbors, loaded and stored two at a time"  '{: a b c :} 5 0 do c 1+ to c b c xor to b a b + to a loop a'  3 "add eor add adds b.vc" 1 3 1,2+2
-    lc_round "neighbors, used in the other order, and one on its own"  '{: a b c d :} 5 0 do d a + to d b d xor to b a b + to a loop a'  3 "add eor add adds b.vc" 1 3 1,2+2
-    lc_round "a result for a local that is written first, with the top free"  '{: | a :} 7 5 0 do drop i i * to a a a + a xor loop a'  0 "add mul add eor adds b.vc" 1 1
-    lc_round "a load for a local"  '{: a s :} 5 0 do s a @ to a a + to s loop s'  2 "ldr-mem add adds b.vc" 1 2
-    lc_round "a load for a local, with the top free"  '{: a s :} 7 5 0 do drop a @ to a a s + to s 3 loop s'  2 "ldr-mem add mov adds b.vc" 1 2
-    lc_round "one from the frame for one in a register, with the top free"  '{: a b c d e f g :} 7 5 0 do drop a c + to c d f + to f e g + to g b g xor to g f f * to f a to c 3 loop g'  3 "ldr-mem add ldr-mem add ldr-mem add ldr-mem eor mul ldr-mem mov mov adds b.vc" 0 3
-    lc_round "one from the frame for one that has no value, with the top free"  '{: a b c d e f g h :} 7 5 0 do drop c f xor to f a to c b d + to d e g + to e c f + to f c c + to g 3 loop h'  2 "eor ldr-mem ldr-mem ldr-mem add str-mem ldr-mem ldr-mem add str-mem add add str-mem mov adds b.vc" 0 2
-    lc_round "seven that are read first, and an eighth that takes over from three"  '{: a b c d e f g y :} 4 0 do a to y b to y c to y 7 to y i 5 xor to y y i 3 xor to y y to a to y a to b a to c d e to d to e f g to f to g loop a'  7 "mov add eor add eor mov mov mov mov mov mov mov mov adds b.vc" 1 8
-    lc_round "some in the frame, and one written twice with no reference between"  '{: a b c d e f g y :} 5 0 do a b + to c d f + to e i 5 xor to y a c xor to y y y * a + to a c y xor to c c a + to a loop a'  1 "ldr-mem add ldr-mem ldr-mem add str-mem mov add eor eor mul add eor add adds b.vc" 0 3
-    lc_round "eight that are only written, behind a loop with eight in registers"  '{: a b c d e f g h :} 3 0 do a b to b to a c d to d to c e f to f to e g h to h to g loop 5 0 do i to a i to b i 1+ to c i 2* to d i to e 7 to f i to g i to h loop a'  0 "add add mov add add lsl add add add add adds b.vc" 1 8
-    lc_round "eight, and a cell that has a register too"  '{: a b c d e f g h :} 1 2 5 0 do b a to a to b to a to b b a c d to c to d e f to e to f g h to g to h loop + a'  3 "ldr-mem str-mem ldr-mem ldr-mem stp-mem ldr-mem ldr-mem stp-mem mov mov mov adds b.vc" 0 3
-    lc_round "four on the stack, and no register for a local"  '{: a b :} 1 2 3 4 5 5 0 do drop a v ! b v ! >r >r 1+ swap 1+ swap r> 1+ r> 1+ 3 loop b'  0 "ldr-mem adrp str-mem ldr-mem adrp str-mem add add add add mov adds b.vc" 0 0
-    lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov adrp str-mem ldr-mem ldr-mem adds b.vc" 1 1
-    lc_round "two that change places"  '{: a b :} 5 0 do a b to a to b loop a'  2 "mov mov mov adds b.vc" 1 2 1,1+1
-    lc_round "a circle of a local and the top"  '{: a :} 5 0 do a swap to a loop a'  1 "mov mov mov adds b.vc" 1 1
-    lc_round "a sum for the top, while a local is free"  '{: a :} 0 5 0 do a 1+ 3 xor to a a + loop'  1 "add eor add adds b.vc" 1 1
-    lc_round "eight"  '{: a b c d e f g h :} 5 0 do a b + to c d e + to f g h + to a c f + to b loop a'  2 "add ldr-mem ldr-mem add ldr-mem ldr-mem add add adds b.vc" 0 4 1,1+3
-    lc_round "eight that are only written"  '{: a b c d e f g h :} 5 0 do i to a i to b i 1+ to c i 2* to d i to e 7 to f i to g i to h loop a'  0 "add add mov add add lsl add add add add adds b.vc" 1 8 0,0+4
-    lc_round "a step that a local gets as well"  '{: | c :} 0 100 0 do i + i 1+ dup to c +loop c'  0 "add add add add add add adds b.vc" 1 1
+    lc_round "neighbors, loaded and stored two at a time"  '{: a b c :} 5 0 do c 1+ to c b c xor to b a b + to a loop a'  3 "add eor add adds b.vc" 0 3 0,2+2
+    lc_round "neighbors, used in the other order, and one on its own"  '{: a b c d :} 5 0 do d a + to d b d xor to b a b + to a loop a'  3 "add eor add adds b.vc" 0 3 0,2+2
+    lc_round "a result for a local that is written first, with the top free"  '{: | a :} 7 5 0 do drop i i * to a a a + a xor loop a'  0 "add mul add eor adds b.vc" 0 1
+    lc_round "a load for a local"  '{: a s :} 5 0 do s a @ to a a + to s loop s'  2 "ldr-mem add adds b.vc" 0 2
+    lc_round "a load for a local, with the top free"  '{: a s :} 7 5 0 do drop a @ to a a s + to s 3 loop s'  2 "ldr-mem add mov adds b.vc" 0 2
+    lc_round "one from the frame for one in a register, with the top free"  '{: a b c d e f g :} 7 5 0 do drop a c + to c d f + to f e g + to g b g xor to g f f * to f a to c 3 loop g'  4 "add ldr-mem add ldr-mem add ldr-mem eor mul mov mov adds b.vc" 0 3
+    lc_round "one from the frame for one that has no value, with the top free"  '{: a b c d e f g h :} 7 5 0 do drop c f xor to f a to c b d + to d e g + to e c f + to f c c + to g 3 loop h'  4 "eor ldr-mem ldr-mem add ldr-mem add add add str-mem mov adds b.vc" 0 4
+    lc_round "seven that are read first, and an eighth that takes over from three"  '{: a b c d e f g y :} 4 0 do a to y b to y c to y 7 to y i 5 xor to y y i 3 xor to y y to a to y a to b a to c d e to d to e f g to f to g loop a'  7 "mov add eor add eor mov mov mov mov mov mov mov mov adds b.vc" 0 8
+    lc_round "some in the frame, and one written twice with no reference between"  '{: a b c d e f g y :} 5 0 do a b + to c d f + to e i 5 xor to y a c xor to y y y * a + to a c y xor to c c a + to a loop a'  2 "add ldr-mem ldr-mem add str-mem mov add eor eor mul add eor add adds b.vc" 0 3
+    lc_round "eight that are only written, behind a loop with eight in registers"  '{: a b c d e f g h :} 3 0 do a b to b to a c d to d to c e f to f to e g h to h to g loop 5 0 do i to a i to b i 1+ to c i 2* to d i to e 7 to f i to g i to h loop a'  0 "add add mov add add lsl add add add add adds b.vc" 0 8
+    lc_round "eight, and a cell that has a register too"  '{: a b c d e f g h :} 1 2 5 0 do b a to a to b to a to b b a c d to c to d e f to e to f g h to g to h loop + a'  4 "ldr-mem ldr-mem stp-mem ldr-mem ldr-mem stp-mem mov mov mov mov mov adds b.vc" 0 4
+    lc_round "four on the stack, and a register for one local of two"  '{: a b :} 1 2 3 4 5 5 0 do drop a v ! b v ! >r >r 1+ swap 1+ swap r> 1+ r> 1+ 3 loop b'  1 "adrp str-mem ldr-mem adrp str-mem add add add add mov adds b.vc" 0 0
+    lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov adrp str-mem ldr-mem ldr-mem adds b.vc" 0 1
+    lc_round "two that change places"  '{: a b :} 5 0 do a b to a to b loop a'  2 "mov mov mov adds b.vc" 0 2 0,1+1
+    lc_round "a circle of a local and the top"  '{: a :} 5 0 do a swap to a loop a'  1 "mov mov mov adds b.vc" 0 1
+    lc_round "a sum for the top, while a local is free"  '{: a :} 0 5 0 do a 1+ 3 xor to a a + loop'  1 "add eor add adds b.vc" 0 1
+    lc_round "eight"  '{: a b c d e f g h :} 5 0 do a b + to c d e + to f g h + to a c f + to b loop a'  3 "add ldr-mem add ldr-mem ldr-mem add add adds b.vc" 0 4 0,2+3
+    lc_round "eight that are only written"  '{: a b c d e f g h :} 5 0 do i to a i to b i 1+ to c i 2* to d i to e 7 to f i to g i to h loop a'  0 "add add mov add add lsl add add add add adds b.vc" 0 8 0,0+4
+    lc_round "a step that a local gets as well"  '{: | c :} 0 100 0 do i + i 1+ dup to c +loop c'  0 "add add add add add add adds b.vc" 0 1
     lc_round "five on the stack, and one"  '{: a :} 3 0 do a + swap 1+ swap rot 1+ rot 1+ rot 4 pick xor 5 pick + loop'  1 "add eor add add add adds b.vc" 0 0
 fi
 
 # =========================================================================
 section "Locals and the Return Stack"
 # =========================================================================
-# On x86-64 the frame of a word with locals is on the return stack, under what the word itself
-# puts there: the items of >r and the two cells of each loop. The compiler counts those, and a
-# reference goes that much further up (docs/Compiler.md, "What Is on the Return Stack"). On ARM64
-# the frame is on a stack of its own. A program that both take does the same on both.
+# The frame of a word with locals is on the return stack, under what the word itself puts there:
+# the items of >r and what each loop saves. The compiler counts those, and a reference goes that
+# much further up (docs/Compiler.md, "What Is on the Return Stack").
 lr() { lb "on the return stack, $1" "variable v 7 v ! : c [ ] 1+ ; $2" "$3"; }
 lr "one item and two"  ': t {: a b :} a b >r a [ ] b >r [ ] a b r> [ ] a r> a b ; 3 5 t .s'  "<9> 3 3 3 5 5 3 5 3 5"
 lr "one across a call, and to under it"  ': t {: a b :} a >r b c to a a c r@ b r> + to b a b ; 3 5 t .s'  "<4> 7 3 6 8"
@@ -15512,104 +15500,185 @@ variable at
 t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
 hw_check "locals: on the return stack of a worker"  "$lr_thr"  "0 6062 6062"
 
-if [ $wk_arch != arm64 ]; then
-    # More frames than the locals stack had room for, on the stack of the process and on that
-    # of a worker: 2900 of these take 69,600 bytes there.
-    lr "deeper than 2048 cells of locals"  ': t {: n a :} n if n 1- a 1+ recurse [ ] a + else a then ; 30000 1 t .'  "450045001"
-    lr_thr=$(printf '%s\n' 'require threads.fs
+# More frames than the locals stack had room for, on the stack of the process and on that
+# of a worker: 2900 of these take 69,600 bytes there, and on ARM64 2400 take 76,800.
+lr "deeper than 2048 cells of locals"  ': t {: n a :} n if n 1- a 1+ recurse [ ] a + else a then ; 30000 1 t .'  "450045001"
+lr_deep=2900 lr_sum=4209351; [ $wk_arch = arm64 ] && lr_deep=2400 lr_sum=2883601
+lr_thr=$(printf '%s\n' 'require threads.fs
 variable at
 : d {: n a :} n if n 1- a 1+ recurse [ ] a + else a then ;
-: w  2900 1 d at ! ;
+: w  depth-of 1 d at ! ;
 : t  '"['] w"' thread drop join . drop at @ . ;
-t' | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
-    hw_check "locals: ...and on that of a worker"  "$lr_thr"  "0 4209351"
+t' | sed "s/depth-of/$lr_deep/" | BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH 2>&1 | sed '/^> /d')
+hw_check "locals: ...and on that of a worker"  "$lr_thr"  "0 $lr_sum"
 
-    # --- what is refused ---
-    # Only in a word with locals, with the word that was read last behind the message. Then
-    # the definition is gone, and the next one is as good as ever.
-    no() {  # <name> <a definition of t> <the message>
-        lr "$1"  "$2
+# --- what is refused ---
+# Only in a word with locals, with the word that was read last behind the message. Then
+# the definition is gone, and the next one is as good as ever.
+no() {  # <name> <a definition of t> <the message>
+    lr "$1"  "$2
 depth . : u {: a b :} a >r 2 0 do b c to b loop a b r> ; 3 5 u .s"  "$3 0 <3> 3 7 3"
-    }
-    no_paths="paths meet with unequal return stacks (this word has locals):"
-    no_start="the return stack is not as it was at the start of the word:"
-    no_none="nothing of this word's own on the return stack (it has locals):"
-    no_left="something left on the return stack (this word has locals):"
-    no "an if that puts one there"          ': t {: a :} a if a >r then r> ;'                       "$no_paths then"
-    no "...or takes one off"                ': t {: a :} a >r a if r> drop then ;'                  "$no_paths then"
-    no "...and leaves the loop with it"     ': t {: a :} 3 0 do a >r a if unloop then r> loop ;'    "$no_paths then"
-    no "one arm of two"                     ': t {: a :} a if a >r else a drop then ;'              "$no_paths then"
-    no "the other arm"                      ': t {: a :} a if a drop else a a 2>r then ;'           "$no_paths then"
-    no "one more in one arm"                ': t {: a :} a if a >r else a a 2>r then ;'             "$no_paths then"
-    no "a begin loop that puts one there"   ': t {: a :} begin a >r a until ;'                      "$no_paths until"
-    no "...with again"                      ': t {: a :} begin a >r again ;'                        "$no_paths again"
-    no "...with repeat"                     ': t {: a :} begin a while a >r repeat ;'               "$no_paths repeat"
-    no "...that takes one off"              ': t {: a :} a >r begin r> until ;'                     "$no_paths until"
-    no "a while with more than at the end"  ': t {: a :} begin a >r a while r> drop repeat ;'       "$no_left ;"
-    no "a way into a loop that none led to" ': sw 2swap ; immediate : t {: a :} a if exit begin a . sw then a until ;' "$no_paths until"
-    no "a loop that puts one there"         ': t {: a :} 3 0 do a >r loop ;'                        "$no_paths loop"
-    no "...with +loop"                      ': t {: a :} 3 0 do a >r 1 +loop ;'                     "$no_paths +loop"
-    no "...with ?do"                        ': t {: a :} 3 0 ?do a >r loop ;'                       "$no_paths loop"
-    no "...in a loop around it"             ': t {: a :} 3 0 do 3 0 do loop a >r loop ;'            "$no_paths loop"
-    no "leave with one there"               ': t {: a :} 3 0 do a >r a if leave then r> drop loop ;' "$no_paths loop"
-    no "unloop and no exit"                 ': t {: a :} 3 0 do unloop loop ;'                      "$no_paths loop"
-    no "an arm of a case"                   ': t {: a :} a case 1 of a >r endof 2 of endof endcase ;' "$no_paths endcase"
-    no "an if written by a program"         ': >x postpone >r ; immediate : t {: a :} a if a >x then ;'  "$no_paths then"
-    no "a >r that is held at the declaration"  ': t >r {: a :} a r> ;'                              "$no_start {:"
-    no "...that is on the return stack"     ': t >r [ ] {: a :} a r> ;'                             "$no_start {:"
-    no "...a pair"                          ': t 2>r {: a :} a 2r> ;'                               "$no_start {:"
-    no "a declaration behind a stray r>"    ': t r> {: a :} >r ;'                                   "$no_start {:"
-    no "...behind paths that do not agree"  ': t dup if >r then {: a :} a ;'                        "$no_start {:"
-    no "...behind a loop that does not"     ': t begin dup >r while repeat {: a :} a ;'             "$no_start {:"
-    no "...that agree again"                ': t dup if 5 >r then dup if r> drop then {: a :} a ;'  "$no_start {:"
-    no "...behind such a do loop"           ': t 3 0 do i >r loop {: a :} a ;'                      "$no_start {:"
-    no "r> with none"                       ': t {: a :} r> ;'                                      "$no_none r>"
-    no "r@ with none"                       ': t {: a :} a r@ ;'                                    "$no_none r@"
-    no "2r> with none"                      ': t {: a :} 2r> ;'                                     "$no_none 2r>"
-    no "2r@ with none"                      ': t {: a :} 2r@ ;'                                     "$no_none 2r@"
-    no "one r> too many"                    ': t {: a :} a >r r> r> ;'                              "$no_none r>"
-    no "...with a call in between"          ': t {: a :} a >r a c drop r> [ ] r> ;'                 "$no_none r>"
-    no "2r> with one"                       ': t {: a :} a >r 2r> ;'                                "$no_none 2r>"
-    no "2r@ with one"                       ': t {: a :} a >r [ ] 2r@ ;'                            "$no_none 2r@"
-    no "r@ of what is under a loop"         ': t {: a :} a >r 3 0 do r@ drop loop r> drop ;'        "$no_none r@"
-    no "r> of it"                           ': t {: a :} a >r 3 0 do r> drop loop ;'                "$no_none r>"
-    no "...under the outer of two"          ': t {: a :} a >r 3 0 do 3 0 do unloop r> loop loop ;'  "$no_none r>"
-    no "...behind an inner one"             ': t {: a :} a >r 3 0 do 3 0 do loop r@ drop loop r> drop ;'  "$no_none r@"
-    no "2r@ with one in the loop"           ': t {: a :} a >r 3 0 do a >r 2r@ 2drop r> drop loop ;' "$no_none 2r@"
-    no "r> written by a program"            ': x> postpone r> ; immediate : t {: a :} x> ;'         "$no_none x>"
-    no "unloop with no loop"                ': t {: a b :} unloop ;'                                "$no_none unloop"
-    no "a >r with no r>"                    ': t {: a :} a >r ;'                                    "$no_left ;"
-    no "...a pair, one of them taken off"   ': t {: a :} a a 2>r [ ] r> ;'                          "$no_left ;"
-    no "exit with one there"                ': t {: a :} a >r a if a exit then r> ;'                "$no_left exit"
-    no "exit with a loop open"              ': t {: a :} 3 0 do a exit loop ;'                      "$no_left exit"
-    no "...with one unloop of two"          ': t {: a :} 3 0 do 3 0 do unloop exit loop loop ;'     "$no_left exit"
-    no "...with what is under the loop"     ': t {: a :} a >r 3 0 do unloop exit loop r> ;'         "$no_left exit"
-    lr "...in :noname"  ':noname {: a :} a >r ;
+}
+no_paths="paths meet with unequal return stacks (this word has locals):"
+no_start="the return stack is not as it was at the start of the word:"
+no_none="nothing of this word's own on the return stack (it has locals):"
+no_left="something left on the return stack (this word has locals):"
+no "an if that puts one there"          ': t {: a :} a if a >r then r> ;'                       "$no_paths then"
+no "...or takes one off"                ': t {: a :} a >r a if r> drop then ;'                  "$no_paths then"
+no "...and leaves the loop with it"     ': t {: a :} 3 0 do a >r a if unloop then r> loop ;'    "$no_paths then"
+no "one arm of two"                     ': t {: a :} a if a >r else a drop then ;'              "$no_paths then"
+no "the other arm"                      ': t {: a :} a if a drop else a a 2>r then ;'           "$no_paths then"
+no "one more in one arm"                ': t {: a :} a if a >r else a a 2>r then ;'             "$no_paths then"
+no "a begin loop that puts one there"   ': t {: a :} begin a >r a until ;'                      "$no_paths until"
+no "...with again"                      ': t {: a :} begin a >r again ;'                        "$no_paths again"
+no "...with repeat"                     ': t {: a :} begin a while a >r repeat ;'               "$no_paths repeat"
+no "...that takes one off"              ': t {: a :} a >r begin r> until ;'                     "$no_paths until"
+no "a while with more than at the end"  ': t {: a :} begin a >r a while r> drop repeat ;'       "$no_left ;"
+no "a way into a loop that none led to" ': sw 2swap ; immediate : t {: a :} a if exit begin a . sw then a until ;' "$no_paths until"
+no "a loop that puts one there"         ': t {: a :} 3 0 do a >r loop ;'                        "$no_paths loop"
+no "...with +loop"                      ': t {: a :} 3 0 do a >r 1 +loop ;'                     "$no_paths +loop"
+no "...with ?do"                        ': t {: a :} 3 0 ?do a >r loop ;'                       "$no_paths loop"
+no "...in a loop around it"             ': t {: a :} 3 0 do 3 0 do loop a >r loop ;'            "$no_paths loop"
+no "leave with one there"               ': t {: a :} 3 0 do a >r a if leave then r> drop loop ;' "$no_paths loop"
+no "unloop and no exit"                 ': t {: a :} 3 0 do unloop loop ;'                      "$no_paths loop"
+no "an arm of a case"                   ': t {: a :} a case 1 of a >r endof 2 of endof endcase ;' "$no_paths endcase"
+no "an if written by a program"         ': >x postpone >r ; immediate : t {: a :} a if a >x then ;'  "$no_paths then"
+no "a >r that is held at the declaration"  ': t >r {: a :} a r> ;'                              "$no_start {:"
+no "...that is on the return stack"     ': t >r [ ] {: a :} a r> ;'                             "$no_start {:"
+no "...a pair"                          ': t 2>r {: a :} a 2r> ;'                               "$no_start {:"
+no "a declaration behind a stray r>"    ': t r> {: a :} >r ;'                                   "$no_start {:"
+no "...behind paths that do not agree"  ': t dup if >r then {: a :} a ;'                        "$no_start {:"
+no "...behind a loop that does not"     ': t begin dup >r while repeat {: a :} a ;'             "$no_start {:"
+no "...that agree again"                ': t dup if 5 >r then dup if r> drop then {: a :} a ;'  "$no_start {:"
+no "...behind such a do loop"           ': t 3 0 do i >r loop {: a :} a ;'                      "$no_start {:"
+no "r> with none"                       ': t {: a :} r> ;'                                      "$no_none r>"
+no "r@ with none"                       ': t {: a :} a r@ ;'                                    "$no_none r@"
+no "2r> with none"                      ': t {: a :} 2r> ;'                                     "$no_none 2r>"
+no "2r@ with none"                      ': t {: a :} 2r@ ;'                                     "$no_none 2r@"
+no "one r> too many"                    ': t {: a :} a >r r> r> ;'                              "$no_none r>"
+no "...with a call in between"          ': t {: a :} a >r a c drop r> [ ] r> ;'                 "$no_none r>"
+no "2r> with one"                       ': t {: a :} a >r 2r> ;'                                "$no_none 2r>"
+no "2r@ with one"                       ': t {: a :} a >r [ ] 2r@ ;'                            "$no_none 2r@"
+no "r@ of what is under a loop"         ': t {: a :} a >r 3 0 do r@ drop loop r> drop ;'        "$no_none r@"
+no "r> of it"                           ': t {: a :} a >r 3 0 do r> drop loop ;'                "$no_none r>"
+no "...under the outer of two"          ': t {: a :} a >r 3 0 do 3 0 do unloop r> loop loop ;'  "$no_none r>"
+no "...behind an inner one"             ': t {: a :} a >r 3 0 do 3 0 do loop r@ drop loop r> drop ;'  "$no_none r@"
+no "...behind the unloop of the outer one"  ': t {: a :} 3 0 do unloop a >r a >r 3 0 do r@ drop loop r> r> 2drop exit loop ;'  "$no_none r@"
+no "2r@ with one in the loop"           ': t {: a :} a >r 3 0 do a >r 2r@ 2drop r> drop loop ;' "$no_none 2r@"
+no "r> written by a program"            ': x> postpone r> ; immediate : t {: a :} x> ;'         "$no_none x>"
+no "unloop with no loop"                ': t {: a b :} unloop ;'                                "$no_none unloop"
+no "a >r with no r>"                    ': t {: a :} a >r ;'                                    "$no_left ;"
+no "...a pair, one of them taken off"   ': t {: a :} a a 2>r [ ] r> ;'                          "$no_left ;"
+no "exit with one there"                ': t {: a :} a >r a if a exit then r> ;'                "$no_left exit"
+no "exit with a loop open"              ': t {: a :} 3 0 do a exit loop ;'                      "$no_left exit"
+no "...with one unloop of two"          ': t {: a :} 3 0 do 3 0 do unloop exit loop loop ;'     "$no_left exit"
+lr "a loop behind the unloop of the one around it"  ': t {: a :} a >r 3 0 do unloop r> drop 3 0 do unloop a >r r> a exit loop exit loop r> drop ; 5 t .s'  "<2> 5 5"
+no "...with what is under the loop"     ': t {: a :} a >r 3 0 do unloop exit loop r> ;'         "$no_left exit"
+lr "...in :noname"  ':noname {: a :} a >r ;
 : u 6 ; u .'  "$no_left ; 6"
-    # In a word with no locals nothing of this is looked at.
-    lr "none of it is refused without locals"  ': c1 if 5 >r then ; : c2 r> r@ 2r> 2r@ ; : c3 5 >r ; : c4 begin 5 >r again ; : c5 3 0 do 5 >r loop ; : c6 3 0 do 5 exit loop ; : c7 unloop ; : c8 3 0 do 5 >r leave loop ; : r1 r> drop ; : r2 r1 5 ; 7 r2 .'  "7"
-    no_err=$(mktemp -d); printf ': ok 5 ;\n: t {: a :}\n  a if a >r then ;\n: further 6 ;\n' > "$no_err/f.fs"
-    lr "a file that is refused says where, and stops"  "include $no_err/f.fs
+# In a word with no locals nothing of this is looked at.
+lr "none of it is refused without locals"  ': c1 if 5 >r then ; : c2 r> r@ 2r> 2r@ ; : c3 5 >r ; : c4 begin 5 >r again ; : c5 3 0 do 5 >r loop ; : c6 3 0 do 5 exit loop ; : c7 unloop ; : c8 3 0 do 5 >r leave loop ; : r1 r> drop ; : r2 r1 5 ; 7 r2 .'  "7"
+no_err=$(mktemp -d); printf ': ok 5 ;\n: t {: a :}\n  a if a >r then ;\n: further 6 ;\n' > "$no_err/f.fs"
+lr "a file that is refused says where, and stops"  "include $no_err/f.fs
 ok . further"  "$no_err/f.fs:3: $no_paths then 5 ? further"
-    rm -rf "$no_err"
+rm -rf "$no_err"
 
-    # --- what gets compiled ---
-    if command -v $lb_objdump >/dev/null 2>&1; then
-        # No frame is on the locals stack, and nothing in it is reached that way.
-        for w in true false; do
-            lr_code=$(run_forth "include $FORTH_LIB/disasm.fs
+# --- what gets compiled ---
+if command -v $lb_objdump >/dev/null 2>&1; then
+    # No frame is on the locals stack, and nothing in it is reached that way.
+    lr_lay='sub  *\$0x20,%rsp' lr_off='add  *\$0x20,%rsp'
+    [ $wk_arch = arm64 ] && lr_lay='sub[[:space:]]*sp, sp, #0x20' lr_off='add[[:space:]]*sp, sp, #0x20'
+    for w in true false; do
+        lr_code=$(run_forth "include $FORTH_LIB/disasm.fs
 $w (optimize) !  variable v : c [ ] ;
 : t {: a b | d e :} a c 5 to d d >r a if b to e r> exit then 9 0 do a i + to d b c drop i 3 = if leave then loop a b 5 0 do a + d xor to d loop r> d e c ;
 dis t")
-            hw_check "locals: a frame on the return stack, optimizations $w"  \
-                "$(grep -c '%fs:' <<< "$lr_code") $(grep -c 'sub  *\$0x20,%rsp' <<< "$lr_code") $(grep -c 'add  *\$0x20,%rsp' <<< "$lr_code")"  "0 1 2"
-        done
-        # The load of local 0 is not that of R@, which has the same instructions.
-        hw_check "locals: dis does not take a reference for r@"  \
-            "=$(run_forth "include $FORTH_LIB/disasm.fs
+        hw_check "locals: a frame on the return stack, optimizations $w"  \
+            "$(grep -c "tpidr_el0\|%fs:" <<< "$lr_code") $(grep -c "$lr_lay" <<< "$lr_code") $(grep -c "$lr_off" <<< "$lr_code")"  "0 1 2"
+    done
+    # The load of local 0 is not that of R@, which has the same instructions.
+    hw_check "locals: dis does not take a reference for r@"  \
+        "=$(run_forth "include $FORTH_LIB/disasm.fs
 0 (optimize) ! : t {: a :} a a ; dis t" | grep -c 'r@')="  "=0="
-    fi
 fi
+# From one local to nine, of which the first is an argument, in a word that calls another and in
+# one that does not. On ARM64 the stack goes by 16 bytes, so an odd number has a cell to spare.
+lr_names=(a b p d e f g h k)
+for n in 1 2 3 4 5 6 7 8 9; do
+    lr_all="${lr_names[*]:0:$n}" lr_to="" lr_sum="a"
+    for ((i = 1; i < n; i++)); do lr_to+=" a $((i + 1)) * to ${lr_names[i]}"; lr_sum+=" ${lr_names[i]} +"; done
+    lr "$n of them"  ": c1 [ ] ; : s {: a | ${lr_all#a} :} a >r$lr_to a if a drop then
+2 0 do $lr_sum v ! loop r> $lr_sum ;
+: t {: a | ${lr_all#a} :} a >r$lr_to c1 a s drop drop c1
+2 0 do $lr_sum v ! c1 loop r> $lr_sum ;
+: u 9 {: x y :} 3 s 5 t x y ; 4 u . . . . . . v @ ." "9 4 $((5 * n * (n + 1) / 2)) 5 $((3 * n * (n + 1) / 2)) 3 $((5 * n * (n + 1) / 2))"
+done
+# Under many: the distance is in the instruction, or in two.
+for n in 1 2 3 62 63 64 126 127 128 2030 2050 5000; do
+    lr_got=$({ echo ': t {: a b c :}'; for ((i = 0; i < n; i++)); do echo 'a >r'; done
+        echo '[ ] a b + c + to c b 1+ to b a b c [ ]'; for ((i = 0; i < n; i++)); do echo 'r> drop'; done
+        echo 'a b c ; 5 6 7 t . . . . . . depth .'; } > /tmp/bf-lr-$$.fs
+        BASICFORTH_PATH="$FORTH_LIB" timeout 60 $FORTH <<< "include /tmp/bf-lr-$$.fs" 2>&1 | sed '/^> /d' | tr -s ' \n' ' ')
+    rm -f /tmp/bf-lr-$$.fs
+    hw_check "locals: under $n items on the return stack"  "=$lr_got"  "=18 7 5 18 7 5 0"
+done
+if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
+    lr_ops() {
+        run_forth "include $FORTH_LIB/disasm.fs
+true (optimize) !
+: t $1 ;
+dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | cut -f3- | tr -s ' \t' ' ' | tr '\n' ';'
+    }
+    hw_check "locals: a frame of three in a word that calls none"  "$(lr_ops '{: a b c :} [ ] a b c')" \
+        "nop;ldr xzr, [x19, #16];sub sp, sp, #0x20;str x20, [sp, #16];ldp x12, x9, [x19];stp x9, x12, [sp];"
+    # Neighbors are loaded and stored two at a time round a loop, that much further up under
+    # what is on the return stack: the pair that the loop saves, and here two items.
+    lr_code=$(lr_ops '{: a b c :} a >r a >r [ ] 5 0 do a b + to a a to b loop r> r>')
+    hw_check "locals: ...two neighbors, one load"   "$lr_code"  "ldp x1, x2, [sp, #48];"
+    hw_check "locals: ...and one store"             "$lr_code"  "stp x1, x2, [sp, #48];"
+    hw_check "locals: two stores side by side are not one where the second is branched to"  \
+        "=$(lr_ops '{: a b :} [ ] a if 0 to a then 0 to b [ ]' | grep -c 'stp xzr, xzr')"  "=0"
+    # What no way leads to can take off more than there was. Its references are loads all the same.
+    hw_check "locals: a reference behind an exit"  "$(lr_ops '{: a :} exit r> r> r> [ ] a')"  "ldur x20, [sp];add sp, sp, #0x10;"
+    # The load of local 0 is an LDUR, as LDR would be the one of R@.
+    hw_check "locals: the first one, on top of the return stack"  "$(lr_ops '{: a :} [ ] a')"  "ldur x20, [sp];"
+fi
+
+# The count of what a definition has on the return stack is 16 bits. It stays within RS_MAX
+# (28672: cells, or on ARM64 slots of 16 bytes) either way, so that it cannot come round to a
+# count that is wrong: a word with locals that goes past it is refused, and any other has lost
+# its count, which {: refuses. 65536 came round to 0, and then `;` and {: found nothing there.
+rs_run() { BASICFORTH_PATH="$FORTH_LIB" timeout 120 $FORTH 2>&1 | sed '/^> /d; /^\.\.\. /d; /^? /d' | tr '\n' ' '; }
+rs_after=': w {: a b :} a >r b r> ; 1 2 w . .'
+hw_check "locals: 65536 cells on the return stack are too much"  \
+    "$( { echo ': t {: a :}'; printf 'a a 2>r\n%.0s' {1..32768}; echo ';'; echo "$rs_after"; } | rs_run)" \
+    "too much on the return stack (this word has locals): 2>r compile only: ; 1 2"
+hw_check "locals: ...and in front of a declaration the count is lost"  \
+    "$( { echo ': t'; printf '5 5 2>r\n%.0s' {1..32768}; echo '{: a :} a ;'; echo "$rs_after"; } | rs_run)" \
+    "the return stack is not as it was at the start of the word: {: 1 2"
+hw_check "locals: ...and so it is with 65536 taken off"  \
+    "$( { echo ': t'; printf '2r> 2drop\n%.0s' {1..32768}; echo '{: a :} a ;'; echo "$rs_after"; } | rs_run)" \
+    "the return stack is not as it was at the start of the word: {: 1 2"
+# A bit past it and back again, both ways, and with one that is left over.
+rs_far() { { echo "$1"; yes "$3" | head -n $2; yes "$5" | head -n $4; echo "$6"; echo "$rs_after"; } | rs_run; }
+rs_no="the return stack is not as it was at the start of the word: {: 1 2"
+hw_check "locals: 30000 there and off again"  "$(rs_far ': t' 30000 'dup >r' 30000 'r> drop' '{: a :} a ;')"  "$rs_no"
+hw_check "locals: ...and the other way"       "$(rs_far ': t' 30000 'r> drop' 30000 'dup >r' '{: a :} a ;')"  "$rs_no"
+hw_check "locals: ...28673 there and 28672 off" "$(rs_far ': t' 28673 'dup >r' 28672 'r> drop' '{: a :} a ;')"  "$rs_no"
+hw_check "locals: 28672 there and off again are not too much"  \
+    "=$(rs_far ': t' 28672 'dup >r' 28672 'r> drop' '{: a :} a ; 5 t .')"  "=5 "
+hw_check "locals: nor are 30000 behind an exit"  \
+    "=$(rs_far ': t {: a :} a exit' 30000 'a >r' 0 '' '; 5 t .')"  "=5 "
+hw_check "locals: 1000 cells are not"  \
+    "=$( { echo ': t {: a :}'; printf 'a >r\n%.0s' {1..1000}; echo 0; printf 'r> +\n%.0s' {1..1000}; echo '; 3 t .'; } | rs_run)" \
+    "=3000 "
+# UNLOOPs since the DO are counted in 8 bits, and stay at 255. 256 of them came round to
+# none, and the R> behind them was kept from what the loop had saved, as if it were still open.
+# What a loop saves, and UNLOOP takes, is two cells, or on ARM64 one item of >R.
+rs_pair='a a 2>r' rs_drop='r> drop r> drop'; [ $wk_arch = arm64 ] && rs_pair='a >r' rs_drop='r> drop'
+hw_check "locals: 256 times unloop in one loop"  \
+    "=$( { echo ': t {: a :} 3 0 do a if'; printf "$rs_pair unloop\n%.0s" {1..256}; echo "$rs_drop a exit then loop a ; 0 t ."; } | rs_run)" \
+    "=0 "
 
 # =========================================================================
 section "Short Words: Results"
@@ -17202,9 +17271,7 @@ mf_w "recursion with no end"   ': w recurse 1+ ;'                "$mf_rs"       
 mf_w "inside catch"            ": x 0 @ ; : w ['] x catch drop ;"  "$mf_bad"         -9
 mf_w "an underflow"            ': w drop ;'                      "stack underflow"   -4
 mf_w "an overflow"             ': w begin 1 again ;'             "stack overflow"    -3
-# The frame is on the return stack on x86-64, and on the locals stack on ARM64.
-mf_ls="$mf_rs" mf_lc=-5; [ $wk_arch = arm64 ] && mf_ls="locals stack overflow" mf_lc=-3
-mf_w "a locals overflow"       ': x {: a :} a 1+ recurse a + ; : w 0 x ;'  "$mf_ls"            $mf_lc
+mf_w "a locals overflow"       ': x {: a :} a 1+ recurse a + ; : w 0 x ;'  "$mf_rs"            -5
 mf "fault: in a worker, C that faults ends the process" 'require threads.fs
 : w 0 1 (libc) s" strlen" dlsym (ccall) ; '"' w thread drop join . ."  "exit 139"
 
