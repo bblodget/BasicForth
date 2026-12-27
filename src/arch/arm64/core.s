@@ -11454,7 +11454,8 @@ forth_dstack_size:
 // src/config.inc.
 .global forth_thread_rsize
 forth_thread_rsize:
-    MOV X9, #THREAD_RSTACK_SIZE
+    MOVZ X9, #(THREAD_RSTACK_SIZE & 0xFFFF)
+    MOVK X9, #(THREAD_RSTACK_SIZE >> 16), LSL #16
     PUSH X9
     RET
 
