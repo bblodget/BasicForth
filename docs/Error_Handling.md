@@ -206,7 +206,7 @@ anything is written:
 
 - `CHECK_CODE n` stands at the start of everything that lays down code:
   `compile_call`, the copy of a primitive, a branch, a number, a data word's stub.
-- `CHECK_HEADER n` is for `build_header`. It asks for `HEADER_MAX`, the 72 bytes that
+- `CHECK_HEADER n` is for `build_header`. It asks for `HEADER_MAX`, the 80 bytes that
   the longest name takes, whatever the name is.
 - `CHECK_DATA n` is for data: `,` and `c,` and a data word's record. `allot` compares by
   itself, since it can go back as well.

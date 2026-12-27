@@ -70,14 +70,14 @@ call_primitive:
     pop %rbx
     ret
 
-# init_engine(latest_val): every region empty, and
+# init_engine(latest_val): every region empty, the chains as the list has it, and
 #   RDI = LATEST value (R12)
 .global init_engine
 init_engine:
     mov %rdi, %r12
     call regions_init
     mov code_base(%rip), %r13
-    ret
+    jmp chains_init
 
 # ---------- Platform stubs ----------
 # These satisfy linker references from core.o.

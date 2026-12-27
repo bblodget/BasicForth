@@ -68,7 +68,7 @@ call_primitive:
     LDP X29, X30, [SP], #16
     RET
 
-// init_engine(latest_val): every region empty, and
+// init_engine(latest_val): every region empty, the chains as the list has it, and
 //   X0 = LATEST value (X22)
 .global init_engine
 init_engine:
@@ -77,6 +77,7 @@ init_engine:
     BL regions_init
     ADRP X21, code_base
     LDR X21, [X21, :lo12:code_base]
+    BL chains_init
     LDP X29, X30, [SP], #16
     RET
 

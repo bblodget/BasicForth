@@ -68,7 +68,7 @@ which (the `CodeLen` field — see docs/Defining_Words.md):
 
 Compiled code under Subroutine Threaded Code calls one word after another,
 but a raw listing shows only target addresses. `dis` reverse-maps each
-line's target through the dictionary (walking the `LATEST` chain, matching
+line's target through the dictionary (walking the list from `LATEST`, matching
 the header `CodePtr` fields) and appends the word's name:
 
 ```
