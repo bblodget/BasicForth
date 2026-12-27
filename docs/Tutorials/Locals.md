@@ -196,14 +196,14 @@ loop — identical loops, so only the *difference* means anything:
 
 ## What that number means
 
-**Juggling is normally a little faster, and it seldom matters.** A reference to a
-local is a memory load written straight into your word, never a call — one
-instruction, and one or two more after a call or a branch to locate
-the locals pointer. The frame is built and released as well. A short stack word
-such as `over` is also written straight into your word, and is two to four
-instructions. So the locals version does a little more work: on a laptop, about a
-nanosecond more a call. (Started with `BASICFORTH_OPTIMIZE=0`, every stack word is a
-call, and on x86-64 the locals win.)
+**For these two words the times are about the same.** `f-locals` has no call, no
+`if` and no loop after `{:`, so its locals stay in the registers and stack cells
+they arrived in, and nothing is built for them. A word that does have one of
+those after `{:` gets a frame: memory for its locals, set up when the word
+starts and released when it ends, and a reference is then a memory load, never
+a call. That is a little more work: about half a nanosecond a call on a laptop,
+and about six on a Raspberry Pi 400. (Started with `BASICFORTH_OPTIMIZE=0`, every
+stack word is a call, and on x86-64 the locals win.)
 
 Run it on the machine you care about. Under emulation the result belongs to
 neither machine: an emulator turns each instruction into some number of host

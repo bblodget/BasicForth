@@ -701,11 +701,13 @@ carry no such limit and run in parallel freely.
             frame holds the locals of before the loop. The random cases
             no longer compare the frame for a fault inside a loop.
        3. No frame when the code from `{:` to `;` is one block: no
-          call, no branch, no `+to`. Done on x86-64, 2026-12-27
-          (`docs/Compiler.md`, "Locals Without a Frame"); ARM64 is
-          next. `f-locals` is 7 instructions, was 20, and `f-juggle`
-          is 8. On the laptop 100 million calls take 0.16 s, took
-          0.20, and juggled 0.16. Left open:
+          call, no branch, no `+to`. Done on both architectures,
+          2026-12-27 (`docs/Compiler.md`, "Locals Without a Frame").
+          `f-locals` is 7 instructions on x86-64, was 20, and 8 on
+          ARM64, was 21; `f-juggle` is 8 and 10. On the laptop 100
+          million calls take 0.16 s, took 0.20, and juggled 0.16. On
+          the Pi 30 million take 0.16 s, took 0.35, and juggled 0.18.
+          `tutorial Locals` says so now. Left open:
           - A copied primitive such as `/` ends the block, so
             `{: a b c :} a b / c +` keeps its frame.
           - A word with a loop keeps its frame, and so does one whose
@@ -714,15 +716,23 @@ carry no such limit and run in parallel freely.
             callers: `{:` ends the list a short word is kept in.
           - A definition typed over several lines at the prompt keeps
             its frame.
-          - Two guards were caught by no test when broken, both older
-            than this step: the clear of `carry_on` in `TAIL_FLOW` and
-            in `wait_forget`. The `DEPTH_MARK` in `whole_end` is caught
-            only by the random cases.
+          - On x86-64 two guards were caught by no test when broken,
+            both older than this step: the clear of `carry_on` in
+            `TAIL_FLOW` and in `wait_forget`. The `DEPTH_MARK` in
+            `whole_end` is caught only by the random cases.
+          - On ARM64 three were caught by no test: `whole_back`
+            clearing `wait_direct`, and `whole_end` keeping X1, and
+            X23 and X24.
+          - On ARM64 `whole_keep` keeps two instructions in front of
+            `{:` and `whole_back` puts them back, since writing out
+            can change them. x86-64 keeps none: the worker saw nothing
+            there that changes code in front of `{:`, and 840,000
+            random cases found no wrong one, but it is not proven.
           - After a fault in such a word the memory under the locals
             pointer does not hold its locals. The random cases do not
             compare it there.
-          - `tutorial Locals` still says juggling is a little faster
-            and a reference is a load. It waits for ARM64.
+          - A locals row for the benchmark suite is still to add
+            (`tests/bench-locals.fs` has the parts).
        4. The frame moves from the locals stack to the return stack.
           Decided 2026-12-27, to be planned as its own step after
           step 3. It matters to a word that keeps a frame: one with a
