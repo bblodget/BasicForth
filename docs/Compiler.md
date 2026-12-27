@@ -1295,10 +1295,10 @@ starts from the same state.
 
 The loop is compiled as it would be without all this if
 
-- anything ends the block before its end: a branch, a call, a copied primitive, on ARM64 a local, `j`,
+- anything ends the block before its end: a branch, a call, a copied primitive, `j`,
   `leave`, `unloop`, `r>` of what is on the return stack, any immediate word that does not
   [wait](#when-items-are-written-out), or the end of a line that is typed;
-- there is nothing in it but the index: no item of the stack, and on x86-64
+- there is nothing in it but the index: no item of the stack and
   [no local](#locals-carried-round-a-loop);
 - the stack is deeper or less deep after a round, or something that `>r` took is still held;
 - it reads or changes a cell more than 6 deep (`CARRY_DEEP`), has more than five cells to load, or
@@ -1342,7 +1342,7 @@ All of it is behind the branch for equal bounds, so a loop that has no round tou
   items from before the loop, and in any other those from some round of it. A `throw` is a call, so no
   loop that has one is compiled like this.
 
-- **On x86-64 the locals in the frame** are what they were before the loop until it is over. See
+- **The locals in the frame** are what they were before the loop until it is over. See
   [below](#locals-carried-round-a-loop).
 
 `tests/block_cases.py` has two kinds for loops, `loops` and `loopfaults`.
@@ -1423,8 +1423,6 @@ a comparison that waits is made a flag, `wait_room` and `wait_ready` see that th
 and in the registers, and the probe is laid down if the arguments of `{:` or the value for `to` are
 not known to be there. On x86-64 `depth_step` comes before the load that waits, since that load
 moves the code pointer, and the count and the pointer hold only where that is `depth_at`.
-On ARM64 `local_begin` clears `carry_on` as well, so a loop with a local in its body is not
-[carried round](#which-loops) there.
 
 **The locals pointer** (`local_reg`):
 
@@ -1472,9 +1470,9 @@ of the first 45 ns.
 
 #### Locals Carried Round a Loop
 
-**On x86-64 a loop that is [one block](#which-loops) has the locals that its body uses in registers
+**A loop that is [one block](#which-loops) has the locals that its body uses in registers
 all the way round.** The pointer is found in front of the loop, and what `to` has changed goes to the
-frame behind it:
+frame behind it. On x86-64:
 
 ```
 : sumsq ( n -- n' )  0 {: n acc :}  n 0 do  i i * acc + to acc  loop  acc ;
@@ -1491,6 +1489,25 @@ head:
   mov  %rsi,0x8(%rax)                  \ stored once
   pop  %rbx
   pop  %rbp
+```
+
+and on ARM64:
+
+```
+  ...                                  \ the frame, the bounds, `b.eq` past it all, the index
+  mrs  x9, tpidr_el0                   \ the locals pointer
+  ldr  x10, [x9, #56]
+  ldr  x1, [x10, #8]                   \ acc
+head:
+  add  x2, x27, x28                    \ i i *
+  mul  x2, x2, x2
+  add  x1, x2, x1                      \ acc + to acc
+  adds x27, x27, #0x1
+  b.vc head
+  mrs  x9, tpidr_el0
+  ldr  x10, [x9, #56]
+  str  x1, [x10, #8]                   \ stored once
+  ldp  x27, x28, [sp], #16
 ```
 
 It is the same mechanism as for [items of the stack](#items-carried-round-a-loop), and a loop can have
@@ -1511,13 +1528,14 @@ both. What it adds:
    index for a part of the round.
 5. **The last reference before a `to`** takes the item itself, and nothing is left there until
    the `to`. So what is worked out from it can be worked out in its register. If both operands may be
-   written, `alu_items` takes the register that the local has at the head.
+   written, `alu_items` takes the register that the local has at the head on x86-64. ARM64 has
+   [a rule for the result](#what-arm64-does-its-own-way-with-them).
 6. **At the branch back** `carry_back` brings each local to the register it had at the head, together with the
    items of the stack. One that had none gets the register it is in, or one that is free
    (`carry_settle`).
-7. **Behind the loop** `carry_leave` stores the ones in `carry_set`. RAX has the pointer for that.
+7. **Behind the loop** `carry_leave` stores the ones in `carry_set`. RAX or X10 has the pointer for that.
 
-**Which locals.** The six registers for items are for the cells of the stack that are loaded, which come
+**Which locals.** The six registers for items, eight on ARM64, are for the cells of the stack that are loaded, which come
 first, for the locals that are read first, and for the results of the body. The locals that are used
 most are tried first, and of two that are used as often the one that came to that number first, up to
 eight of them (`CARRY_LOCALS`). If the registers do not suffice, the one that is used least goes back to
@@ -1539,6 +1557,24 @@ the stores.
 - **No other `throw`** comes from a loop like this, since that takes a call.
 - What is left below the locals pointer after one of these is what the locals were before the loop,
   and not in the round that it stopped in.
+
+##### What ARM64 Does Its Own Way With Them
+
+- **A result goes to the register where it is wanted.** An instruction has a register for the result
+  that need not be one of its operands. While what was noted is compiled again, `carry_to` says that a
+  `to` comes next, and for which local. Then `reg_result` takes the register that this local has
+  at the head, if nothing is in that any more. If something is, or if the local has none yet, it takes
+  one that is free and that nothing has at the head (`carry_owned`). So a round of `a b dup to a + to b`
+  is an addition and two moves, with no circle.
+- **Neighbors in the frame are loaded with one `LDP` and stored with one `STP`.** `carry_enter` and
+  `carry_leave` go through the locals in the order of the frame, with `local_get` and `local_put`.
+  Both look at the instruction in front, which has to be of the same kind and from the same
+  pointer. That is never one of another round: a branch or the load of the pointer is between them.
+- **X10 has the pointer** if it is not kept, since the load of the pointer itself is from X9, and
+  has to be told from the load of a local.
+- **A word wants three of the eight registers free** (`wait_ready`), so five are for the cells, the
+  locals and the pointer when a word like `+` comes. A local without a value for a part of the round
+  takes none.
 
 `tests/block_cases.py` has two kinds for these, `localloops` and `localloopfaults`.
 
@@ -1947,14 +1983,14 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `lay_cell_at`, `lay_result_at`, `lay_result_reg`, `lay_keep` | ARM64: the last instruction that has to do with a cell, the end of the last result and its register, and which registers are still wanted when all is written out, a bit each |
 | `wait_direct`        | true while the interpreter runs a word with `F2_WAITS` |
 | `local_reg`          | the register with the [locals pointer](#locals), or 0. Good only where `depth_known` is |
-| `carry_on`, `carry_head`, `carry_at` | x86-64: whether the body of a loop is being noted or compiled again, where it begins, and where the code pointer was after the last word of it |
-| `carry_count`, `carry_items` | x86-64: what is noted, at most 64 (`CARRY_MAX`), each a value and a type or an xt and a header |
-| `carry_sure`, `carry_under`, `carry_seen` | x86-64: how many items may be loaded in front of the loop, how many are known in front of `do`, and whether the body has used an address |
-| `carry_reads`, `carry_changed`, `carry_homes` | x86-64: the cells that the body reads and changes, a bit each, and the register of each at the head |
-| `carry_total`, `carry_number`, `carry_uses` | x86-64: how many locals the body uses, which they are, the one that is used most first, and how often |
-| `carry_first`, `carry_set` | x86-64: the locals that are read before the first `to` in a round, and those that have a `to`, a bit each |
-| `carry_want`, `carry_locals`, `carry_local_homes` | x86-64: how many of them are to be in registers, how many are among the items that `wait_held` counts, and the register of each at the head |
-| `carry_base`, `carry_to` | x86-64: the register that has the locals pointer all the way round, or 0, and whether what is noted next is a `to` |
+| `carry_on`, `carry_head`, `carry_at` | whether the body of a loop is being noted or compiled again, where it begins, and where the code pointer was after the last word of it |
+| `carry_count`, `carry_items` | what is noted, at most 64 (`CARRY_MAX`), each a value and a type or an xt and a header |
+| `carry_sure`, `carry_under`, `carry_seen` | how many items may be loaded in front of the loop, how many are known in front of `do`, and whether the body has used an address |
+| `carry_reads`, `carry_changed`, `carry_homes` | the cells that the body reads and changes, a bit each, and the register of each at the head |
+| `carry_total`, `carry_number`, `carry_uses` | how many locals the body uses, which they are, the one that is used most first, and how often |
+| `carry_first`, `carry_set` | the locals that are read before the first `to` in a round, and those that have a `to`, a bit each |
+| `carry_want`, `carry_locals`, `carry_local_homes` | how many of them are to be in registers, how many are among the items that `wait_held` counts, and the register of each at the head |
+| `carry_base`, `carry_to` | the register that has the locals pointer all the way round, or 0, and whether what is noted next is a `to`. On ARM64 that is where in `carry_local_homes` the register of its local is, or 0 |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |
 | `optimize`           | the off switch, `(optimize)` in Forth            |
