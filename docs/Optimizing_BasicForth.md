@@ -1737,7 +1737,48 @@ their frame with the build before: no difference. The conductor ran
 on both builds with optimizations on and off, and the gates on the
 laptop and the Pi. No difference.
 
-ARM64 has this step still to come.
+**ARM64** does the same:
+
+    nop                          \ no return address to save
+    ldr  xzr, [x19, #16]         \ probe: are there three?
+    ldp  x1, x2, [x19], #16      \ b and a, and two items fewer
+    add  x2, x2, x1              \ a b +
+    add  x20, x1, x20            \ b c +
+    mul  x20, x2, x20            \ *
+    nop
+    ret
+
+That is 8 instructions where there were 21, and `f-juggle` is 10: its
+`>r` makes it save the return address, and it probes twice.
+
+- **Two instructions in front of `{:` are kept too** and put back when
+  the compiler returns there. On ARM64 what is laid down later can
+  change them: the last result is taken back when items are written
+  out, and a load from the stack can become an `ldp` or be made to
+  move X19.
+- **A value for `to` goes to the register any result gets,** X20 if it
+  is free. In a loop it goes to the register of the local.
+
+| Pi 400, user seconds, 30 million calls | Before | After |
+|---|---|---|
+| `f-locals` | 0.35 | 0.16 |
+| `f-juggle` | 0.18 | 0.18 |
+| `twice`, which has two calls | 0.76 | 0.77 |
+| `sumsq`, 100 rounds, a million calls | 0.19 | 0.19 |
+
+Three runs of each build in turn; the middle one.
+
+- **On the Pi the word with locals is the faster one now:** 5.2 ns a
+  call against 6.0. It was 19.9 before step 27.
+- **The engine grew by 688 bytes** on ARM64. `core.fs` compiles to the
+  same code on both: it has no word with locals.
+
+The worker broke the ARM64 code 35 ways and its tests caught 32
+(`docs/TODO.md` has the three). It ran 160,000 random cases under qemu
+and compared 14,000 definitions with the build before: those that keep
+a frame have the same instructions. The conductor ran 320,000 more
+cases on the Pi, its words and faults of all three steps on both
+builds there, and the gates on the laptop and the Pi. No difference.
 
 ## Still Open
 

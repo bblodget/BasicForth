@@ -81,18 +81,20 @@ the loop. Both architectures do this.
   compiles the loop as before. Up to eight locals are kept; if the
   registers do not suffice, the ones used least stay in the frame.
 
-### Changed: a word with locals and no call or branch has no frame (x86-64)
+### Changed: a word with locals and no call or branch has no frame
 
-On x86-64, a definition that has no call, no branch and no loop between
-`{:` and `;` no longer builds a frame for its locals. Its arguments
-stay in the registers and stack cells they arrived in, and nothing is
-written to the locals stack. ARM64 still builds the frame.
+A definition that has no call, no branch and no loop between `{:` and
+`;` no longer builds a frame for its locals. Its arguments stay in the
+registers and stack cells they arrived in, and nothing is written to
+the locals stack. Both architectures do this.
 
 - **What it does to code:** `: f {: a b c :} a b + b c + * ;` is 7
-  instructions, where it was 20. The same word written with `over` and
-  `>r` is 8.
-- **What it does to time:** 100 million calls of it take 0.16 s on the
-  laptop, where they took 0.20; the juggled word takes 0.16.
+  instructions on x86-64, where it was 20, and 8 on ARM64, where it
+  was 21. The same word written with `over` and `>r` is 8 and 10.
+- **What it does to time:** on the laptop 100 million calls of it take
+  0.16 s, where they took 0.20; the juggled word takes 0.16. On the
+  Pi 400 30 million calls take 0.16 s, where they took 0.35; the
+  juggled word takes 0.18.
 - **Results are the same,** and so are the messages and the stack
   after a fault.
 - **A program that looks under the locals pointer can see a
@@ -105,6 +107,8 @@ written to the locals stack. ARM64 still builds the frame.
   several lines at the prompt (in a file it may span lines); and any
   word with `BASICFORTH_OPTIMIZE=0`. What comes in front of `{:` does
   not matter.
+- **`tutorial Locals`** now says that such a word costs what its
+  juggled twin costs, and what a frame costs where there is one.
 
 ### Changed: a name is looked up in one of 256 chains
 
