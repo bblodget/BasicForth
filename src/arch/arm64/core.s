@@ -510,13 +510,20 @@ forth_question_dup:
 // Move top of data stack to return stack. The return address is in X30 and not in
 // the way, so these six do the same when they are copied into a definition.
 // ARM64: BL puts return address in X30, not on SP, so we can push directly.
-// Uses 16-byte slots to maintain SP alignment.
+// Uses 16-byte slots to maintain SP alignment. The other half gets a 0: a word that leaves
+// an item there, `5 >r ;`, loads its return address from that half, and address 0 faults.
+// If a word has taken its own return address, `r> >r`, it is still in that half, and what DO
+// saved is in both. What goes back there leaves the half alone: to_r_back (rs_below).
 // Marked F_COMPILE_ONLY — outer interpreter rejects in interpret mode.
 .global forth_to_r
 forth_to_r:
-    STR X20, [SP, #-16]!       // x to the return stack (16-byte aligned)
+    STP X20, XZR, [SP, #-16]!  // x to the return stack
     DROPN 1
 .Lforth_to_r_end:
+    RET
+to_r_back:                         // the same, for that. As long as the other
+    STR X20, [SP, #-16]!
+    DROPN 1
     RET
 
 // R> ( -- x ) ( R: x -- )
@@ -543,10 +550,16 @@ forth_r_fetch:
 .global forth_two_to_r
 forth_two_to_r:
     LDP X9, X10, [X19], #2*CELL    // X9 = x1, X10 = the new top
-    STR X9, [SP, #-16]!        // x1
-    STR X20, [SP, #-16]!       // x2, on top
+    STP X9, XZR, [SP, #-16]!   // x1
+    STP X20, XZR, [SP, #-16]!  // x2, on top
     MOV X20, X10
 .Lforth_two_to_r_end:
+    RET
+two_to_r_back:                     // as to_r_back
+    LDP X9, X10, [X19], #2*CELL
+    STR X9, [SP, #-16]!
+    STR X20, [SP, #-16]!
+    MOV X20, X10
     RET
 
 // 2R> ( -- x1 x2 ) ( R: x1 x2 -- )
@@ -1835,15 +1848,7 @@ forth_number:
 // An assembly caller also gets the header it matched in X1, 0 on a miss.
 .global forth_find
 forth_find:
-    // The zeros are for a word that leaves something on the return stack: `5 >r ;`.
-    // `>r` writes half of its 16 bytes, and that word returns to what the other
-    // half held before. The interpreter runs the word right after this, at the same
-    // SP. So it has to be no address of code here, but one that is reported.
-    SUB SP, SP, #64
-    STP XZR, XZR, [SP]
-    STP XZR, XZR, [SP, #16]
-    STP XZR, XZR, [SP, #32]
-    STP X29, X30, [SP, #48]
+    STP X29, X30, [SP, #-16]!
 
     // Pop args: top = u (length), second = c-addr
     POP X13                    // X13 = search length (top)
@@ -1880,8 +1885,7 @@ forth_find:
     MOV X9, #-1                 // normal
 .Lfind_flag:
     PUSH X9
-    LDP X29, X30, [SP, #48]
-    ADD SP, SP, #64
+    LDP X29, X30, [SP], #16
     RET
 
 .Lfind_not_found:
@@ -1890,8 +1894,7 @@ forth_find:
     PUSH X13                    // push u
     PUSH XZR                    // push 0
     MOV X1, #0                  // no header
-    LDP X29, X30, [SP, #48]
-    ADD SP, SP, #64
+    LDP X29, X30, [SP], #16
     RET
 
 // (find-nt) ( c-addr u -- nt | 0 )  The header FIND goes by, for tools. An empty
@@ -2820,7 +2823,8 @@ rs_table:                           // how many slots it puts there, and how man
 .text
 
 // rs_count — a copy of the primitive X0 is laid down, or a call to it. If that has to do with
-// what was there before the definition, its frame is wanted (tail_unclean).
+// what was there before the definition, its frame is wanted (tail_unclean). If it is >R or 2>R,
+// and that puts something back there, X0 = the one that is for this.
 // Clobbers X9, X10, X16.
 rs_count:
     STP X29, X30, [SP, #-16]!
@@ -2836,6 +2840,16 @@ rs_count:
     MOV X16, #1
     STR X16, [X10]
 3:  LDRSW X10, [X9, #8]
+    CMP X10, #0
+    B.LE rs_step
+    STP X10, X30, [SP, #-16]!
+    BL rs_below
+    LDP X10, X30, [SP], #16
+    B.GE rs_step
+    CMP X10, #1
+    ADR X0, to_r_back
+    ADR X9, two_to_r_back
+    CSEL X0, X0, X9, EQ
     // fall through
 
 // rs_step — the code laid down puts X10 more slots there, or takes that many off if it is
@@ -2860,6 +2874,34 @@ rs_step:
     STR X10, [X9, #8]               // rs_lost
     LDR X10, [X9, #16]              // rs_locals
     CBNZ X10, rs_many
+    RET
+
+// rs_below — LT if what is pushed next goes to a slot that the definition did not make with >R:
+// it has taken something from there before. That is so below what the innermost DO has put
+// there, or in no loop below 0, and it may be so if the count is lost.  Clobbers X9, X10.
+rs_below:
+    STP X11, X12, [SP, #-16]!
+    ADR X9, rs_lost
+    LDR X9, [X9]
+    CBNZ X9, 2f
+    ADR X9, rs_note
+    LDRB W10, [X9, #2]              // rs_unloops
+    LDRSH X9, [X9]                  // rs_slots
+    ADR X11, do_depth
+    LDR X11, [X11]
+    SUBS X10, X11, X10
+    B.LE 1f
+    CMP X10, #RS_LOOPS
+    B.HI 2f
+    ADR X11, rs_floors - CELL
+    LDR X10, [X11, X10, LSL #3]
+    CMP X9, X10
+    B 3f
+1:  CMP X9, #0
+    B 3f
+2:  MOV X9, #-1
+    CMP X9, #0                      // LT
+3:  LDP X11, X12, [SP], #16
     RET
 
 // rs_check — the program refers to the primitive X0. In a word with locals R> and the like
@@ -3792,7 +3834,7 @@ wait_done:
     RET
 
 // lay_held — push the items that >R took, the oldest first, 16 bytes for each, as >R does.
-//   STR X1, [SP, #-16]!       and what makes it in X9 first, if it is in no register
+//   STP X1, XZR, [SP, #-16]!  and what makes it in X9 first, if it is in no register
 // Clobbers X0-X4, X9-X14.
 lay_held:
     ADR X9, wait_held
@@ -3802,7 +3844,10 @@ lay_held:
     ADR X3, wait_items
 1:  SUB X3, X3, #16
     BL item_source
+    BL rs_below
     LDR W9, lay_held_tmpl
+    LDR W10, lay_back_tmpl
+    CSEL W9, W9, W10, GE
     ORR W9, W9, W2
     STR W9, [X21], #4
     MOV X10, #1
@@ -3814,7 +3859,9 @@ lay_held:
     LDP X29, X30, [SP], #16
 2:  RET
 lay_held_tmpl:
-    STR X0, [SP, #-16]!
+    STP X0, XZR, [SP, #-16]!
+lay_back_tmpl:
+    STR X0, [SP, #-16]!             // where the other half is not >R's (rs_below)
 
 // cell_take_back — if the last instruction is the load of the item at X3, which is a cell, and
 // the register has no other use, it is taken back: the item is in its cell and nowhere else.

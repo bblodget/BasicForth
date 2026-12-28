@@ -14790,8 +14790,8 @@ stx "four of them, and a 2@ from an address that is there twice"  'create tb 1 ,
 : t over tb @ >r tb 8 + @ >r tb 16 + @ >r tb 24 + @ >r 2@ r> r> r> r> ; tb 48 + 100 t . . . . . . . tb - . depth .'  "1 2 3 4 7 8 100 48 0"
 stx "a number of each width, and an address"  ': t 5000000000 >r -5 >r 3000000000 >r v >r [ ] r> @ . r> . r> . r> . ; t'  "40 3000000000 -5 5000000000"
 # J adds up the two cells on top of the return stack, whatever they are. On ARM64 one that
-# >R pushes takes two, and nothing is written to the second: there what J reads for two items
-# is compared.
+# >R pushes takes two, and the second is a 0.
+[ $wk_arch = arm64 ] && stx "what j reads is the last item"  ': a 7 >r [ ] 9 >r j r> drop r> drop ; : b 7 >r 9 >r j r> drop r> drop ; a . b .'  "9 9"
 [ $wk_arch = x86 ] && stx "what j reads is as before"  ': a 7 >r [ ] 9 >r j r> drop r> drop ; : b 7 >r 9 >r j r> drop r> drop ;
 : c 3 1 do 2 0 do i 100 + >r j r> drop 9223372036854775807 + . loop loop ; a . b . c'  "16 16 97 98 98 99"
 [ $wk_arch = arm64 ] && stx "what j reads is what >r took last"  ': t 0 2 0 do i 5 + >r i 100 * >r j r> r> 2drop swap - loop ; t .'  "100"
@@ -14950,13 +14950,13 @@ wcode '>r over @ over @ * r> + >r swap cell+ swap 800 + r>' \
     "f9400261 f9400a7f f9400662 f9400043 f9400024 9b047c63 8b140074 910c8029 f9000269 91002049 f9000669"
 wcode '>r' \
     "4156 4d8b37 4983c708" \
-    "f81f0ff4 f8408674"
+    "a9bf7ff4 f8408674"
 wcode '>r exit' \
     "4156 4d8b37 4983c708 c3" \
-    "f81f0ff4 f8408674 a8c17bfd d65f03c0"
+    "a9bf7ff4 f8408674 a8c17bfd d65f03c0"
 wcode 'swap >r + r@ [ ] r>' \
     "498b4708 498b4710 4d037708 41ff37 4d897708 4d8b37 4983c708 4983ef08 4d8937 415e" \
-    "f940067f f9400a7f f9400661 8b140034 f9400269 f81f0fe9 f9000674 f8408674 f81f8e74 f84107f4"
+    "f940067f f9400a7f f9400661 8b140034 f9400269 a9bf7fe9 f9000674 f8408674 f81f8e74 f84107f4"
 # PICK takes the item from where it is, and a shift or a MIN has it for an operand.
 wcode '3 pick +' \
     "498b4718 4d037710" \
@@ -17495,6 +17495,42 @@ mf_twice "a store in a definition"        ': t 5 0 ! ;'                't'  "$mf
 mf_twice "a return to a number"           ': t 5 >r ;'                 't'  "$mf_bad"
 mf_twice "...with another under it"       ': t 5 >r 6 >r ;'            't'  "$mf_bad"
 mf_twice "...or zeros"                    ': t 0 >r 0 >r ;'            't'  "$mf_bad"
+# `litter` leaves return addresses in the part of the return stack that the item goes to. If that
+# is where the word returns to, it runs once more from behind `litter`, and `n` says so.
+mf_left() {  # <name> <what leaves something there>
+    local m
+    for m in true false; do
+        mf "fault: a return to $1 where a call has been, optimizations $m" "variable n
+: p [ ] n drop ; : p2 p p p ; : litter p2 p2 p2 ; $m (optimize) !
+: t litter 1 n +! n @ 3 > if 99 throw then $2 ;
+t
+n @ . depth ." "$mf_bad|1 0|exit 0"
+    done
+}
+mf_left "a number"                        '5 >r'
+mf_left "an item"                         '5 [ ] >r'
+mf_left "one of two"                      '5 6 [ ] 2>r [ ]'
+mf_left "the first of two"                '5 6 [ ] 2>r [ ] r> [ ] drop'
+mf_left "the first of two numbers"        '5 6 2>r [ ] r> [ ] drop'
+# A word that takes a return address off and puts it back returns to it, and a loop that finds
+# its own pair again goes on. On ARM64 the other half of what `r>` read is not in the item.
+mf_back() {  # <name> <definitions, and what runs them> <output>
+    local m
+    for m in true false; do
+        wx "return stack: $1 is put back, optimizations $m"  "$m (optimize) !
+$2 depth ."  "$3 0"
+    done
+}
+mf_back "a return address"                ': t r> [ ] >r 5 ; : u r> >r 6 ; t . u .'  "5 6"
+mf_back "...of the caller as well"        ': t 2r> [ ] 2>r 5 ; : u 2r> 2>r 6 ; : x t u ; x . .'  "6 5"
+mf_back "...one at a time"                ': t 2r> [ ] swap >r >r 5 ; : u r> r> swap [ ] 2>r 6 ; : v t . ; : x u . ; v 7 .'  "5 7"
+mf_back "...in front of locals"           ': c [ ] 1+ ; : t r> [ ] >r {: a :} a c a ; 5 t . .'  "5 6"
+mf_back "what a loop has there"           ': t 5 0 do r> [ ] >r i . loop ; : u 3 0 do r> >r i . loop ; t u'  "0 1 2 3 4 0 1 2"
+mf_back "...of the loop around it"        ': t 2 0 do 3 0 do r> [ ] >r i . loop i . loop ; : u 2 0 do 2 0 do r> >r i . loop i . loop ; t u'  "0 1 2 0 0 1 2 1 0 1 0 0 1 1"
+mf_back "...where ways have met that took one and two"  ': t if r> else r> r> drop then [ ] >r 5 ; : u 1 t . 6 ; u .'  "5 6"
+mf_back "...both cells, or slots"         ': t 5 0 do 2r> [ ] 2>r i . loop ; t'  "0 1 2 3 4"
+mf_back "...with an item above it"        ': t 5 0 do r> [ ] 9 >r r> drop >r i . loop ; t'  "0 1 2 3 4"
+[ $wk_arch = arm64 ] && mf_back "one of two, the other dropped" ': rdrop r> r> drop [ ] >r ; : t rdrop 8 ; : u t 9 ; u .'  "9"
 mf_twice "exit out of a loop"             ': t 10 0 do i 5 = if exit then loop ;'  't'  "$mf_bad"
 mf_twice "a return stack popped too far"  ': t begin r> drop again ;'  't'  "$mf_bad"
 mf_twice "a full return stack"            ': t 1 2 begin dup >r again ;'  't'  "$mf_rs"

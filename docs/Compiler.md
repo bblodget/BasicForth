@@ -1174,7 +1174,12 @@ beside it, so that what looks for the items that are in a register looks at them
 or on ARM64 the macro `ITEMS_ALL`).
 
 **`wait_write` pushes them** (`lay_held`), the oldest first, before it moves DSP or stores
-anything. On ARM64 each takes the 16 bytes that `>r` gives it, so SP stays aligned. So at every boundary the return stack is what it always is: at a call, for a `throw`
+anything. On ARM64 each takes the 16 bytes that `>r` gives it, so SP stays aligned:
+`stp x9, xzr, [sp, #-16]!`. The zero is where a word that leaves the item there, `: t 5 >r ;`,
+loads its return address from, and address 0 is a fault that is reported. A word that has taken its own return address
+and puts it back, `r> >r`, has that in the other half still. So where a push goes below what the definition
+has put there, or what the innermost `do` has (`rs_below`), it is `str x9, [sp, #-16]!` and leaves that half
+alone. `to_r_back` and `two_to_r_back` are `>r` and `2>r` for that. So at every boundary the return stack is what it always is: at a call, for a `throw`
 and its `catch`, for a `>r` whose `r>` is on the other side of an `if`, and at `exit`, where
 what `>r` took may be the return address. A push changes no flags, so that goes for the
 place between a compare and its branch as well.

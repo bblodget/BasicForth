@@ -223,7 +223,8 @@ STP X29, X30, [SP, #-16]!
 LDP X29, X30, [SP], #16
 
 // Push a single register (still must keep 16-byte alignment)
-STR X0, [SP, #-16]!       // Wastes 8 bytes but keeps alignment
+STR X0, [SP, #-16]!       // Leaves the other 8 bytes as they were
+STP X0, XZR, [SP, #-16]!  // Writes a 0 there, as >R does
 LDR X0, [SP], #16
 ```
 

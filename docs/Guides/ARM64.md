@@ -249,13 +249,14 @@ The item stays where it was. This is `: k  swap >r 1+ r> * ;`:
     add x20, x20, #0x1         // 1+
     mul x20, x20, x1           // times that
 
-With a call between them it is a store in front of the call, `str x9, [sp, #-16]!`, and behind it
+With a call between them it is a store in front of the call, `stp x9, xzr, [sp, #-16]!`, and behind it
 `r>` is
 
     str x20, [x19, #-8]!       // room for one more
     ldr x20, [sp], #16
 
-An item takes 16 bytes of the return stack, since `sp` has to stay a multiple of that.
+An item takes 16 bytes of the return stack, since `sp` has to stay a multiple of that. The other 8
+are 0.
 
 **Two cells beside each other** are loaded by one `ldp` or stored by one `stp`, whose first
 register is the one at the lower address. The last instruction that has to do with a cell
