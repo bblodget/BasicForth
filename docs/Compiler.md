@@ -1331,8 +1331,8 @@ moved.
 3. **`loop` and `+loop`** (`carry_loop`) look at the queue. With the step left out it has to have
    as many items as were taken from the stack. An item that is not in its place is a cell that is
    *changed* (`carry_scan`). The cells that are changed or read are the ones to load. If one that is
-   changed [may not be loaded in front](#which-loads-move), or there is nothing on the stack that the
-   loop has to do with, the loop stays as it is.
+   changed [may not be loaded in front](#which-loads-move), or there is nothing that the
+   loop could have in a register, the loop stays as it is.
 4. **The second time** (`CARRY_LAY`) starts from an empty queue at `carry_head`. The probe is laid
    down if there has to be one, then a load for each cell, the deepest first, and the queue is what it
    would be if the body had pulled those items itself, but in registers. `carry_homes` has the
@@ -1364,6 +1364,48 @@ starts from the same state.
   word wants three free if six items wait or are held (`wait_ready`). So five cells to load is the
   limit there too.
 
+##### Addresses In Front of the Loop
+
+**On ARM64 an address that is known takes an instruction or two each time it is used,** an `ADRP` and an `ADD`,
+or an `ADRP` with the rest in the load or the store. In a loop that is carried it is made once, in
+front, and stays in a register all the way round:
+
+```
+create arr 80 allot
+: sum 0 10 0 do arr i cells + @ + loop ;
+  ...                                  \ the bounds
+  adrp x8, arr's page
+  add  x8, x8, #offset
+head:
+  add  x11, x27, x28                   \ i
+  ldr  x1, [x8, x11, lsl #3]           \ arr i cells + @
+  add  x20, x20, x1                    \ +
+  adds x27, x27, #0x1
+  b.vc head
+```
+
+1. **The body is compiled the second time without them.** Whatever is about to lay down the address
+   of a load, a store, a sum or an item asks `carry_address` first. That notes the address and adds
+   up how many instructions a round spends on it, in `carry_addr_list` and `carry_addr_uses`.
+2. **If that went well and there are any,** the body is compiled once more. Behind the loads in front of the loop
+   each address goes to a register, the last one that is free. Now `carry_address` says which that
+   is, and it takes the place of X10 or X11 in the instruction. Where the address is wanted in a certain register
+   it is a `MOV`.
+3. **The registers** are in `carry_addr_mask`, which `regs_used` counts as in use, and `wait_ready` counts
+   each address as an item.
+
+**How many.** The cells of the stack and the locals have their registers before the addresses. A word wants three of the
+eight free, so there are five for addresses at most (`CARRY_ADDRS`), out of the first eight that a body has
+(`CARRY_ADDR_LIST`). Those that take the most instructions in a round come first. If the registers run out,
+the last of them goes back into the body and that is compiled again, until it fits (`.Lcl_fewer`).
+
+An address is one that is known in full: `arr`, `arr 8 +`, a variable, the cell of a value, or a number
+that is used as an address. `arr` and `arr 8 +` are two. A loop with an address has a reason to be carried, so
+it can be one that has nothing on the stack and no local, as `10 0 do i v +! loop`. If it turns out
+that no register is free, that one stays as it was compiled first (`carry_only`).
+
+x86-64 has the address in the instruction that uses it, and nothing of this.
+
 ##### Which Loops
 
 The loop is compiled as it would be without all this if
@@ -1371,8 +1413,8 @@ The loop is compiled as it would be without all this if
 - anything ends the block before its end: a branch, a call, a copied primitive, `j`,
   `leave`, `unloop`, `r>` of what is on the return stack, any immediate word that does not
   [wait](#when-items-are-written-out), or the end of a line that is typed;
-- there is nothing in it but the index: no item of the stack and
-  [no local](#locals-carried-round-a-loop);
+- there is nothing in it but the index: no item of the stack,
+  [no local](#locals-carried-round-a-loop), and on ARM64 [no address](#addresses-in-front-of-the-loop);
 - the stack is deeper or less deep after a round, or something that `>r` took is still held;
 - it reads or changes a cell more than 6 deep (`CARRY_DEEP`), has more than five cells to load, or
   runs out of registers;
@@ -2192,6 +2234,9 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `carry_first`, `carry_set` | the locals that are read before the first `to` in a round, and those that have a `to`, a bit each |
 | `carry_want`, `carry_locals`, `carry_local_homes` | how many of them are to be in registers, how many are among the items that `wait_held` counts, and the register of each at the head |
 | `carry_to`           | whether what is noted next is a `to`. On ARM64 that is where in `carry_local_homes` the register of its local is, or 0 |
+| `carry_addr_total`, `carry_addr_list`, `carry_addr_uses` | ARM64: how many addresses the body makes, which, and how many instructions a round spends on each. The most first |
+| `carry_addr_want`, `carry_addrs`, `carry_addr_regs`, `carry_addr_mask` | ARM64: how many of them are to be in registers, how many are, and in which |
+| `carry_addr_tried`, `carry_only` | ARM64: whether the body has been compiled again with them, and whether the loop has nothing else to carry |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |
 | `optimize`           | the off switch, `(optimize)` in Forth            |

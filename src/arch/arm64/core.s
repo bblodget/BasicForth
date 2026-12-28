@@ -227,6 +227,7 @@
     ADR X16, lay_local_at           // and carry_on, carry_locals and carry_to
     STP XZR, XZR, [X16]
     STP XZR, XZR, [X16, #16]
+    STP XZR, XZR, [X16, #32]        // carry_addrs and carry_addr_mask
     ADR X16, body_kind              // and body_count
     MOV X17, #-1
     STP XZR, X17, [X16]
@@ -3440,6 +3441,7 @@ wait_forget:
     ADR X16, lay_local_at           // and carry_on, carry_locals and carry_to
     STP XZR, XZR, [X16]
     STP XZR, XZR, [X16, #16]
+    STP XZR, XZR, [X16, #32]        // carry_addrs and carry_addr_mask
     RET
 
 // wait_room — is there room for whatever one word lays down, with everything written out
@@ -3892,7 +3894,7 @@ top_wanted:
 
 // ---------- Registers for items ----------
 // regs_used — X9 = the registers that items are in, a bit each. X20 is one until the top
-// has been taken, and so are those in lay_keep.
+// has been taken, and so are those in lay_keep and those of a loop's addresses.
 // Clobbers X10-X12, X14.
 regs_used:
     ADR X10, wait_count
@@ -3900,7 +3902,10 @@ regs_used:
     LDR X12, [X10, #16]             // wait_taken
     CBNZ X12, 1f
     ORR X14, X14, #(1 << 20)
-1:  ITEMS_ALL
+1:  ADR X9, carry_addr_mask
+    LDR X9, [X9]
+    ORR X14, X14, X9
+    ITEMS_ALL
 2:  CBZ X9, 3f
     SUB X9, X9, #1
     LDR X12, [X10, #8]
@@ -3984,6 +3989,9 @@ wait_ready:
     CMP X10, #MAX_WAITING
     B.HS wait_flush
     ADR X11, wait_held
+    LDR X11, [X11]
+    ADD X10, X10, X11
+    ADR X11, carry_addrs
     LDR X11, [X11]
     ADD X10, X10, X11
     CMP X10, #6                     // fewer leave three
@@ -4124,9 +4132,19 @@ item_rn:
     B.NE 2f
     LDP X29, X30, [SP], #16
     B item_reg
-2:  MOV X2, X4
+2:  CMP X1, #WAIT_ADDRESS
+    B.NE 3f
+    MOV X9, #2
+    BL carry_address
+    B.NE 4f
+    MOV X2, X11
+    B 5f
+4:  MOV X2, X4
+    BL lay_address_new
+    B 5f
+3:  MOV X2, X4
     BL lay_value
-    LDP X29, X30, [SP], #16
+5:  LDP X29, X30, [SP], #16
 1:  RET
 
 // item_to — the item at X3 to register X2, whatever it is. Nothing if it is there.
@@ -4452,7 +4470,7 @@ lay_base:
     MOV X2, #11
     BL lay_add
     B 4f
-1:  TBZ X1, #WAIT_INDEX_BIT, 5f
+1:  TBZ X1, #WAIT_INDEX_BIT, 6f
     BL item_twin
     B.EQ 3f
     TBNZ X1, #0, 2f                 // WAIT_ADDRESS
@@ -4473,15 +4491,25 @@ lay_base:
     MOV X5, X2
     MOV X6, #0
     B 9f
-5:  CBZ X4, 2b                      // how long this is does not depend on where it is
+6:  MOV X9, #1                      // is it in a register for the loop?
     TST X0, #7
-    B.NE 2b
-    MOV X2, #11
+    CCMP X4, #0, #4, EQ
+    CINC X9, X9, EQ
+    BL carry_address
+    B.NE 5f
+    MOV X5, X11
+    MOV X6, #0
+    B 9f
+5:  MOV X2, #11
+    CBZ X4, 7f                      // how long this is does not depend on where it is
+    TST X0, #7
+    B.NE 7f
     BL lay_page
-    B.NE 2b
+    B.NE 7f
     AND X6, X0, #0xFFF
     MOV X5, #11
     B 9f
+7:  BL lay_address_new
 4:  MOV X5, #11
     MOV X6, #0
 9:  LDP X29, X30, [SP], #16
@@ -4542,9 +4570,16 @@ lay_sum:
     ORR W11, W11, W23
     STR W11, [X21], #4
     B 2f
-1:  BL lay_offset
-    LDR W9, lay_add27_tmpl
+1:  TBZ X1, #0, 3f
+    MOV X9, #2
+    BL carry_address
+    B.NE 3f
+    BFI W23, W11, #5, #5            // Rn of the first, and nothing to make
+    B 4f
+3:  BL lay_offset
+4:  LDR W9, lay_add27_tmpl
     ORR W9, W9, W23
+    BFI W23, W23, #5, #5            // Rn of the second is Rd
     ORR W9, W9, W24, LSL #10
     LDR W10, lay_add28_tmpl
     ORR W10, W10, W23
@@ -4588,10 +4623,22 @@ lay_offset:
     TBZ X1, #0, lay_number
     // fall through
 
-// lay_address — the same for an address of any kind. It is always two
+// lay_address — the same for an address of any kind. A loop may have it in a register
+// (carry_address), and then it is a MOV. Otherwise it is always two
 // instructions if the ADRP reaches, so that how much room a definition takes does
 // not depend on where it is.
 lay_address:
+    STP X29, X30, [SP, #-16]!
+    MOV X9, #2
+    BL carry_address
+    LDP X29, X30, [SP], #16
+    B.NE lay_address_new
+    LDR W9, lay_mov_tmpl            // a loop has it in register X11
+    ORR W9, W9, W11, LSL #16
+    ORR W9, W9, W2
+    STR W9, [X21], #4
+    RET
+lay_address_new:                    // without a look at carry_address
     STP X29, X30, [SP, #-16]!
     BL lay_page
     LDP X29, X30, [SP], #16
@@ -4653,13 +4700,19 @@ lay_imm12:
 // and up to 5 with the address as a number.  Clobbers X0-X2, X9-X11.
 lay_at:
     STP X29, X30, [SP, #-16]!
-    MOV X2, #10
     LSR W9, W1, #30                 // log2 of the size
     MOV X10, #1
     LSL X10, X10, X9
     SUB X10, X10, #1
     TST X0, X10
-    B.NE 1f                         // unaligned
+    CSET X9, NE                     // unaligned
+    MOV X2, X9
+    ADD X9, X9, #1
+    BL carry_address
+    B.EQ 3f
+    CMP X2, #0
+    MOV X2, #10
+    B.NE 1f
     BL lay_page
     B.NE 1f                         // out of reach: lay_address finds the same
     AND X9, X0, #0xFFF
@@ -4667,7 +4720,9 @@ lay_at:
     LSR X9, X9, X10
     ORR W1, W1, W9, LSL #10
     B 2f
-1:  BL lay_address
+3:  BFI W1, W11, #5, #5             // a loop has it in this register
+    B 2f
+1:  BL lay_address_new
 2:  STR W1, [X21], #4
     LDP X29, X30, [SP], #16
     RET
@@ -4727,8 +4782,14 @@ lay_at_item:
     MOV X2, #11
     BL lay_index
     LDP X24, X2, [SP], #16
-    BL lay_offset
-    CBZ X24, 1f
+    TBZ X1, #0, 2f
+    MOV X9, #2
+    BL carry_address
+    B.NE 2f
+    BFI W23, W11, #5, #5            // a loop has the offset in this register
+    B 3f
+2:  BL lay_offset
+3:  CBZ X24, 1f
     ORR W23, W23, #(1 << 12)        // LSL by the size
 1:  LDR W9, kt_fetch
     LDR W10, kt_indexed
@@ -12945,6 +13006,9 @@ unloop_tmpl:
 .equ CARRY_DEEP, 6                  // the deepest cell that is carried: the queue has room
                                     //   for one more
 .equ CARRY_CELLS, (2 << CARRY_DEEP) - 2     // the bits of cells 1 to CARRY_DEEP
+.equ CARRY_ADDR_LIST, 8             // so many addresses of a body are looked at
+.equ CARRY_ADDRS, 5                 // ...and so many of them can be in registers: with one more
+                                    //   the three that wait_ready wants are never free
 .equ NOTE_FETCH, 0x40               // noted in place of a type: a reference to a local...
 .equ NOTE_STORE, 0x80               // ...and a `to`. The value is the local's number
 
@@ -13333,6 +13397,74 @@ carry_enter:
     LDP X29, X30, [SP], #16
     RET
 
+// carry_address — X0 = an address that an instruction is to have, and X9 = how many
+// instructions there are in a round for that. If the loop that is compiled again has it in a
+// register: EQ, and X11 = that. If not, NE, and if the loop has none of them in a register so far
+// it is noted: carry_addr_list, the one with the most instructions first.
+// Clobbers X9-X11.
+carry_address:
+    ADR X10, carry_addrs
+    LDR X10, [X10]
+    CBZ X10, 4f
+    STP X12, X13, [SP, #-16]!
+    ADR X12, carry_addr_list
+1:  SUBS X10, X10, #1
+    B.LO 3f
+    LDR X13, [X12, X10, LSL #3]
+    CMP X13, X0
+    B.NE 1b
+    ADR X12, carry_addr_regs
+    LDRB W11, [X12, X10]
+    LDP X12, X13, [SP], #16         // EQ
+    RET
+3:  LDP X12, X13, [SP], #16
+2:  CMP SP, #0                      // NE
+    RET
+4:  ADR X10, carry_on
+    LDR X10, [X10]
+    CMP X10, #CARRY_LAY
+    B.NE 2b
+    STP X12, X13, [SP, #-16]!
+    STP X14, X15, [SP, #-16]!
+    ADR X10, carry_addr_total
+    LDR X11, [X10]
+    ADR X12, carry_addr_list
+    ADR X14, carry_addr_uses
+    MOV X13, XZR
+5:  CMP X13, X11
+    B.EQ 6f
+    LDR X15, [X12, X13, LSL #3]
+    CMP X15, X0
+    B.EQ 7f
+    ADD X13, X13, #1
+    B 5b
+6:  CMP X11, #CARRY_ADDR_LIST
+    B.HS 9f
+    ADD X11, X11, #1
+    STR X11, [X10]
+    STR X0, [X12, X13, LSL #3]
+    STRB WZR, [X14, X13]
+7:  LDRB W15, [X14, X13]
+    ADD W15, W15, W9
+    MOV W9, #255
+    CMP W15, W9
+    CSEL W15, W15, W9, LO
+    STRB W15, [X14, X13]
+8:  CBZ X13, 9f                     // it goes in front of those with fewer
+    SUB X10, X13, #1
+    LDRB W9, [X14, X10]
+    CMP W9, W15
+    B.HS 9f
+    STRB W15, [X14, X10]
+    STRB W9, [X14, X13]
+    LDR X9, [X12, X10, LSL #3]
+    STR X0, [X12, X10, LSL #3]
+    STR X9, [X12, X13, LSL #3]
+    MOV X13, X10
+    B 8b
+9:  LDP X14, X15, [SP], #16
+    B 3b
+
 // carry_owned — X13 = the registers that something is in at the head of the loop, a bit each.
 // Clobbers X9-X11.
 carry_owned:
@@ -13562,6 +13694,11 @@ carry_loop:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
     STP X25, X26, [SP, #-16]!
+    ADR X9, carry_step
+    STR X0, [X9]
+    ADR X9, carry_addr_total
+    STP XZR, XZR, [X9]              // and carry_addr_want
+    STP XZR, XZR, [X9, #16]         // carry_addr_tried and carry_only
     MOV X26, X0
     ADR X9, carry_on
     LDR X9, [X9]
@@ -13603,7 +13740,18 @@ carry_loop:
 2:  ADR X9, carry_total             // nothing on the stack has to do with it, and no local
     LDR X9, [X9]
     ORR X9, X9, X23
-    CBZ X9, .Lcl_no
+    CBNZ X9, 3f
+    ADR X9, carry_items             // but has it an address?
+    ADR X10, carry_count
+    LDR X10, [X10]
+7:  SUBS X10, X10, #1
+    B.LO .Lcl_no
+    LDP XZR, X11, [X9], #16
+    CMP X11, #WAIT_ADDRESS
+    B.NE 7b
+    MOV X10, #1
+    ADR X9, carry_only
+    STR X10, [X9]
 3:  ADR X9, carry_seen
     LDR X9, [X9]
     CBNZ X9, 4f
@@ -13648,7 +13796,9 @@ carry_loop:
     ADR X9, carry_rs
     STR X10, [X9]
 
-.Lcl_try:                           // with carry_want of the locals in registers
+.Lcl_try:                           // with carry_want of the locals in registers, and
+    ADR X9, carry_step              //   carry_addr_want of the addresses
+    LDR X26, [X9]
     ADR X9, carry_begins
     LDP X23, X24, [X9]
     BL wait_forget
@@ -13697,6 +13847,31 @@ carry_loop:
     B 1b
 4:  BL carry_enter
     B.NE .Lcl_fewer
+    ADR X9, carry_addr_want         // the addresses, in the last registers that are free
+    LDR X23, [X9]
+    MOV X24, XZR
+5:  CMP X24, X23
+    B.EQ 6f
+    CBZ X25, .Lcl_fewer
+    CLZ X9, X25
+    MOV X2, #63
+    SUB X2, X2, X9
+    MOV X9, #1
+    LSL X9, X9, X2
+    BIC X25, X25, X9
+    ADR X10, carry_addr_mask
+    LDR X11, [X10]
+    ORR X11, X11, X9
+    STR X11, [X10]
+    ADR X9, carry_addr_regs
+    STRB W2, [X9, X24]
+    ADR X9, carry_addr_list
+    LDR X0, [X9, X24, LSL #3]
+    BL lay_address_new
+    ADD X24, X24, #1
+    B 5b
+6:  ADR X9, carry_addrs
+    STR X24, [X9]
     ADR X9, lay_cell_at             // no load in the body is to become one with these
     STR XZR, [X9]
     ADR X9, carry_sure
@@ -13779,12 +13954,33 @@ carry_loop:
     B 3b
 4:  BL carry_leave
     LAY unloop_tmpl
-    BL wait_forget
+    ADR X9, carry_addr_want         // it does without the addresses. With them?
+    LDP X10, X11, [X9]              // and carry_addr_tried
+    CBNZ X11, 5f
+    MOV X11, #1
+    LDR X10, [X9, #-8]              // carry_addr_total
+    CMP X10, #CARRY_ADDRS
+    MOV X12, #CARRY_ADDRS
+    CSEL X10, X10, X12, LO
+    STP X10, X11, [X9]
+    CBNZ X10, .Lcl_try
+    LDR X11, [X9, #16]              // carry_only: there is nothing in it for the loop
+    CBNZ X11, .Lcl_undo
+5:  BL wait_forget
     MOV X2, #-1
     B .Lcl_out
 
-.Lcl_fewer:                         // one local less, if there are any
-    ADR X9, carry_want
+.Lcl_fewer:                         // one address less, if there are any
+    ADR X9, carry_addr_want
+    LDR X10, [X9]
+    CBZ X10, 1f
+    SUBS X10, X10, #1
+    STR X10, [X9]
+    B.NE .Lcl_try
+    LDR X11, [X9, #16]              // carry_only
+    CBZ X11, .Lcl_try
+    B .Lcl_undo
+1:  ADR X9, carry_want              // or one local less
     LDR X10, [X9]
     SUBS X10, X10, #1
     STR X10, [X9]
@@ -14919,6 +15115,10 @@ carry_locals:                       // how many of what wait_held counts are loc
     .space 8
 carry_to:                           // if what is noted next is a `to` for one of those, where in
     .space 8                        //   carry_local_homes its register is. Else 0
+carry_addrs:                        // how many of the addresses in carry_addr_list are in
+    .space 8                        //   registers. wait_forget clears this and the next too
+carry_addr_mask:                    // the registers, a bit each
+    .space 8
 carry_head:                         // where the body begins
     .space 8
 carry_at:                           // the code pointer behind the last thing noted
@@ -14956,6 +15156,23 @@ carry_number:                       // which local each of them is
     .space LOCALS_MAX
 carry_uses:                         // how often it is used
     .space LOCALS_MAX
+// The addresses that its body makes (carry_address), those that take most instructions first
+carry_addr_total:                   // how many
+    .space 8
+carry_addr_want:                    // how many of them are to be in registers...
+    .space 8
+carry_addr_tried:                   // ...and true: that is decided (.Lcl_addresses)
+    .space 8
+carry_only:                         // true: the loop has nothing else to carry
+    .space 8
+carry_step:                         // true: it ends in +LOOP
+    .space 8
+carry_addr_list:
+    .space CARRY_ADDR_LIST * 8
+carry_addr_uses:                    // how many instructions each takes in a round, but one
+    .space CARRY_ADDR_LIST          //   that uses it
+carry_addr_regs:                    // the register of each that is in one
+    .space CARRY_ADDR_LIST
 carry_count:                        // how many things are noted
     .space 8
 carry_items:                        // a primitive's xt and its header, or an item that

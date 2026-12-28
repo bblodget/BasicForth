@@ -410,6 +410,17 @@ array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
     add x10, x10, #0xad0
     str x9, [x10, x11, lsl #3]     // nothing on the stack here either
 
+In a loop with no call and no branch the address is made once, in front of it, and
+stays in a register. This is `0 10 0 do arr i cells + @ + loop` from there on:
+
+    adrp x8, 0x585c000
+    add x8, x8, #0xad0
+    add x11, x27, x28              // back to here
+    ldr x1, [x8, x11, lsl #3]
+    add x20, x20, x1
+    adds x27, x27, #0x1
+    b.vc 0x478dc4
+
 Locals have their frame on the return stack, so each thread has its own. An ordinary
 load from SP reads one. What the word itself has put there with `>r` or `do` is on top of
 the frame, and the compiler adds that to the offset.

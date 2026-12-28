@@ -122,7 +122,9 @@ Some things follow from the way names are found:
   has no name, such as the `add` of `i +`, unless it is a load or a store.
 - **On ARM64 an address takes two instructions,** and the name is beside the one that completes
   it. There may be others between the two. `dis` follows what each register holds from line to
-  line, for this and for the index, as far as the next branch or place where one lands.
+  line, for this and for the index, as far as the next branch or place where one lands. So where a loop has an
+  address in a register, the name is beside the `add` in front of the loop, and the loads and stores in
+  it that use the register have none.
 
 In this loop `i @` loads into a register that is free, and what is added to is in `%r14` all
 along. The last two are `8 +loop`:

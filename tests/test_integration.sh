@@ -13905,8 +13905,8 @@ lsz 'v i cells + 2!'  35 32
 lsz 'i cells +'     14 16
 lsz 'i 1+ ='        22 20
 lsz 'i i !'          8  8
-lsz 'i v !'         11 12
-lsz 'i to u'        11 12
+lsz 'i v !'         11 16        # one more in front of the loop, and one less in it
+lsz 'i to u'        11 16
 lsz 'i +'           10 12
 lsz 'i -'           10 12
 lsz 'i and'         10 12
@@ -15266,6 +15266,26 @@ section "Items Carried Round a Loop"
 wca() { wx "carried: $1" "variable v variable w 9 w ! 5 value u : called 1 drop ; : m ; immediate
 create a 11 , 22 , 33 , 44 , 55 ,
 $2"  "$3"; }
+wca "an array and its sum"           ': t 0 5 0 do a i cells + @ + loop ; t .'                     "165"
+wca "an array that is changed"       ': t 5 0 do a i cells + @ i + a i cells + ! loop ; t a @ . a 32 + @ .'  "11 59"
+wca "an array, with +!"              ': t 5 0 do i a i cells + +! loop ; t a @ . a 32 + @ .'       "11 59"
+wca "an array, a byte at a time"     ': t 0 40 0 do a i + c@ + loop ; t . : u 40 0 do i a i + c! loop ; u a c@ . a 39 + c@ .'  "165 0 39"
+wca "addresses that are not aligned" ': t 5 0 do i a 1+ i 2* + w! loop ; t a c@ . a 1+ w@ . a 9 + w@ . : u 0 3 0 do a 9 + w@ + loop ; u .'  "11 0 4 12"
+wca "two cells at an address"        ': t 0 3 0 do a 2@ + + 1 2 a 2! loop ; t . a 2@ . .'           "39 2 1"
+wca "a variable and a value"         ': t 5 0 do i v +! v @ to u loop ; t v @ . u .'                 "10 10"
+wca "five addresses"                 ': t 0 3 0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + loop ; t .'  "495"
+wca "seven addresses"                ': t 0 3 0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + w @ + v @ - 1 v +! loop ; t . v @ .'  "519 3"
+wca "ten addresses"                  'create b 100 allot : t 3 0 do b b 8 + b 16 + b 24 + b 32 + ! ! drop b 40 + b 48 + b 56 + b 64 + ! ! v w ! loop ;
+: x b - . ; t b 32 + @ x b 16 + @ x b 64 + @ x b 48 + @ x w @ v - .'                              "24 8 56 40 0"
+wca "an address that stays on the stack" ': t 7 3 0 do drop a loop ; t a - . : u 3 0 do nip a swap loop ; 5 6 u . a - .'  "0 6 0"
+wca "an address that is changed"     ': t 0 3 0 do a cell+ i + a - + loop ; t .'                    "27"
+wca "addresses, and items for all registers"  ': t 3 0 do >r >r 1+ swap 1+ swap r> 1+ r> a @ + v @ + u + 1 v +! loop ; 1 2 3 4 t .s'  "<4> 4 5 6 55"
+wca "addresses, and locals"          ': t 0 0 {: p q :} 5 0 do a i cells + @ p + to p p q + to q p v ! loop p q v @ ; t . . .'  "165 385 165"
+wca "an address behind the loop, and two loops"  ': t 0 5 0 do a i cells + @ + loop a @ + 5 0 do a i cells + @ - loop a @ + v @ + ; t .'  "22"
+wca "a loop in a loop, with one array"  ': t 0 3 0 do 5 0 do a i cells + @ + loop a @ + loop ; t .'  "528"
+wca "an address that is a number"    'v constant k : t 0 3 0 do 1 k +! k @ + loop ; t .'             "6"
+wca "a step that is an address"      ': t 0 a 1+ 0 do i + a +loop ; t a = .'                         "-1"
+wca "a loop that goes no further, and the next word"  ': t 0 3 0 do a i cells + @ + loop dup if drop 1 then ; : x a @ ; t . x .'  "1 11"
 wca "one below the top"              ': t 5 0 do swap 1+ swap loop ; 10 20 t . .'                "20 15"
 wca "two that change places"         ': t 5 0 do swap loop ; : u 4 0 do swap loop ; 1 2 t . . 1 2 u . .'  "1 2 2 1"
 wca "three in a circle"              ': t 0 do rot loop ; 1 2 3 1 t . . . 1 2 3 2 t . . . 1 2 3 3 t . . .'  "1 3 2 2 1 3 3 2 1"
@@ -15364,6 +15384,8 @@ wcf "a bad address comes first"      ': t 3 0 do 0 @ drop swap 1+ swap loop ; 1 
 wcf "a bad address comes last"       ': t 3 0 do swap 1+ swap 0 @ drop loop ; 1 t'                "stack underflow 0 0 0 0"
 wcf "a load of a variable comes first" ': t 3 0 do v @ drop swap 1+ swap loop ; 1 t'              "stack underflow 0 0 0 0"
 wcf "a bad store in a later round"   ': t 3 0 do swap 1+ swap 1 v +! i 2 = 0= a and c@ drop loop ; 5 6 t'  "invalid memory address 0 3 0 0"
+wcf "a bad address behind that of a variable"  ': t 3 0 do 1 v +! a i cells + @ i 1 = and @ drop loop ; t'  "invalid memory address 0 1 0 0"
+wcf "one too few, with an array in it"  ': t 3 0 do a i cells + @ xor v ! loop ; 1 t'            "stack underflow 0 1 0 0"
 wcf "no round at all"                ': t 3 3 do swap 1+ swap dup +loop ; t : u ?do rot 1+ -rot loop ; 4 4 u'  "0 0 0 0"
 wcf "just enough"                    ': t 3 0 do 7 v ! swap 1+ swap loop ; 1 2 t . w !'           "2 0 7 4 0"
 wcf "in a comparison"                ': t 3 0 do 7 v ! < 1 swap loop ; 1 t'                       "stack underflow 0 7 0 0"
@@ -15375,7 +15397,7 @@ wcr_round=': round (code-here) 6 - swap ?do i w@ $810F = if i 2 + l@ $FFFFFFFF x
 if 5 rshift $7FFFF and $80000 swap - 1+ . else drop then 4 +loop ;'
 wcr() {  # <body> <x86-64 bytes> <ARM64 instructions>
     local want="$2"; [ $wk_arch = arm64 ] && want="$3"
-    wx "carried, a round of: $1" "true (optimize) ! variable v variable w 5 value u : foo [ ] ; : m ; immediate : md postpone do ; immediate
+    wx "carried, a round of: $1" "true (optimize) ! variable v variable w create a 64 allot 5 value u : foo [ ] ; : m ; immediate : md postpone do ; immediate
 $wcr_round
 : t $1 ; ' t round"  "$want"; }
 # The inner loop of the sieve, with the probe and without, and the one of a matrix product.
@@ -15410,14 +15432,36 @@ wcr '0 do nip i swap loop'                              8       3
 wcr '0 do swap 1+ swap >r r@ r> drop loop'              8       3
 wcr '0 do 4 pick + 5 pick xor swap 1+ swap loop'        14      5
 # The items that drop and >r may find missing are in the queue from the start.
-wcr '0 do swap 1+ swap 7 v ! 2drop drop 1 2 3 loop'     35      9
-wcr '0 do swap 1+ swap 7 v ! 2drop >r r> 1 2 loop'      30      8
+wcr '0 do swap 1+ swap 7 v ! 2drop drop 1 2 3 loop'     35      8
+wcr '0 do swap 1+ swap 7 v ! 2drop >r r> 1 2 loop'      30      7
 wcr '0 do i 1+ +loop'                                   8       4
 wcr '0 do dup 2* swap +loop'                            15      5
-wcr '0 do w @ +loop'                                    10      4
-wcr '0 do v @ + swap 1+ swap loop'                      18      6      # that cannot fault
-wcr '0 do swap 1+ swap u + to u 1 loop'                 31      9
-wcr '2over 2over 0 do 7 v ! swap 1+ swap loop'          19      6      # known in front of the loop
+wcr '0 do w @ +loop'                                    10      3
+wcr '0 do v @ + swap 1+ swap loop'                      18      5      # that cannot fault
+wcr '0 do swap 1+ swap u + to u 1 loop'                 31      7
+wcr '2over 2over 0 do 7 v ! swap 1+ swap loop'          19      5      # known in front of the loop
+# On ARM64 an address is made in front of the loop. There are five at most, and fewer if the
+# items take the registers: then those stay that take the most instructions in a round.
+wcr '0 do a i cells + @ + loop'                                        22      6
+wcr '0 do a i cells + @ i a + c! loop'                                 24      6
+wcr '0 do 1 a i cells + +! loop'                                       17      7
+wcr '0 do i v +! loop'                                                 15      6
+wcr '0 do a 1+ @ + loop'                                               14      4
+wcr '0 do a i 3 + cells + @ + loop'                                    22      6
+wcr '0 do a i + @ + loop'                                              18      6
+wcr '0 do a i cells + 1+ c@ + loop'                                    22      7
+wcr '0 do a 2@ + + loop'                                               24      5
+wcr '0 do dup a + drop a xor loop'                                     11      4
+wcr '0 do a a 8 + a 16 + a 24 + a 32 + ! ! drop loop'                  26      4
+wcr '0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + loop'       89      17
+wcr '0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + v @ + loop' 99      20
+wcr '0 do v @ a @ + a @ + a 8 + @ + a 16 + @ + a 24 + @ + a 32 + @ + + loop' 74      19
+wcr '0 do swap a @ + swap over + 2 pick + v @ + 3 pick + loop'         33      10
+wcr '0 do >r >r 1+ swap 1+ swap r> r> a @ + v @ + loop'                32      9
+wcr '0 do >r >r 1+ swap 1+ swap r> 1+ r> a @ + v @ + u + loop'         46      13
+wcr '0 do v w ! a a 8 + ! a 16 + a 24 + ! a 32 + a 40 + ! loop'          48      9
+wcr '0 do drop a loop'                                                 10      3
+wcr '0 do 1073741824 @ + loop'                                         17      5
 # These are as they were.
 wcr '0 do 7 v ! swap 1+ swap loop'                      29      9
 wcr '0 do 0 @ + swap 1+ swap loop'                      31      10
@@ -15437,7 +15481,7 @@ wcr '0 do foo swap 1+ swap loop'                        23      7
 wcr '0 do 2r@ i 1+ +loop'                               42      10
 wcr '0 do 2>r 2r> swap 1+ swap loop'                    41      13
 wcr '0 do swap 1+ dup >r swap loop'                     23      8
-wcr '0 do 7 v ! drop 5 loop'                            24      7
+wcr '0 do 7 v ! drop 5 loop'                            24      6
 wcr '0 do swap 1+ swap 1 loop'                          32      8
 wcr '0 do swap 1+ swap drop loop'                       19      5
 wcr '0 do
@@ -15631,7 +15675,7 @@ if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  1 "add mul add adds b.vc" 0 1
     lc_round "two that are only read"  '{: a b :} 0 5 0 do a + b xor loop'  2 "add eor adds b.vc" 0 0
     lc_round "one that is only written"  '{: | a :} 5 0 do i to a loop a'  0 "add adds b.vc" 0 1 0,0+1
-    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "adrp ldr-mem mov adds b.vc" 0 2
+    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "ldr-mem mov adds b.vc" 0 2
     lc_round "one that is written before it is read"  '{: | a s :} 5 0 do i 3 * to a a a * s + to s loop a s'  1 "mov add mul mul add adds b.vc" 0 2
     lc_round "fibonacci"  '{: n | a b :} n 0 do a b dup to a + to b loop a'  2 "add mov mov adds b.vc" 0 2 0,1+1
     lc_round "a step from one"  '{: a c :} 0 9 0 do a + c +loop'  2 "add adds b.vc" 0 0
@@ -15665,7 +15709,7 @@ if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "eight that are only written, behind a loop with eight in registers"  '{: a b c d e f g h :} 3 0 do a b to b to a c d to d to c e f to f to e g h to h to g loop 5 0 do i to a i to b i 1+ to c i 2* to d i to e 7 to f i to g i to h loop a'  0 "add add mov add add lsl add add add add adds b.vc" 0 8
     lc_round "eight, and a cell that has a register too"  '{: a b c d e f g h :} 1 2 5 0 do b a to a to b to a to b b a c d to c to d e f to e to f g h to g to h loop + a'  4 "ldr-mem ldr-mem stp-mem ldr-mem ldr-mem stp-mem mov mov mov mov mov adds b.vc" 0 4
     lc_round "four on the stack, and a register for one local of two"  '{: a b :} 1 2 3 4 5 5 0 do drop a v ! b v ! >r >r 1+ swap 1+ swap r> 1+ r> 1+ 3 loop b'  1 "adrp str-mem ldr-mem adrp str-mem add add add add mov adds b.vc" 0 0
-    lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov adrp str-mem ldr-mem ldr-mem adds b.vc" 0 1
+    lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov str-mem ldr-mem ldr-mem adds b.vc" 0 1
     lc_round "two that change places"  '{: a b :} 5 0 do a b to a to b loop a'  2 "mov mov mov adds b.vc" 0 2 0,1+1
     lc_round "a circle of a local and the top"  '{: a :} 5 0 do a swap to a loop a'  1 "mov mov mov adds b.vc" 0 1
     lc_round "a sum for the top, while a local is free"  '{: a :} 0 5 0 do a 1+ 3 xor to a a + loop'  1 "add eor add adds b.vc" 0 1
