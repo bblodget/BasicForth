@@ -2889,6 +2889,14 @@ assert_contains "RESIZE preserves contents" \
 assert_contains "ALLOCATE failure → a-addr 0" \
     ": t 1000000000000000 allocate swap .\" a=\" . 0<> .\" bad=\" . ; t" \
     "a=0 bad=-1"
+# A size within a cell of 2^64 is a failure too: with the header added it would come
+# round to a few bytes, and the caller would be told it had all of them.
+assert_contains "ALLOCATE of -1 bytes fails" \
+    ": t -1 allocate .\" i=\" 0<> . .\" a=\" . -8 allocate .\" i=\" 0<> . .\" a=\" . ; t" \
+    "i=-1 a=0 i=-1 a=0"
+assert_contains "RESIZE to -1 bytes fails and keeps the block" \
+    ": t 16 allocate drop dup 7 swap ! dup -1 resize .\" r=\" 0<> . over = .\" same=\" . dup @ .\" p=\" . free drop ; t" \
+    "r=-1 same=-1 p=7"
 # FREE / RESIZE of a null pointer (e.g. a failed ALLOCATE's result) must not
 # dereference it. FREE reports success (C's free(NULL); lets "free then zero"
 # run twice); RESIZE still reports a non-zero ior.
