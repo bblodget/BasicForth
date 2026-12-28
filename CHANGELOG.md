@@ -53,6 +53,38 @@ architectures.
 - **Results are the same,** and so are the messages and what is stored
   before a fault. With `BASICFORTH_OPTIMIZE=0` locals compile as before.
 
+### Fixed: `allocate` and `resize` refuse a size within a cell of 2^64
+
+`-1 allocate` gave ior 0 and an address: the size and the cell that
+`allocate` keeps in front of a block came round to 7 bytes, which the
+system granted, and the caller was told it had all it asked for.
+`-1 resize` did the same and the block then faulted. Both now give a
+non-zero ior, 12, and `resize` leaves the block as it was.
+
+### Changed: the manual is a short front door
+
+`docs/BasicForth_Manual.md` is 139 lines where it was 1184: how to get
+to a prompt, a first session, how to find things with `help` and
+`tutorial`, and where everything is documented.
+
+- **What it said and no other page did is in the reference pages and
+  the guides now,** under the word it belongs to: what a failing
+  script does, Ctrl-C and Ctrl-D at the prompt, `edit` on a deferred
+  word, what `save` and `reload` do after a `cd`, `read-line` and a
+  CR, the mode of a created file, what a block of the heap is, how
+  `help` pages its output, and more of that kind.
+- **Two things it said were not so,** and are right where they are
+  now: a script that fails exits with status 1 only when its input is
+  not a terminal, and at a terminal goes to the prompt; and an ARM64
+  binary run by name under QEMU needs
+  `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu`.
+- **Three reference pages disagreed and now agree:** a file that is
+  loaded does note a redefinition, on stderr; `edit` takes `$VISUAL`,
+  then `$EDITOR`, then `vi`; and `docs/Shelling_Out.md` no longer
+  calls the binary statically linked.
+- `README.md` no longer says that `edit` recalls a definition onto
+  the prompt or that a `session.fs` is loaded.
+
 ### Changed: a counted loop keeps its locals in registers
 
 A `do` or `?do` loop whose body has no call and no branch in it loads

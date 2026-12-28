@@ -2501,7 +2501,9 @@ parked here so they stay visible without pretending to be queue items.
 
 ## Known Bugs
 
-- [ ] **`allocate` and `resize` take a size within a cell of 2^64.**
+- [x] **`allocate` and `resize` take a size within a cell of 2^64.
+      FIXED 2026-12-27:** such a size is refused with ior 12, and
+      `resize` keeps the block. *As found:*
       Found 2026-12-27 by a docs worker. `-1 allocate` gives ior 0 and
       an address: `cell+` on the size comes round to 7, so a 7-byte
       block is mapped and the caller believes it has 2^64 - 1 bytes.

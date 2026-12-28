@@ -244,7 +244,8 @@ systems), so the heap suits a few large buffers better than many small ones.
 
 ## allocate ( u -- a-addr ior )
 Allocate `u` bytes. On success `a-addr` is the block and `ior` is `0`. A
-request for 0 bytes is refused with a non-zero ior.
+request for 0 bytes is refused with a non-zero ior, and so is one for more
+than the system can give.
 
     16 allocate nip .     \ 0   (ior: success)
 

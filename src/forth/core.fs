@@ -594,10 +594,14 @@ create   (rl-ch) 1 allot                \ 1-byte scratch for each read
 22 constant EINVAL
 
 \ ALLOCATE ( u -- a-addr ior )  reserve u bytes; ior 0 on success. A zero-size
-\ request is rejected with a non-zero ior (no allocation), matching gforth.
+\ request is rejected with a non-zero ior (no allocation), matching gforth. So
+\ is one within a cell of 2^64: with the header it would come round to a few
+\ bytes, which the system would grant. Its ior is 12, ENOMEM, which is what
+\ the system says of any other size it cannot give.
 : allocate ( u -- a-addr ior )
     dup 0= if  drop 0 EINVAL exit  then   \ reject 0 bytes; nothing mapped
-    cell+ dup (mmap-anon)             ( total addr )  \ map header + payload
+    cell+ dup cell u< if  drop 0 12 exit  then        \ u + header wrapped
+    dup (mmap-anon)                   ( total addr )  \ map header + payload
     dup 0< if  nip negate 0 swap exit  then           ( 0 errno )  \ mmap failed
     tuck !                            ( base )  \ stash total length in header
     cell+ 0 ;                         ( a-addr 0 )
