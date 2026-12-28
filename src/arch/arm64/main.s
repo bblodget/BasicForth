@@ -202,15 +202,11 @@ _start:
     TLS_ADDR X9, is_repl
     MOV X10, #1
     STR X10, [X9]                   // this is the REPL thread; workers get 0
-    ADR X10, locals_stack_top       // LP = lp0 (no frames)
-    TLS_ADDR X9, lp
-    STR X10, [X9]
-    TLS_ADDR X9, lp0
-    STR X10, [X9]
     BL regions_init
     ADRP X21, code_base             // where the next code goes
     LDR X21, [X21, :lo12:code_base]
-    ADR X22, dict_fill              // LATEST (head of the built-in dictionary chain)
+    ADR X22, dict_fill              // LATEST (the newest of the built-in words)
+    BL chains_init                  // and the chains FIND walks
 
     // Initialize saved state for error recovery
     BL dict_anchor_save
@@ -929,16 +925,12 @@ dict_full:                          // no room for a header
 .Ldf_report:
     BL platform_write
 
-    // Reset return stack, data stack and locals stack
+    // Reset return stack and data stack
     ADR X9, rp0
     LDR X9, [X9]
     MOV SP, X9
     TLS_ADDR X9, sp0
     LDR X19, [X9]
-    TLS_ADDR X9, lp0
-    LDR X10, [X9]
-    TLS_ADDR X9, lp
-    STR X10, [X9]
     // UNCONDITIONAL, above the STATE test below: we are going to repl_loop
     // either way, and neither of these is tied to being mid-definition.
     // in_load is not about compiling at all, and `[` makes STATE 0 *inside* an

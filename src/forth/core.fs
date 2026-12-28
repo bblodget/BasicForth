@@ -14,6 +14,9 @@
 -1 constant TRUE
 0 constant FALSE
 
+\ The size of a cell in bytes. Not in the standard; Gforth has it.
+8 constant CELL
+
 \ Arithmetic helpers
 : MOD   /mod drop ;
 : /     /mod nip ;
@@ -591,10 +594,14 @@ create   (rl-ch) 1 allot                \ 1-byte scratch for each read
 22 constant EINVAL
 
 \ ALLOCATE ( u -- a-addr ior )  reserve u bytes; ior 0 on success. A zero-size
-\ request is rejected with a non-zero ior (no allocation), matching gforth.
+\ request is rejected with a non-zero ior (no allocation), matching gforth. So
+\ is one within a cell of 2^64: with the header it would come round to a few
+\ bytes, which the system would grant. Its ior is 12, ENOMEM, which is what
+\ the system says of any other size it cannot give.
 : allocate ( u -- a-addr ior )
     dup 0= if  drop 0 EINVAL exit  then   \ reject 0 bytes; nothing mapped
-    cell+ dup (mmap-anon)             ( total addr )  \ map header + payload
+    cell+ dup cell u< if  drop 0 12 exit  then        \ u + header wrapped
+    dup (mmap-anon)                   ( total addr )  \ map header + payload
     dup 0< if  nip negate 0 swap exit  then           ( 0 errno )  \ mmap failed
     tuck !                            ( base )  \ stash total length in header
     cell+ 0 ;                         ( a-addr 0 )
@@ -750,7 +757,7 @@ create (dir-rec) 3 cells allot          \ scratch: one record being built
     (dir-rec) 3 cells (dir) (buf-append) ;  \ append the 24-byte record
 
 \ (dir-add-group): index EVERY word newly defined in this group, not just the
-\ last. Walk the dictionary link chain (link is the first cell of each header)
+\ last. Walk the list of the dictionary (link is the first cell of each header)
 \ from the new LATEST back to the group's baseline, adding a SEE record — sharing
 \ this group's log span — for each new header. Without this, a line that defines
 \ several words (": a ;  : b ;") would index only the final one, so SEE would
@@ -2835,8 +2842,8 @@ defer (step-val?)                          \ ( a u -- n true | false ) value-nam
 \ ===== .MODULE : the words in your module =====
 \ WORDS dumps the whole dictionary (~330 built-ins); .MODULE shows just what YOU
 \ added on top of core.fs — your module — the BASIC "LIST": "what have I built?".
-\ It walks the dictionary chain (newest-first: link at offset 0, flags+len at
-\ offset 8 with the length in the low 5 bits, name at offset 9) from LATEST back
+\ It walks the dictionary list (newest-first: link at offset 0, flags+len at
+\ offset 8 with the length in the low 5 bits, name at offset 10) from LATEST back
 \ to (sw-mark) — the dictionary head captured when core.fs finished loading.
 \
 \ A word past that mark is yours if you typed it or if it is in the module's own
@@ -3061,16 +3068,7 @@ variable (uh-xt)  variable (uh-off)  variable (uh-len)  variable (uh-srcid)
 \ uninitialized / bound to a named word / set by a logged assignment line.
 
 : (nt-by-name) ( c-addr u -- nt true | false )   \ in-force header for a name
-    (latest@)
-    begin dup while                          ( c-addr u nt )
-        dup 8 + c@ 64 and 0= if              \ skip hidden entries
-            dup (sw-name)  4 pick 4 pick (ci=) if
-                nip nip  true exit
-            then
-        then
-        @
-    repeat
-    drop 2drop  false ;
+    (find-nt)  dup if  true  then ;
 
 \ (step-val?) real body: fetch a VALUE's contents by name, for the optional
 \ step argument of tutorial/step. Only type-2 (value) words execute — a value
@@ -3979,6 +3977,9 @@ variable (ldg-a)  variable (ldg-u)          \ the name being looked for
 \ resolves a local before it consults the dictionary, and open-codes the read
 \ (compile_local_fetch in core.s), so a reference costs a load rather than a
 \ call. That is the whole reason locals are worth having -- see docs/Locals.md.
+\
+\ {: is one of the (waits) words: what waits in front of it is what (lframe,)
+\ takes its arguments from.
 
 \ Is this name already a word? `find` is asymmetric -- a hit REPLACES the name
 \ with ( xt flag ), a miss KEEPS it -- so the two arms clean up differently.
@@ -4014,13 +4015,9 @@ variable (loc-args)
 \ counts, because both are known now, while {: is running and the user's
 \ definition is being compiled.
 \
-\ This used to POSTPONE a `0` push per uninitialized local and then
-\ `n (lframe)`, so a frame cost two LITERALs plus one per val, each of them the
-\ engine's most expensive dispatch (10.6 ns on a Pi 400 -- see docs/Locals.md).
-\ (lframe,) writes the zeros straight into the val slots instead, so they cost
-\ a store each rather than a push and a copy. The standard says such locals are
-\ merely uninitialized; zeroing them turns "whatever was there" into something
-\ you can rely on, and now it is cheaper than not doing it.
+\ (lframe,) writes a zero into the place of each local behind the `|`. The
+\ standard says such locals are merely uninitialized; zeroing them turns
+\ "whatever was there" into something you can rely on, at a store each.
 : (loc-frame!) ( -- )
     (loc-args) @ dup 0< if  drop (loc-count)  then   ( nargs )
     (loc-count) (lframe,) ;
@@ -4043,8 +4040,8 @@ variable (loc-args)
         ." {: only inside a definition" cr abort  then
     \ The compile-time stack must be EMPTY. The frame is built where {: appears
     \ but released once at `;`, so a {: inside a branch releases a frame that an
-    \ untaken call never built -- LP drifted 8 bytes per call toward the guard
-    \ page, in silence. Inside a loop it is the reverse: a frame per iteration,
+    \ untaken call never built, and the return address is then not where `;`
+    \ looks for it. Inside a loop it is the reverse: a frame per iteration,
     \ released once. A CLOSED structure before it is fine: the build is still
     \ unconditional and still happens once.
     \
@@ -4057,7 +4054,7 @@ variable (loc-args)
         ." {: needs an empty compile-time stack: close any if/begin/do/case"
         ."  first, and leave nothing behind in [ ]" cr abort  then
     \ ...and only once. A second {: builds a second frame while `;` still
-    \ releases one, which leaked 8 bytes of LP per call just as quietly.
+    \ releases one, so the word would not return to its caller.
     (loc-count) if
         ." {: already declared in this definition" cr abort  then
     -1 (loc-args) !                             \ no `|` seen yet
@@ -4079,7 +4076,7 @@ variable (loc-args)
                 ." {: needs a name of 31 characters or fewer, and at most "
                 (loc-max) . ." locals" cr abort  then
         then
-    again ; immediate
+    again ; immediate (waits)
 
 : include ( "name" -- )
     parse-word dup 0= if  2drop ." usage: include <file>" cr exit  then

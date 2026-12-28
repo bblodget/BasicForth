@@ -10,9 +10,9 @@
 \ Alone, `basicforth tests/bench/dictsize.fs` measures core.fs.
 \
 \ It prints numbers of bytes, for each region all that is in use there. The
-\ headers (link, flags, name, code pointer, code length, source, and behind that of a
-\ short word, or one with a short does>, what it is made of). The data
-\ (records, bodies, buffers, anything allotted). In the code region: the code
+\ headers (chain link, link, flags, name, code pointer, code length, source, and
+\ behind that of a short word, or one with a short does>, what it is made of). The
+\ data (records, bodies, buffers, anything allotted). In the code region: the code
 \ (each word's code length), what is between (the cell in front of the code of
 \ a constant, a variable and their kin, and what brings the next word to a
 \ multiple of 16) and their total. The last number is the text of the strings
@@ -37,7 +37,7 @@ variable (dsz-hdr)  variable (dsz-code)  variable (dsz-n)
 : (dsz-walk) ( nt -- )
     begin  dup (dsz-cp) 8 + l@ dup  while   ( nt len )
         (dsz-code) +!  1 (dsz-n) +!
-        dup (dsz-cp) 24 + over - (dsz-hdr) +!   \ the header ends 24 past there
+        dup (dsz-cp) 32 + over - (dsz-hdr) +!   \ 24 past there, and the chain link
         dup (dsz-body) (dsz-hdr) +!
         @
     repeat 2drop ;

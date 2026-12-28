@@ -289,8 +289,8 @@ carry no such limit and run in parallel freely.
     `fcp`); and a `drop` followed by a push, as a phrase rule.
 
 - [ ] **`[ENGINE]` Still called, and short.** `base`, `>in` and `state`
-      push the address of a variable and could compile as one. `?dup`
-      has a branch. `1 of` pushes the 1 and copies `over` before it
+      push the address of a variable and could compile as one. (`?dup`
+      was one of these until 2026-12-28: the small batch.) `1 of` pushes the 1 and copies `over` before it
       compares, as `1 over = if drop` does; comparing with the known
       number directly would be shorter.
   - **Done 2026-12-24: a short colon word is compiled in place of a
@@ -514,8 +514,9 @@ carry no such limit and run in parallel freely.
     - No test covers Ctrl-C or a full code space while `>r` holds an
       item, and on ARM64 three guards in `cell_take_back` are in no
       test: no case was found that needs them.
-    - Left as boundaries: `?dup`, since how many items it leaves is not
-      known when compiling, and `2>r 2r> 2r@`, not tried.
+    - Left as boundaries: `2>r 2r> 2r@`, not tried. `?dup` was left
+      too, since how many items it leaves is not known when compiling;
+      done 2026-12-28 in the small batch.
     - `fib` has the same instructions as before on both and measured
       3 ms faster on the laptop and 2 ms slower on the Pi. Where its
       code sits was not looked into.
@@ -531,6 +532,322 @@ carry no such limit and run in parallel freely.
       (79136 now) and 69232 on ARM64 (73692).
     - The hot words of `matrix`, `mandel`, `fib` and `bubble` are at
       the instruction counts of their kernels after step 2.
+  - **Seen 2026-12-26 in `dis` while testing v0.31.0.** The first and
+    the third were built on 2026-12-28 in the small batch, and so was
+    the address of `arr` in the second; the probe in a loop is open.
+    - `10 0 do` compiles the compare and the branch that skip an empty
+      loop though both bounds are numbers: two instructions on the way
+      in, none in a pass. With two known bounds the compiler can decide
+      it, and can load the loop's two registers with their values
+      directly.
+    - A probe inside a loop runs on every pass: in
+      `: sum 0 10 0 do arr i cells + @ + loop ;` the probe of `+` is
+      one of the six instructions of a pass on x86-64 and of the eight
+      on ARM64, where the two that make the address of `arr` are in
+      the pass as well.
+    - On ARM64 `: mix >r 1+ r> + ;` keeps its frame (`stp` and `ldp`)
+      though the item `>r` holds is never pushed and nothing is called.
+      Why was not looked into.
+  - **Profiled 2026-12-26 on both machines** (`perf`, samples given to
+    words by their headers and to instructions by `dis`), on the code of
+    v0.31.0.
+    - The sieve: about half the samples are in the inner loop
+      `do 0 i c! dup +loop`, 8 instructions a pass on x86-64 and 6 on
+      ARM64. `dup` is written to the stack and `+loop` reads it back.
+    - `matrix`: 84% in the loop of `innerproduct`. Four of its 13
+      instructions load two addresses from the stack and store them
+      back.
+    - `fib`: 97% in `fib`, which is calls and what they pass.
+    - `bubble`: 94% to 96% in a loop of 9 instructions with no stack
+      item in it.
+    - `mandel`: 95% in `escaped?`, `step` and `iterations`.
+    - `cd16sim`: no word above 15%; a quarter of the laptop's samples
+      are in the `:noname` words behind its deferred words.
+    - `fcp`: no word above 11%. `?dup` is called (1.2% and 1.7%) and
+      ends a block in `gencapslider`. (Not since 2026-12-28.)
+    - `find` is 1.4% to 6.4% of a run on the laptop and 1.3% to 4.0% on
+      the Pi. The bench takes loading off, so its times do not have it.
+    - **Timed and left:** `INLINE_MAX` at 16 where it is 8. `mandel`
+      1.05, `fcp` 1.01, `cd16sim` 0.94, and the sieve and `matrix`,
+      which have no short word in their loops, 1.13 and 1.22: where the
+      code sits moved them more than the change did.
+    - Adding the constant `cell` to `core.fs` moved `fib` on the laptop
+      from 17.0 ms to 20.3 and `mandel` from 3.7 to 3.1, with the same
+      instructions.
+  - **Next, agreed 2026-12-26, in this order:**
+    1. **Items in registers across a loop's branch back.** Done on both
+       architectures, 2026-12-26 (`docs/Compiler.md`, "Items Carried
+       Round a Loop"). The sieve runs in 0.87 of its time on the laptop
+       and 0.75 on the Pi, `matrix` in 0.70 and 0.45; the kernels
+       (branch `scratch/carried-kernels`) said 0.76 and 0.81, and 0.78
+       and 0.53. Left open:
+       - Two guards have no test and are argued, not proven, to be out
+         of any program's reach: the second of the two depth
+         comparisons at the loop's end, and the code-pointer comparison
+         in `carry_loop`. On ARM64 the clear of `lay_cell_at` at the
+         head is a third.
+       - The two Ctrl-C tests were not run against a broken build.
+       - `dup +loop` on a data stack that is exactly full no longer
+         overflows; reasoned from the code, not tested.
+       - When two results change places in a round (`over + swap`),
+         three `mov`s stay in it.
+       - `begin` loops carry nothing.
+    2. **The hashed dictionary.** Done on both architectures,
+       2026-12-26 (`docs/Dictionary.md`, "The Chains"). Start-up went
+       from 11.6 ms to 2.2 on the laptop and from 52 to 7.1 on the Pi;
+       "Dictionary lookup is most of load time", below, has the table.
+       Left open:
+       - Done 2026-12-28 in the small batch, as described here.
+         On ARM64 `>r` writes 8 of its 16 bytes, so a word that leaves
+         an item on the return stack returns to what the other 8 held.
+         The tests expect a fault there, and got one only because of
+         what the old `find` had left on the stack. `forth_find` now
+         stores zeros there on purpose. Cleaner: `>r` stores a zero in
+         the other half (`stp` in place of `str`, one instruction
+         either way), and `forth_find` drops its zeros. It changes
+         compiled code, so it goes with the small batch.
+       - A Ctrl-C in the middle of a rollback to a `marker` can leave
+         words in `words` that `find` does not find. Reasoned from the
+         code, not tested.
+       - A header goes into its chain with a store-release on ARM64,
+         but `;` clears HIDDEN with a plain store. A worker thread
+         could in theory find a word before its code is visible. Not
+         tested.
+       - `bubble` on the laptop ran in 13.3 ms after the step and 11.2
+         before, with the same instructions 112 bytes lower. With one
+         empty word defined in front of it, it ran as before.
+    3. **Locals in the register model.** Added 2026-12-26. Timed on the
+       laptop that day with the pair from `tutorial Locals`, 100 million
+       calls each: `f-locals` 325 ms, `f-juggle` 127 ms; with
+       `BASICFORTH_OPTIMIZE=0`, 487 and 698. The gates were running at
+       the same time, so the figures are rough. `f-juggle` is 7
+       instructions and `f-locals` about 30: each reference loads the
+       locals pointer from thread-local storage again and pushes the
+       value through memory, and the frame is built and released by
+       hand. The idea: load the locals pointer once in a block, and let
+       a reference be an item whose value is the memory at that pointer
+       plus an offset, with no push. Not built or timed. No program in
+       the benchmark suite uses locals, so it needs a row of its own
+       (`tests/bench-locals.fs` has the parts). `tutorial Locals` says
+       juggling costs "about a nanosecond" less a call: measure on a
+       quiet machine and correct it.
+       **Kernels, 2026-12-26** (branch `scratch/locals-kernels`,
+       `scratch/locals/RESULTS.md`), as ratios to today's code, laptop
+       and Pi. Three words: `f-locals`, `sumsq` (a local that a loop
+       writes each round) and `twice` (two calls between references).
+
+       | | f-locals | sumsq | twice |
+       |---|---|---|---|
+       | Pointer loaded once in a block | 0.74, 0.51 | 1.42 or 0.28, 0.56 or 0.68 | 0.81, 0.82 |
+       | Locals in registers, no frame | 0.54, 0.23 | 0.30, 0.30 | |
+       | Frame on the return stack | 0.54, 0.34 | 0.28, 0.68 | 0.69, 0.55 |
+
+       `f-juggle` is 0.53 and 0.30 of `f-locals` today. The two figures
+       for `sumsq` are the pointer loaded each round and once in front
+       of the loop; the 1.42 on the laptop is not explained.
+       **Plan agreed that day, in three steps:**
+       1. A local is a register item inside a block: the pointer is
+          loaded once in a block, a reference is no push, and `to`
+          stores from where the item is. Done on both architectures,
+          2026-12-26 (`docs/Compiler.md`, "Locals"). On the laptop,
+          a call of `f-locals` went from 3.2 ns to 2.0, of `sumsq`
+          from 90 ns to 47 and of `twice` from 4.3 to 3.7; `f-juggle`
+          is 1.5. On the Pi, from 19.9 ns to 11.7, from 584 to 399 and
+          from 29.7 to 25.4; `f-juggle` is 5.9. The kernel's 1.42 was the add taking the local as a
+          memory operand in front of the store to the same cell; a
+          reference is always a load of its own. Left open:
+          - Five guards in the new code were caught by no test when
+            broken on purpose. One was redundant and is gone. Three
+            are kept and argued to be covered elsewhere: the clear of
+            `carry_on` in `local_begin`, the clear of the pointer in
+            `wait_forget`, a check in `lay_late`. The fifth, counting
+            the pointer's register in `wait_ready`, is believed needed
+            and not shown to be.
+          - Each arm of an `if`, and the code after a call, loads the
+            pointer again, and a loop loads it once a round.
+          - On ARM64 six guards were caught by no test when broken:
+            the count of the pointer's register in `wait_ready`, the
+            clear of `carry_on` and the `wait_room` in `local_begin`,
+            forgetting an old pointer in `local_frame`, and the clears
+            of `local_reg` in `wait_forget` and `TAIL_RESET`. All are
+            kept, each with a reason that is argued and not shown.
+          - On ARM64 two loads of locals side by side are not paired
+            into an `ldp`, for fear of a slow load of two cells that
+            two stores wrote. Not measured.
+          - The sentence in `tutorial Locals` waits for the other two
+            steps. The gap is 0.5 ns a call on the laptop and 5.8 on
+            the Pi.
+       2. A counted loop carries locals in registers, as it carries
+          stack items. Done on both architectures, 2026-12-27
+          (`docs/Compiler.md`). A round of `sumsq` is five
+          instructions, was seven on x86-64 and nine on ARM64, and
+          touches no memory. On the laptop 1000 rounds take 0.65 of the
+          time; 100 rounds take 0.60 or 0.97 by where the code lies. On
+          the Pi both take about half, at every position tried. Left
+          open:
+          - Why the position matters: a loop with the sum on the stack
+            and no locals shows the same two speeds. Aligning loop
+            heads was not tried.
+          - Five guards were caught by no test when broken: the room
+            check in `to`, a free register in `carry_enter` and in
+            `carry_settle`, the result of `carry_settle`, and the check
+            that the pointer's register is the same at the end.
+          - `+to` in the body rules the loop out, since it runs
+            `evaluate`.
+          - On ARM64 eight guards were caught by no test: `TAIL_RESET`
+            clearing `carry_locals`, `carry_to` for a local in the
+            frame, `wait_room` in `to`, `carry_enter` telling of too
+            few registers, the answer of `carry_settle`, the pointer
+            check at the end, and two of step 25 (`carry_back` failing,
+            `lay_cell_at` at the head).
+          - On ARM64 `i 1+ dup to c +loop` works the index out twice.
+          - After a fault or a caught Ctrl-C in such a loop the released
+            frame holds the locals of before the loop. The random cases
+            no longer compare the frame for a fault inside a loop.
+       3. No frame when the code from `{:` to `;` is one block: no
+          call, no branch, no `+to`. Done on both architectures,
+          2026-12-27 (`docs/Compiler.md`, "Locals Without a Frame").
+          `f-locals` is 7 instructions on x86-64, was 20, and 8 on
+          ARM64, was 21; `f-juggle` is 8 and 10. On the laptop 100
+          million calls take 0.16 s, took 0.20, and juggled 0.16. On
+          the Pi 30 million take 0.16 s, took 0.35, and juggled 0.18.
+          `tutorial Locals` says so now. Left open:
+          - A copied primitive such as `/` ends the block, so
+            `{: a b c :} a b / c +` keeps its frame.
+          - A word with a loop keeps its frame, and so does one whose
+            only call is its last word.
+          - A word without a frame is still not copied into its
+            callers: `{:` ends the list a short word is kept in.
+          - A definition typed over several lines at the prompt keeps
+            its frame.
+          - On x86-64 two guards were caught by no test when broken,
+            both older than this step: the clear of `carry_on` in
+            `TAIL_FLOW` and in `wait_forget`. The `DEPTH_MARK` in
+            `whole_end` is caught only by the random cases.
+          - On ARM64 three were caught by no test: `whole_back`
+            clearing `wait_direct`, and `whole_end` keeping X1, and
+            X23 and X24.
+          - On ARM64 `whole_keep` keeps two instructions in front of
+            `{:` and `whole_back` puts them back, since writing out
+            can change them. x86-64 keeps none: the worker saw nothing
+            there that changes code in front of `{:`, and 840,000
+            random cases found no wrong one, but it is not proven.
+          - After a fault in such a word the memory under the locals
+            pointer does not hold its locals. The random cases do not
+            compare it there.
+          - A locals row for the benchmark suite is still to add
+            (`tests/bench-locals.fs` has the parts).
+       4. The frame moves from the locals stack to the return stack.
+          Decided 2026-12-27, to be planned as its own step after
+          step 3. It matters to a word that keeps a frame: one with a
+          call or a branch. The `twice` kernel ran at 0.69 of the
+          original on the laptop and 0.55 on the Pi, against 0.81 and
+          0.82 after step 1. The locals stack (16 KB a thread), its
+          guard pages, its pointer and its place in the frame of
+          `catch` go; `throw` unwinds the frame with the return stack.
+          An unmatched `r>` or `r@` in a word with locals then gets a
+          local: the standard does not let a program depend on `r>`
+          reaching the return address. The compiler has to know the
+          depth of the return stack at each reference, through `>r`
+          and nested `do`, with optimizations on and off. On ARM64 a
+          frame is a multiple of 16 bytes.
+          Plan agreed 2026-12-27, in three merges: (1) x86-64, the
+          count and the frame, done 2026-12-27; (2) ARM64, the same, done
+          2026-12-27; (3) on
+          both, the locals stack, its guard pages, its pointer, the
+          place in the frame of `catch` and the test words `(lp@)`,
+          `(lframe)` and the others go, and the unwind tests and
+          `docs/Locals.md` are rewritten.
+          Decided with it, each a refusal while compiling and only in
+          a word with locals: two paths that meet with different
+          counts of `>r` (a path that ends in `exit` does not count);
+          `{:` while a `>r` is still held; an `r>` or `r@` with
+          nothing of the word's own there, and `;` or `exit` with
+          something still there. The return stack of a worker thread
+          goes from 64 KB to 80 KB. A called word that changes the
+          return stack of its caller cannot be seen and breaks the
+          locals of the caller: for the docs and the changelog.
+          Merge 1, x86-64: on the laptop `twice` takes 0.32 s for
+          100 million calls where it took 0.40, and `f-locals` with a
+          `[ ]` 0.17 where it took 0.30. The engine grew by 272
+          bytes. Left open by it:
+          - Not seen or not refused: code laid down with `(code,)`;
+            `j` with too few loops open; an item on top of the pair
+            of the loop at `unloop`; `r>` past the pair of a loop
+            when more than 32 loops are open; `{: :}` with no names.
+          - Nothing is checked in code that no path reaches.
+          - Unequal paths in front of `{:` are refused at `{:` even if
+            a later join agrees again.
+          - The low byte 2 marks the tag of a `begin` now, so a stray
+            number such as 1026 left by `[ ]` passes the tag check.
+          - Two of the worker's 62 breaks were caught by no test: the
+            count restored when a carried loop is undone
+            (`.Lcl_undo`), and the bound of 32 in `rs_check`.
+          - A frame is stored and then loaded again where the first
+            reference follows `{:` (`mov %r14,(%rsp)`, `mov
+            (%rsp),%r14`), as it was with the locals stack.
+          - The count has 16 bits and is kept within 28672 cells
+            (`RS_MAX`, `rs_step`), and the count of `unloop`s stays at
+            255: both came round before, found by the review at the
+            end of the session. ARM64 needs the same bound.
+          Merge 2, ARM64: on the Pi `twice` takes 0.55 s for 30
+          million calls where it took 0.77, and `f-locals` with a
+          `[ ]` 0.27 where it took 0.42. `twice` is 23 instructions
+          where it was 31. The engine grew by 1048 bytes. A branch
+          forward has its note in the whole instruction until it is
+          patched (`rs_put`, `rs_take`), and the count is in slots of
+          16 bytes. Left open by it:
+          - Five of the worker's 104 breaks were caught by no test:
+            the bound of 32 in `rs_check`; the `unloop`s having to
+            agree where paths meet; the test of the instruction in
+            `local_put`; `rs_note` restored in `.Lcl_undo`; the
+            address of a far load in X10.
+          - 44 of 42,000 random definitions have no frame now that had
+            one: the pointer no longer takes a register.
+          - A frame is stored and then loaded again where the first
+            reference follows `{:`, as on x86-64.
+          Merge 3, done 2026-12-27: the locals stack, its guard
+          pages, `lp` and `lp0`, the slot in the frame of `catch` and
+          the seven words that built a frame by hand are gone, on both
+          architectures. Compiled code is the same, instruction for
+          instruction, in 14,037 generated definitions, the core and
+          nine libraries. The tests of every way out of a word with
+          a frame ask where the return stack is (`tests/rstack.fs`).
+          The frame of `catch` is two cells shorter on x86-64 and has
+          a spare cell on ARM64; a worker's context is 56 bytes. What
+          earlier notes in this file say of a locals pointer, of
+          `(lframe)` and of timings "in docs/Locals.md" is history:
+          that page describes the design as it is now.
+    4. **A small batch:** `?dup` in a block, `do` with two known bounds,
+       the frame of `mix` on ARM64, the address of an array made once
+       for a loop on ARM64, `>r` on ARM64 storing a zero in the half it
+       does not use (item 2).
+       **Done 2026-12-28,** all five, in one branch.
+       - **What it gave.** `?dup if` for 300M rounds: 0.41 s to 0.13
+         on the laptop, 1.93 to 1.09 on the Pi; `?dup 0= if` 0.35 to
+         0.13 and 1.92 to 0.97; `?dup` by itself 0.32 to 0.25 and 1.17
+         to 1.01. The sum of an array on the Pi, 200M rounds: 0.30 to
+         0.23. The known bounds, the frame of `mix` and the zero of
+         `>r` make the code shorter and gave no time that could be
+         measured on either machine.
+       - **Checked on both machines:** the gates; 51,000 random
+         definitions with `?dup`, known bounds, variables and arrays
+         in loops, the same on the build before, on this one, and on
+         this one with the optimizations off; the return-stack idioms
+         (`r> >r`, `r> drop`, `5 >r ;`) on the Pi.
+       - **Left over.** Five breaks the tests do not catch: `?dup`
+         clearing `carry_on`; the `drop` of `?dup 0= if` settling when
+         a program compiles it; `tail_join` behind `?dup if`; eight
+         addresses allowed in place of five; and `rs_below` with a
+         lost count. The tree at the fourth commit was never built by
+         itself. A loop whose rounds each take more off the return
+         stack than they put there can run a `>r` that writes its
+         zero over a slot the word took earlier: no program is known
+         that does. On x86-64 `dis` does not name an address that is
+         a loop's bound. A Ctrl-C in these loops was tried by hand
+         and is in no test. On the laptop one kernel (`3 mix drop` in
+         a loop) is 20% slower with the same instructions three bytes
+         further on: where code sits, as above.
   - The idea came from a talk at SVFIG, November 2026, on Machine
     Forth for RISC-V, sent by the papers session on 2026-12-23; static
     stack caching, as in the 2005 paper by Ertl and Gregg.
@@ -1625,8 +1942,10 @@ carry no such limit and run in parallel freely.
       library from different paths gives a line per word. Private
       `(parenthesized)` names are not exempt, on purpose.
 
-- [ ] **`[ENGINE]` Dictionary lookup is most of load time.** Not scheduled;
-      measured 2026-12-14 to answer whether a name filter was worth building.
+- [x] **`[ENGINE]` Dictionary lookup is most of load time.** DONE
+      2026-12-26, both architectures: the hashed dictionary. The table
+      of that day, measured again after it, is at the end of this item.
+      Measured 2026-12-14 to answer whether a name filter was worth building.
       Method: two scratch engines, one repeating every `find` walk that misses
       and one repeating every walk that hits, so the added time is what those
       walks cost. Min wall time, ms:
@@ -1651,6 +1970,41 @@ carry no such limit and run in parallel freely.
       `words` order and newest-first shadowing all have to survive it.
       Done when (either): the table above is re-measured and the gain is
       stated, on both machines.
+
+      **Measured again 2026-12-26** on `staging` with `perf`: wall time,
+      mean of 10 runs, and the share of user-mode cycles in `forth_find`.
+
+      | Run                       | Laptop  | in `find` | Pi 400 | in `find` |
+      |---------------------------|---------|-----------|--------|-----------|
+      | boot                      | 11.7 ms | 91%       | 53 ms  | 90%       |
+      | boot + all 16 libraries   | 60 ms   | 91%       | 290 ms | 89%       |
+      | boot + the two font files | 30 ms   | 95%       | 139 ms | 95%       |
+
+      **Built that day:** 256 chains, newest first, by a hash of the
+      case-folded name. The chain link is in front of each header, 8
+      more bytes a word, so every offset `core.fs` reads stays where it
+      is. The old list stays for `words`, `marker` and whatever walks
+      all words; every lookup by name uses the chains. A rollback
+      (`marker`, the end of a session, a definition given up) trims the
+      chains. Hidden entries, shadowing, case-insensitive lookup and
+      `words` order did not change. A wordlist would later get chains
+      of its own, through the one pointer everything reaches them by.
+
+      **Measured after it,** the same way, three sets on each machine:
+
+      | Run                       | Laptop | in lookup | Pi 400  | in lookup |
+      |---------------------------|--------|-----------|---------|-----------|
+      | boot                      | 2.2 ms | about 29% | 7.1 ms  | about 15% |
+      | boot + all 16 libraries   | 4.4 ms | about 26% | 28 ms   | about 18% |
+      | boot + the two font files | 2.6 ms | not read  | 9.0 ms  | about 33% |
+
+      The same day's runs of `staging` before it gave 11.6, 55 and 27.7
+      ms on the laptop and 52, 290 and 140 on the Pi. The shares add
+      `forth_find`, `name_lookup` and `name_chain`; the runs are short
+      now and a profile has few samples, so they are rough, and the
+      laptop's profile of the fonts had too few to read. A chain holds
+      4 headers on average after boot and 10 at most; with all
+      libraries 8 and 15.
 
 - [x] **`[ENGINE]` Propagate errors out of `EVALUATE`.** DONE 2026-08-16,
       both arches, all eight suite runs green. Mechanism: a `THROW` of `-260`,
@@ -1918,13 +2272,34 @@ parked here so they stay visible without pretending to be queue items.
   - Smaller: `/proc/self/exe` has no equivalent path, libraries are
     `.dylib`, SDL wants its window on the main thread. `X18`, which Apple
     reserves, is not used anywhere in the ARM64 source.
-  - It needs a Mac to test on; qemu on Linux cannot run a macOS program.
+  - It needs a Mac to test on; qemu on Linux cannot run a macOS program
+    by itself. PureDarwin in QEMU could stand in for the first stage,
+    see below.
+
+  **PureDarwin, read 2026-12-27, not tried.** Its site
+  (puredarwin.org) says: release 2026.12.1 of December 18, 2026, the
+  first line of releases in about eight years, built on Darwin 25.5,
+  the kernel behind macOS 26.5; x86-64 images that run in QEMU, and an
+  arm64 image for QEMU's virt machine that boots to a shell on the
+  serial console; zsh, dyld, sshd, and clang running in the guest;
+  started through Nix (`nix run .#vm`, `.#kvm`, `.#arm64-virt`). It
+  calls itself experimental.
+  - What it could test on the laptop: the Mach-O build, a Darwin
+    platform layer that calls the system library, the terminal and
+    memory mapping, on x86-64 under KVM and on arm64 emulated.
+  - What it would leave open: whether a QEMU arm64 guest enforces the
+    rule against writable and executable memory and the code signing
+    that macOS on Apple hardware does (the site does not say); SDL3,
+    sound and graphics (Foundation and AppKit are listed as partial).
+  - It needs Nix installed on the laptop: Brandon's to decide when the
+    port is planned.
 
   The order, if it leaves research: (1) split code from data on Linux,
   where `mprotect` can enforce the same rule and the gates already run;
-  (2) build and run the suites on GitHub's ARM64 Mac runners, free for a
-  public repo; (3) hardware only when the port needs daily debugging: a
-  borrowed Mac first, then perhaps a used Mac mini.
+  (2) perhaps a first build under PureDarwin in QEMU; (3) build and run
+  the suites on GitHub's ARM64 Mac runners, free for a public repo;
+  (4) hardware only when the port needs daily debugging: a borrowed Mac
+  first, then perhaps a used Mac mini.
 
   Step 1 pays on Linux whether or not a Mac ever follows:
   - *Speed.* A store into a cell in the same cache line as code that just
@@ -2022,6 +2397,19 @@ parked here so they stay visible without pretending to be queue items.
       off-screen grid drawn to the screen once per frame makes a small
       sprite display, moving by half a row vertically and still a whole
       column sideways. Braille gives 2 by 4 dots per cell in one color.
+  11. **A Braille plotting word.** Added 2026-12-28. Set a dot at x, y in a
+      grid, then draw the grid as characters: 2 by 4 dots to a cell, one
+      color to a cell. It needs item 2, since the character is worked out
+      from its dots (0x2800 plus one bit for each). It serves small graphs,
+      and lines finer than a cell for an asteroids-type game.
+
+  **An example to build with these: a system monitor,** in the manner of
+  `btop`: bars of `■` that go from green to red, Braille graphs of the load,
+  thin frames, and the clock speed, load and temperatures read from `/proc`
+  and `/sys`, drawn with `buffered` on. What a GPU reports depends on its
+  driver. Items 2, 4 and 11 are what it needs. A loaded file can already
+  print such characters in a string, and send the true-color escapes by
+  hand (tried 2026-12-28).
 
 - **Package scopes: system-wide, and per-project.** Decided 2026-08-22 to ship
   **per-user only** for now, and to make the layering a deliberate design
@@ -2155,6 +2543,21 @@ parked here so they stay visible without pretending to be queue items.
 ---
 
 ## Known Bugs
+
+- [x] **`allocate` and `resize` take a size within a cell of 2^64.
+      FIXED 2026-12-27:** such a size is refused with ior 12, and
+      `resize` keeps the block. *As found:*
+      Found 2026-12-27 by a docs worker. `-1 allocate` gives ior 0 and
+      an address: `cell+` on the size comes round to 7, so a 7-byte
+      block is mapped and the caller believes it has 2^64 - 1 bytes.
+      `a -1 resize` does the same and the block then faults. Refuse a
+      size that `cell+` wraps, with a non-zero ior, in both, with a
+      test that fails on this build.
+- [ ] **What is left of `session.fs`.** Nothing loads one. Comments
+      still speak of it (`src/forth/core.fs` near `(cwd0)` and the
+      loader, `main.s` on both architectures where the start-up
+      directory is saved), and `session_fs_name` in both `main.s` has
+      no user.
 
 - [x] **More than 8 pending `leave`s in one definition overwrite other
       state. FIXED 2026-12-22:** the table holds 32, and one more is
@@ -3358,6 +3761,8 @@ docs/Graphics.md for the API.
   Original research entry follows.
 
 - [ ] Locals word set (section 13) — Gforth-style separate locals stack
+  (2026-12-27: the frames are on the return stack now and the separate
+  stack is gone; step 4 under "Stack items in registers" has it)
   - **Researched 2026-08-10: see docs/Locals.md.** Verdict: build it, runtime
     frame, separate stack, `lp` in the existing TLS block. Measured on x86: a
     primitive call ~1 ns, so the `rot over swap` a 3-arg word does today costs

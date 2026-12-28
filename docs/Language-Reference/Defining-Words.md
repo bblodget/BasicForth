@@ -35,6 +35,8 @@ than run.
     : square  dup * ;
     5 square .        \ 25
 
+While a definition is open the prompt is `... ` and lines get no ` ok`.
+
 `;` is **compile-only** — there is nothing for it to finish at the prompt, so a
 stray one (a typo at the end of a line, usually) reports `compile only: ;` and
 abandons the rest of the line, like any other error. The stack is untouched.
@@ -42,9 +44,9 @@ abandons the rest of the line, like any other error. The stack is untouched.
 If the name already exists, the new definition shadows the old one and a
 `redefined square` note is printed — it catches accidental name collisions
 and confirms intentional ones. Every defining word does this (`create`,
-`variable`, `constant`, `defer`, …), but only for definitions typed at the
-prompt: a file loaded with `include`/`require` (and startup itself)
-redefines silently, and so does `:e` — redefining is its whole job.
+`variable`, `constant`, `defer`, …). A file that is being loaded notes, on
+stderr, a redefinition of a word from elsewhere (`help include`). Startup and
+`:e` print no note.
 Regret a redefinition? `delete <name>` removes it from the module file
 and brings the previous definition back (`help modules`).
 
@@ -217,7 +219,8 @@ prints if it has no `create` in it.
 ## marker ( "name" -- )
 Define a dictionary restore point. Running the name later forgets it and
 everything defined after it, reclaiming the space — the basis of an
-edit/compile/run loop. See docs/Marker.md.
+edit/compile/run loop. By convention a marker's name starts with `-`. See
+docs/Marker.md.
 
     marker -work
     : temp  1 ;

@@ -111,7 +111,7 @@ cannot disturb yours. `BASE` is per-thread too — a worker calling `hex` leaves
 the prompt in decimal — and so is `seed`, so `random` and `rnd` give every
 worker an independent sequence (`help random`).
 
-**The locals stack is per-thread as well**, which is what makes `{: … :}` safe
+**Locals are per-thread as well**, which is what makes `{: … :}` safe
 to call from several workers at once: each has its own frames, so a `|` local
 is genuinely private scratch space where a shared `variable` would race
 (`help locals`).
@@ -129,7 +129,7 @@ Those stacks are **fenced**: run off either end — too deep a recursion, or one
 writing its other stack. It says why, and `join` gives a code. Worker stacks are a
 fixed size and do not grow.
 
-    -3    stack overflow, or locals stack overflow
+    -3    stack overflow
     -4    stack underflow
     -5    return stack overflow
     -9    invalid memory address
@@ -142,7 +142,7 @@ A `catch` in the worker does not see these. A fault inside a C function, called 
     go                \ 10
 
 ## thread-dstack thread-rstack ( -- n )
-The size in bytes of a worker's data stack and return stack — 8192 and 65536
+The size in bytes of a worker's data stack and return stack — 8192 and 81920
 as shipped. `constant`s, read when `thread` allocates: they describe what a
 worker gets, and changing them is a source edit, not a `to`.
 

@@ -16,15 +16,16 @@ word's data and does the same work in place. See
 Every word in the dictionary has this layout:
 
 ```
-[Link:8][Flags+Len:1][Flags2:1][Name:N][align8][CodePtr:8][CodeLen:4][...code...]
+[Chain:8][Link:8][Flags+Len:1][Flags2:1][Name:N][align8][CodePtr:8][CodeLen:4][source:8][Body:4]
 ```
 
 | Field    | Size    | Description                                       |
 |----------|---------|---------------------------------------------------|
-| Link     | 8 bytes | Pointer to previous dictionary entry (or 0)       |
+| Chain    | 8 bytes | Pointer to the next older entry in the chain where `find` looks for the name (or 0), see [Dictionary.md](Dictionary.md#the-chains) |
+| Link     | 8 bytes | Pointer to previous dictionary entry (or 0). The entry's address is that of this field |
 | Flags+Len| 1 byte  | Upper bits = flags, lower 5 bits = name length    |
 | Flags2   | 1 byte  | Word-type code (low nibble, see below) + four flags for the compiler |
-| Name     | N bytes | Word name (case-preserved, lookup case-insensitive)|
+| Name     | N bytes | Word name, in lower case (the lookup is case-insensitive) |
 | align    | 0-7     | Padding to 8-byte boundary                        |
 | CodePtr  | 8 bytes | Pointer to the start of compiled code              |
 | CodeLen  | 4 bytes | Length of compiled code in bytes                   |

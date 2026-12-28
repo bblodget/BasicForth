@@ -68,7 +68,7 @@ which (the `CodeLen` field — see docs/Defining_Words.md):
 
 Compiled code under Subroutine Threaded Code calls one word after another,
 but a raw listing shows only target addresses. `dis` reverse-maps each
-line's target through the dictionary (walking the `LATEST` chain, matching
+line's target through the dictionary (walking the list from `LATEST`, matching
 the header `CodePtr` fields) and appends the word's name:
 
 ```
@@ -122,7 +122,9 @@ Some things follow from the way names are found:
   has no name, such as the `add` of `i +`, unless it is a load or a store.
 - **On ARM64 an address takes two instructions,** and the name is beside the one that completes
   it. There may be others between the two. `dis` follows what each register holds from line to
-  line, for this and for the index, as far as the next branch or place where one lands.
+  line, for this and for the index, as far as the next branch or place where one lands. So where a loop has an
+  address in a register, the name is beside the `add` in front of the loop, and the loads and stores in
+  it that use the register have none.
 
 In this loop `i @` loads into a register that is free, and what is added to is in `%r14` all
 along. The last two are `8 +loop`:
@@ -131,14 +133,22 @@ along. The last two are `8 +loop`:
 > : total ( addr u -- n )  cells over + 0 -rot swap do i @ + 8 +loop ;
  ok
 > dis total
-total: 95 bytes at 0046BC00 (dictionary)
+total: 75 bytes at 0046A940 (dictionary)
   ...
-  46bc48:  48 8b 34 2b        mov    (%rbx,%rbp,1),%rsi  \ i @
-  46bc4c:  49 8b 07           mov    (%r15),%rax
-  46bc4f:  4c 03 f6           add    %rsi,%r14
-  46bc52:  48 83 c3 08        add    $0x8,%rbx
-  46bc56:  0f 81 ec ff ff ff  jno    0x46bc48
+  46a977:  48 8b 34 2b        mov    (%rbx,%rbp,1),%rsi  \ i @
+  46a97b:  4c 03 f6           add    %rsi,%r14
+  46a97e:  48 83 c3 08        add    $0x8,%rbx
+  46a982:  0f 81 ef ff ff ff  jno    0x46a977
   ...
+```
+
+On ARM64 the same four are
+
+```
+  478ee4:	f87c6b61 	ldr	x1, [x27, x28]  \ i @
+  478ee8:	8b010294 	add	x20, x20, x1
+  478eec:	b100237b 	adds	x27, x27, #0x8
+  478ef0:	54ffffa7 	b.vc	0x478ee4
 ```
 
 With an array the load has its address as well, and the index is added up first:
@@ -149,15 +159,14 @@ With an array the load has its address as well, and the index is added up first:
 > : sum ( -- n )  0 100 0 do arr i cells + @ + loop ;
  ok
 > dis sum
-sum: 99 bytes at 0046BC80 (dictionary)
+sum: 63 bytes at 0046A8B0 (dictionary)
   ...
-  46bcc4:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
-  46bcc8:  48 8b 34 c5 d0 ca 85  mov    0x585cad0(,%rax,8),%rsi  \ i cells arr + @
-  46bccf:  05
-  46bcd0:  49 8b 07              mov    (%r15),%rax
-  46bcd3:  4c 03 f6              add    %rsi,%r14
-  46bcd6:  48 83 c3 01           add    $0x1,%rbx
-  46bcda:  0f 81 e4 ff ff ff     jno    0x46bcc4
+  46a8d3:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
+  46a8d7:  48 8b 34 c5 10 cb 85  mov    0x585cb10(,%rax,8),%rsi  \ i cells arr + @
+  46a8de:  05
+  46a8df:  4c 03 f6              add    %rsi,%r14
+  46a8e2:  48 83 c3 01           add    $0x1,%rbx
+  46a8e6:  0f 81 e7 ff ff ff     jno    0x46a8d3
   ...
 ```
 

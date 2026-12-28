@@ -12,6 +12,12 @@ Threaded Code (STC) with 64-bit cells.
 Goal:  Fun, retro-inspired Forth environment for graphics, sounds, games
 and robotics on modern ARM64 and x86-64 hardware.
 
+**New here?** Watch [Introducing BasicForth](https://youtu.be/CuPTiRLcroM)
+(41 minutes): a tour of the system and a short Forth primer that builds a
+shimmering hello-world one word at a time. The finished program is
+`examples/intro.fs`: at the prompt of an installed copy, type
+`include intro.fs` and then `show`.
+
 ## Quick Install
 
 Debian or Ubuntu, including Raspberry Pi OS:
@@ -70,31 +76,34 @@ and project phases.
 
 ## Status
 
-**v0.31.0** — **Stack items stay in registers.** Between one call or
-branch and the next, the compiler keeps track of where each item is: a
-register, a cell already on the stack, a number, or the loop's index. A
-word takes its operands from where they are, so nothing is compiled for
-`dup drop swap over rot nip tuck`, and `: square dup * ;` is a probe and
-one multiply. `>r`, `r>`, `pick` and the bounds of a loop work the same
-way, and `arr i cells + @` is an add and a load.
+**v0.32.0** — **Locals and loops stay in registers.** A word written
+with `{: a b c :}` compiles to about what the same word written with
+`over` and `>r` does: with no call, branch or loop in it, it has no frame
+at all. A counted loop with no call or branch in its body loads the locals
+and stack items it works on once, and keeps them in registers from round
+to round. A name is looked up by a hash, so starting takes about a fifth of
+the time on a laptop and a seventh on a Pi 400.
 
-Against v0.30.0, in ms:
+Against v0.31.0:
 
-    Pi 400     fib     104 to 80       sieve   113 to 96       matrix  14.5 to 4.1
-               bubble  185 to 102      mandel   40 to 22       cd16sim   86 to 64
-               fcp     594 to 405
-    laptop     fib    24.1 to 17.0     sieve  12.4 to 10.0     matrix   1.7 to 0.66
-               bubble   18 to 9.8      mandel  8.6 to 3.7      cd16sim 15.2 to 12.0
-               fcp     115 to 87
+    Pi 400     start-up      51 ms to 7       sieve   95 ms to 71     matrix  4.5 ms to 2.4
+               (a+b)*(b+c) with locals, 100 million calls    1.99 s to 0.45
+               a sum of squares in a local, 100 million rounds    0.63 s to 0.18
+    laptop     start-up    11.7 ms to 2.5     sieve  10.6 ms to 7.4
+               (a+b)*(b+c) with locals, 100 million calls    0.33 s to 0.16
+               a sum of squares in a local, 100 million rounds    0.10 s to 0.03
 
-**What a program may notice:** a program computes what it did. `dis`
-shows the registers and no longer names the words that became part of
-another instruction (`dup`, `swap`, `>r`, `negate`, `min` and the like);
-a full stack is reported only when an item is written to it; and `-rot`
-is a primitive. `BASICFORTH_OPTIMIZE=0` turns the optimizations off.
+**What a program may notice:** a word's locals are on the return stack,
+so `r>` in a word with locals takes only what that word put there, and a
+definition where the compiler cannot keep count, such as `if >r then`, is
+refused with a message. A called word that drops its caller's return
+address (`r> drop`) must not be called from a word with locals. Recursion
+with locals goes deeper, and `locals stack overflow` is gone. Words
+without locals are not checked.
 [CHANGELOG.md](CHANGELOG.md) has each of these.
 
-Builds on v0.30.0, in which a counted loop keeps its index in registers
+Builds on v0.31.0, in which stack items stay in registers between one
+call or branch and the next, on v0.30.0, in which a counted loop keeps its index in registers
 and `i` is used where it is, on v0.29.0, in which a short word and the
 code after a short `does>` are compiled in place of a call and a bad address goes back to
 the prompt, on v0.28.0, in which a definition checks for a stack item once
@@ -107,7 +116,7 @@ constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
 turns the optimizations off (`help optimizing`).
-242 unit tests, 4325 integration tests, 156 PTY tests, 35 lesson replays and
+242 unit tests, 5388 integration tests, 159 PTY tests, 35 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -118,22 +127,23 @@ What works today:
 - An optimizing compiler: numbers, constants, variables and comparisons
   compile into the word that uses them, short primitives, short colon
   words and the code after a short `does>` are compiled in place, stack
-  items stay in registers between one call or branch and the next, a counted
-  loop keeps its index in registers, and a call that ends a definition is a jump
+  items and locals stay in registers between one call or branch and the next,
+  a counted loop keeps its index, and in a short body its items and locals, in
+  registers, and a call that ends a definition is a jump
 - Conditional compilation: `[IF]`, `[ELSE]`, `[THEN]`, `[DEFINED]`,
   `[UNDEFINED]`, and `REFILL`
 - Interactive REPL with a full line editor: arrow-key cursor movement,
   Ctrl-A/Ctrl-E, insert/delete anywhere, up/down command history, horizontal
   scrolling for long lines, and a `...` continuation prompt for open definitions
-- `EDIT <word>` recalls a definition onto the prompt, pre-filled and editable
+- `EDIT <word>` opens a definition in your editor and recompiles it when you save
 - Colon definitions (`: square dup * ;`) and anonymous (`:NONAME`)
 - Defining words: `CREATE`, `CONSTANT`, `VARIABLE`, `VALUE`/`TO`, `DOES>`
 - Locals (Forth 2012 section 13): `{: a b c :}` names a word's arguments so
   three of them stop being an exercise in `rot swap over`; `| t` adds a
   zeroed scratch value the caller never supplies, `TO` writes one, and a
   trailing `-- comment` lets the declaration carry its own stack comment.
-  References and the frame are open-coded — a load, never a call — and the
-  locals stack is per-thread
+  A local stays in a register where it can; a word that needs a frame has it on
+  the return stack, so locals are per-thread
 - Late binding & redefinition: `DEFER`/`IS` (vectored words), `REDO`
 - Control flow: `IF ELSE THEN`, `BEGIN UNTIL AGAIN WHILE REPEAT`
 - Counted loops: `DO LOOP +LOOP I J UNLOOP LEAVE`, `?DO` (skip-if-equal)
@@ -211,7 +221,7 @@ What works today:
   seeded from the kernel (`RANDOM`, `RND`, `ENTROPY`)
 - Examples: Snake (`snake.fs`, `snake-mini.fs`) plus Unix-style utilities
   (`cat.fs`, `sort.fs`, `tac.fs`, `echo.fs`, `lines.fs`) — x86-64 and ARM64
-- File loading: auto-load `core.fs` (and `session.fs`) at startup;
+- File loading: auto-load `core.fs` at startup;
   `BASICFORTH_PATH` multi-directory search
 - Dependencies: a file states what it needs at the top — `NEEDS-CMD` and
   `NEEDS-LIB` stop the load with an actionable message rather than half-loading,

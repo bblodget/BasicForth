@@ -3,7 +3,8 @@
 Your interactive work is a **module**: the words you've defined on top of
 core, which you can write to a file and load back (BASIC's `SAVE`/`LOAD`).
 Definitions append; a word changed with `edit`/`:e` is *mutated* — replaced
-where it stands in the file. Full story: docs/Persistence.md.
+where it stands in the file. What you type is captured when input is a terminal:
+a piped script captures nothing. Full story: docs/Persistence.md.
 
 At a glance:
 
@@ -26,7 +27,8 @@ At a glance:
 
 ## save ( "name" -- )  /  save ( -- )
 `save <name>` writes the module to `<name>` (relative to the current directory)
-and makes it the current file; bare `save` re-writes the current file. The
+and makes it the current file; bare `save` re-writes the current file, which is
+remembered as a full path, so a `cd` since then makes no difference. The
 file text is kept byte-for-byte (comments, layout, every definition in order)
 and the session's definitions and direct `is`/`to` assignments append in the
 order they happened, so the file **replays to exactly the live state** — a
@@ -55,7 +57,8 @@ nothing to show.
 
 ## reload ( -- )
 Re-read the current file from disk — the edit/compile/run loop (`-session` then
-re-load the current module file).
+re-load the current module file). It does not ask about unsaved work. (The
+"save first?" question of `load`, `new` and `bye` is asked only at a terminal.)
 
 ## .module ( -- )
 List just the words **you** have defined — the ones you typed and the ones in the
@@ -90,12 +93,19 @@ of `<name>` itself when `<name>` is a deferred word.
     \ mcount is used by: tick step
 
 ## edit ( "name" | -- )
-`edit <word>` opens the word's source in your editor (`$EDITOR`); saving and
+`edit <word>` opens the word's source in your editor (`$VISUAL`, else
+`$EDITOR`, else `vi`); saving and
 quitting **mutates** the word — the file is spliced in place and reloaded, so
 callers rebuild against the new definition. Bare `edit` opens the whole
 current module file. The temp file is `<module>.edit.fs`, so editors
 syntax-highlight it as Forth. Quit without changes and nothing happens
 ("edit: unchanged").
+
+On a deferred word, `edit` follows the binding. A `:noname` action opens its
+source. A named action is pointed out instead, and a word with no action yet
+asks you to set one with `is` first:
+
+    edit r    \ edit: r is deferred — its action is dup; edit dup instead
 
 ## define ( "name" -- )
 `edit`'s creating twin: open your editor on a skeleton for a **new** word
@@ -134,7 +144,9 @@ in a scratch session use `marker` or `new` instead.
 Re-evaluate a word's source — the text you typed when you defined it — layering
 a fresh binding that picks up the *current* definitions of everything it calls.
 The by-hand escape hatch when you've redefined a leaf and want one caller to
-notice (hyper-static words otherwise keep the bindings they captured).
+notice (hyper-static words otherwise keep the bindings they captured). It works
+on words typed at the prompt. For a word from a file, edit the file and
+`reload`; a primitive has no source.
 
     \ redo snake              \ recompile snake from its source
 

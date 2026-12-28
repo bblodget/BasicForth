@@ -251,7 +251,9 @@ stop it that way. A program can act on it:
     : play-on  ['] play catch
         dup -28 = if  drop ." Thanks for playing!"  else  throw  then ;
 
-Uncaught, it prints `interrupted` and you are back at the prompt. Pressing it
+Uncaught, it prints `interrupted` and you are back at the prompt. At the prompt
+itself Ctrl-C gives up the line you were typing, and a definition left open; it
+does not leave BasicForth. Pressing it
 twice quickly goes to the prompt whatever the program catches. It cannot stop a
 C library part way: the break waits for the call to return, and if the call
 never does, Ctrl-C warns you and the next one ends BasicForth. Worker threads
@@ -272,7 +274,6 @@ and go to the prompt, with both stacks empty and your definitions kept:
     stack underflow           a word needed more items than there were
     stack overflow            more than 1024 items
     return stack overflow     recursion that never ends, or `>r` in a loop
-    locals stack overflow     the same, with locals
     invalid memory address    `@`, `!`, `execute` or a return, to nowhere
 
     : must-fit ( n -- )  10 > if 1 throw then ;
@@ -291,6 +292,9 @@ data stack — the normal "stop what you're doing and listen" reset.
 ## abort ( -- )
 Clear the data stack and `quit`. The blunt-instrument error recovery.
 Equivalent to `-1 throw`, so a `catch` traps it.
+
+A word the interpreter cannot find is not an `abort`: it prints `? name`, skips
+the rest of the line and leaves the stack as it was.
 
 ## abort" ( flag -- )  (text follows)
 If the flag is true, print the message and `-2 throw` (the standard `abort"`
@@ -314,6 +318,9 @@ Leave BasicForth, restoring the terminal. If the session has unsaved work,
 the dirty-guard asks first. A session with no file, in which all you typed
 that would be saved is `require <file>` lines, is not unsaved work. (Scripts that need an exit *status* use
 `bye-code` — `help scripting`.)
+
+Ctrl-D on an empty line at the `> ` prompt is the same as typing `bye`, save
+question included.
 
 `bye` says `Goodbye!` as it goes. A script run from the command line with its
 output sent to a file or a pipe leaves without it, so the file holds only what

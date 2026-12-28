@@ -91,7 +91,6 @@ Copy the pair, leaving it on the return stack.
 
 - `help stack` — the data stack and its rearranging words.
 - `help locals` — `{: a b c :}` holds values by name for the length of a
-  definition. Locals live on their own stack, so they neither use nor disturb
-  this one, and they need no matching `r>` to stay balanced.
+  definition. They need no matching `r>` to stay balanced, and `r>` never takes one.
 - `help loops` — `do … loop`, which uses the return stack, and the index
   words `i`/`j`.

@@ -860,7 +860,7 @@ platform_bye:
     jmp platform_exit
 
 # ---------- Guard Pages ----------
-# mprotect the guard pages around the data and locals stacks, and set up the
+# mprotect the guard pages around the data stack, and set up the
 # handler for the faults they and any other bad address cause. Must be called before platform_raw_mode (early in startup).
 
 .equ SYS_mprotect,     10
@@ -905,25 +905,6 @@ platform_init_guard_pages:
     # mprotect(guard_page_overflow, PAGE_SIZE, PROT_NONE)
     mov $SYS_mprotect, %rax
     lea guard_page_overflow(%rip), %rdi
-    mov $PAGE_SIZE, %rsi
-    xor %edx, %edx
-    syscall
-    test %rax, %rax
-    jnz .Lguard_fail
-
-    # The locals stack is fenced the same way. Its underflow guard catches an
-    # unbalanced teardown (an engine bug, not a user one); its overflow guard
-    # catches recursion deeper than LOCALS_STACK_SIZE allows.
-    mov $SYS_mprotect, %rax
-    lea lguard_page_underflow(%rip), %rdi
-    mov $PAGE_SIZE, %rsi
-    xor %edx, %edx
-    syscall
-    test %rax, %rax
-    jnz .Lguard_fail
-
-    mov $SYS_mprotect, %rax
-    lea lguard_page_overflow(%rip), %rdi
     mov $PAGE_SIZE, %rsi
     xor %edx, %edx
     syscall
@@ -1374,11 +1355,8 @@ sigsegv_handler:
     jae .Lsig_badaddr
     jmp .Lsig_rsover
 
-    # The guard pages of the data stack, then the locals stack: a page above
-    # where it starts, and a page below its end. The locals stack's are named
-    # separately so a report says which stack went, rather than sending someone
-    # to look at the wrong one -- the whole lesson of the control-flow closer
-    # errors. On the REPL thread these count even if C ran into them.
+    # The guard pages of the data stack: a page above where it starts, and a
+    # page below its end. On the REPL thread these count even if C ran into them.
 3:  mov %r9, %rdx
     or %fs:is_repl@tpoff, %rdx
     jz .Lsig_unknown
@@ -1389,13 +1367,6 @@ sigsegv_handler:
     add $(DATA_STACK_SIZE + PAGE_SIZE), %rdx
     cmp $PAGE_SIZE, %rdx
     jb .Lsig_overflow
-    mov %rax, %rdx
-    sub %fs:lp0@tpoff, %rdx
-    cmp $PAGE_SIZE, %rdx
-    jb .Lsig_lunderflow
-    add $(LOCALS_STACK_SIZE + PAGE_SIZE), %rdx
-    cmp $PAGE_SIZE, %rdx
-    jb .Lsig_loverflow
 
     test %r9d, %r9d
     jnz .Lsig_badaddr
@@ -1428,19 +1399,6 @@ sigsegv_handler:
 .Lsig_overflow:
     lea msg_overflow(%rip), %rsi
     mov $msg_overflow_len, %edx
-    mov $-3, %r14
-    jmp .Lsig_report
-.Lsig_lunderflow:
-    # LP went back above lp0: a frame was torn down that was never set up. That
-    # is an engine bug, not a program one, so say so rather than implying the
-    # user did something -- there is no Forth code that can cause it.
-    lea msg_lunderflow(%rip), %rsi
-    mov $msg_lunderflow_len, %edx
-    mov $-4, %r14
-    jmp .Lsig_report
-.Lsig_loverflow:
-    lea msg_loverflow(%rip), %rsi
-    mov $msg_loverflow_len, %edx
     mov $-3, %r14
     jmp .Lsig_report
 .Lsig_rsover:
@@ -1495,16 +1453,6 @@ sigsegv_handler:
     mov %fs:sp0@tpoff, %rax
     mov %rax, GREGS_R15(%rbx)           # R15 = sp0 (DSP = empty)
 
-    # LP back to empty. This is one of the eight reset paths, and the awkward
-    # one: recovery here happens by REWRITING the ucontext, not by executing a
-    # reset, which is why grepping for the usual `rp0(%rip), %rsp` idiom does
-    # not find it. LP lives in TLS rather than a register, so the handler can
-    # store to it directly -- no ucontext edit needed, but it does have to be
-    # remembered. A leaked frame is silent until the locals stack overflows,
-    # much later, in unrelated code.
-    mov %fs:lp0@tpoff, %rax
-    mov %rax, %fs:lp@tpoff
-
     # Always restore the dictionary — a fault during forth_colon may
     # have partially modified R12/R13 before STATE was set to compiling.
     movq $0, state(%rip)
@@ -1535,10 +1483,6 @@ msg_underflow:  .ascii "stack underflow\n"
 .equ msg_underflow_len, . - msg_underflow
 msg_overflow:   .ascii "stack overflow\n"
 .equ msg_overflow_len, . - msg_overflow
-msg_loverflow:  .ascii "locals stack overflow\n"
-.equ msg_loverflow_len, . - msg_loverflow
-msg_lunderflow: .ascii "locals stack underflow (engine bug -- please report)\n"
-.equ msg_lunderflow_len, . - msg_lunderflow
 msg_rsover:     .ascii "return stack overflow\n"
 .equ msg_rsover_len, . - msg_rsover
 msg_badaddr:    .ascii "invalid memory address\n"

@@ -143,13 +143,25 @@ SDL3 install below clones too.
   ARM64 binary on your x86 machine. Optional, but `make run-arm64` and the
   ARM64 test targets use it.
 
+QEMU's user mode translates the ARM64 instructions and passes the system calls
+to your own kernel, with no guest system. What depends on the board's hardware
+is tested on the board.
+
+The package also registers with the kernel (`binfmt_misc`), so an ARM64 binary
+can be run by name. This one is dynamically linked, so QEMU has to be told
+where the ARM64 libraries are:
+
+    cd src/arch/arm64
+    QEMU_LD_PREFIX=/usr/aarch64-linux-gnu ./basicforth
+
 ### ARM64 (native, on an ARM64 board)
 
     sudo apt install binutils gcc make
     make
 
 `make` on its own builds for whatever architecture you are on: the top-level
-Makefile reads `uname -m` and dispatches. `make all` builds both.
+Makefile reads `uname -m` and dispatches. `make all` builds both, and
+`make help` lists every target.
 
 The binary lands in `src/arch/x86/basicforth` or `src/arch/arm64/basicforth`.
 That is enough to run from the checkout — see `help path`. To put it somewhere

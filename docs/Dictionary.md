@@ -1,7 +1,8 @@
 # BasicForth — Dictionary
 
-The dictionary is a linked list of word entries that maps names to executable
-code. It is the central data structure in a Forth system — every defined word
+The dictionary is a list of word entries that maps names to executable
+code. Each entry is linked in two ways: into one list of all the words, newest first,
+and into one of 256 [chains](#the-chains), where `find` looks names up. It is the central data structure in a Forth system — every defined word
 lives here, from primitives like `DUP` and `+` to user-defined words.
 
 ## Entry Layout
@@ -11,6 +12,7 @@ Each dictionary entry has a fixed header with variable-length name:
 ```
 Offset    Size    Field
 ------    ----    -----
+-8        8       Chain       Pointer to the next older entry in its chain (0 = end)
 0         8       Link        Pointer to previous entry (0 = end of list)
 8         1       Flags+Len   Flags (bits 7-5) + name length (bits 4-0)
 9         1       Flags2      Word-type code (low nibble) + flag bits
@@ -23,7 +25,10 @@ aligned+8 4       CodeLen     Length of code in bytes (0 for ASM primitives)
 +24       8*n     items       What a short word, or the code after its does>, is made of
 ```
 
-The next header starts right behind this, and the code is in a region of its own
+The address of an entry is that of its Link. The chain link is in front of it, so that
+no other offset depends on it.
+
+The next header, with its chain link, starts right behind this, and the code is in a region of its own
 ([below](#the-regions)). CodePtr is what says where. See "Data Words" in
 [Defining_Words.md](Defining_Words.md).
 
@@ -100,7 +105,7 @@ reference to the word. [Defining_Words.md](Defining_Words.md) says which word
 sets which code.
 
 A `:noname` definition gets a real dictionary entry with an **empty name**
-(length 0). It is unfindable by construction — `find` compares lengths first
+(length 0). It is unfindable by construction — `find` refuses an empty name,
 and every typed token has length ≥ 1 — and `words`/`.module` skip it, so the
 entry exists purely to carry metadata: its code pointer and source record let
 `see` print a defer's anonymous action and let `save` carry it in the module
@@ -139,10 +144,10 @@ A region cannot borrow from another. A full one is an error, `code space full`,
 `string space full`, `dictionary full` for headers or `data space full`, and what was
 being defined is dropped. (Only the list of a short word is no error: with no room for it,
 the word, or the child of one with a `does>`, is called like any other.) `unused` reports what is left for data. `core.fs` takes about
-90 KB of code on x86-64 and 83 KB on ARM64, 7 KB of strings, 39 KB of headers and 45 KB of data.
+90 KB of code on x86-64 and 83 KB on ARM64, 7 KB of strings, 45 KB of headers and 45 KB of data.
 
-**A header takes `align8(10 + N) + 24` bytes** for a name of N characters: 40 for one
-of up to 6, or for a `:noname`, and 72 for the longest, 31. A short word, or one with short code after its `does>`, takes 8 more for
+**A header takes `align8(10 + N) + 32` bytes**, the chain link included, for a name of N
+characters: 48 for one of up to 6, or for a `:noname`, and 80 for the longest, 31. A short word, or one with short code after its `does>`, takes 8 more for
 each thing in the list, 64 at most. Headers follow each other
 with nothing in between, so the region has no other bytes in it. A new header is always
 at a higher address than the ones before it.
@@ -153,11 +158,12 @@ word's record; `variable` by 24, the record and a cell; and `marker` by 56, the 
 the [dictionary record](Compiler.md#dictionary-records) it goes back to.
 
 **One place says where the regions are.** `regions_init` in `src/arch/*/regions.s` runs
-at startup and fills in the **region table**, eight cells in `core.s`:
+at startup and fills in the **region table**, eight cells in `core.s`. A ninth,
+`dict_chains`, says where [the chains](#the-chains) start:
 
 ```
 code_base  code_limit  string_base  string_limit  data_base  data_limit
-header_base  header_limit
+header_base  header_limit  dict_chains
 ```
 
 Whatever asks about a region reads the table, and no other file names a region's
@@ -188,14 +194,14 @@ DEFWORD entry, "name", label, link, flags, type, known, inputs, copy, need, net,
 | `entry`   | Assembly label for this entry (e.g., `dict_dup`) |
 | `name`    | Forth name string, lowercase (e.g., `"dup"`)     |
 | `label`   | Code address (e.g., `forth_dup`)                 |
-| `link`    | Previous entry label, or `0` for end of chain    |
+| `link`    | Previous entry label, or `0` for end of list     |
 | `flags`   | Optional flags byte (default 0)                  |
 | `type`    | Optional Flags2 byte (default 0): `F2_CALLED`, `F2_PURE`, `F2_WAITS` |
 | `known`   | Optional `K_` code (default 0): how the word compiles when its top operand is known |
 | `inputs`  | With `F2_PURE`, how many stack items the word takes |
 | `copy`    | Optional `COPY`: a definition gets a copy of the code and not a call to it. The label `.L<label>_end` has to stand in front of the `ret`. `COPY_FORM` on x86-64: the copy is of the code from `.L<label>_form` to `.L<label>_form_end`, after the routine |
 | `need`    | With `copy`: how many stack items there have to be |
-| `net`     | With `copy`: how many more there are after it |
+| `net`     | With `copy`: how many more there are after it, and for `?dup` the fewer of its two |
 | `probe`   | With `copy`: `P_FIRST` if it has a load that is there only to fault with too few items, and that is the first instruction. On x86-64 also `P_LAST` and `P_KEPT`, for the last and for one in the middle |
 
 A primitive has no source text, so the four bytes of the header's source offset
@@ -206,8 +212,8 @@ many bytes of a probe are at the start of the copy, and how many at the end (0 o
 See "Probes Left Out" in [Compiler.md](Compiler.md) for those.
 See "Primitives Copied in Place" in [Compiler.md](Compiler.md).
 
-Entries are chained newest-first. The last entry defined is the head of the
-list, pointed to by LATEST.
+Entries are linked newest-first. The last entry defined is the head of the
+list, pointed to by LATEST. The macro leaves the chain link 0, and `chains_init` fills it in.
 
 ### Example
 
@@ -222,7 +228,7 @@ This creates three entries: `dict_swap` → `dict_drop` → `dict_dup` → 0.
 ## Built-in Words
 
 The static dictionary includes entries for all assembly primitives,
-chained newest-first via DEFWORD macros in core.s. The chain starts
+linked newest-first via DEFWORD macros in core.s. The list starts
 at `dict_dup` (tail, link=0) and ends at the last DEFWORD entry
 (head, pointed to by LATEST). Categories include:
 
@@ -265,17 +271,54 @@ See docs/Forth_Core_Words.md for the complete vocabulary with stack effects.
 
 ### Algorithm
 
-1. Start at LATEST (head of linked list)
-2. For each entry:
-   - Skip if HIDDEN flag is set
+1. An empty name, or one of more than 31 characters, is not found. No entry has a
+   longer one
+2. Work out from the name which chain it would be in, and start at the newest entry there
+3. For each entry:
+   - Skip it if the HIDDEN flag is set
    - Compare name lengths (masked with 0x1F)
-   - If lengths match, compare names character by character,
-     converting both to lowercase (case-insensitive)
-3. On match: compute CodePtr offset as `align8(10 + name_len)` from entry
-   start, load the execution token, and return it with the appropriate flag
+   - If the lengths match, compare the names character by character. The entry's is in
+     lower case, and the letters `A` to `Z` of the other are converted
+4. On match: compute the CodePtr offset as `align8(10 + name_len)` from the entry's
+   address, load the execution token, and return it with the appropriate flag
    (checks both IMMEDIATE and COMPILE_ONLY bits to determine flag value)
-4. On miss: follow the link pointer to the previous entry
-5. If link is 0: return 0 with original `c-addr u` preserved
+5. On mismatch: follow the chain link to the next older entry in the chain
+6. If that is 0: return 0 with original `c-addr u` preserved
+
+`name_lookup` in `core.s` does this for everything that takes a name: `find`, the outer
+interpreter, `'` and its kin, `to` and `is`, `(find-meta)`, which `see` and `where` go by, and
+`(find-nt) ( c-addr u -- nt | 0 )`, which gives the entry's address.
+
+### The Chains
+
+Which of the 256 chains (`CHAINS` in `src/config.inc`) an entry is in comes from its name:
+
+```
+h = N                            the length
+h = h * 33 + (c | 0x20)          for each character c
+chain = h mod 256
+```
+
+`| 0x20` makes `A` and `a` one character, so the case of a letter does not matter. It also
+does that to a few that are no letters, `[` and `{` for one. They only share a chain:
+the comparison keeps them apart.
+
+After `core.fs` a chain has 4 entries on average and 10 at most, and with all the libraries
+loaded 8 and 15. A word that is there is found at the 3rd entry on average, and at the 5th.
+
+A chain has its newest entry first, as the list has. So the newest of several words
+with one name is found, and a word that is being defined, whose entry is in its
+chain but HIDDEN, is passed over in favor of an older one with its name.
+
+- **At startup** `chains_init` puts every built-in word in its chain.
+- **`build_header`** puts a new entry at the start of its chain, right after LATEST has
+  become that entry. A `:noname` is in a chain too, the one of the empty name.
+- **A rollback** takes the entries that go off the list out of the chains
+  (`dict_restore`; see "Dictionary Records" in [Compiler.md](Compiler.md#dictionary-records)).
+
+So the chains hold just the entries that the list holds. Everything gets at the chains
+through one pointer, `dict_chains`. The list is what `words`, `.module`,
+`see` and the disassembler walk when they go through all words, or look for a word by its address.
 
 Returning the original string on failure allows the outer interpreter to
 fall through to NUMBER parsing — the same pattern NUMBER uses when it
@@ -290,7 +333,8 @@ CodePtr address = E + align8(10 + N)
                 = E + ((10 + N + 7) & ~7)
 ```
 
-The `10` accounts for the 8-byte link field plus the two 1-byte flag fields.
+The `10` accounts for the 8-byte link field plus the two 1-byte flag fields. The chain
+link is in front of `E` and does not count.
 
 ## Execution Tokens
 
@@ -301,11 +345,11 @@ compiled words, it will point to inline STC code in the code region.
 To execute an xt: load it into a register and call it (`call *%rax` on
 x86-64, `BLR X9` on ARM64).
 
-## Walking the chain: WORDS and .module
+## Walking the List: WORDS and .module
 
-`WORDS` walks the chain from `LATEST` to the end (`link = 0`), printing each
-entry's name (offset 9, length from the low 5 bits at offset 8). `.module`
-walks the same chain but stops early, at a **module boundary** — the value of
+`WORDS` walks the list from `LATEST` to the end (`link = 0`), printing each
+entry's name (offset 10, length from the low 5 bits at offset 8). `.module`
+walks the same list but stops early, at a **module boundary** — the value of
 `LATEST` captured the moment `core.fs` finished loading. Everything newer than
 that boundary was added on top of the core vocabulary, which spares the reader the
 ~330 built-ins. Within that range each header's `SrcId` says where the word came

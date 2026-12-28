@@ -42,8 +42,7 @@ the check happens in hardware, at the speed of every other memory access.
 
 ### Setup (platform_linux.s)
 
-At startup, `platform_init_guard_pages` does four things, the first two for the
-locals stack as well:
+At startup, `platform_init_guard_pages` does four things:
 
 1. `mprotect(guard_page_underflow, 4096, PROT_NONE)` — make the underflow
    page inaccessible
@@ -94,7 +93,6 @@ The handler:
    | In Forth code, within 1 KB of the stack pointer, below the top of the return stack | `return stack overflow` |
    | ...the same, above the top: popped too far | `invalid memory address` |
    | In the page above or below the data stack | `stack underflow`, `stack overflow` |
-   | In the page above or below the locals stack | `locals stack underflow`, `locals stack overflow` |
    | Any other, in Forth code | `invalid memory address` |
    | Any other, in C code | none: the default action, which ends the process |
 
@@ -206,7 +204,7 @@ anything is written:
 
 - `CHECK_CODE n` stands at the start of everything that lays down code:
   `compile_call`, the copy of a primitive, a branch, a number, a data word's stub.
-- `CHECK_HEADER n` is for `build_header`. It asks for `HEADER_MAX`, the 72 bytes that
+- `CHECK_HEADER n` is for `build_header`. It asks for `HEADER_MAX`, the 80 bytes that
   the longest name takes, whatever the name is.
 - `CHECK_DATA n` is for data: `,` and `c,` and a data word's record. `allot` compares by
   itself, since it can go back as well.
@@ -263,12 +261,11 @@ once and resume at `repl_loop`:
 |-------------|-------------------------------------------|
 | DSP         | sp0 (empty data stack)                    |
 | RSP / SP    | rp0 (clean return stack)                  |
-| LP          | lp0 (locals stack empty)                  |
 | LATEST, HERE, the header, code and string pointers | From `dict_anchor`, or as before the open definition |
 | STATE       | 0 (interpreting)                          |
 | Execution   | Resumes at `repl_loop` (prints prompt) — but see "Startup Script Errors" below |
 
-**`QUIT`** — resets the return stack and LP and lands at `repl_loop` like the
+**`QUIT`** — resets the return stack and lands at `repl_loop` like the
 above, but **leaves the data stack untouched**:
 
     > 1 2 quit
@@ -292,10 +289,10 @@ stack alone**:
 
 That is intentional: the values you had are usually the ones you wanted, and
 clearing them turns a typo into lost work. `.Lcf_longjmp` exists precisely as
-the entry point that skips the compile-state restore for this reason. LP does
-get released, but to the value saved at *entry* to that `interpret_line`, never
-to `lp0` — at nesting depth those differ, and using `lp0` would free a caller's
-live locals frame. See [Abort_Routes.md](Abort_Routes.md).
+the entry point that skips the compile-state restore for this reason. The return
+stack goes back to where it was at *entry* to that `interpret_line`, and not to
+`rp0`: at nesting depth those differ, and what is in between is a caller's, with its
+frame of locals. See [Abort_Routes.md](Abort_Routes.md).
 
 ## Recoverable Errors (CATCH / THROW)
 
@@ -329,7 +326,7 @@ For the fault path to work, `rp0` is initialized *before* the startup load
 (previously it was only set on the first `repl_loop` iteration, so a fault
 during startup would have recovered onto an invalid return stack). Errors while
 loading `core.fs` are deliberately excluded — a broken bootstrap drops to the
-REPL for debugging. See also the "Exiting With a Status" section of the Manual.
+REPL for debugging. See also `bye-code` in `docs/Language-Reference/Scripting.md`.
 
 ## Error Messages
 
@@ -337,7 +334,6 @@ REPL for debugging. See also the "Exiting With a Status" section of the Manual.
 |-------------------|---------------------|----------------------|
 | Stack underflow   | Guard page (SIGSEGV)| `stack underflow`    |
 | Stack overflow    | Guard page (SIGSEGV)| `stack overflow`     |
-| Locals stack overflow | Guard page (SIGSEGV)| `locals stack overflow` |
 | Return stack overflow | SIGSEGV beside SP | `return stack overflow` |
 | Bad address: fetch, store, `execute`, return | Any other SIGSEGV or SIGBUS in Forth code | `invalid memory address` |
 | Code space full   | CHECK_CODE macro    | `code space full`    |

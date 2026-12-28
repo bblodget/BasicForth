@@ -999,7 +999,7 @@ platform_bye:
     B platform_exit
 
 // ---------- Guard Pages ----------
-// mprotect the guard pages around the data and locals stacks, and set up the
+// mprotect the guard pages around the data stack, and set up the
 // handler for the faults they and any other bad address cause. Must be called before platform_raw_mode (early in startup).
 
 .equ SYS_mprotect,     226
@@ -1048,23 +1048,6 @@ platform_init_guard_pages:
 
     // mprotect(guard_page_overflow, PAGE_SIZE, PROT_NONE)
     ADR X0, guard_page_overflow
-    MOV X1, #PAGE_SIZE
-    MOV X2, #PROT_NONE
-    MOV X8, #SYS_mprotect
-    SVC #0
-    CBNZ X0, .Lguard_fail
-
-    // The locals stack is fenced the same way. Its underflow guard catches an
-    // unbalanced teardown (an engine bug, not a user one); its overflow guard
-    // catches recursion deeper than LOCALS_STACK_SIZE allows.
-    ADR X0, lguard_page_underflow
-    MOV X1, #PAGE_SIZE
-    MOV X2, #PROT_NONE
-    MOV X8, #SYS_mprotect
-    SVC #0
-    CBNZ X0, .Lguard_fail
-
-    ADR X0, lguard_page_overflow
     MOV X1, #PAGE_SIZE
     MOV X2, #PROT_NONE
     MOV X8, #SYS_mprotect
@@ -1547,11 +1530,8 @@ sigsegv_handler:
     B.HS .Lsig_badaddr
     B .Lsig_rsover
 
-    // The guard pages of the data stack, then the locals stack: a page above
-    // where it starts, and a page below its end. The locals stack's are named
-    // separately so a report says which stack went, rather than sending someone
-    // to look at the wrong one. On the REPL thread these count even if C ran
-    // into them.
+    // The guard pages of the data stack: a page above where it starts, and a
+    // page below its end. On the REPL thread these count even if C ran into them.
 3:  ORR X9, X5, X26
     CBZ X9, .Lsig_unknown
     TLS_ADDR X9, sp0
@@ -1563,15 +1543,6 @@ sigsegv_handler:
     ADD X9, X9, X10
     CMP X9, #PAGE_SIZE
     B.LO .Lsig_overflow
-    TLS_ADDR X9, lp0
-    LDR X9, [X9]
-    SUB X9, X3, X9
-    CMP X9, #PAGE_SIZE
-    B.LO .Lsig_lunderflow
-    LDR X10, =(LOCALS_STACK_SIZE + PAGE_SIZE)
-    ADD X9, X9, X10
-    CMP X9, #PAGE_SIZE
-    B.LO .Lsig_loverflow
 
     CBNZ X5, .Lsig_badaddr
     // C code. It may hold a lock or be halfway through an update, so there is
@@ -1601,19 +1572,6 @@ sigsegv_handler:
 .Lsig_overflow:
     ADR X1, msg_overflow
     MOV X2, #msg_overflow_len
-    MOV X24, #-3
-    B .Lsig_report
-.Lsig_lunderflow:
-    // LP went back above lp0: a frame was torn down that was never set up.
-    // That is an engine bug, not a program one, so say so -- there is no Forth
-    // code that can cause it.
-    ADR X1, msg_lunderflow
-    MOV X2, #msg_lunderflow_len
-    MOV X24, #-4
-    B .Lsig_report
-.Lsig_loverflow:
-    ADR X1, msg_loverflow
-    MOV X2, #msg_loverflow_len
     MOV X24, #-3
     B .Lsig_report
 .Lsig_rsover:
@@ -1673,17 +1631,6 @@ sigsegv_handler:
     LDR X3, [X3]
     STR X3, [X23, #UC_X19]             // X19 = sp0 (DSP = empty)
 
-    // LP back to empty. This is one of the eight reset paths, and the awkward
-    // one: recovery here happens by REWRITING the ucontext, not by executing a
-    // reset, which is why grepping for the usual rp0 idiom does not find it.
-    // LP lives in TLS rather than a register, so the handler stores to it
-    // directly -- no ucontext edit needed, but it must be remembered. A leaked
-    // frame is silent until the locals stack overflows, much later, in
-    // unrelated code.
-    TLS_ADDR X3, lp0
-    LDR X3, [X3]
-    TLS_ADDR X4, lp
-    STR X3, [X4]
     ADR X3, locals_count
     STR XZR, [X3]                      // the names die with the definition
     ADR X3, in_load
@@ -1718,10 +1665,6 @@ msg_underflow:  .ascii "stack underflow\n"
 .equ msg_underflow_len, . - msg_underflow
 msg_overflow:   .ascii "stack overflow\n"
 .equ msg_overflow_len, . - msg_overflow
-msg_loverflow:  .ascii "locals stack overflow\n"
-.equ msg_loverflow_len, . - msg_loverflow
-msg_lunderflow: .ascii "locals stack underflow (engine bug -- please report)\n"
-.equ msg_lunderflow_len, . - msg_lunderflow
 msg_rsover:     .ascii "return stack overflow\n"
 .equ msg_rsover_len, . - msg_rsover
 msg_badaddr:    .ascii "invalid memory address\n"

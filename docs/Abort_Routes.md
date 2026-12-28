@@ -53,10 +53,9 @@ region it abandons (return-stack address below `il_rsp`). A `CATCH` established
 return. Getting this backwards would either leave dangling handler frames or
 disarm a `CATCH` that should still fire.
 
-Both mechanisms converge on one epilogue, which also restores `LP` to the value
-saved at *entry* — not `lp0`. At the outermost level those are the same; at any
-nesting depth they are not, and resetting to `lp0` would free a caller's live
-locals frame and let it keep running against freed slots.
+Both mechanisms converge on one epilogue. It leaves the return stack as it was at
+*entry*, and not at `rp0`: at any nesting depth there is a caller in between, with its
+return addresses and its frame of locals, that goes on.
 
 
 ## The abort decision
@@ -81,12 +80,9 @@ back to the *global* anchor and takes the enclosing definition with it.
 **Gating it is not the fix** — skipping the abort there would leave a hidden
 header with `STATE` still set, wedging the session harder than the bug avoided.
 
-"Outermost" is read as *previous `il_rsp` == 0*, and **the offset differs by
-architecture**: x86 pushes previous-`il_rsp` and then LP, putting previous at
-`+8`; ARM64's `STP X10, X11` stores the first operand first, putting it at
-`+0`. Reading x86's offset on ARM64 tests LP, which is never zero, so the gate
-silently never fires. Mirrored asm that looks identical is exactly how this
-one hides.
+"Outermost" is read as *previous `il_rsp` == 0*. That is the last thing the entry
+pushes, so it is at `+0` of the stack pointer that `il_rsp` holds, on both architectures. Beside
+it is the flag that says whether something may wait at the end of the line.
 
 
 ## The sites
@@ -148,16 +144,16 @@ resume at `repl_loop`, abandoning every nesting level at once — but they do
 | `forth_quit` | `QUIT` | **preserved** |
 | `.Lthrow_uncaught` → `.Lthrow_reset` | `THROW`/`ABORT` with no handler | emptied |
 | `code_full`, `dict_full`, `data_full`, `string_full` (`main.s`) | A region exhausted | emptied |
-| `sigsegv_handler` (`platform_linux.s`) | A guard page of either stack, a full return stack, or a bad address, in Forth code | emptied |
+| `sigsegv_handler` (`platform_linux.s`) | A guard page of the data stack, a full return stack, or a bad address, in Forth code | emptied |
 
 `QUIT` is the exception and reads like it is not: it sits beside the others in
-the source and resets the return stack and LP the same way, but neither arch's
+the source and resets the return stack the same way, but neither arch's
 `forth_quit` writes DSP. That is Forth 2012 — `QUIT` empties the return stack,
 `ABORT` is what empties the data stack.
 
 The signal handler is the awkward one: it recovers by **rewriting the ucontext**
 (RIP/RSP/DSP) rather than by executing a reset, so grepping for the usual reset
-idiom does not find it. `LP` lives in TLS, so it stores that directly. All of its
+idiom does not find it. All of its
 faults take the one route, `.Lsig_recover`, and differ in the message only.
 
 It has two ways out that are not that route. A fault in C code, or one while the
@@ -257,8 +253,8 @@ Recorded so the next attempt does not rediscover them:
 3. **An outer `CATCH` must still intercept.** Whatever channel is used has to
    respect the handler chain the way `.Lcf_longjmp`'s unlink already does.
 4. **The compiling arm cannot simply be gated** (see the abort-decision table).
-5. **Both arches, and the `il_rsp` offset is not the same on both.**
-6. **`LP` restores to entry, never `lp0`,** at any nesting depth.
+5. **Both arches.**
+6. **The return stack goes back to entry, never `rp0`,** at any nesting depth.
 
 
 ## The pins, and why one of them is not an acceptance test
@@ -483,11 +479,10 @@ vacuous** before this change — visible only because propagation made them fail
   `include`, and the Forth wrapper refuses outright when a definition is open,
   so the assembly under test was never reached.
 - The two locals-nesting tests were rewritten to use `catch`, which was
-  **measured vacuous**: `THROW` restores LP from `CATCH`'s own frame, so the
+  **measured vacuous**: `THROW` takes the return stack back to `CATCH`'s own frame, so the
   probe reads back correctly even with the `interpret_line` epilogue
   deliberately broken. They use `(included?)` instead — the one caller that
-  still takes an error as a value and carries on — and were verified against a
-  build with each exit patched to reset `lp0`.
+  still takes an error as a value and carries on.
 
 The general shape, worth keeping: **when a change makes a test fail, the first
 question is whether that test was testing anything before.** Two of the seven

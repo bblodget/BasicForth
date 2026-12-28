@@ -53,7 +53,7 @@ Five registers carry engine state, and they hold it across every call:
 | `X19`      | DSP, the data stack pointer | Points **at** the second item          |
 | `X20`      | The top of the data stack   | The item itself, not its address   |
 | `X21`      | The code pointer            | Where the next compiled byte lands |
-| `X22`      | LATEST, newest dict entry   | Head of the chain `find` walks       |
+| `X22`      | LATEST, newest dict entry   | Head of the list `words` walks       |
 | `SP`       | The return stack            | The machine stack, used as Forth's |
 
 All five are **callee-saved** in the AAPCS64 ABI, and that is the whole
@@ -115,7 +115,7 @@ Two practical consequences when reading a listing:
 - **A definition that calls nothing has a `nop` in their place.** With no
   `BL` in it, X30 still holds the way home at the end, so there is nothing
   to save. `: sq dup * ;` starts with a `nop` and ends `nop`, `ret`. A word
-  that uses `>r` or `r>` keeps the pair.
+  that uses `r>` for more than its own `>r` has put on the return stack keeps the pair.
 - **Primitives usually have no prologue.** `dis dup` is three instructions
   with no `stp`, because it calls nothing and never disturbs X30. A `stp`
   at the top of a primitive means it makes a call.
@@ -249,13 +249,14 @@ The item stays where it was. This is `: k  swap >r 1+ r> * ;`:
     add x20, x20, #0x1         // 1+
     mul x20, x20, x1           // times that
 
-With a call between them it is a store in front of the call, `str x9, [sp, #-16]!`, and behind it
+With a call between them it is a store in front of the call, `stp x9, xzr, [sp, #-16]!`, and behind it
 `r>` is
 
     str x20, [x19, #-8]!       // room for one more
     ldr x20, [sp], #16
 
-An item takes 16 bytes of the return stack, since `sp` has to stay a multiple of that.
+An item takes 16 bytes of the return stack, since `sp` has to stay a multiple of that. The other 8
+are 0.
 
 **Two cells beside each other** are loaded by one `ldp` or stored by one `stp`, whose first
 register is the one at the lower address. The last instruction that has to do with a cell
@@ -350,14 +351,13 @@ If the flag is in a register that is not needed for the stack, one instruction d
 `dup if` is a `cbz x20`, which compares with zero and branches.
 
 `do`/`loop` keeps the index in two registers, `x27` and `x28`, whose sum it is. What
-they held goes on the return stack, for the loop around this one. The limit is in `x11` here
-and the start in `x10`, as in `10 1 do`. If they were worked out or are on the stack, they come
-from there:
+they held goes on the return stack, for the loop around this one. Here the limit was
+on the stack and comes in `x1`, and the start in `x10`, as in `1 do`:
 
-    cmp x10, x11               // the same? Then no round at all
+    cmp x10, x1                // the same? Then no round at all
     b.eq 0x46caec
     stp x27, x28, [sp, #-16]!              // the loop around it
-    eor x28, x11, #0x8000000000000000      // from the limit
+    eor x28, x1, #0x8000000000000000       // from the limit
     sub x27, x10, x28                      // from the index
     str x20, [x19, #-8]!       // i: make room
     add x20, x27, x28          // ...and get it
@@ -369,6 +369,13 @@ from there:
 The numbers are chosen so that the addition overflows just when the index reaches
 the limit. That saves the compare: `b.vc` branches if there was no overflow.
 
+If both are numbers, as in `10 0 do`, it is known that the loop runs, and what the two registers get:
+
+    stp x27, x28, [sp, #-16]!
+    mov x28, #0xa                          // the limit...
+    movk x28, #0x8000, lsl #48             // ...with its top bit turned over
+    neg x27, x28                           // the start, which is 0, less that
+
 A word that can take the index from the two registers does, and then `i` is not pushed.
 These are `i @`, `0 i c!` and `8 +loop`:
 
@@ -379,6 +386,15 @@ These are `i @`, `0 i c!` and `8 +loop`:
 
     adds x27, x27, #0x8        // the step is in the instruction
     b.vc 0x467d30
+
+If a loop has no call and no branch in its body, its stack items may stay in registers all the way
+round. This is `do 0 i c! dup +loop`, where the step is on the stack:
+
+    strb wzr, [x27, x28]       // 0 i c!
+    adds x27, x27, x20         // dup +loop
+    b.vc 0x478e64
+
+What is under the top is loaded in front of such a loop, and stored behind it.
 
 What is done to the index on the way to an address is in the address as well. With an
 array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
@@ -395,19 +411,32 @@ array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
     add x10, x10, #0xad0
     str x9, [x10, x11, lsl #3]     // nothing on the stack here either
 
-Locals reach their frame through a TLS slot, so they are per-thread. This
-is the one place ARM64 is conspicuously wordier:
+In a loop with no call and no branch the address is made once, in front of it, and
+stays in a register. This is `0 10 0 do arr i cells + @ + loop` from there on:
 
-    mrs x9, tpidr_el0          // thread pointer
-    add x9, x9, #0x0, lsl #12  // ...plus the module offset
-    add x9, x9, #0x38          // ...plus this variable's slot
-    ldr x9, [x9]               // the locals pointer at last
+    adrp x8, 0x585c000
+    add x8, x8, #0xad0
+    add x11, x27, x28              // back to here
+    ldr x1, [x8, x11, lsl #3]
+    add x20, x20, x1
+    adds x27, x27, #0x1
+    b.vc 0x478dc4
 
-Four instructions where x86 needs one `mov %fs:...`. A definition using
-locals repeats that sequence per access, which is why a listing with locals
-looks so much longer than the source suggests. The cost has been measured;
-it is real but small, and an attempt to cache the pointer in a register showed no
-improvement on a real workload and was discarded.
+Locals have their frame on the return stack, so each thread has its own. An ordinary
+load from SP reads one. What the word itself has put there with `>r` or `do` is on top of
+the frame, and the compiler adds that to the offset.
+
+This is `: f {: a b :} a b + [ ] ;`, between the two NOPs. The `[ ]` is there because a word
+with no call, branch or loop needs no frame:
+
+    ldr xzr, [x19, #8]         // are there two?
+    sub sp, sp, #0x10          // room for two, and always a multiple of 16 bytes
+    ldr x9, [x19], #8          // a, and one item fewer
+    stp x9, x20, [sp]          // a and b
+    ldur x20, [sp]             // a b +
+    ldr x1, [sp, #8]
+    add x20, x20, x1
+    add sp, sp, #0x10          // the frame goes
 
 **A `b` where you expect a `ret`** ends a definition whose last word is a call:
 it goes to that word, named beside it.

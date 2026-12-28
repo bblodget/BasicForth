@@ -101,13 +101,14 @@ variable gv
 
 \ ---------------------------------------------------------------- PART 3
 \ If PART 2 goes against locals, this says where the time went: the frame is
-\ built and released once per CALL, and the count reaches (lframe)/(lunframe)
-\ as a LITERAL each time. A frame of 1 costing the same as a frame of 3 is the
-\ tell that the fixed part dominates the copying.
+\ built and released once per CALL. A frame of 1 costing the same as a frame of
+\ 3 is the tell that the fixed part dominates the copying.
 : p-nop   ( a b c -- )  drop drop drop ;
-: p-f1    ( a -- )      {: a :} ;
-: p-f3    ( a b c -- )  {: a b c :} ;
-: p-f3r4  ( a b c -- )  {: a b c :} a b + b c + * drop ;
+\ The [ ] ends the block. Without it there would be no frame (docs/Compiler.md,
+\ "Locals Without a Frame"), as there is none in the f-locals of PART 2.
+: p-f1    ( a -- )      {: a :} [ ] ;
+: p-f3    ( a b c -- )  {: a b c :} [ ] ;
+: p-f3r4  ( a b c -- )  {: a b c :} a b + b c + * drop [ ] ;
 
 : e-args ( -- ms ) ms@ REPS 0 ?do i dup dup drop drop drop loop ms@ swap - ;
 : d-nop  ( -- ms ) ms@ REPS 0 ?do i dup dup p-nop loop ms@ swap - ;
@@ -132,7 +133,7 @@ variable gv
     ." colon call   "   b-call     .res
     ." ref + store  " 7 b-refstore .res
 
-    cr ." PART 2 -- (a+b)*(b+c), one call per iteration, frame included" cr
+    cr ." PART 2 -- (a+b)*(b+c), one call per iteration, with a frame if it has one" cr
     ." f-locals     "   d-locals .res1
     ." f-juggle     "   d-juggle .res1
 

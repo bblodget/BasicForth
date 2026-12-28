@@ -30,13 +30,14 @@
 # R12-R15 are callee-saved in the System V AMD64 ABI,
 # so C functions won't clobber them.
 
-# Tunable sizes (CELL, DATA_STACK_SIZE, LOCALS_STACK_SIZE) live in one file
+# Tunable sizes (CELL, DATA_STACK_SIZE) live in one file
 # shared with the ARM64 build, so a size cannot drift between architectures.
 .include "../../config.inc"
 .include "stack.inc"
 
 # ---------- Dictionary Entry Layout ----------
-# [Link:8] [Flags+Len:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4] [SrcId:2] [Len:2] [Off:4]
+# [Chain:8] [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8]
+# [CodeLen:4] [SrcId:2] [Len:2] [Off:4], and the entry's address is that of Link
 #
 # The trailing 8-byte source-metadata block records where a word's source came
 # from, for SEE — see docs/See_Metadata.md. It sits *after* CodePtr, so FIND and
@@ -138,6 +139,9 @@
 .equ K_TO_R, 56
 .equ K_R_FROM, 57
 .equ K_R_FETCH, 58
+# In no header, and only in wait_compare: ?DUP, and ?DUP 0=, that wait for a branch.
+.equ K_QDUP, 64
+.equ K_QDUP_ZEQ, 65
 # The last argument of DEFWORD: the primitive is straight-line code that means the
 # same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 # longer than COPY_MAX bytes is called all the same.
@@ -185,7 +189,7 @@
 .equ SRC_META_BYTES, 8
 # The most a header takes (build_header has the layout): the fixed part and a name
 # of F_LENMASK characters.
-.equ HEADER_MAX, ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
+.equ HEADER_MAX, CELL + ((10 + F_LENMASK + CELL-1) & ~(CELL-1)) + CELL + 4 + SRC_META_BYTES + 4
 .equ PRIM_SRCID,     0xFFFF
 
 # Source table: maps a source-id (>=1) to the absolute path of a file loaded by
@@ -243,6 +247,7 @@
 .macro DEFWORD entry, name, label, link, flags=0, type=0, known=0, inputs=0, copy=0, need=0, net=0, probe=0
 .section .data
 .balign 8
+    .quad 0                         # the chain link (chains_fill)
 \entry:
     .quad \link
 \entry\()_flags:
@@ -290,6 +295,7 @@
 # the stack where a branch lands (depth_step).  Changes no register.
 .macro TAIL_FLOW
     movq $0, depth_at(%rip)
+    movq $0, carry_on(%rip)
     cmpq $0, tail_unloops(%rip)
     je 771f
     movq $1, tail_unclean(%rip)
@@ -300,6 +306,7 @@
 # judge.  Changes no register.
 .macro TAIL_BY_HAND
     movq $0, depth_at(%rip)
+    movq $0, carry_on(%rip)
     testb $F_HIDDEN, 8(%r12)
     jz 772f
     movq $1, tail_by_hand(%rip)
@@ -458,6 +465,7 @@ forth_question_dup:
     test %r14, %r14
     jz 1f
     SAVE_TOP
+.Lforth_question_dup_end:
 1:  ret
 
 # >R ( x -- ) ( R: -- x )
@@ -1882,12 +1890,6 @@ forth_number:
 .balign 16
 .global forth_find
 forth_find:
-
-
-    push %rbx
-    push %rbp
-    push %r12                   # save LATEST (read-only)
-
     # Pop args: top = u (length), second = c-addr
     mov %r14, %rcx              # RCX = search length
     mov (%r15), %rsi            # RSI = search c-addr
@@ -1895,97 +1897,42 @@ forth_find:
 
     test %rcx, %rcx
     jz .Lfind_not_found
-
-    mov %r12, %rbx              # RBX = current entry (start at LATEST)
-
-.Lfind_loop:
-    test %rbx, %rbx
+    call name_lookup            # RDX = the entry
+    test %rdx, %rdx
     jz .Lfind_not_found
 
-    # Check HIDDEN flag
-    movzbl 8(%rbx), %eax        # flags+len byte (offset 8 past link)
-    test $F_HIDDEN, %al
-    jnz .Lfind_next
-
-    # Save flags byte for later (need IMMEDIATE check on match)
-    mov %eax, %ebp              # RBP = flags+len byte
-
-    # Compare lengths
-    and $F_LENMASK, %eax        # EAX = entry name length
-    cmp %rcx, %rax
-    jne .Lfind_next
-
-    # Lengths match — compare names case-insensitively
-    lea 10(%rbx), %rdi          # RDI = entry name start
-    mov %rsi, %rdx              # RDX = search name ptr
-    mov %rcx, %r8               # R8 = remaining count
-
-.Lfind_cmp:
-    test %r8, %r8
-    jz .Lfind_match
-
-    movzbl (%rdx), %eax         # search char
-    cmp $'A', %al
-    jb .Lfind_s_done
-    cmp $'Z', %al
-    ja .Lfind_s_done
-    add $32, %al                # to lowercase
-.Lfind_s_done:
-
-    movzbl (%rdi), %r9d         # entry char
-    cmp $'A', %r9b
-    jb .Lfind_e_done
-    cmp $'Z', %r9b
-    ja .Lfind_e_done
-    add $32, %r9b
-.Lfind_e_done:
-
-    cmp %r9b, %al
-    jne .Lfind_next
-
-    inc %rdx
-    inc %rdi
-    dec %r8
-    jmp .Lfind_cmp
-
-.Lfind_match:
-    mov %rbx, found_entry(%rip)  # record the entry for TO/IS's type check
-    mov %rbx, %rdx              # and hand it to an assembly caller
+    mov %rdx, found_entry(%rip)  # record the entry for TO/IS's type check
     # CodePtr is at offset align8(10 + name_len) from entry start
     lea 10+7(%rcx), %rax        # 10 + len + 7
     and $~7, %rax               # round down to 8-byte boundary
     # Push xt and flag
-    mov (%rbx,%rax), %rax       # RAX = xt
+    mov (%rdx,%rax), %rax       # RAX = xt
     DPUSH %rax                  # push xt
     # Check flags: IMMEDIATE, COMPILE_ONLY, or normal
     # Flag encoding:  1 = IMMEDIATE
     #                -1 = normal
     #                -2 = COMPILE_ONLY (non-immediate)
     #                 2 = IMMEDIATE + COMPILE_ONLY
-    mov %ebp, %ecx
+    movzbl 8(%rdx), %ecx
     and $(F_IMMEDIATE | F_COMPILE_ONLY), %ecx
     cmp $(F_IMMEDIATE | F_COMPILE_ONLY), %ecx
     je .Lfind_imm_co
-    test $F_IMMEDIATE, %ebp
+    test $F_IMMEDIATE, %ecx
     jnz .Lfind_imm
-    test $F_COMPILE_ONLY, %ebp
+    test $F_COMPILE_ONLY, %ecx
     jnz .Lfind_co
     # Normal word
     DPUSH $-1                       # push -1 (normal)
-    jmp .Lfind_done
+    ret
 .Lfind_imm:
     DPUSH $1                        # push 1 (immediate)
-    jmp .Lfind_done
+    ret
 .Lfind_co:
     DPUSH $-2                       # push -2 (compile-only)
-    jmp .Lfind_done
+    ret
 .Lfind_imm_co:
     DPUSH $2                    # push 2 (immediate + compile-only)
-    jmp .Lfind_done
-
-.Lfind_next:
-    mov (%rbx), %rbx            # follow link
-    jmp .Lfind_loop
+    ret
 
 .Lfind_not_found:
     # Return original c-addr u 0
@@ -1993,11 +1940,122 @@ forth_find:
     DPUSH %rcx                  # push u
     DPUSH $0                    # push 0
     xor %edx, %edx              # no header
+    ret
 
-.Lfind_done:
-    pop %r12
-    pop %rbp
-    pop %rbx
+# (find-nt) ( c-addr u -- nt | 0 )  The header FIND goes by, for tools. An empty
+# name finds the newest :NONAME, as it does for (find-meta).
+.balign 16
+.global forth_find_nt
+forth_find_nt:
+    NEED 2
+    mov %r14, %rcx
+    mov (%r15), %rsi
+    call name_lookup
+    add $CELL, %r15
+    mov %rdx, %r14
+    ret
+
+# ---------- The chains ----------
+# FIND does not walk the list that starts at LATEST. Each header is in one of
+# CHAINS chains as well, which one by its name, and a chain has its newest header
+# first, as the list has. The link of a header in its chain is the cell in front of it;
+# the first cell of the header stays the link of the list. A header is
+# in its chain from build_header on, hidden or not, and dict_restore takes
+# out what it takes off the list. So the two always hold the same headers.
+#
+# dict_chains points to the first cells of the chains, and everything gets at them
+# through it: another set of chains is another block of CHAINS cells.
+
+# name_chain: RSI = a name, RCX = its length -> RAX = the cell that starts its chain.
+# The hash starts as the length, and for each character it is 33 times what it was, plus
+# the character with bit 5 set. That bit is what folds the case of a letter; that it
+# makes [ and { one character too does no harm, since name_lookup compares.
+# Clobbers RDX, RDI, R8.
+name_chain:
+    mov %ecx, %eax
+    xor %edi, %edi
+1:  cmp %rcx, %rdi
+    jae 2f
+    movzbl (%rsi,%rdi), %edx
+    or $0x20, %edx
+    mov %eax, %r8d
+    shl $5, %r8d
+    add %r8d, %eax
+    add %edx, %eax
+    inc %rdi
+    jmp 1b
+2:  and $CHAINS-1, %eax
+    mov dict_chains(%rip), %rdx
+    lea (%rdx,%rax,CELL), %rax
+    ret
+
+# name_lookup: RSI = a name, RCX = its length -> RDX = the newest header with
+# that name that is not hidden, or 0. The case of A to Z does not matter.
+# Keeps RSI and RCX.  Clobbers RAX, RDI, R8.
+name_lookup:
+    xor %edx, %edx
+    cmp $F_LENMASK, %rcx            # no header has a longer one
+    ja .Lnl_done
+    call name_chain
+    mov (%rax), %rdx
+.Lnl_entry:
+    test %rdx, %rdx
+    jz .Lnl_done
+    movzbl 8(%rdx), %eax            # with F_HIDDEN set it is no length at all
+    and $(F_HIDDEN | F_LENMASK), %eax
+    cmp %ecx, %eax
+    jne .Lnl_next
+    mov %rcx, %r8
+.Lnl_char:                          # from the last character to the first
+    sub $1, %r8
+    jb .Lnl_done                    # all the same
+    movzbl (%rsi,%r8), %eax
+    cmp $'A', %al
+    jb 1f
+    cmp $'Z', %al
+    ja 1f
+    add $0x20, %al
+1:  cmp %al, 10(%rdx,%r8)           # a header has its name in lower case
+    je .Lnl_char
+.Lnl_next:
+    mov -CELL(%rdx), %rdx
+    jmp .Lnl_entry
+.Lnl_done:
+    ret
+
+# chains_init: the first set of chains, filled from the list at LATEST. Called once,
+# when LATEST has been set to the last of the built-in words.
+# chains_fill: the chains hold what the list at LATEST has, and nothing else. The list
+# is walked from its newest header, so each goes at the end of its chain.
+# Both clobber RAX, RCX, RDX, RSI, RDI, R8.
+.global chains_init
+chains_init:
+    lea chain_heads(%rip), %rax
+    mov %rax, dict_chains(%rip)
+chains_fill:
+    mov dict_chains(%rip), %rdi
+    mov $CHAINS, %ecx
+    xor %eax, %eax
+    cld
+    rep stosq
+    push %rbx
+    mov %r12, %rbx
+1:  test %rbx, %rbx
+    jz 4f
+    movq $0, -CELL(%rbx)
+    movzbl 8(%rbx), %ecx
+    and $F_LENMASK, %ecx
+    lea 10(%rbx), %rsi
+    call name_chain
+2:  mov (%rax), %rdx                # to the cell at the end of the chain
+    test %rdx, %rdx
+    jz 3f
+    lea -CELL(%rdx), %rax
+    jmp 2b
+3:  mov %rbx, (%rax)
+    mov (%rbx), %rbx
+    jmp 1b
+4:  pop %rbx
     ret
 
 # ---------- PARSE-WORD (Forth-level) ----------
@@ -2253,6 +2311,16 @@ msg_is_local: .ascii "is: that name is a local, not a deferred word: "
 .equ msg_is_local_len, . - msg_is_local
 msg_does_locals: .ascii "does> cannot see the defining word's locals: "
 .equ msg_does_locals_len, . - msg_does_locals
+msg_rs_paths: .ascii "paths meet with unequal return stacks (this word has locals): "
+.equ msg_rs_paths_len, . - msg_rs_paths
+msg_rs_start: .ascii "the return stack is not as it was at the start of the word: "
+.equ msg_rs_start_len, . - msg_rs_start
+msg_rs_none: .ascii "nothing of this word's own on the return stack (it has locals): "
+.equ msg_rs_none_len, . - msg_rs_none
+msg_rs_left: .ascii "something left on the return stack (this word has locals): "
+.equ msg_rs_left_len, . - msg_rs_left
+msg_rs_many: .ascii "too much on the return stack (this word has locals): "
+.equ msg_rs_many_len, . - msg_rs_many
 msg_cf_mismatch: .ascii "mismatched control flow: "
 .equ msg_cf_mismatch_len, . - msg_cf_mismatch
 msg_leave_full: .ascii "too many pending (limit 32): "   # the limit is MAX_LEAVES
@@ -2339,18 +2407,20 @@ compile_call:
 .global compile_word
 compile_word:
     movq $0, depth_at(%rip)         # the program may have a branch land here
+    movq $0, carry_on(%rip)         #   and it may look at the code pointer
     call compile_ref
     jmp wait_flush
 
 .global compile_ref
 compile_ref:
+    call rs_check
     test %rdx, %rdx
     jnz 1f
     movq $1, tail_unclean(%rip)     # an xt alone could be any word
     jmp .Lcref_call
 1:  call tail_judge                 # RSI = may a call to it become a jump?
     cmpq $0, optimize(%rip)
-    je compile_call
+    je 2f
     cmp %r12, %rdx
     je .Lcref_call
     movzbl 9(%rdx), %edi            # Flags2
@@ -2359,6 +2429,7 @@ compile_ref:
     jmp *(%r8,%rdi,8)               # RAX = xt, RDX = header, RCX = does_of's
 .Lcref_call:
     call wait_flush
+2:  call rs_count
     jmp compile_call
 
 # How each type code compiles, one entry for every value the code can hold, so
@@ -2467,7 +2538,7 @@ tail_judge:
 # Nothing has to say that it does not belong in a list. body_count is -1 except in a
 # definition that `:` began, and becomes -1 for good when an immediate word runs other
 # than a comment or `;`, and when the code pointer is not where the last item left it
-# (body_at): then something else has laid down code, a local for one.
+# (body_at): then something else has laid down code. A definition with locals has run {: .
 #
 # `does>` starts a new list, of the code after it, and `;` keeps that one. A second does>
 # in the definition ends it for good: from a child it could not be told whose it is.
@@ -2667,6 +2738,203 @@ body_keep:
     mov %rdx, header_here(%rip)
 1:  ret
 
+# ---------- What a definition has on the return stack ----------
+# The locals of a definition with a frame are on the return stack, under all that the
+# definition puts there after {: . So a reference has to know how much that is: rs_cells,
+# the cells that the code laid down so far has pushed and not taken off again. It goes up
+# and down where that code is laid down: for the six words of rs_table (rs_count), for what
+# >R took and is pushed when the block is written out (lay_held), and for the two cells of a
+# DO. What >R took and is still held is not in it, and is not on the return stack either.
+#
+# The count is for every way to a place, so all that meet there have to agree. A branch has a
+# note of it in the four bytes of its offset until it is patched, and a CF_DEST has it in the
+# tag, above the lowest byte. Both go where the address goes, in whatever order a program has
+# them on the stack. A path that has ended (RS_DEAD: behind EXIT, AGAIN, LEAVE and the jump of
+# ELSE, REPEAT and ENDOF) does not count where another goes on.
+#
+# It is kept in every definition, from `:` on, since {: needs to know. But only one with
+# locals (rs_locals) is refused if something is wrong with it: anything else may do what it
+# likes with the return stack. That is noted (rs_lost), and {: refuses then.
+#
+# What makes rs_note, and a note of it:
+.equ RS_CELLS,   0xFFFF             # rs_cells
+.equ RS_DEAD,    1 << 24            # above rs_unloops. No way leads here
+.equ RS_BITS,    25
+.equ RS_LOOPS,   32                 # with more loops open than this, R> in the innermost
+                                    #   ones is not kept from what the loop saved
+.equ RS_MAX,     0x7000             # rs_cells stays within this, either way: it is 16 bits
+
+# rs_find — RCX = where in rs_table the primitive RAX is, or 0.
+rs_find:
+    lea rs_table(%rip), %rcx
+1:  cmp (%rcx), %rax
+    je 2f
+    add $16, %rcx
+    cmpq $0, (%rcx)
+    jne 1b
+    xor %ecx, %ecx
+2:  ret
+.section .data.rel.ro,"aw"
+.balign 8
+rs_table:                           # how many cells it puts there, and how many it needs
+    .quad forth_to_r
+    .long 1, 0
+    .quad forth_r_from
+    .long -1, 1
+    .quad forth_r_fetch
+    .long 0, 1
+    .quad forth_two_to_r
+    .long 2, 0
+    .quad forth_two_r_from
+    .long -2, 2
+    .quad forth_two_r_fetch
+    .long 0, 2
+    .quad 0
+.text
+
+# rs_count — a copy of the primitive RAX is laid down, or a call to it.
+# Changes no register but the flags.
+rs_count:
+    push %rcx
+    call rs_find
+    test %rcx, %rcx
+    jz 1f
+    movslq 8(%rcx), %rcx
+    call rs_step
+1:  pop %rcx
+    ret
+
+# rs_step — the code laid down puts ECX more cells there, or takes that many off if it is
+# negative. The count has 16 bits, so it stays within RS_MAX: a word with locals that goes
+# past it is refused, and in any other the count is lost (rs_lost), which {: refuses. Where
+# no way leads the count is used for nothing, and stays as it is.
+# Changes no register but the flags.
+rs_step:
+    push %rax
+    movswl rs_cells(%rip), %eax
+    add %ecx, %eax
+    cmp $RS_MAX, %eax
+    jg 1f
+    cmp $-RS_MAX, %eax
+    jl 1f
+    mov %ax, rs_cells(%rip)
+    pop %rax
+    ret
+1:  pop %rax
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 2f
+    movq $1, rs_lost(%rip)
+    cmpq $0, rs_locals(%rip)
+    jne rs_many
+2:  ret
+
+# rs_check — the program refers to the primitive RAX. In a word with locals R> and the like
+# may take only what the word itself has put there, and in a loop only since the DO.
+# Changes no register but the flags.
+rs_check:
+    cmpq $0, rs_locals(%rip)
+    je 9f
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 9f
+    push %rcx
+    push %rdx
+    push %rsi
+    call rs_find
+    test %rcx, %rcx
+    jz 8f
+    movslq 12(%rcx), %rcx
+    jrcxz 8f
+    movswq rs_cells(%rip), %rdx
+    add wait_held(%rip), %rdx       # RDX = what the program sees there
+    movzbl rs_unloops(%rip), %esi
+    neg %rsi
+    add do_depth(%rip), %rsi        # the loop it is in, not counting those UNLOOP has left
+    jle 2f
+    cmp $RS_LOOPS, %rsi
+    ja 2f
+    push %rdi
+    lea rs_floors-8(%rip), %rdi
+1:  cmp (%rdi,%rsi,8), %rdx         # it can have left the loop around this one before
+    jge 3f
+    dec %rsi
+    jnz 1b
+    xor %edi, %edi
+    jmp 4f
+3:  mov (%rdi,%rsi,8), %rdi
+4:  sub %rdi, %rdx
+    pop %rdi
+2:  cmp %rcx, %rdx
+    jl rs_none
+8:  pop %rsi
+    pop %rdx
+    pop %rcx
+9:  ret
+
+# The refusals. The word that the interpreter has at hand is named behind them.
+rs_none:
+    lea msg_rs_none(%rip), %rax
+    mov $msg_rs_none_len, %edx
+    jmp rs_refuse
+rs_left:
+    lea msg_rs_left(%rip), %rax
+    mov $msg_rs_left_len, %edx
+    jmp rs_refuse
+rs_many:
+    lea msg_rs_many(%rip), %rax
+    mov $msg_rs_many_len, %edx
+    jmp rs_refuse
+rs_start:
+    lea msg_rs_start(%rip), %rax
+    mov $msg_rs_start_len, %edx
+rs_refuse:
+    mov %rax, err_pfx_addr(%rip)
+    mov %rdx, err_pfx_len(%rip)
+    call tail_reset                 # something may be waiting
+    jmp .Lcf_abort
+
+# rs_join — a branch with the note ECX lands here.  Changes no register but RCX and the flags.
+rs_join:
+    test $RS_DEAD, %ecx
+    jnz 9f
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 2f
+rs_differ:
+    xor rs_note(%rip), %ecx
+    test $RS_CELLS, %ecx
+    jz 9f
+    movq $1, rs_lost(%rip)
+    cmpq $0, rs_locals(%rip)
+    je 9f
+    lea msg_rs_paths(%rip), %rax
+    mov $msg_rs_paths_len, %edx
+    jmp rs_refuse
+2:  mov %ecx, rs_note(%rip)         # the only way to come here
+9:  ret
+
+# rs_back — a branch goes back to the place whose tag cf_check_tag saw last. If no way led to
+# that place, a program has mixed up the branches so that one now does: then what was compiled
+# there went by a count that nobody knows to be right, and that is a mismatch too.
+# Changes no register but the flags.
+rs_back:
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 9b
+    push %rcx
+    mov rs_dest(%rip), %ecx
+    test $RS_DEAD, %ecx
+    jz 1f
+    mov rs_note(%rip), %ecx
+    not %ecx
+1:  call rs_differ
+    pop %rcx
+    ret
+
+# rs_tag — RCX = the tag of a CF_DEST that is here.
+rs_tag:
+    mov rs_note(%rip), %ecx
+    shl $8, %rcx
+    or $CF_DEST, %rcx
+    ret
+
 # ---------- tail_reset (internal) ----------
 # Forget the open definition: `:` and `:noname` start from this, `;` and every
 # abort path leave it. DO nesting is in it because UNLOOP is counted against it.
@@ -2682,6 +2950,9 @@ tail_reset:
     movq $0, tail_self_count(%rip)
     movq $-1, body_count(%rip)
     movq $0, body_kind(%rip)
+    movq $0, rs_note(%rip)
+    movq $0, rs_lost(%rip)
+    movq $0, rs_locals(%rip)
     call wait_forget
     movq $0, wait_direct(%rip)
     movq $0, depth_at(%rip)
@@ -2705,6 +2976,13 @@ tail_reset:
 #
 # In: RDX = 1 at `;`, 0 at EXIT.  Clobbers RAX, RCX, RDX, RSI, RDI.
 compile_return:
+    cmpq $0, rs_locals(%rip)
+    je 1f
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 1f
+    cmpw $0, rs_cells(%rip)         # with locals nothing else may be left there
+    jne rs_left
+1:  orl $RS_DEAD, rs_note(%rip)
     movq $0, tail_unloops(%rip)     # what follows is reached some other way
     cmpq $0, optimize(%rip)
     je .Lcr_plain
@@ -2852,7 +3130,7 @@ compile_does_ref:
 # a SWAP lay down nothing, and R15 stays where it is until the items are written out.
 #
 # The rule: everything waiting is written out (wait_flush) before any call or branch, any
-# place a branch lands, any immediate word without F2_WAITS, a local, a word that has no
+# place a branch lands, any immediate word without F2_WAITS, a word that has no
 # K_ code, and the end of a line that is not one of a file. Then the stack is what it always
 # is: the top in R14, the rest in memory, R15 at the second item. So nothing waits whenever
 # anything but the outer interpreter's own loop is running, and the code pointer can be
@@ -2879,6 +3157,7 @@ compile_does_ref:
 .equ WAIT_TOP,     WAIT_REG + (14 << WAIT_REG_AT)       # what was the top, in R14
 .equ MAX_WAITING,  8
 .equ MAX_HELD,     4
+.equ CARRY_LOCALS, 8                # so many locals can be in registers in a loop
 # The first two are known, and a pure word with nothing else for its inputs is worked out
 # while compiling (known_fold). An index has a scale and an offset, and what only changes
 # those lays down nothing: `arr i cells +` is one item (known_add, known_scale). So does
@@ -2892,9 +3171,13 @@ compile_does_ref:
 # - What >R took from it (wait_held), until R> puts it back. These items are in front of
 #   wait_items, the last one the lowest, so whatever looks for a register that is in use sees
 #   them all in one go (items_all). If they are written out they are pushed, the oldest first.
+#   While a loop is compiled for the second time, the locals it has in registers are the oldest
+#   of these (carry_locals).
 # - A comparison (wait_compare, its K_ code), for IF, WHILE or UNTIL to make one compare
 #   and jump of it (compile_test). Its operands are still in the queue. Anything else that
-#   touches the queue has it made a flag first (wait_flag).
+#   touches the queue has it made a flag first (wait_flag). ?DUP waits in the same place, with
+#   its operand: each way out of a branch that tests it has a number of items that is known.
+#   If 0= comes next it waits on with that, and anything else has it laid down (lay_question).
 # - The last load (wait_late), whose item is in the queue as the register it will be in.
 #   If that turns out to be the top when the items are written out, it goes to R14 at
 #   once. It is laid down before anything else is. The load of the new top that is the probe
@@ -2910,6 +3193,11 @@ compile_number:
 # wait_push — RAX = value, RCX = type. If there is no room, the others are
 # written out first.  Clobbers RDX, RSI.
 wait_push:
+    call carry_note_item
+    call push_item
+    mov %r13, carry_at(%rip)
+    ret
+push_item:
     call wait_flag
     cmpq $MAX_WAITING, wait_count(%rip)
     jb 1f
@@ -2942,6 +3230,8 @@ wait_forget:
     movq $0, wait_late(%rip)
     movq $0, lay_bias(%rip)
     movq $0, lay_flags(%rip)
+    movq $0, carry_on(%rip)
+    movq $0, carry_locals(%rip)
     ret
 
 # wait_room — is there room for whatever one word lays down, with everything written out
@@ -3058,6 +3348,8 @@ operands:
 # to cell. The flags are kept if lay_flags is set, for a compare in front of it.
 # Clobbers all but R12, R14, R15.
 wait_write:
+    movq $0, carry_on(%rip)         # the block ends here, and it was not a whole loop
+    movq $0, carry_locals(%rip)     # they are pushed with the rest: this is laid down again
     cmpq $0, wait_compare(%rip)
     je 1f
     call lay_flag
@@ -3305,6 +3597,10 @@ lay_held:
 1:  cmpq $0, wait_held(%rip)
     je 9f
     decq wait_held(%rip)
+    push %rcx
+    mov $1, %ecx
+    call rs_step                    # one of the pushes below
+    pop %rcx
     sub $16, %rsi
     mov (%rsi), %rax
     mov 8(%rsi), %r10
@@ -3417,9 +3713,12 @@ lay_rr:
     inc %r13
     ret
 
-# lay_rb — it is the memory at EAX(R11), for any register but RSP, RBP, R12 and R13.
+# lay_rb — it is the memory at EAX(R11), for any register but RBP, R12 and R13. For RSP that
+# is counted from the locals, so what the definition has pushed on top of them comes to it.
 # Clobbers RCX, R8, R11.
 lay_rb:
+    cmp $4, %r11d
+    je .Llrb_local
     mov %r11d, %ecx
     shr $3, %ecx
     call lay_head
@@ -3445,6 +3744,35 @@ lay_rb:
 2:  movb %cl, (%r13)
     inc %r13
     ret
+.Llrb_local:
+    xor %ecx, %ecx
+    call lay_head
+    movswl rs_cells(%rip), %r11d
+    lea (%rax,%r11,CELL), %r11d
+    mov %r9d, %ecx
+    and $7, %ecx
+    lea 0x04(,%rcx,8), %ecx
+    movb $0x24, 1(%r13)             # the SIB byte that RSP has to have
+    test %r11d, %r11d
+    jnz 3f
+    cmp $14, %r9d                   # or else a push of it would be the code of R@, and DIS
+    jne 2f                          #   would say so
+3:  movsbl %r11b, %r8d
+    cmp %r11d, %r8d
+    jne 1f
+    or $0x40, %ecx
+    movb %cl, (%r13)
+    movb %r11b, 2(%r13)
+    add $3, %r13
+    ret
+1:  or $0x80, %ecx
+    movb %cl, (%r13)
+    mov %r11d, 2(%r13)
+    add $6, %r13
+    ret
+2:  movb %cl, (%r13)
+    add $2, %r13
+    ret
 
 # lay_cell — it is the stack cell RAX, counted as WAIT_CELL does.
 # Clobbers RAX, RCX, R8, R11.
@@ -3463,6 +3791,7 @@ lay_val:
     jz lay_rr
     test %r11d, %r11d
     jnz lay_rr
+    call carry_read
     jmp lay_cell
 
 # lay_mem — it is the memory at the address that the item RAX, R10 is. RAX is written on
@@ -3480,6 +3809,7 @@ lay_mem:
     jz lay_rb                       # n(%reg)
     test %r11d, %r11d
     jnz 1f
+    call carry_read
     push %rdx
     push %r9
     mov $0x8B + OP_W, %edx          # mov cell, %rax
@@ -3775,8 +4105,9 @@ lay_shift:
 # lay_late — the load that waits, if there is one.  Changes no register but the flags.
 lay_late:
     cmpq $0, wait_late(%rip)
-    je 1f
-    push %rax
+    jne 1f
+    ret
+1:  push %rax
     push %rcx
     push %rdx
     push %r8
@@ -3796,7 +4127,7 @@ lay_late:
     pop %rdx
     pop %rcx
     pop %rax
-1:  ret
+    ret
 
 # lay_probe — read the cell that is there only if there are ECX items, for the fault. With
 # the items that wait, and those that came off, that is not cell ECX.
@@ -3813,8 +4144,8 @@ lay_probe_to:
     jmp lay_cell
 1:  ret
 
-# The emitters for the code of a value, a local and J, which push and pop as the
-# primitives do.
+# The emitters for the code of a value, a local with optimizations off, and J, which push
+# and pop as the primitives do.
 # lay_save_top — sub $8,%r15 ; mov %r14,(%r15)                         7 bytes
 # Changes no register but R13. The caller has seen that there is room.
 lay_save_top:
@@ -4065,6 +4396,7 @@ item_val:
 # does.
 # Clobbers RAX, RCX, RDX, R10.
 copy_word:
+    call rs_count
     movzbl %r10b, %ecx
     dec %ecx                        # 0 is over the limit too
     cmp $COPY_MAX, %ecx
@@ -4139,7 +4471,19 @@ depth_step:
 # or a call.
 # In: RAX = xt, RDX = header, RSI as for compile_plain_ref.
 known_word:
-    call wait_flag
+    call carry_note
+    call lay_known_word
+    mov %r13, carry_at(%rip)
+    ret
+lay_known_word:
+    cmpq $K_QDUP, wait_compare(%rip)
+    jne 1f
+    lea dict_zero_equal(%rip), %rcx
+    cmp %rcx, %rdx
+    jne 1f
+    movq $K_QDUP_ZEQ, wait_compare(%rip)
+    ret
+1:  call wait_flag
     push %rax
     push %rsi
     mov %rdx, %rax
@@ -4173,7 +4517,10 @@ known_word:
     pop %rsi
     pop %rax
     jmp known_fold
-1:  test %cl, %cl
+1:  lea dict_question_dup(%rip), %rax
+    cmp %rax, %rdx
+    je .Lkw_question
+    test %cl, %cl
     jz .Lkw_none
     cmp $K_PICK, %cl                # this has a form only for a number on top
     jne .Lkw_model
@@ -4188,7 +4535,19 @@ known_word:
     pop %rsi
     pop %rax
     call wait_flush                 # no comparison: wait_flag saw to that
+    movq $0, carry_on(%rip)         # that may have had nothing to write out
     jmp copy_word
+# ?DUP waits. How many items there are behind it is not known, so no loop is carried round it.
+.Lkw_question:
+    pop %rsi
+    pop %rax
+    call wait_room
+    call wait_ready
+    movq $0, carry_on(%rip)
+    mov $1, %ecx
+    call wait_pull
+    movq $K_QDUP, wait_compare(%rip)
+    ret
 # >R, R> and R@. What >R took waits beside the queue, up to MAX_HELD of them. If none does,
 # R> and R@ are for the return stack itself, and copied.
 .Lkw_return:
@@ -4197,6 +4556,7 @@ known_word:
     call wait_ready                 # if that writes them out, there is none
     pop %rcx
     mov wait_held(%rip), %rax
+    sub carry_locals(%rip), %rax
     cmp $K_TO_R, %cl
     je 3f
     test %rax, %rax
@@ -4232,6 +4592,7 @@ model_word:
     shr $4, %edx
     and $15, %edx
     sub $8, %rdx                    # net
+    call carry_access
     call depth_step
     jae 1f
     cmp $K_EQ, %edi                 # a comparison has its probe when it is laid down
@@ -4241,13 +4602,15 @@ model_word:
     mov %rcx, wait_need(%rip)
     jmp 3f
 2:  call lay_late
+    cmpq $CARRY_LAY, carry_on(%rip) # the new top is in the queue already
+    je 5f
     cmp $K_DROP, %edi               # so have these: it can be the load of the new top
     je 3f
     cmp $K_TO_R, %edi
     je 3f
     cmp $K_TWO_DROP, %edi
     je 3f
-    call lay_probe
+5:  call lay_probe
 1:  xor %ecx, %ecx                  # RCX = what DROP and >R have to probe for
 3:  cmp $K_DUP, %edi
     jae 4f
@@ -4507,6 +4870,7 @@ known_drop:
 probe_top:
     test %rax, %rax
     jle 1f
+    call carry_read                 # what comes next may want it
     push %rax                       # it can go to R14 yet, if >R has that
     call reg_new
     pop %rax
@@ -4706,10 +5070,31 @@ alu_items:
     jne 4f
     cmp $0x28, %ebp                 # the first can stay where it is. If the second is in
     je 6f                           #   R14, that is the better place
+    mov %r9d, %r10d
     lea 16(%rbx), %rsi
     call reg_own
     jne 6f
+    cmpq $0, carry_locals(%rip)
+    jne 1f
     cmp $14, %r9d
+    jne 6f
+    jmp 5f
+1:  cmp $14, %r9d                   # Or if it is in the register that a local has all through
+    je 2f                           #   the loop. If the choice is between the two, the local
+    call carry_local_home           #   has it if a `to` is next
+    jne 6f
+    mov %r10d, %r9d
+    call carry_local_home           # both are: the first stays
+    je 6f
+    cmp $14, %r9d
+    jne 5f
+    cmpq $0, carry_to(%rip)
+    je 6f
+    jmp 5f
+2:  mov %r10d, %r9d
+    call carry_local_home
+    jne 5f
+    cmpq $0, carry_to(%rip)
     jne 6f
     jmp 5f
 4:  lea 16(%rbx), %rsi
@@ -4979,6 +5364,8 @@ lay_compare:
 #   sar $63, %r64                                    0<
 # U< and U>= have the carry for their answer too.  Clobbers all but R12, R14, R15.
 lay_flag:
+    cmpq $K_QDUP, wait_compare(%rip)
+    jae lay_question
     call wait_room
     call compare_items
     call operands
@@ -5236,6 +5623,32 @@ known_pick:
     pop %rcx
     jmp item_copy
 
+# lay_question — ?DUP waits, and no branch comes: it is laid down as it is, behind all that
+# waits, and the flag of its 0= behind that.  Clobbers what lay_flag does.
+lay_question:
+    push wait_compare(%rip)
+    movq $0, wait_compare(%rip)
+    call wait_write
+    lea forth_question_dup(%rip), %rax
+    lea dict_question_dup(%rip), %rdx
+    push %rax
+    mov %rdx, %rax
+    call meta_from_entry
+    movzwl 2(%rax), %r10d
+    movzwl 6(%rax), %ecx
+    shl $16, %r10d
+    or %ecx, %r10d
+    pop %rax
+    call copy_word
+    pop %rax
+    cmp $K_QDUP, %rax
+    je 1f
+    lea forth_zero_equal(%rip), %rax
+    lea dict_zero_equal(%rip), %rdx
+    call lay_known_word
+    jmp lay_flag
+1:  ret
+
 # ---------- compile_ret (internal) ----------
 # Compile a RET instruction at the code pointer.  Advances the code pointer by 1 byte.
 .global compile_ret
@@ -5334,6 +5747,14 @@ compile_literal:
 #   0F 8x [offset32]   jCC rel32            (6)
 # The jump is taken when the comparison is false.
 #
+# If ?DUP waits, or ?DUP 0=, its item is dropped on one way only (.Lct_question):
+#   4D 85 F6           test %r14, %r14      (3)  ?DUP and what comes next   ?DUP 0= the same
+#   75 0C              jne 1f               (2)                             0F 85 [offset32]
+#   4D 8B 37           mov (%r15), %r14     (3)                             DROP, which waits
+#   49 83 C7 08        add $8, %r15         (4)
+#   E9 [offset32]      jmp rel32            (5)
+#                   1:
+#
 # branch emits 5 bytes:
 #   E9 [offset32]      jmp rel32            (5)
 #
@@ -5349,7 +5770,8 @@ compile_0branch:
     movl $0x4DF6854D, (%r13)        # test %r14, %r14
     movl $0x8D4D378B, 4(%r13)       # mov (%r15), %r14
     movl $0x840F087F, 8(%r13)       # lea 8(%r15), %r15 ; jz rel32
-    movl $0, 12(%r13)              # placeholder offset
+    mov rs_note(%rip), %ecx
+    mov %ecx, 12(%r13)             # in place of the offset, for rs_join
     lea 12(%r13), %rax             # RAX = address of offset field
     add $16, %r13                  # advance the code pointer
     DEPTH_MARK
@@ -5365,6 +5787,8 @@ compile_test:
     push %rbx
     push %rbp
     call wait_room
+    cmpq $K_QDUP, wait_compare(%rip)
+    jae .Lct_question
     cmpq $0, wait_compare(%rip)
     jne 1f
     call wait_ready
@@ -5406,11 +5830,52 @@ compile_test:
     xor $0x11, %edx                 # SETcc to Jcc, and the opposite condition
     movb $0x0F, (%r13)
     movb %dl, 1(%r13)
-    movl $0, 2(%r13)                # placeholder offset
+    mov rs_note(%rip), %ecx
+    mov %ecx, 2(%r13)               # in place of the offset, for rs_join
     lea 2(%r13), %rax
     add $6, %r13
     DEPTH_MARK
     pop %rbp
+    pop %rbx
+    ret
+# The item is in R14 on both ways, and all others are where they belong.
+.Lct_question:
+    push wait_compare(%rip)
+    movq $0, wait_compare(%rip)
+    call wait_write
+    pop %rbp
+    mov $1, %ecx
+    xor %edx, %edx
+    call depth_step
+    jae 1f
+    call lay_probe
+1:  TAIL_FLOW
+    movl $0x0FF6854D, (%r13)        # test %r14, %r14
+    add $3, %r13
+    mov rs_note(%rip), %ecx
+    cmp $K_QDUP, %ebp
+    je 2f
+    movb $0x85, 1(%r13)             # jne rel32
+    mov %ecx, 2(%r13)               # in place of the offset, for rs_join
+    lea 2(%r13), %rax
+    add $6, %r13
+    DEPTH_MARK
+    push %rax
+    lea forth_drop(%rip), %rax      # it is 0 here
+    lea dict_drop(%rip), %rdx
+    call compile_ref
+    call wait_settle
+    pop %rax
+    jmp 3f
+2:  movl $0x8B4D0C75, (%r13)        # jne 1f ; mov (%r15), %r14
+    movl $0xC7834937, 4(%r13)       # add $8, %r15
+    movw $0xE908, 8(%r13)           # jmp rel32
+    mov %ecx, 10(%r13)
+    lea 10(%r13), %rax
+    add $14, %r13
+    mov %r13, tail_join(%rip)
+    DEPTH_MARK
+3:  pop %rbp
     pop %rbx
     ret
 
@@ -5420,21 +5885,31 @@ compile_branch:
     CHECK_CODE 5
     TAIL_FLOW
     movb $0xE9, (%r13)             # jmp rel32
-    movl $0, 1(%r13)               # placeholder offset
+    mov rs_note(%rip), %ecx
+    mov %ecx, 1(%r13)              # in place of the offset, for rs_join
+    orl $RS_DEAD, rs_note(%rip)
     lea 1(%r13), %rax              # RAX = address of offset field
     add $5, %r13                   # advance the code pointer
     ret
 
 # patch_forward — patch a forward branch to jump to the current code pointer.
-# Input: RAX = address of the 4-byte offset field.
+# Input: RAX = address of the 4-byte offset field. Or, with bit 63 set, a note of the return
+# stack: from a DO that knows there is a round, and has no branch. What comes behind that loop
+# goes on with the note all the same.
 patch_forward:
     TAIL_FLOW
+    test %rax, %rax
+    js 1f
+    mov (%rax), %ecx
+    call rs_join
     mov %r13, tail_join(%rip)      # a return compiled here has two ways in
     mov %r13, %rcx                 # RCX = the code pointer (target)
     sub %rax, %rcx                 # RCX = the code pointer - offset_addr
     sub $4, %rcx                   # RCX = the code pointer - (offset_addr + 4)
     mov %ecx, (%rax)               # write 32-bit offset
     ret
+1:  mov %eax, %ecx
+    jmp rs_join
 
 # compile_branch_back — emit unconditional backward branch to known target.
 # Input: RAX = target address.
@@ -5446,6 +5921,7 @@ compile_branch_back:
     sub %rcx, %rax                 # RAX = target - (the code pointer + 5)
     mov %eax, 1(%r13)              # write offset
     add $5, %r13                   # advance the code pointer
+    orl $RS_DEAD, rs_note(%rip)
     ret
 
 # ---------- source-metadata helpers ----------
@@ -5633,40 +6109,13 @@ forth_cur_src:
 .balign 16
 .global forth_find_meta
 forth_find_meta:
-    mov %r14, %rdx                  # rdx = u (name length)
+    mov %r14, %rcx                  # rcx = u (name length)
     mov (%r15), %rsi                # rsi = c-addr
     DROPN 2
-    mov %r12, %r9                  # r9 = walk pointer = LATEST
-.Lfm_loop:
-    test %r9, %r9
+    call name_lookup                # rdx = the entry
+    test %rdx, %rdx
     jz .Lfm_notfound
-    testb $F_HIDDEN, 8(%r9)
-    jnz .Lfm_next                   # hidden -> skip
-    movzbl 8(%r9), %ecx
-    and $F_LENMASK, %ecx
-    cmp %rdx, %rcx
-    jne .Lfm_next                   # length differs
-    lea 10(%r9), %rdi              # entry name start (already lowercase)
-    mov %rsi, %r10                 # input ptr
-    mov %rdx, %rcx                 # count
-    test %rcx, %rcx
-    jz .Lfm_match
-.Lfm_cmp:
-    movzbl (%r10), %eax            # input char
-    cmp $'A', %al
-    jb .Lfm_nolc
-    cmp $'Z', %al
-    ja .Lfm_nolc
-    add $0x20, %al                 # lowercase the input char
-.Lfm_nolc:
-    cmp %al, (%rdi)
-    jne .Lfm_next
-    inc %r10
-    inc %rdi
-    dec %rcx
-    jnz .Lfm_cmp
-.Lfm_match:
-    mov %r9, %rax
+    mov %rdx, %rax
     call meta_from_entry           # rax = meta addr (clobbers rcx)
     mov %rax, %r11                 # r11 = meta
     mov -12(%r11), %rax            # xt = CodePtr value (meta - 12)
@@ -5679,9 +6128,6 @@ forth_find_meta:
     DPUSH %rax                      # srcid
     DPUSH $-1                       # flag = found
     ret
-.Lfm_next:
-    mov (%r9), %r9                 # follow link
-    jmp .Lfm_loop
 .Lfm_notfound:
     DPUSH $0                        # xt
     DPUSH $0                        # off
@@ -5725,13 +6171,52 @@ dict_save:
     ret
 
 # dict_restore — put the dictionary back to the record at RDX, or for
-# dict_anchor_restore to the anchor.  LATEST goes last: until it does, an open
+# dict_anchor_restore to the anchor. The headers above the record's go out of the chains
+# first, while everything still says that they are there: the next word is built
+# over them. They were added in the order of their addresses, so in each chain
+# they are the first ones. A built-in word is below the header region.
+# LATEST goes last: until it does, an open
 # definition is still seen to be open. Clobbers RCX, and the second RDX.
 # The fault handler calls it too, and moves R12 and R13 on to where they resume.
+#
+# A record can also be ahead: a fault right after (session-restore) goes back to the
+# anchor of the prompt, and what was forgotten is there again. Then the chains are
+# made anew from the list.
 .global dict_anchor_restore
 dict_anchor_restore:
     lea dict_anchor(%rip), %rdx
 dict_restore:
+    push %rax
+    push %rsi
+    push %rdi
+    mov DR_HEADERS(%rdx), %rcx
+    cmp header_here(%rip), %rcx
+    ja .Ldr_ahead
+    mov dict_chains(%rip), %rsi
+    lea CHAINS*CELL(%rsi), %rdi
+1:  mov (%rsi), %rax
+2:  cmp %rcx, %rax
+    jb 3f                           # it stays, or that is the end of the chain
+    mov -CELL(%rax), %rax
+    jmp 2b
+3:  mov %rax, (%rsi)
+    add $CELL, %rsi
+    cmp %rdi, %rsi
+    jne 1b
+    call .Ldr_pointers
+    jmp 4f
+.Ldr_ahead:
+    call .Ldr_pointers
+    push %rdx
+    push %r8
+    call chains_fill
+    pop %r8
+    pop %rdx
+4:  pop %rdi
+    pop %rsi
+    pop %rax
+    ret
+.Ldr_pointers:
     mov DR_STRINGS(%rdx), %rcx
     mov %rcx, string_here(%rip)
     mov DR_HERE(%rdx), %rcx
@@ -5751,7 +6236,9 @@ dict_restore:
 # Uses RBX, RBP internally (caller must save if needed).
 # Returns: CF=0 on success, CF=1 on error (empty name). A full region does not return.
 #
-# Dictionary entry layout:
+# Dictionary entry layout. The entry's address is that of Link, and the chain link
+# is in front of it:
+#   [Chain:8]
 #   [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [.balign 8] [CodePtr:8] [CodeLen:4]
 #   [SrcId:2] [Len:2] [Off:4] [Body:4]
 # and behind that, for a short colon word, what it is made of (body_keep).
@@ -6008,6 +6495,7 @@ build_header_anon:
 
     # RDI is header_here until all of the header is written.
     mov header_here(%rip), %rdi
+    add $CELL, %rdi                 # the chain link is written last
 
     # Write link pointer (8 bytes) — points to old LATEST
     mov %r12, (%rdi)
@@ -6070,8 +6558,15 @@ build_header_anon:
     add $SRC_META_BYTES+4, %rdi     # past metadata, to a cell boundary
     mov %rdi, header_here(%rip)
 
-    # Update LATEST
+    # Update LATEST, and put it at the start of its chain. That store comes last:
+    # another thread can find the header from there on, and before header_here is
+    # past it a Ctrl-C would leave it where the next one is built.
+    lea 10(%rbx), %rsi              # RCX is still the length
+    call name_chain                 # RAX = the cell that starts it
+    mov (%rax), %rdx
+    mov %rdx, -CELL(%rbx)
     mov %rbx, %r12                  # LATEST = new entry (still HIDDEN)
+    mov %rbx, (%rax)
 
     pop %rbp
     pop %rbx
@@ -6354,7 +6849,7 @@ forth_tick:
     # find a name, and it needs the same gate -- without it,
     # `: foo [ s" ' nosuchword" evaluate ] ;` destroyed foo mid-line.
     mov il_rsp(%rip), %rax
-    cmpq $0, 8(%rax)                # previous il_rsp: 0 only at the top level
+    cmpq $0, (%rax)                 # previous il_rsp: 0 only at the top level
     jne .Lcf_longjmp
     jmp .Lcf_abort
     # (fall-through impossible; both arms jump)
@@ -6380,17 +6875,6 @@ interpret_more:
     push %rbp
     push %rax                       # does nothing wait at the end of this line?
     pushq il_rsp(%rip)              # save previous il_rsp (for nesting)
-    # LP at entry, saved in place of what used to be alignment padding (still
-    # 5 pushes + ret addr = 48, still 16-byte aligned).
-    #
-    # NOT lp0 on the error path, which is the trap: interpret_line NESTS. A
-    # compiled word holding locals can call EVALUATE, and an error inside that
-    # evaluation longjmps to the INNER frame -- resetting to lp0 there would
-    # discard the caller's live frame and it would keep running against freed
-    # slots. Restoring to entry is right at any nesting depth, and at the
-    # outermost level entry IS lp0.
-    mov %fs:lp@tpoff, %rax
-    push %rax
     mov %rsp, il_rsp(%rip)          # save RSP for cf_check_tag recovery
 
 .Lil_loop:
@@ -6423,7 +6907,6 @@ interpret_more:
     cmp $-1, %rax
     je .Lil_not_local
     DROPN 2                         # drop c-addr u
-    call wait_flush                 # keeps RAX
     call compile_local_fetch
     jmp .Lil_loop
 .Lil_not_local:
@@ -6471,6 +6954,14 @@ interpret_more:
 .Lil_immediate:
     testb $F2_WAITS, 9(%rdx)        # RDX = header, from forth_find
     jnz 1f
+    lea dict_loop(%rip), %rcx       # LOOP sees to the waiting too (carry_loop)
+    cmp %rcx, %rdx
+    je 4f
+    lea dict_semicolon(%rip), %rcx
+    cmp %rcx, %rdx
+    jne 2f
+    call whole_end                  # with all of it in one block, it needs no frame
+2:  movq $0, carry_on(%rip)
     call body_flush
     lea dict_semicolon(%rip), %rcx
     cmp %rcx, %rdx
@@ -6488,7 +6979,7 @@ interpret_more:
     lea dict_backslash(%rip), %rcx
     cmp %rcx, %rdx
     je 3f
-    call body_none
+4:  call body_none
 3:  movq $1, wait_direct(%rip)
     DROPN 1                         # drop flag
     call forth_execute
@@ -6570,7 +7061,7 @@ interpret_more:
     # so the previous value being zero IS "outermost"; it is derived rather than
     # counted because the longjmp path unwinds without running an epilogue.
     mov il_rsp(%rip), %rax
-    cmpq $0, 8(%rax)                # previous il_rsp: 0 only at the top level
+    cmpq $0, (%rax)                 # previous il_rsp: 0 only at the top level
     jne .Lil_err_return
 .Lil_err_abort:
     movq $0, state(%rip)            # reset to interpret mode
@@ -6583,8 +7074,6 @@ interpret_more:
 
 .Lil_err_return:
     mov $1, %eax                    # return 1 = error
-    pop %rcx                        # LP at entry -- this is an error exit like
-    mov %rcx, %fs:lp@tpoff          #   .Lcf_longjmp, and needs the same release
     popq il_rsp(%rip)               # restore previous il_rsp
     pop %rcx
     pop %rbp
@@ -6592,18 +7081,14 @@ interpret_more:
     ret
 
 .Lil_done:
-    cmpq $0, 16(%rsp)
+    cmpq $0, 8(%rsp)
     je 1f
+    movq $0, carry_on(%rip)
     call body_flush                 # what runs next may look at the code pointer
 1:
     # End of line — drop 0 0 from PARSE-WORD
     DROPN 2
     xor %eax, %eax                  # return 0 = success
-    # Discard the saved LP without applying it. A balanced line has already
-    # left LP where it found it; restoring here anyway would REPAIR a leaked
-    # frame instead of letting it show, and a silently repaired leak is the one
-    # thing the locals tests cannot catch.
-    add $8, %rsp
     popq il_rsp(%rip)               # restore previous il_rsp
     pop %rcx
     pop %rbp
@@ -7515,7 +8000,8 @@ restore_colon_stack:
     mov %rcx, %r15
 1:  ret
 
-# cf_check_tag — verify top of stack matches expected tag.
+# cf_check_tag — verify top of stack matches expected tag. A CF_DEST has a note of the return
+# stack above its lowest byte, and that goes to rs_dest.
 # Input: RAX = expected tag.  On mismatch, aborts compilation and
 # jumps directly to repl_loop (does not return to caller).
 cf_check_tag:
@@ -7525,8 +8011,20 @@ cf_check_tag:
     # stack underflow, naming the data stack for what is a compile error.
     cmp colon_dsp(%rip), %r15
     jae .Lcf_mismatch
+    cmp $CF_DEST, %rax
+    je 1f
     cmp %r14, %rax
     jne .Lcf_mismatch
+    ret
+1:  cmp %r14b, %al
+    jne .Lcf_mismatch
+    push %rcx
+    mov %r14, %rcx
+    shr $8, %rcx
+    mov %rcx, rs_dest(%rip)
+    shr $RS_BITS, %rcx              # more than that is a number, or an address
+    pop %rcx
+    jnz .Lcf_mismatch
     ret
 .Lcf_mismatch:
     # The offending token is already in err_token: forth_interpret_line stores
@@ -7568,8 +8066,6 @@ cf_check_tag:
     # Longjmp back to forth_interpret_line's error return
     mov il_rsp(%rip), %rsp          # unwind to interpret_line's frame
     mov $1, %eax                    # return error
-    pop %rcx                        # LP at this interpret_line's entry
-    mov %rcx, %fs:lp@tpoff          #   -- release every frame opened since
     popq il_rsp(%rip)               # restore previous il_rsp (nesting)
     pop %rcx
     pop %rbp                        # restore callee-saved registers
@@ -7628,7 +8124,8 @@ forth_begin:
     TAIL_FLOW
     mov %r13, tail_join(%rip)       # the branch back lands here
     DPUSH %r13                      # push the code pointer
-    DPUSH $CF_DEST                  # push tag
+    call rs_tag
+    DPUSH %rcx                      # push tag
     ret
 
 # UNTIL ( C: dest -- )  IMMEDIATE, COMPILE_ONLY
@@ -7642,6 +8139,7 @@ forth_until:
     push %r14                       # pop begin-addr
     DROPN 1
     call compile_test               # RAX = offset field
+    call rs_back
     pop %rcx
     sub %rax, %rcx
     sub $4, %rcx                    # from the end of the field
@@ -7657,6 +8155,7 @@ forth_again:
     call cf_check_tag
     DROPN 1                         # drop tag
     DPOP %rax                       # pop begin-addr
+    call rs_back
     call compile_branch_back
     ret
 
@@ -7700,6 +8199,7 @@ forth_repeat:
     jb .Lcf_mismatch
     push %rax                       # save while-patch
     mov %rcx, %rax                  # RAX = begin-addr
+    call rs_back
     call compile_branch_back        # JMP back to begin
     pop %rax                        # RAX = while-patch
     call patch_forward              # patch WHILE's JZ to the code pointer
@@ -8029,10 +8529,9 @@ forth_to:
     cmpq $0, tois_mode(%rip)
     jne .Lto_is_local
     DROPN 2                         # drop the name
-    call wait_flush                 # keeps RAX
-    call compile_local_store
     pop %rbx
-    ret
+    call compile_local_store
+    jmp wait_settle
 .Lto_is_local:
     mov %r14, err_token_len(%rip)
     mov (%r15), %rax
@@ -9319,6 +9818,8 @@ forth_does:
     call compile_ret
     # Does-body starts at the code pointer now. Subsequent words compile into it.
     # ; will close it with RET.
+    movq $0, rs_note(%rip)          # and finds nothing on the return stack
+    movq $0, rs_lost(%rip)
     jmp body_does
 
 # ---------- BASE / PAD ----------
@@ -9494,11 +9995,11 @@ forth_source:
 #   [ 32] walk_base      [ 40] in_load       [ 48] cur_line_off
 #   [ 56] cur_source_id  [ 64] file_line_num [ 72] file_name_len
 #   [ 80] file_name_addr [ 88] il_rsp        [ 96] source_id
-#   [104] name_end       [112] (padding)     [120] to_in
-#   [128] source_len     [136] source_addr   [144] LATEST
-#   [152] saved LP       [160] saved DSP     [168] RBX, and
-#   [176] RBP: the loop that was running     [184] CATCH's return address
-.equ CATCH_SOURCE, 17*CELL          # the interpreter's part: [8] up to [144]
+#   [104] name_end       [112] to_in         [120] source_len
+#   [128] source_addr    [136] LATEST        [144] saved DSP
+#   [152] RBX, and       [160] RBP: the loop that was running
+#   [168] CATCH's return address
+.equ CATCH_SOURCE, 16*CELL          # the interpreter's part: [8] up to [136]
 
 # The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
 # 8 that Forth 2012 requires a system to accept; LOCAL_NAME_MAX matches the
@@ -9507,125 +10008,14 @@ forth_source:
 .equ LOCAL_NAME_MAX,  31
 .equ LOCAL_ENTRY,     32            # 1 length byte + 31 name bytes
 
-# The templates the locals emitters copy. Written as real instructions so the
-# assembler and linker fill in the TLS offset; the emitters copy the bytes.
-# Hand-encoding these would be guessing at a number that is not ours to compute.
-lp_load_tmpl:
-    mov %fs:lp@tpoff, %rax
-.equ LP_LOAD_LEN, . - lp_load_tmpl
-
-lp_store_tmpl:
-    mov %rax, %fs:lp@tpoff
-.equ LP_STORE_LEN, . - lp_store_tmpl
-
-# ---------- Locals frame primitives ----------
-# Stage 1 of the locals work: the runtime substrate, with no syntax on top.
-# These are the words the unwind tests drive directly; the compiler will emit
-# the same operations inline (see docs/Locals.md -- a local reference that
-# costs a create/does>-class call would make locals SLOWER than the stack
-# juggling they replace, so the compiled form must open-code, not call these).
-#
-# The frame is n cells at LP, first-declared local at offset 0. Teardown is a
-# fixed add, because n is known at compile time -- so no per-frame size field
-# and no saved-LP cell. That is what makes a definition WITHOUT locals cost
-# exactly nothing.
-
-# (lframe) ( x1 .. xn n -- )  Push a frame of n cells; x1 becomes local 0.
-.balign 16
-.global forth_lframe
-forth_lframe:
-    DPOP %rcx                       # n
-    test %rcx, %rcx
-    jz .Llframe_done                # a zero-cell frame is a no-op, not a fault
-    SAVE_TOP                        # xn to memory, with the others
-    mov (%r15,%rcx,CELL), %rax      # are there n of them?
-    mov %fs:lp@tpoff, %rdx
-    lea (,%rcx,CELL), %rax
-    sub %rax, %rdx                  # LP -= n cells
-    mov %rdx, %fs:lp@tpoff
-    # x1 is DEEPEST on the data stack ((n-1)*CELL above DSP) and must land at
-    # offset 0, so the copy runs backwards: source j from the top maps to
-    # local (n-1-j).
-    xor %eax, %eax                  # j = 0
-.Llframe_copy:
-    mov (%r15,%rax,CELL), %rsi      # x(n-j)
-    mov %rcx, %rdi
-    sub %rax, %rdi
-    dec %rdi                        # n-1-j
-    mov %rsi, (%rdx,%rdi,CELL)
-    inc %rax
-    cmp %rcx, %rax
-    jb .Llframe_copy
-    lea CELL(%r15,%rcx,CELL), %r15  # drop x1..xn
-    mov -CELL(%r15), %r14           # and what was under them is the top
-.Llframe_done:
-    ret
-
-# (lunframe) ( n -- )  Pop a frame of n cells.
-.balign 16
-.global forth_lunframe
-forth_lunframe:
-    DPOP %rax                       # n
-    shl $3, %rax                    # n cells
-    add %fs:lp@tpoff, %rax
-    mov %rax, %fs:lp@tpoff
-    ret
-
-# (l@) ( i -- x )  Fetch local i of the current frame.
-.balign 16
-.global forth_local_fetch
-forth_local_fetch:
-    NEED 1
-    mov %fs:lp@tpoff, %rdx
-    mov (%rdx,%r14,CELL), %r14
-    ret
-
-# (l!) ( x i -- )  Store to local i of the current frame. Locals are
-# assignable; this is what `to <local>` will compile to.
-.balign 16
-.global forth_local_store
-forth_local_store:
-    mov %r14, %rax                  # i
-    mov (%r15), %rcx                # x
-    DROPN 2
-    mov %fs:lp@tpoff, %rdx
-    mov %rcx, (%rdx,%rax,CELL)
-    ret
-
-# (lp@) ( -- a )  Current locals pointer.
-.balign 16
-.global forth_lp_fetch
-forth_lp_fetch:
-    SAVE_TOP
-    mov %fs:lp@tpoff, %r14
-    ret
-
-# (lp0@) ( -- a )  This thread's empty mark. `(lp@) (lp0@) =` is the assertion
-# every unwind test makes.
-.balign 16
-.global forth_lp0_fetch
-forth_lp0_fetch:
-    SAVE_TOP
-    mov %fs:lp0@tpoff, %r14
-    ret
-
-# (lstack-size) ( -- n )  Bytes per locals stack. threads.fs reads this rather
-# than keeping its own copy, so the worker stacks cannot drift from the REPL's.
-.balign 16
-.global forth_lstack_size
-forth_lstack_size:
-    DPUSH $LOCALS_STACK_SIZE
-    ret
-
 # ---------- Locals: compile-time name list ----------
 # Set by `{:` and read by the outer interpreter, which must resolve a local
 # BEFORE consulting the dictionary. That is why this lives here and not in
 # core.fs -- name resolution IS the outer interpreter.
 #
-# This is per-DEFINITION compile-time state, distinct from the runtime LP, and
-# it needs its own reset on every path that abandons a definition. Miss that
-# and the NEXT definition inherits stale names -- which would compile, and be
-# wrong, which is worse than a crash.
+# This is per-DEFINITION compile-time state, and it needs its own reset on every
+# path that abandons a definition. Miss that and the NEXT definition inherits
+# stale names -- which would compile, and be wrong, which is worse than a crash.
 
 # locals_lookup — is this name a local in scope?
 # Input:  ( c-addr u ) on the data stack, NOT consumed.
@@ -9678,101 +10068,57 @@ locals_lookup:
     mov $-1, %rax
     ret
 
-# compile_local_fetch — emit an OPEN-CODED read of local RAX.
-#
-# 23 bytes, no call, no dispatch. This is the decision the whole feature rests
-# on (docs/Locals.md): a reference that cost a create/does>-class call would
-# make locals SLOWER than the stack juggling they replace, and no correctness
-# test would ever notice.
-#
-# The first 9 bytes are COPIED from lp_load_tmpl rather than hand-encoded,
-# because `mov %fs:lp@tpoff, %rax` carries a TLS relocation whose value is
-# fixed at link time. Letting the assembler emit it once and copying the bytes
-# gets the relocation right by construction; hand-encoding it would be
-# guessing at a number that is not ours to compute. The remaining 14 bytes
-# have no relocations, so they are emitted directly, as compile_loop_inline
-# already does for DO/LOOP.
+# compile_local_fetch — a reference to local RAX. With optimizations on it is an item of the
+# block (local_fetch). With them off it is a push and a load: no call, no dispatch. This is the
+# decision the whole feature rests on (docs/Locals.md): a reference that cost a
+# create/does>-class call would make locals SLOWER than the stack juggling they replace, and no
+# correctness test would ever notice.
+#   sub $8, %r15 ; mov %r14, (%r15) ; mov n(%rsp), %r14                 up to 15 bytes
 compile_local_fetch:
-    CHECK_CODE 23
-    DEPTH 0, 0
-    push %rbx
-    mov %rax, %rbx                  # RBX = index (survives the copy)
-    lea lp_load_tmpl(%rip), %rsi
-    mov %r13, %rdi
-    mov $LP_LOAD_LEN, %rcx
-    cld
-    rep movsb                       # mov %fs:lp@tpoff, %rax
-    mov %rdi, %r13                  # the code pointer advanced by the copy
+    cmpq $0, optimize(%rip)
+    jne local_fetch
+    CHECK_CODE 15
+    call lay_save_top
+    mov $14, %r9d
+    mov $0x8B + OP_W, %edx
+    call lay_local
     DEPTH_MARK
-    call lay_save_top               # sub $8, %r15 ; mov %r14, (%r15)
-    movb $0x4C, 0(%r13)             # mov disp32(%rax), %r14
-    movb $0x8B, 1(%r13)
-    movb $0xB0, 2(%r13)
-    shl $3, %rbx                    # index * CELL
-    mov %ebx, 3(%r13)
-    add $7, %r13
-    DEPTH_MARK
-    pop %rbx
     ret
 
-# compile_local_store — emit an OPEN-CODED write to local RAX.
-#
-# 26 bytes, the mirror of compile_local_fetch, and open-coded for the same
-# reason: `to x` inside a loop is as hot as reading x. Same template trick for
-# the one instruction carrying a TLS relocation.
+# compile_local_store — `to` local RAX: local_store, or with optimizations off a store and a drop.
+#   mov %r14, n(%rsp) ; mov (%r15), %r14 ; add $8, %r15                 up to 15 bytes
 compile_local_store:
-    CHECK_CODE 26
+    cmpq $0, optimize(%rip)
+    jne local_store
+    CHECK_CODE 15
     DEPTH 0, 0
-    push %rbx
-    mov %rax, %rbx                  # RBX = index (survives the copy)
-    lea lp_load_tmpl(%rip), %rsi
-    mov %r13, %rdi
-    mov $LP_LOAD_LEN, %rcx
-    cld
-    rep movsb                       # mov %fs:lp@tpoff, %rax
-    mov %rdi, %r13
-    movb $0x4C, 0(%r13)             # mov %r14, %rdx        -- the value
-    movb $0x89, 1(%r13)
-    movb $0xF2, 2(%r13)
-    add $3, %r13
+    mov $14, %r9d
+    mov $0x89 + OP_W, %edx
+    call lay_local
     DEPTH_MARK
-    call lay_drop                   # mov (%r15), %r14 ; add $8, %r15
-    movb $0x48, 0(%r13)             # mov %rdx, disp32(%rax)
-    movb $0x89, 1(%r13)
-    movb $0x90, 2(%r13)
-    shl $3, %rbx                    # index * CELL
-    mov %ebx, 3(%r13)
-    add $7, %r13
-    DEPTH_MARK
-    pop %rbx
-    ret
+    jmp lay_drop
 
-# (lframe,) ( nargs ntotal -- )  Emit an OPEN-CODED frame build.
+# lay_local — the instruction EDX with register R9, and local RAX as its operand.
+# Clobbers RAX, RCX, R8, R11.
+lay_local:
+    shl $3, %eax
+    mov $4, %r11d
+    jmp lay_rb
+
+# (lframe,) ( nargs ntotal -- )  Lay down the frame of {: . The return stack has to be as it was
+# at the start of the definition, so that all that is on it above the frame is known (rs_note).
+# With optimizations on it is local_frame. With them off, for nargs arguments and ntotal-nargs
+# others:
 #
-# This used to compile `n (lframe)` -- a LITERAL and a call. The count is known
-# HERE, at compile time, so pushing it at run time paid the engine's most
-# expensive dispatch for a number we already had: forth_lit finds its operand
-# through its own return address and returns past it, so every literal
-# mispredicts the return-stack predictor. Measured on a Pi 400 (2026-08-15):
-# 10.6 ns per literal, and a frame of 1 cost the same 28 ns as a frame of 3 --
-# that flatness was the tell that the fixed part, not the copying, dominated.
-# Each uninitialized val cost a further literal to push its zero.
-#
-# Emitted, for nargs arguments and ntotal-nargs vals:
-#
-#   mov %fs:lp@tpoff, %rax              template (carries the TLS relocation)
-#   sub $ntotal*CELL, %rax
-#   mov %rax, %fs:lp@tpoff              template
+#   sub $ntotal*CELL, %rsp
 #   mov (nargs-2-j)*CELL(%r15), %rdx  ] per argument j but the last -- x1 is
-#   mov %rdx, j*CELL(%rax)            ] DEEPEST and must land in slot 0
-#   mov %r14, (nargs-1)*CELL(%rax)      the last, which is the top item
-#   movq $0, k*CELL(%rax)               per val slot k: zeroed, not left dirty
+#   mov %rdx, j*CELL(%rsp)            ] DEEPEST and must land in slot 0
+#   mov %r14, (nargs-1)*CELL(%rsp)      the last, which is the top item
+#   movq $0, k*CELL(%rsp)               the others: zeroed, not left dirty
 #   mov (nargs-1)*CELL(%r15), %r14      drop the arguments: a stack underflow
 #   add $nargs*CELL, %r15               if there were not that many
 #
-# Every slot offset fits a disp8 (LOCALS_MAX is 16, so the largest is 120),
-# which is why there is no size-dependent encoding path here to get wrong.
-# A zero-cell frame emits NOTHING, matching (lframe)'s own no-op case.
+# A zero-cell frame emits NOTHING.
 .balign 16
 .global forth_lframe_comma
 forth_lframe_comma:
@@ -9781,131 +10127,229 @@ forth_lframe_comma:
     DROPN 2
     test %rax, %rax
     jz .Llfc_done                   # no locals: emit nothing at all
-    # Worst case, derived rather than counted by hand: an argument pair and a
-    # val store are both 8 bytes here, so the mix does not matter -- but the
-    # ARM64 mirror of this line was 8 bytes short from exactly that kind of
-    # hand arithmetic, so both are now expressions.
-    CHECK_CODE (LP_LOAD_LEN + 6 + LP_STORE_LEN + LOCALS_MAX * 8 + 11)
+    cmpq $0, rs_lost(%rip)
+    jne rs_start
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 1f                          # behind an EXIT
+    movswq rs_cells(%rip), %rcx
+    add wait_held(%rip), %rcx
+    jnz rs_start
+    cmpq $0, wait_held(%rip)        # `r> >r`: what the first took is held
+    je 1f
+    call wait_flush
+1:  movq $1, rs_locals(%rip)
+    cmpq $0, optimize(%rip)
+    jne local_frame
+    CHECK_CODE (7 + LOCALS_MAX * 9 + 11)
     push %rbx
     push %rbp
     mov %rax, %rbx                  # RBX = ntotal
     mov %rsi, %rbp                  # RBP = nargs
-    lea lp_load_tmpl(%rip), %rsi
-    mov %r13, %rdi
-    mov $LP_LOAD_LEN, %rcx
-    cld
-    rep movsb                       # mov %fs:lp@tpoff, %rax
-    mov %rdi, %r13
-    movb $0x48, 0(%r13)             # sub $ntotal*CELL, %rax
-    movb $0x2D, 1(%r13)
-    mov %rbx, %rax
-    shl $3, %rax
-    mov %eax, 2(%r13)
-    add $6, %r13
-    lea lp_store_tmpl(%rip), %rsi
-    mov %r13, %rdi
-    mov $LP_STORE_LEN, %rcx
-    cld
-    rep movsb                       # mov %rax, %fs:lp@tpoff
-    mov %rdi, %r13
-    xor %ecx, %ecx                  # j = 0
-.Llfc_args:
-    cmp %rbp, %rcx
-    jae .Llfc_vals
+    mov %rax, %rdi
+    mov $0x28, %edx
+    call lay_frame_move
+    xor %esi, %esi                  # RSI = the local
+1:  cmp %rbp, %rsi
+    jae 3f
+    mov $14, %r9d
     mov %rbp, %rax
-    sub %rcx, %rax
-    sub $2, %rax                    # how far under the second item
-    js .Llfc_last
-    movb $0x49, 0(%r13)             # mov (nargs-2-j)*CELL(%r15), %rdx
-    movb $0x8B, 1(%r13)
-    movb $0x57, 2(%r13)
-    shl $3, %rax
-    movb %al, 3(%r13)
-    movb $0x48, 4(%r13)             # mov %rdx, j*CELL(%rax)
-    movb $0x89, 5(%r13)
-    movb $0x50, 6(%r13)
-    mov %rcx, %rax
-    shl $3, %rax
-    movb %al, 7(%r13)
-    add $8, %r13
-    inc %rcx
-    jmp .Llfc_args
-.Llfc_last:
-    movb $0x4C, 0(%r13)             # mov %r14, j*CELL(%rax)
-    movb $0x89, 1(%r13)
-    movb $0x70, 2(%r13)
-    mov %rcx, %rax
-    shl $3, %rax
-    movb %al, 3(%r13)
+    sub %rsi, %rax
+    dec %rax                        # its cell, or 0 if it is the top
+    jz 2f
+    mov $2, %r9d
+    mov $0x8B + OP_W, %edx
+    call lay_cell
+2:  mov $0x89 + OP_W, %edx
+    mov %rsi, %rax
+    call lay_local
+    jmp 4f
+3:  cmp %rbx, %rsi
+    jae 5f
+    xor %r9d, %r9d
+    mov $0xC7 + OP_W, %edx
+    mov %rsi, %rax
+    call lay_local
+    movl $0, (%r13)
     add $4, %r13
-.Llfc_vals:
-    mov %rbp, %rcx                  # k = nargs
-.Llfc_valloop:
-    cmp %rbx, %rcx
-    jae .Llfc_dsp
-    movb $0x48, 0(%r13)             # movq $0, k*CELL(%rax)
-    movb $0xC7, 1(%r13)
-    movb $0x40, 2(%r13)
-    mov %rcx, %rax
-    shl $3, %rax
-    movb %al, 3(%r13)
-    movl $0, 4(%r13)
-    add $8, %r13
-    inc %rcx
-    jmp .Llfc_valloop
-.Llfc_dsp:
-    test %rbp, %rbp
-    jz .Llfc_pop                    # `{: | a b :}` consumes nothing
-    movb $0x4D, 0(%r13)             # mov (nargs-1)*CELL(%r15), %r14
-    movb $0x8B, 1(%r13)
-    movb $0x77, 2(%r13)
+4:  inc %rsi
+    jmp 1b
+5:  test %rbp, %rbp
+    jz 6f                           # `{: | a b :}` consumes nothing
+    mov $14, %r9d
+    mov $0x8B + OP_W, %edx
     mov %rbp, %rax
-    shl $3, %rax
-    lea -CELL(%rax), %ecx
-    movb %cl, 3(%r13)
-    movb $0x49, 4(%r13)             # add $nargs*CELL, %r15
-    movb $0x81, 5(%r13)
-    movb $0xC7, 6(%r13)
-    mov %eax, 7(%r13)
-    add $11, %r13
-.Llfc_pop:
-    pop %rbp
+    call lay_cell
+    lea (,%rbp,CELL), %rcx
+    call lay_move_dsp
+6:  pop %rbp
     pop %rbx
 .Llfc_done:
     ret
 
-# compile_local_release — emit an OPEN-CODED frame release if this definition
-# has locals. Open-coded for the same reason as the build: the call was never
-# the cost, the LITERAL in front of it was. Emits nothing at all when no locals
-# were declared, which is what keeps an ordinary definition byte-for-byte
-# unchanged. Runs at `;` and at every `exit`.
+# lay_frame_move — the return stack goes down by RDI locals, or up again. EDX = 0x28 or 0: a SUB
+# or an ADD.  Clobbers RAX, RCX, RDI, R8, R10, R11.
+#   sub $n, %rsp       or  add $n, %rsp
+lay_frame_move:
+    shl $3, %edi
+    mov $LOCAL_BASE, %r10d
+    jmp lay_op_imm
+
+# compile_local_release — the frame of the definition goes, at `;` and EXIT, if it has one.
+# Clobbers RAX, RCX, RDX, RSI, RDI.
 compile_local_release:
-    mov locals_count(%rip), %rax
-    test %rax, %rax
-    jz .Lclr_none
-    CHECK_CODE 24
+    mov locals_count(%rip), %rdi
+    test %rdi, %rdi
+    jz 1f
+    CHECK_CODE 7
+    push %r8
+    push %r10
+    push %r11
+    xor %edx, %edx
+    call lay_frame_move
+    pop %r11
+    pop %r10
+    pop %r8
+1:  ret
+
+# ---------- Locals in the block model ----------
+# With optimizations on a local is an item like any other. A reference is a load that waits
+# (wait_late), `to` stores the newest item from where it is, and {: stores its arguments from
+# where they are. So the frame in memory is up to date behind each of them, and nothing about
+# a local is pending at a call, a branch or a fault. A loop that has them in registers is an
+# exception, and so is a definition that has no frame (both below).
+#
+# Local n is at 8*n in the frame, and that is how the load that waits has it, as an item in
+# RSP. How far the frame is from RSP then is counted where the load is laid down (lay_rb): by
+# that time what >R took may have been pushed.
+#
+# A loop that is one block has its locals in registers all the way round (carry_loop). For
+# that a reference and a `to` are noted, like all else that comes into the body. So they are
+# from {: on, and a definition that is one block from there to its end has no frame (whole_end).
+.equ LOCAL_BASE, WAIT_REG + (4 << WAIT_REG_AT)      # the frame, as an address
+
+# local_begin — in front of what the three do: RAX is kept. RCX = how many items it needs,
+# RDX = how many more it leaves. The probe is laid down if one is needed.
+# Clobbers RCX, RDX, R8, R9, R11.
+local_begin:
+    call wait_flag
+    push %rax
+    push %rdx
+    push %rcx
+    call wait_room
+    call wait_ready
+    pop %rcx
+    pop %rdx
+    call depth_step                 # first: the load that waits moves the code pointer
+    jae 1f
+    call lay_late
+    call lay_probe
+1:  call lay_late
+    pop %rax
+    ret
+
+# local_fetch — a reference to local RAX.
+local_fetch:
+    mov $NOTE_FETCH, %edx
+    call carry_note
+    call lay_local_fetch
+    mov %r13, carry_at(%rip)
+    ret
+#   mov n(%rsp), reg
+lay_local_fetch:
+    push %rbp
+    xor %ecx, %ecx
+    mov $1, %edx
+    call local_begin
+    call reg_new
+    shl $3, %rax                    # the load, as known_fetch leaves it
+    mov $LOCAL_BASE, %ecx
+    mov wait_count(%rip), %rsi
+    incq wait_count(%rip)
+    shl $4, %rsi
+    lea wait_items(%rip), %rdx
+    add %rdx, %rsi
+    mov $0x8B + OP_W, %ebp
+    call load_waits
+    DEPTH_MARK
+    pop %rbp
+    ret
+
+# local_store — `to` local RAX.
+local_store:
+    mov $NOTE_STORE, %edx
+    call carry_note
+    call lay_local_store
+    mov %r13, carry_at(%rip)
+    ret
+#   mov reg, n(%rsp)       or  mov cell, %rcx ; mov %rcx, n(%rsp)      or  movq $x, n(%rsp)
+lay_local_store:
     push %rbx
-    mov %rax, %rbx                  # RBX = n
-    lea lp_load_tmpl(%rip), %rsi
-    mov %r13, %rdi
-    mov $LP_LOAD_LEN, %rcx
-    cld
-    rep movsb                       # mov %fs:lp@tpoff, %rax
-    mov %rdi, %r13
-    movb $0x48, 0(%r13)             # add $n*CELL, %rax
-    movb $0x05, 1(%r13)
-    mov %rbx, %rax
-    shl $3, %rax
-    mov %eax, 2(%r13)
-    add $6, %r13
-    lea lp_store_tmpl(%rip), %rsi
-    mov %r13, %rdi
-    mov $LP_STORE_LEN, %rcx
-    cld
-    rep movsb                       # mov %rax, %fs:lp@tpoff
-    mov %rdi, %r13
+    push %rbp
+    mov $1, %ecx
+    mov $-1, %rdx
+    call local_begin
+    call local_keep
+    DEPTH_MARK
+    pop %rbp
     pop %rbx
-.Lclr_none:
+    ret
+
+# local_keep — the newest item goes to local RAX, and is used up.
+# Clobbers all but R12, R14, R15.
+local_keep:
+    pushq $LOCAL_BASE               # its address, as an item for store_item
+    shl $3, %rax
+    push %rax
+    mov $1, %ecx
+    call operands
+    mov %rbx, %rsi
+    mov %rsp, %rdi
+    mov $1, %r9d
+    movabs $0x89 + OP_W + ((0xC7 + OP_W + (4 << OP_IMM_AT)) << 32), %rbp
+    call store_ready
+    call store_item
+    decq wait_count(%rip)
+    pop %rax
+    pop %rax
+    ret
+
+# local_frame — the frame of {: , RSI arguments and RAX locals in all. The arguments are
+# the newest items, and the other locals start at 0.
+# If there is nothing but this block up to `;` it is taken back (whole_end).
+local_frame:
+    call whole_keep
+    call lay_local_frame
+    call whole_begin
+    jmp wait_settle
+#   sub $n, %rsp ; a store for each
+lay_local_frame:
+    push %rbx
+    push %rbp
+    push %rsi
+    push %rax
+    mov %rsi, %rcx
+    mov %rsi, %rdx
+    neg %rdx
+    call local_begin
+    mov (%rsp), %rdi
+    mov $0x28, %edx                 # sub
+    call lay_frame_move
+1:  decq (%rsp)
+    js 3f
+    mov (%rsp), %rax                # the last one first: that argument is on top
+    cmp 8(%rsp), %rax
+    jb 2f
+    xor %eax, %eax
+    xor %ecx, %ecx                  # WAIT_NUMBER
+    call wait_append
+    mov (%rsp), %rax
+2:  call local_keep
+    jmp 1b
+3:  DEPTH_MARK
+    pop %rax
+    pop %rsi
+    pop %rbp
+    pop %rbx
     ret
 
 # (loc-add) ( c-addr u -- flag )  Record a local name. False if the table is
@@ -9945,8 +10389,8 @@ forth_loc_add:
 #
 # `{:` uses this to refuse a declaration inside `if`/`begin`/`do`. The frame is
 # built where `{:` appears but released unconditionally at `;`, so a `{:` in a
-# branch that a call does not take releases a frame that call never built --
-# LP drifted 8 bytes per call, toward the guard page, silently. Inside a loop
+# branch that a call does not take releases a frame that call never built,
+# and the return address would not be where RET looks. Inside a loop
 # it is the opposite: a frame per iteration, released once.
 .balign 16
 .global forth_cf_open
@@ -10104,11 +10548,6 @@ forth_thread_tramp:
     mov %r15, %fs:sp0@tpoff         # so depth/.s measure against OUR stack
     xor %r14d, %r14d                # nothing on top yet
     mov 16(%rdi), %rsp              # return stack = this thread's own
-    mov 56(%rdi), %rax              # ctx.locals-top (the spare cell in the 64
-    mov %rax, %fs:lp@tpoff          #   byte context block, see threads.fs)
-    mov %rax, %fs:lp0@tpoff         # a worker's empty mark is its OWN, so an
-                                    #   unwind here cannot reset LP onto the
-                                    #   REPL thread's stack
 
     # Run the xt through CATCH, not by calling it: an uncaught THROW in a
     # worker would otherwise reset to the REPL, which is meaningless off the
@@ -10185,12 +10624,6 @@ forth_catch:
     push %rbp                       # frame: the loop that is running (DO). THROW
     push %rbx                       #   may leave loops that would put these back
     push %r15                       # frame: data-stack pointer
-    # Frame: locals pointer. The one place a saved LP is unavoidable -- every
-    # other release is a compile-time add of a known frame size, but THROW
-    # unwinds past an arbitrary number of frames at once and cannot know how
-    # many. RDX, not RAX: RAX holds the xt until the `call *%rax` below.
-    mov %fs:lp@tpoff, %rdx
-    push %rdx
     push %r12                       # frame: LATEST, so that a Ctrl-C can tell a
                                     #   definition opened since from one that
                                     #   was already open
@@ -10205,7 +10638,6 @@ forth_catch:
     pushq source_addr(%rip)         # frame: input source + error context
     pushq source_len(%rip)
     pushq to_in(%rip)
-    pushq name_end(%rip)            # (padding: an even number of cells)
     pushq name_end(%rip)
     pushq source_id(%rip)
     pushq il_rsp(%rip)
@@ -10227,8 +10659,8 @@ forth_catch:
     mov %rsp, %fs:handler@tpoff
     call *%rax
     popq %fs:handler@tpoff              # normal return: unlink the frame,
-    add $CATCH_SOURCE+5*CELL, %rsp  #   discard the snapshot (globals are live)
-                                    #   with LATEST, LP, DSP and the loop above it
+    add $CATCH_SOURCE+4*CELL, %rsp  #   discard the snapshot (globals are live)
+                                    #   with LATEST, DSP and the loop above it
     DPUSH $0                        # report success
     ret
 
@@ -10290,7 +10722,6 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq il_rsp(%rip)
     popq source_id(%rip)
     popq name_end(%rip)
-    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
@@ -10317,22 +10748,20 @@ throw_rax:                          # break_entry joins here, with n in RAX
 .Lthrow_dsp:
     pop %rdx                        # LATEST when CATCH ran
     cmp $THROW_BREAK, %rax
-    jne .Lthrow_lp
+    jne .Lthrow_unwind
     # A Ctrl-C can land half way through a definition the caught word was
     # loading or evaluating. Nothing will finish it, so drop it. One that was
     # already open when CATCH ran belongs to whoever opened it.
     cmp %rdx, %r12
-    je .Lthrow_lp
+    je .Lthrow_unwind
     testb $F_HIDDEN, 8(%r12)
-    jz .Lthrow_lp
+    jz .Lthrow_unwind
     call drop_partial_header
     movq $0, state(%rip)
     movq $0, locals_count(%rip)
     movq $0, do_depth(%rip)
     movq $0, leave_count(%rip)
-.Lthrow_lp:
-    pop %rcx                        # restore LP saved by CATCH: releases every
-    mov %rcx, %fs:lp@tpoff          #   frame opened inside the caught word
+.Lthrow_unwind:
     pop %r15                        # restore DSP saved by CATCH
     pop %rbx                        # and its loop
     pop %rbp
@@ -10364,8 +10793,6 @@ throw_rax:                          # break_entry joins here, with n in RAX
 .Lthrow_reset:
     mov %fs:sp0@tpoff, %r15             # reset data stack
     mov rp0(%rip), %rsp             # reset return stack
-    mov %fs:lp0@tpoff, %rax         # reset locals stack -- the return stack
-    mov %rax, %fs:lp@tpoff          #   unwinds itself, this one does not
     call drop_partial_header        # an uncaught throw abandons any open def
     movq $0, state(%rip)            # reset compile state
     movq $0, locals_count(%rip)     # ...and the names it declared
@@ -10440,8 +10867,6 @@ drop_partial_header:
 .global forth_quit
 forth_quit:
     mov rp0(%rip), %rsp             # reset return stack
-    mov %fs:lp0@tpoff, %rax         # and the locals stack with it
-    mov %rax, %fs:lp@tpoff
     call drop_partial_header        # ABORT/THROW abandons any open definition
     movq $0, state(%rip)            # reset compile state
     movq $0, locals_count(%rip)     # ...and the names it declared
@@ -10865,7 +11290,7 @@ forth_code_comma:
     ret
 
 # (regions) ( -- addr )  The region table, for tools and tests: eight cells, the
-# start and the end of code, strings, data and headers.
+# start and the end of code, strings, data and headers. The ninth is dict_chains.
 .balign 16
 .global forth_regions
 forth_regions:
@@ -10961,15 +11386,27 @@ compile_do_inline:
 # register for itself, which is not R14.
 #   cmp start, limit ; je skip ; push %rbp ; push %rbx
 #   mov limit, %rbp ; btc $63, %rbp ; mov start, %rbx ; sub %rbp, %rbx
-# Returns RAX as compile_do_inline does.
+# If both are known, so are the two registers, and whether there is a round at all:
+#   push %rbp ; push %rbx ; mov $limit-2^63, %rbp ; mov $start-(limit-2^63), %rbx
+# with a JMP past the loop in front if there is none.
+# Returns RAX as compile_do_inline does, or 0 if there is no branch.
 compile_do:
     cmpq $0, optimize(%rip)
     je compile_do_inline
     call wait_flag
     call wait_room
-    cmpq $0, wait_count(%rip)
-    je 1f
-    call wait_ready
+    mov wait_count(%rip), %rcx
+    cmp $1, %rcx
+    jb 1f
+    je 3f
+    shl $4, %rcx
+    lea wait_items-32(%rip), %rax
+    add %rax, %rcx
+    mov 8(%rcx), %rdx
+    or 24(%rcx), %rdx
+    cmp $WAIT_REG, %rdx
+    jb .Ldo_known
+3:  call wait_ready
     cmpq $0, wait_count(%rip)
     jne 2f
 1:  call wait_flush
@@ -11025,6 +11462,34 @@ compile_do:
     pop %rax
     pop %rbp
     pop %rbx
+    ret
+
+.Ldo_known:
+    push (%rcx)                     # the limit
+    push 16(%rcx)                   # the start
+    subq $2, wait_count(%rip)
+    call wait_flush                 # what is under them
+    call wait_room
+    pop %rcx
+    pop %rax
+    xor %edx, %edx                  # no branch
+    cmp %rax, %rcx
+    jne 1f
+    movb $0xE9, (%r13)              # jmp rel32: no round
+    lea 1(%r13), %rdx
+    add $5, %r13
+1:  push %rdx
+    movw $0x5355, (%r13)            # push %rbp ; push %rbx
+    add $2, %r13
+    btc $63, %rax
+    sub %rax, %rcx
+    push %rcx
+    mov $5, %r9d
+    call lay_imm
+    pop %rax
+    mov $3, %r9d
+    call lay_imm
+    pop %rax
     ret
 
 # do_operand — the item RAX, R10 is in a register, with nothing to add: R9 is that. Or else it
@@ -11112,12 +11577,1052 @@ compile_loop_end:
     add $8, %r13
     ret
 
+# ---------- Items carried round a loop ----------
+# A loop whose body is one block has its items in registers from one round to the next. The
+# body is compiled twice. While it is compiled as any other code, what comes into the block
+# is noted (carry_note): each item that joins the queue and each primitive. At the end of
+# the loop the queue says which cells it leaves changed, and carry_reads which ones it has
+# read. Then carry_loop goes back to the head, lays down a load for each of those cells, and
+# compiles what is noted again, with those items in registers to begin with. Behind that each
+# is put back in the register it had, and what has changed is stored once the loop is over:
+#
+#   <DO>                            up to the PUSHes: a loop with no round is past by now
+#   mov n(%r15), %rax               the probe, if it is not known that the items are there
+#   mov n(%r15), reg                each item that the body reads or changes
+# head:
+#   <the body>
+#   mov reg, reg                    where the body has left it elsewhere
+#   add step, %rbx ; jno head
+#   mov reg, n(%r15)                each that it changes
+#   pop %rbx ; pop %rbp
+#
+# A load in front of the loop may find too few items on the stack. So may the body, but it
+# can have stored something by then, or have run into a bad address. So a cell is loaded in
+# front only if the items down to it are known to be there, before DO or in the body before
+# its first load or store at an address (carry_access). If a cell that is changed is not one
+# of those, or anything else does not fit, the loop stays as it was compiled first.
+#
+# Locals are carried in the same way. A reference and a `to` are noted, and the second time
+# each local that the loop has in a register is an item too: a reference is a copy of it, and
+# `to` puts another in its place. These items are beside the queue, the oldest of those that
+# are held (wait_held), so whatever looks for a register that is in use sees them. If it has
+# not been read before the first `to` it is not loaded in front of the loop. What `to` has
+# changed goes back to the frame when the loop is over:
+#
+#   mov n(%rsp), reg                in front, with the loads of the cells: each local that is
+#   ...                             read before it is changed
+#   mov reg, n(%rsp)                behind the loop, with the stores of the cells: each that
+#                                   `to` changes
+#
+# Those that are used most come first (carry_choose). If the body runs out of registers, the
+# last of them stays in the frame and the body is compiled once more, and so on (.Lcl_fewer).
+#
+# carry_on is cleared by all that ends a block or has a program's code run: wait_write,
+# TAIL_FLOW, an immediate word, the end of a typed line, copy_word. Code that something else
+# lays down moves the code pointer away from carry_at.
+.equ CARRY_NOTE, 1                  # the body is being noted
+.equ CARRY_LAY,  2                  # it is compiled again, with items in registers
+.equ CARRY_WHOLE, 4                 # with one of those: it is no loop, but all that comes
+                                    #   after {: (whole_begin)
+.equ CARRY_MAX,  64                 # more than this in a body, and it is not noted
+.equ CARRY_DEEP, 6                  # the deepest cell that is carried: the queue has room
+                                    #   for one more
+.equ CARRY_CELLS, 5                 # so many cells of the stack are loaded for it, at most
+.equ NOTE_FETCH, 0x40               # noted in place of a type: a reference to a local...
+.equ NOTE_STORE, 0x80               # ...and a `to`. The value is the local's number
+
+# carry_note — RAX, RDX: a primitive's xt and header.
+# carry_note_item — RAX, RCX: an item's value and type.  Change no register but the flags.
+carry_note_item:
+    push %rdx
+    mov %rcx, %rdx
+    call carry_note
+    pop %rdx
+    ret
+carry_note:
+    testb $CARRY_NOTE, carry_on(%rip)
+    jz 9f
+    cmp %r13, carry_at(%rip)
+    jne 8f
+    cmpq $CARRY_MAX, carry_count(%rip)
+    jae 8f
+    push %rcx
+    push %rsi
+    mov carry_count(%rip), %rcx
+    shl $4, %rcx
+    lea carry_items(%rip), %rsi
+    mov %rax, (%rsi,%rcx)
+    mov %rdx, 8(%rsi,%rcx)
+    incq carry_count(%rip)
+    pop %rsi
+    pop %rcx
+9:  ret
+8:  movq $0, carry_on(%rip)
+    ret
+
+# carry_read — the body reads cell RAX.  Changes no register but the flags.
+carry_read:
+    cmp $64, %rax
+    jae 1f
+    bts %rax, carry_reads(%rip)
+1:  ret
+
+# carry_known — RAX = how many of the items that were there at the head of the loop are known
+# to be, if the next word needs RCX.  Changes no other register.
+carry_known:
+    push %rcx
+    cmp %r13, depth_at(%rip)
+    jne 1f
+    cmp depth_known(%rip), %rcx
+    cmovb depth_known(%rip), %rcx
+1:  mov %rcx, %rax
+    add wait_taken(%rip), %rax
+    sub wait_count(%rip), %rax
+    pop %rcx
+    ret
+
+# carry_access — EDI = the K_ code of a word that needs RCX items. If it is the first in the
+# body to use an address, note what is known by then: its own probe comes before that. A load
+# from the data region cannot fault, and does not count.  Changes no register but the flags.
+carry_access:
+    cmpq $CARRY_NOTE, carry_on(%rip)
+    jne 9f
+    cmpq $0, carry_seen(%rip)
+    jne 9f
+    cmp $K_FETCH, %edi
+    jb 9f
+    cmp $K_TWO_STORE, %edi
+    ja 9f
+    push %rax
+    push %rsi
+    cmp $K_LFETCH, %edi
+    jbe 1f
+    cmp $K_TWO_FETCH, %edi
+    jne 2f
+1:  call known_top
+    jae 2f
+    cmpq $WAIT_ADDRESS, 8(%rsi)
+    jne 2f
+    cmp data_base(%rip), %rax
+    jb 2f
+    add $2*CELL, %rax
+    cmp data_limit(%rip), %rax
+    jbe 3f
+2:  movq $1, carry_seen(%rip)
+    call carry_known
+    cmp carry_sure(%rip), %rax
+    jle 3f
+    mov %rax, carry_sure(%rip)
+3:  pop %rsi
+    pop %rax
+9:  ret
+
+# carry_before — in front of DO: carry_sure = how many items are known to be under its two.
+# carry_begin — behind it: the body begins here.  Neither changes a register but the flags.
+carry_before:
+    push %rax
+    xor %eax, %eax
+    call wait_flag
+    cmp %r13, depth_at(%rip)
+    cmove depth_known(%rip), %rax
+    sub $2, %rax
+    jns 1f
+    xor %eax, %eax
+1:  mov %rax, carry_sure(%rip)
+    mov %rax, carry_under(%rip)
+    pop %rax
+    ret
+carry_begin:
+    movq $0, carry_on(%rip)
+    cmpq $0, optimize(%rip)
+    je 1f
+    cmpq $0, wait_direct(%rip)      # a program runs it, and lays down the rest
+    je 1f
+    movq $CARRY_NOTE, carry_on(%rip)
+    mov %r13, carry_head(%rip)
+    mov %r13, carry_at(%rip)
+    movq $0, carry_seen(%rip)
+    movq $0, carry_reads(%rip)
+    movq $0, carry_count(%rip)
+1:  ret
+
+# carry_replay — compile again what is noted.  Clobbers all but RBX, RBP, R12, R14, R15.
+carry_replay:
+    push %rbx
+    push %rbp
+    lea carry_items(%rip), %rbx
+    mov carry_count(%rip), %rbp
+1:  dec %rbp
+    js 3f
+    mov (%rbx), %rax
+    mov 8(%rbx), %rdx
+    add $16, %rbx
+    xor %ecx, %ecx
+    test %rbp, %rbp
+    jz 5f
+    cmpq $NOTE_STORE, 8(%rbx)
+    sete %cl
+5:  mov %rcx, carry_to(%rip)
+    cmp $1 << (WAIT_REG_AT + 4), %rdx       # a type, or the address of a header?
+    jb 2f
+    xor %esi, %esi
+    call lay_known_word
+    jmp 1b
+2:  mov %rdx, %rcx
+    test $NOTE_FETCH + NOTE_STORE, %cl
+    jnz 4f
+    call push_item
+    jmp 1b
+4:  call carry_local
+    jmp 1b
+3:  pop %rbp
+    pop %rbx
+    ret
+
+# carry_local — in carry_replay: a reference to local RAX or a `to`, as ECX says. RBX = what is
+# noted behind it, and RBP = how much that is.  Clobbers all but RBX, RBP, R12, R14, R15.
+carry_local:
+    push %rcx
+    call wait_flag                  # it may want a register: before one gets free
+    lea carry_number(%rip), %rcx
+    lea wait_items(%rip), %rdi
+    xor %edx, %edx
+1:  cmp carry_locals(%rip), %rdx
+    jae 7f
+    sub $16, %rdi                   # RDI = where its item is
+    cmp %al, (%rcx,%rdx)
+    je 2f
+    inc %edx
+    jmp 1b
+2:  pop %rcx
+    cmp $NOTE_STORE, %ecx
+    je 5f
+    # If the next thing it is used for is a `to`, this reference has the last use of the
+    # value, and may have its register. A loop has another round, so there it does not if
+    # there is nothing.
+    mov %rbx, %rsi
+    mov %rbp, %rdx
+    call local_next
+    cmp $NOTE_FETCH, %ecx
+    je 4f
+    test %ecx, %ecx
+    jnz 3f
+    testb $CARRY_WHOLE, carry_on(%rip)
+    jz 4f
+3:  mov (%rdi), %rax
+    mov 8(%rdi), %rcx
+    movq $0, (%rdi)                 # nothing, until then: a number has no register
+    movq $WAIT_NUMBER, 8(%rdi)
+    jmp push_item
+4:  mov (%rdi), %rax
+    mov 8(%rdi), %rcx
+    jmp push_item
+5:  push %rbx
+    push %rbp
+    push %rax
+    push %rdi
+    call wait_room
+    mov $1, %ecx
+    mov $-1, %rdx
+    call depth_step
+    jae 6f
+    call lay_late
+    call lay_probe
+6:  mov $1, %ecx
+    call operands
+    pop %rdi
+    pop %rax
+    movups (%rbx), %xmm0
+    movups %xmm0, (%rdi)
+    decq wait_count(%rip)
+    DEPTH_MARK
+    pop %rbp
+    pop %rbx
+    testb $CARRY_WHOLE, carry_on(%rip)
+    jz 8f
+    mov %rbx, %rsi
+    mov %rbp, %rdx
+# local_unread — nothing in the local at RDI, if local RAX is not read before the next `to` in
+# the RDX things noted from RSI on: then it keeps no register.  Clobbers RCX, RDX, RSI.
+local_unread:
+    call local_next
+    cmp $NOTE_FETCH, %ecx
+    je 8f
+    movq $0, (%rdi)
+    movq $WAIT_NUMBER, 8(%rdi)
+8:  ret
+7:  pop %rcx                        # it is in the frame
+    cmp $NOTE_STORE, %ecx
+    je lay_local_store
+    jmp lay_local_fetch
+
+# local_next — ECX = what comes first for local RAX in the RDX things noted from RSI on:
+# NOTE_FETCH, NOTE_STORE, or 0 for neither.  Clobbers RDX, RSI.
+local_next:
+    dec %rdx
+    js 2f
+    mov 8(%rsi), %rcx
+    add $16, %rsi
+    cmp $NOTE_STORE, %rcx
+    je 1f
+    cmp $NOTE_FETCH, %rcx
+    jne local_next
+1:  cmp %rax, -16(%rsi)
+    jne local_next
+    ret
+2:  xor %ecx, %ecx
+    ret
+
+# carry_choose — which locals the body uses: carry_total = how many, carry_number = the number
+# of each, the one that is used most first, and of two the one that came to it first. In
+# carry_first bit n is set if local n is read before the first `to`, and in carry_set if there
+# is a `to`.  Changes no register but the flags.
+carry_choose:
+    push %rax
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    movq $0, carry_total(%rip)
+    movq $0, carry_first(%rip)
+    movq $0, carry_set(%rip)
+    lea carry_number(%rip), %rdi
+    lea carry_uses(%rip), %r8
+    lea carry_items(%rip), %rsi
+    mov carry_count(%rip), %r9
+1:  dec %r9
+    js 9f
+    mov (%rsi), %rax
+    mov 8(%rsi), %rdx
+    add $16, %rsi
+    cmp $NOTE_FETCH, %rdx
+    je 2f
+    cmp $NOTE_STORE, %rdx
+    jne 1b
+    bts %rax, carry_set(%rip)
+2:  xor %ecx, %ecx
+3:  cmp carry_total(%rip), %rcx
+    je 4f
+    cmp %al, (%rdi,%rcx)
+    je 5f
+    inc %ecx
+    jmp 3b
+4:  incq carry_total(%rip)
+    movb %al, (%rdi,%rcx)
+    movb $0, (%r8,%rcx)
+    cmp $NOTE_FETCH, %rdx
+    jne 5f
+    bts %rax, carry_first(%rip)
+5:  incb (%r8,%rcx)
+6:  test %ecx, %ecx                 # it goes in front of those that are used less
+    jz 1b
+    movb (%r8,%rcx), %al
+    cmp %al, -1(%r8,%rcx)
+    jae 1b
+    xchgb %al, -1(%r8,%rcx)
+    movb %al, (%r8,%rcx)
+    movb (%rdi,%rcx), %al
+    xchgb %al, -1(%rdi,%rcx)
+    movb %al, (%rdi,%rcx)
+    dec %ecx
+    jmp 6b
+9:  pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rax
+    ret
+
+# carry_enter — in front of the loop: the locals that are read before they are changed. EDI =
+# the registers that are free, a bit each. Each local gets its item. Returns the carry flag if
+# there are too few registers.
+# Clobbers RAX, RCX, RDX, RSI, R8, R9, R11.
+carry_enter:
+    lea wait_items(%rip), %rsi
+    xor %edx, %edx
+4:  cmp carry_want(%rip), %rdx
+    jae 6f
+    sub $16, %rsi
+    lea carry_number(%rip), %rcx
+    movzbl (%rcx,%rdx), %eax
+    xor %r9d, %r9d                  # none, until there is a `to`
+    bt %rax, carry_first(%rip)
+    jnc 5f
+    bsf %edi, %r9d
+    jz 8f
+    btr %r9d, %edi
+    push %rdx
+    shl $3, %eax
+    mov $4, %r11d
+    mov $0x8B + OP_W, %edx          # mov n(%rsp), reg
+    call lay_rb
+    pop %rdx
+5:  lea carry_local_homes(%rip), %rcx
+    movb %r9b, (%rcx,%rdx)
+    movq $0, (%rsi)
+    shl $WAIT_REG_AT, %r9d
+    jz 7f
+    or $WAIT_REG, %r9d
+7:  mov %r9, 8(%rsi)
+    inc %edx
+    jmp 4b
+6:  mov %rdx, carry_locals(%rip)
+    mov %rdx, wait_held(%rip)
+    clc
+    ret
+8:  stc
+    ret
+
+# carry_settle — at the end of the body: a register for each local that had none at the head, to
+# be in when the loop is over. That is the one it is in, unless that is the place of another,
+# or else one that is free. `jnz` if there is none.  Clobbers all but RBX, RBP, R12-R15.
+carry_settle:
+    call regs_used
+    lea carry_homes(%rip), %rsi     # EDI = the registers that belong to something
+    mov $1 << 14, %edi
+    mov $MAX_WAITING, %ecx
+1:  movzbl -1(%rsi,%rcx), %eax
+    bts %eax, %edi
+    dec %ecx
+    jnz 1b
+    lea carry_local_homes(%rip), %rsi
+    mov carry_locals(%rip), %rcx
+2:  dec %rcx
+    js 3f
+    movzbl (%rsi,%rcx), %eax
+    bts %eax, %edi
+    jmp 2b
+3:  or %edi, %r8d                   # R8 = those, and the ones in use
+    lea wait_items(%rip), %rdx
+    xor %ecx, %ecx
+4:  cmp carry_locals(%rip), %rcx
+    je 8f
+    sub $16, %rdx
+    cmpb $0, (%rsi,%rcx)
+    jne 7f
+    mov 8(%rdx), %rax
+    testb $WAIT_REG + WAIT_CELL, %al
+    jz 5f
+    shr $WAIT_REG_AT, %eax
+    jz 5f
+    bt %eax, %edi
+    jnc 6f
+5:  mov %r8d, %eax
+    not %eax
+    and $ITEM_REGS, %eax
+    jz 9f
+    bsf %eax, %eax
+6:  bts %eax, %edi
+    bts %eax, %r8d
+    movb %al, (%rsi,%rcx)
+7:  inc %ecx
+    jmp 4b
+8:  xor %eax, %eax
+    ret
+9:  test %rsp, %rsp
+    ret
+
+# carry_leave — behind the loop: each local that `to` has changed goes to the frame.
+# Clobbers RAX, RCX, RDX, RSI, R8, R9, R11.
+carry_leave:
+    xor %esi, %esi
+1:  cmp carry_locals(%rip), %rsi
+    je 4f
+    lea carry_number(%rip), %rcx
+    movzbl (%rcx,%rsi), %eax
+    bt %rax, carry_set(%rip)
+    jnc 3f
+    lea carry_local_homes(%rip), %rcx
+    movzbl (%rcx,%rsi), %r9d
+    shl $3, %eax
+    mov $4, %r11d
+    mov $0x89 + OP_W, %edx          # mov reg, n(%rsp)
+    call lay_rb
+3:  inc %esi
+    jmp 1b
+4:  ret
+
+# carry_local_home — `je` if register R9 is the one that a local has all through the loop.
+# Changes no register but the flags.
+carry_local_home:
+    push %rcx
+    push %rsi
+    lea carry_local_homes(%rip), %rsi
+    mov carry_locals(%rip), %rcx
+1:  dec %rcx
+    js 2f
+    cmpb %r9b, (%rsi,%rcx)
+    jne 1b
+2:  pop %rsi                        # DEC and CMP have left JNE for none
+    pop %rcx
+    ret
+
+# carry_scan — what the body leaves of the RCX cells and the top that it has taken: R9 = the
+# item behind those, RSI = the cells that hold another item than before, and in carry_reads
+# the ones whose item is somewhere else.  Clobbers R8, R10, R11.
+carry_scan:
+    lea wait_items(%rip), %r9
+    lea -1(%rcx), %r8               # the oldest is the deepest
+    xor %esi, %esi
+1:  test %r8, %r8
+    js 4f
+    testb $WAIT_CELL, 8(%r9)
+    jz 2f
+    mov (%r9), %r11
+    cmp %r8, %r11
+    je 3f
+    cmp $64, %r11
+    jae 2f
+    bts %r11, carry_reads(%rip)
+2:  test %r8, %r8                   # the top has R14, whatever it is
+    jz 3f
+    bts %r8, %rsi
+3:  add $16, %r9
+    dec %r8
+    jmp 1b
+4:  ret
+
+# carry_home — R9 = the register that item ESI of all (items_all) has at the head of the loop, or
+# 0 if it stays in its cell, and that is RCX. The locals come first.
+carry_home:
+    mov carry_locals(%rip), %rcx
+    sub %rsi, %rcx
+    jbe 2f
+    lea carry_local_homes-1(%rip), %r9
+    movzbl (%r9,%rcx), %r9d
+    ret
+2:  add wait_count(%rip), %rcx
+    dec %rcx
+    mov $14, %r9d
+    jz 1f
+    lea carry_homes(%rip), %r9
+    movzbl (%r9,%rcx), %r9d
+1:  ret
+
+# carry_wanted — `jnz` if an item of those in EDI, but not number ESI, is in register R9. RBX =
+# where the first of all is.  Clobbers RAX, RCX, R8.
+carry_wanted:
+    mov %rbx, %r8
+    xor %ecx, %ecx
+1:  cmp carry_end(%rip), %rcx
+    je 3f
+    cmp %esi, %ecx
+    je 2f
+    bt %ecx, %edi
+    jnc 2f
+    mov 8(%r8), %rax
+    testb $WAIT_REG + WAIT_CELL, %al
+    jz 2f
+    shr $WAIT_REG_AT, %eax
+    cmp %r9d, %eax
+    je 4f
+2:  add $16, %r8
+    inc %ecx
+    jmp 1b
+3:  xor %ecx, %ecx
+    ret
+4:  test %rsp, %rsp
+    ret
+
+# carry_back — each item goes to the register it had at the head of the loop. What others are still
+# to be read from is not written. If that holds up all that are left they go round in circles:
+# then the register that one of them goes to is copied to RDX, for those that want it.
+# `jnz` if one has to go to a cell. The locals are among them.  Clobbers all but R12, R14, R15.
+carry_back:
+    call items_all
+    mov %r11, %rbx
+    mov %rcx, carry_end(%rip)
+    xor %edi, %edi                  # those that are still to go
+    xor %esi, %esi
+1:  cmp carry_end(%rip), %rsi
+    jae 4f
+    call item_at
+    call carry_home
+    test %r9d, %r9d
+    jnz 2f
+    testb $WAIT_CELL, %r10b         # RCX = the cell
+    jz 9f
+    cmp %rcx, %rax
+    jne 9f
+    jmp 3f
+2:  mov %r9d, %ecx
+    shl $WAIT_REG_AT, %ecx
+    or $WAIT_REG, %ecx
+    cmp %rcx, %r10
+    jne 5f
+    test %rax, %rax
+    jz 3f                           # it is there
+5:  bts %esi, %edi
+3:  inc %esi
+    jmp 1b
+4:  test %edi, %edi
+    jz 9f
+    mov %edi, %ebp
+    xor %esi, %esi
+5:  bt %esi, %edi
+    jnc 6f
+    call carry_home
+    call carry_wanted
+    jnz 6f
+    call item_at
+    call lay_to
+    btr %esi, %edi
+6:  inc %esi
+    cmp carry_end(%rip), %rsi
+    jb 5b
+    cmp %edi, %ebp
+    jne 4b
+    bsf %edi, %esi
+    call carry_home
+    mov %r9d, %ebp
+    mov %r9d, %r11d
+    mov $2, %r9d
+    mov $0x8B + OP_W, %edx          # mov reg, %rdx
+    call lay_rr
+    xor %esi, %esi
+7:  bt %esi, %edi
+    jnc 8f
+    call item_at
+    testb $WAIT_REG + WAIT_CELL, %r10b
+    jz 8f
+    mov %r10d, %ecx
+    shr $WAIT_REG_AT, %ecx
+    cmp %ebp, %ecx
+    jne 8f
+    movb $2, 9(%r11)                # bits 8-15 of its type
+8:  inc %esi
+    cmp carry_end(%rip), %rsi
+    jb 7b
+    jmp 4b
+9:  test %edi, %edi                 # none are left, or it stopped at one
+    jnz 1f
+    cmp carry_end(%rip), %rsi
+    jae 2f
+    test %rsp, %rsp
+1:  ret
+2:  xor %ecx, %ecx
+    ret
+
+# carry_loop — at LOOP, or with EDX = 1 at +LOOP: if the body is one block that has as many
+# items at its end as at its start, compile it again as said above, with the end of the loop.
+# Returns the carry flag and RSI = -1 if it did. If not, all is as it was, but a comparison
+# that waited is a flag.  Clobbers RAX, RCX, RDX, RSI, RDI, R8-R11.
+carry_loop:
+    push %rbx
+    push %rbp
+    push %rdx                       # is there a step on top of the others?
+    cmpq $CARRY_NOTE, carry_on(%rip)
+    jne .Lcl_no
+    cmpq $0, wait_direct(%rip)
+    je .Lcl_no
+    cmp %r13, carry_at(%rip)
+    jne .Lcl_no
+    mov carry_head(%rip), %rax
+    cmp %rax, (%r15)                # what DO left for LOOP
+    jne .Lcl_no
+    cmpb $CF_DEST, %r14b
+    jne .Lcl_no
+    call wait_flag
+    cmpq $0, wait_held(%rip)
+    jne .Lcl_no
+    mov wait_count(%rip), %rcx
+    sub (%rsp), %rcx
+    js .Lcl_no
+    cmp wait_taken(%rip), %rcx
+    jne .Lcl_no
+    call carry_choose
+    call carry_scan                 # RSI = what is changed
+    mov %rcx, %rbx
+    cmpq $0, (%rsp)
+    je 2f
+    cmpq $WAIT_CELL, 8(%r9)         # the step may be from a cell
+    jne 1f
+    mov (%r9), %rax
+    call carry_read
+1:  cmpq $WAIT_NUMBER, 8(%r9)
+    je 2f
+    jmp 3f
+2:  mov carry_total(%rip), %rax     # nothing on the stack has to do with it, and no local
+    or %rcx, %rax
+    jz .Lcl_no
+3:  cmpq $0, carry_seen(%rip)
+    jne 4f
+    xor %ecx, %ecx
+    call carry_known
+    cmp carry_sure(%rip), %rax
+    jle 4f
+    mov %rax, carry_sure(%rip)
+4:  mov carry_sure(%rip), %rcx      # RDX = the cells that may be loaded in front
+    mov $(2 << CARRY_DEEP) - 2, %edx
+    cmp $CARRY_DEEP, %rcx
+    jae 5f
+    mov $2, %edx
+    shl %cl, %edx
+    sub $2, %edx
+5:  mov %rdx, %rax
+    not %rax
+    test %rax, %rsi
+    jnz .Lcl_no
+    mov %rsi, carry_changed(%rip)
+    and carry_reads(%rip), %rdx
+    or %rsi, %rdx
+    jz 6f
+    bsr %rdx, %rax                  # RBX = how many items to begin with
+    inc %rax
+    cmp %rax, %rbx
+    cmovb %rax, %rbx
+6:  cmp $CARRY_DEEP + 1, %rbx
+    ja .Lcl_no
+    popcnt %rdx, %rax
+    cmp $CARRY_CELLS, %rax
+    ja .Lcl_no
+    mov %rbx, carry_begins(%rip)
+    mov %rdx, carry_load(%rip)
+    mov carry_total(%rip), %rax
+    mov $CARRY_LOCALS, %ecx
+    cmp %rcx, %rax
+    cmova %rcx, %rax
+    mov %rax, carry_want(%rip)
+    mov rs_note(%rip), %eax
+    mov %rax, carry_rs(%rip)
+
+.Lcl_try:                           # with carry_want of the locals in registers
+    mov carry_begins(%rip), %rbx
+    mov carry_load(%rip), %rbp      # RBP = the cells to load
+    call wait_forget
+    mov carry_rs(%rip), %rax        # the last try may have pushed something
+    mov %rax, rs_note(%rip)
+    mov carry_head(%rip), %r13
+    call wait_room
+    movq $CARRY_LAY, carry_on(%rip)
+    xor %eax, %eax
+    mov %rax, carry_homes(%rip)
+    mov %rax, carry_homes+8(%rip)
+    mov carry_sure(%rip), %rcx
+    call carry_probe
+    mov $ITEM_REGS, %edi            # those that are free
+1:  dec %rbx
+    js 4f
+    jz 3f
+    mov %rbx, %rax
+    mov $WAIT_CELL, %ecx
+    bt %rbx, %rbp
+    jnc 2f
+    bsf %edi, %r9d
+    btr %r9d, %edi
+    lea carry_homes(%rip), %rcx
+    movb %r9b, (%rcx,%rbx)
+    mov $0x8B + OP_W, %edx
+    call lay_cell
+    xor %eax, %eax
+    mov %r9d, %ecx
+    shl $WAIT_REG_AT, %ecx
+    or $WAIT_REG, %ecx
+2:  call wait_append
+    incq wait_taken(%rip)
+    jmp 1b
+3:  xor %eax, %eax
+    mov $WAIT_TOP, %ecx
+    jmp 2b
+4:  cmpq $0, carry_total(%rip)
+    je 5f
+    call carry_enter
+    jc .Lcl_fewer
+5:  mov carry_sure(%rip), %rax
+    mov %rax, depth_known(%rip)
+    DEPTH_MARK
+    mov %r13, carry_at(%rip)        # where the loop goes back to
+    call carry_replay
+    call wait_flag
+    call wait_room
+    call lay_late
+    mov wait_count(%rip), %rax
+    sub (%rsp), %rax
+    cmp %rax, wait_taken(%rip)
+    jne .Lcl_fewer
+    cmpq $CARRY_LAY, carry_on(%rip) # was it written out on the way, for want of registers?
+    jne .Lcl_fewer
+    mov carry_locals(%rip), %rcx
+    jrcxz 1f
+    push %rax
+    call carry_settle
+    pop %rax
+    jnz .Lcl_fewer
+1:  mov %rax, wait_count(%rip)
+
+    # The step stays where it is if nothing is written there, or goes to RCX. RBP = its item
+    shl $4, %rax
+    lea wait_items(%rip), %rbp
+    add %rax, %rbp
+    cmpq $0, (%rsp)
+    je 3f
+    mov 8(%rbp), %r10
+    cmp $WAIT_NUMBER, %r10
+    je 3f
+    mov (%rbp), %rax
+    testb $WAIT_CELL, %r10b
+    jnz 1f
+    testb $WAIT_REG, %r10b
+    jz 2f
+    test %rax, %rax
+    jnz 2f
+1:  shr $WAIT_REG_AT, %r10d
+    jz 3f                           # a cell: none is written before the loop is over
+    call carry_kept
+    jz 3f
+2:  mov (%rbp), %rax
+    mov 8(%rbp), %r10
+    mov $1, %r9d
+    call lay_to
+    movq $0, (%rbp)
+    movq $WAIT_REG + (1 << WAIT_REG_AT), 8(%rbp)
+3:  push %rbp
+    call carry_back
+    pop %rbp
+    jnz .Lcl_fewer
+    cmpq $0, (%rsp)
+    mov $1, %ecx
+    je 1f
+    mov (%rbp), %rax
+    mov 8(%rbp), %r10
+    mov %rax, %rcx
+    cmp $WAIT_NUMBER, %r10
+    je 1f
+    mov $3, %r9d
+    mov $0x03 + OP_W, %edx          # add step, %rbx
+    call lay_val
+    jmp 2f
+1:  call lay_step
+2:  movw $0x810F, (%r13)            # jno rel32
+    add $6, %r13
+    mov carry_at(%rip), %rax
+    sub %r13, %rax
+    mov %eax, -4(%r13)
+    mov carry_changed(%rip), %rsi
+3:  bsr %rsi, %rax
+    jz 4f
+    btr %rax, %rsi
+    lea carry_homes(%rip), %rcx
+    movzbl (%rcx,%rax), %r9d
+    mov $0x89 + OP_W, %edx          # mov reg, cell
+    call lay_cell
+    jmp 3b
+4:  call carry_leave
+    movw $UNLOOP_CODE, (%r13)
+    add $2, %r13
+    call wait_forget
+    mov $-1, %rsi
+    pop %rdx
+    pop %rbp
+    pop %rbx
+    stc
+    ret
+
+.Lcl_fewer:                         # one local less, if there are any
+    decq carry_want(%rip)
+    jns .Lcl_try
+.Lcl_undo:                          # as it was: the same again, from the same start
+    call wait_forget
+    movq $0, depth_at(%rip)
+    mov carry_rs(%rip), %rax
+    mov %rax, rs_note(%rip)
+    mov carry_head(%rip), %r13
+    call carry_replay
+    call wait_flag
+.Lcl_no:
+    movq $0, carry_on(%rip)
+    pop %rdx
+    pop %rbp
+    pop %rbx
+    clc
+    ret
+
+# carry_probe — RCX = carry_sure and RBP = the cells that get loaded: a probe for so many, if
+# they were not known to be there in front of the loop and no load does it.
+# Clobbers RAX, RCX, RDX, R8, R9, R11.
+carry_probe:
+    cmp carry_under(%rip), %rcx
+    jle 1f
+    cmp $63, %rcx
+    ja lay_probe
+    bt %rcx, %rbp
+    jnc lay_probe
+1:  ret
+
+# carry_kept — `jz` if register R10 is as it is now when all the items are back in theirs.
+# Clobbers RAX, RCX, RSI, R8, R9, R11.
+carry_kept:
+    call items_all
+    mov %r11, %r8
+    mov %rcx, %rax
+    xor %esi, %esi
+1:  cmp %rax, %rsi
+    jae 3f
+    call carry_home
+    cmp %r9d, %r10d
+    jne 2f
+    shl $WAIT_REG_AT, %r9d
+    or $WAIT_REG, %r9d
+    cmp %r9, 8(%r8)
+    jne 4f
+    cmpq $0, (%r8)
+    ret
+2:  add $16, %r8
+    inc %esi
+    jmp 1b
+3:  xor %ecx, %ecx
+4:  ret
+
+# ---------- A definition without a frame ----------
+# If all that comes from {: to `;` is one block, the locals need no frame: each is an item
+# from start to end, as in the body of a loop that is carried. That is known at `;`. So the
+# definition is compiled with a frame, and what comes after {: is noted (carry_note). The
+# state in front of {: is kept (whole_keep). At `;` whole_end goes back to that, and compiles
+# what is noted again, with the arguments as items where they are:
+#
+#   mov n(%r15), %rax               the probe, if it is not known that the arguments are there
+#   <the rest>
+#
+# The locals are the oldest of the items that are held (carry_locals). A reference is a copy of
+# the item, or the item itself if that is the last use of it, and `to` puts another in its place.
+# At the end they are forgotten, and there is nothing to release. If it runs out of registers,
+# so that something is written out on the way, all goes back once more and the code is what it
+# was, frame and all.
+#
+# carry_on is CARRY_NOTE or CARRY_LAY for this too, with CARRY_WHOLE, and what clears it for a
+# loop clears it for this. A loop in the definition ends the block, and has the notes for itself.
+
+# whole_keep — in front of {: , with RSI arguments and RAX locals in all: keep the state there.
+# whole_back — go back to it, with no locals in registers. Nothing is on the return stack there.
+# Neither changes RAX, RDX or RSI.
+whole_keep:
+    mov %rsi, whole_args(%rip)
+    mov %rax, whole_total(%rip)
+    mov %r13, whole_head(%rip)
+    push %rsi
+    lea wait_state(%rip), %rsi
+    lea whole_state(%rip), %rdi
+    jmp 1f
+whole_back:
+    movq $0, carry_locals(%rip)
+    movw $0, rs_cells(%rip)
+    mov whole_head(%rip), %r13
+    push %rsi
+    lea whole_state(%rip), %rsi
+    lea wait_state(%rip), %rdi
+1:  mov $WAIT_STATE_SIZE / 8, %ecx
+    cld
+    rep movsq
+    pop %rsi
+    ret
+
+# whole_begin — behind the frame: from here on it is noted, unless a program runs {: , or there
+# are more locals than there is room for.  Changes no register but the flags.
+whole_begin:
+    cmpq $0, wait_direct(%rip)
+    je 1f
+    cmpq $CARRY_LOCALS, whole_total(%rip)
+    ja 1f
+    movq $CARRY_NOTE + CARRY_WHOLE, carry_on(%rip)
+    mov %r13, carry_at(%rip)
+    movq $0, carry_count(%rip)
+1:  ret
+
+# whole_end — at `;`, with nothing written out yet: if all since {: is one block, compile it
+# again as said above. Then the definition has no locals any more, and what it leaves waits.
+# Keeps RDX.  Clobbers the others but RBX, RBP, R12, R14, R15.
+whole_end:
+    cmpq $CARRY_NOTE + CARRY_WHOLE, carry_on(%rip)
+    jne 9f
+    cmp %r13, carry_at(%rip)
+    jne 9f
+    push %rbx
+    push %rbp
+    push %rdx
+    call whole_back
+    movq $CARRY_LAY + CARRY_WHOLE, carry_on(%rip)
+    call wait_flag
+    mov whole_args(%rip), %rcx
+    mov %rcx, %rdx
+    neg %rdx
+    call depth_step
+    jae 1f
+    call lay_late
+    call lay_probe
+1:  DEPTH_MARK
+    mov whole_args(%rip), %rcx
+    call operands                   # RBX = the first argument
+    lea wait_items(%rip), %rdi      # nothing is held: {: saw to that
+    xor %eax, %eax
+2:  cmp whole_total(%rip), %rax
+    je 4f
+    lea carry_number(%rip), %rcx
+    movb %al, (%rcx,%rax)
+    sub $16, %rdi
+    xorps %xmm0, %xmm0              # the number 0
+    cmp whole_args(%rip), %rax
+    jae 3f
+    movups (%rbx), %xmm0
+    add $16, %rbx
+3:  movups %xmm0, (%rdi)
+    lea carry_items(%rip), %rsi
+    mov carry_count(%rip), %rdx
+    call local_unread
+    inc %eax
+    jmp 2b
+4:  mov %rax, carry_locals(%rip)
+    mov %rax, wait_held(%rip)
+    mov whole_args(%rip), %rax
+    sub %rax, wait_count(%rip)
+    movq $0, carry_local_homes(%rip)        # alu_items asks for them: there are none
+    call carry_replay
+    mov carry_locals(%rip), %rax
+    cmpq $CARRY_LAY + CARRY_WHOLE, carry_on(%rip)
+    jne 5f                          # it was written out on the way
+    cmp %rax, wait_held(%rip)
+    jne 5f                          # a >R without its R>
+    movq $0, wait_held(%rip)
+    movq $0, locals_count(%rip)     # nothing to release
+    jmp 6f
+5:  call whole_back                 # as it was: the same again, from the same start
+    mov whole_args(%rip), %rsi
+    mov whole_total(%rip), %rax
+    call lay_local_frame
+    call carry_replay
+6:  pop %rdx
+    pop %rbp
+    pop %rbx
+9:  ret
+
 # DO ( limit index -- ) (R: -- x1 x2)  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_do
 forth_do:
+    call carry_before
     call compile_do                 # RAX = skip-patch address
+    mov rs_note(%rip), %ecx         # that branch comes before the two pushes
+    test %rax, %rax
+    jz 1f
+    mov %ecx, (%rax)
+    jmp 2f
+1:  mov %rcx, %rax                  # none: the note itself, for patch_forward
+    bts $63, %rax
+2:  mov $2, %ecx
+    call rs_step
+    movb $0, rs_unloops(%rip)
+    call carry_begin
     incq do_depth(%rip)             # track nesting for LEAVE
+    mov do_depth(%rip), %rcx
+    cmp $RS_LOOPS, %rcx
+    ja 1f
+    movswq rs_cells(%rip), %rdx
+    lea rs_floors-8(%rip), %rsi
+    mov %rdx, (%rsi,%rcx,8)         # R> goes no further down in this loop
+1:  call rs_tag
     sub $6*CELL, %r15
     mov %r14, 5*CELL(%r15)          # what was the top
     mov %rax, 4*CELL(%r15)          # skip-patch address
@@ -11126,13 +12631,17 @@ forth_do:
     mov %rax, 2*CELL(%r15)
     movq $CF_LEAVE, CELL(%r15)      # tag
     mov %r13, (%r15)                # body address = the code pointer
-    movq $CF_DEST, %r14             # tag
+    mov %rcx, %r14                  # tag: CF_DEST
     ret
 
 # LOOP ( -- ) (R: x1 x2 -- )  IMMEDIATE, COMPILE_ONLY
 .balign 16
 .global forth_loop
 forth_loop:
+    xor %edx, %edx
+    call carry_loop
+    jc close_loop
+    call wait_flush
     lea .Lloop_code(%rip), %rsi
     mov $.Lloop_code_end - .Lloop_code, %ecx
     jmp close_loop
@@ -11142,6 +12651,9 @@ forth_loop:
 .balign 16
 .global forth_plus_loop
 forth_plus_loop:
+    mov $1, %edx
+    call carry_loop
+    jc close_loop
     cmpq $0, wait_compare(%rip)
     jne 1f
     mov wait_count(%rip), %rcx
@@ -11164,11 +12676,13 @@ forth_plus_loop:
     mov $.Lplus_loop_code_end - .Lplus_loop_code, %ecx
     # fall through
 
-# close_loop — the rest of LOOP and +LOOP. RSI and RCX are for compile_loop_end.
+# close_loop — the rest of LOOP and +LOOP. RSI and RCX are for compile_loop_end, or RSI is
+# -1 if carry_loop has laid down the end already.
 close_loop:
     push %rbx
     mov $CF_DEST, %rax
     call cf_check_tag
+    call rs_back
     DROPN 1                         # drop tag
     push %r14                       # body address
     DROPN 1
@@ -11180,9 +12694,12 @@ close_loop:
     call cf_check_tag
     DROPN 1                         # drop tag
     pop %rax                        # body address
+    cmp $-1, %rsi
+    je 3f
     call compile_loop_end
-    DPOP %rax                       # skip-patch address
-    call patch_forward              # patch DO's JE to the code pointer
+3:  DPOP %rax                       # skip-patch address
+    orl $RS_DEAD, rs_note(%rip)     # what the loop saved is off again: as before the DO,
+    call patch_forward              #   and DO's JE has the note of that
     # Patch all LEAVEs for this loop, down to the count that DO saved
 1:  mov leave_count(%rip), %rax
     cmp %rbx, %rax
@@ -11254,6 +12771,8 @@ forth_leave:
     CHECK_CODE 2                    # UNLOOP (compile_branch does its own CHECK_CODE)
     movw $UNLOOP_CODE, (%r13)
     add $2, %r13
+    mov $-2, %ecx
+    call rs_step
     call compile_branch             # RAX = patch address of forward JMP
     mov leave_count(%rip), %rcx
     lea leave_stack(%rip), %rdx
@@ -11271,6 +12790,18 @@ forth_leave:
 .balign 16
 .global forth_unloop
 forth_unloop:
+    cmpq $0, rs_locals(%rip)
+    je 1f
+    testl $RS_DEAD, rs_note(%rip)
+    jnz 1f
+    cmpw $2, rs_cells(%rip)         # it would take locals
+    jl rs_none
+1:  mov $-2, %ecx
+    call rs_step
+    incb rs_unloops(%rip)
+    jnz 1f
+    decb rs_unloops(%rip)           # it has 8 bits, and stays at the most they hold
+1:
     CHECK_CODE 2
     incq tail_unloops(%rip)         # one more than the loops open here takes
     mov do_depth(%rip), %rax        #   return addresses off
@@ -11457,7 +12988,7 @@ DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 
 DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, K_TWO_DUP, 2, COPY, 2, 2, P_FIRST
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, K_TWO_DROP, 2, COPY, 2, -2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
-DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
+DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, K_TO_R, 0, COPY_FORM, 1, -1
 DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, K_R_FROM, 0, COPY_FORM, 0, 1
 DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, K_R_FETCH, 0, COPY_FORM, 0, 1
@@ -11596,7 +13127,8 @@ DEFWORD dict_hook_store,  "(hook!)",      forth_hook_store,  dict_included_ior
 DEFWORD dict_source_path, "(source-path)", forth_source_path, dict_hook_store
 DEFWORD dict_cur_src,     "(cur-src)",    forth_cur_src,     dict_source_path
 DEFWORD dict_find_meta,   "(find-meta)",  forth_find_meta,   dict_cur_src
-DEFWORD dict_version_str, "(version-str)", forth_version_str, dict_find_meta
+DEFWORD dict_find_nt,     "(find-nt)",    forth_find_nt,     dict_find_meta
+DEFWORD dict_version_str, "(version-str)", forth_version_str, dict_find_nt
 DEFWORD dict_defer,       "defer",        forth_defer,       dict_version_str
 DEFWORD dict_is,          "is",           forth_is,          dict_defer,     F_IMMEDIATE, F2_WAITS
 DEFWORD dict_assign_query,"(assign?)",    forth_assign_query, dict_is
@@ -11631,15 +13163,8 @@ DEFWORD dict_catch,       "catch",        forth_catch,       dict_inc_opened
 DEFWORD dict_acq_fetch,   "(acq@)",       forth_acq_fetch,   dict_catch
 DEFWORD dict_prot_none,   "(prot-none)",  forth_prot_none,   dict_acq_fetch
 DEFWORD dict_thr_tramp,   "(thread-tramp)", forth_thread_tramp_addr, dict_prot_none
-DEFWORD dict_lframe,      "(lframe)",     forth_lframe,      dict_thr_tramp
-DEFWORD dict_lunframe,    "(lunframe)",   forth_lunframe,    dict_lframe
-DEFWORD dict_lframe_comma, "(lframe,)",   forth_lframe_comma, dict_lunframe
-DEFWORD dict_local_fetch, "(local@)",     forth_local_fetch, dict_lframe_comma
-DEFWORD dict_local_store, "(local!)",     forth_local_store, dict_local_fetch
-DEFWORD dict_lp_fetch,    "(lp@)",        forth_lp_fetch,    dict_local_store
-DEFWORD dict_lp0_fetch,   "(lp0@)",       forth_lp0_fetch,   dict_lp_fetch
-DEFWORD dict_lstack_size, "(lstack-size)", forth_lstack_size, dict_lp0_fetch
-DEFWORD dict_loading,     "(loading?)",   forth_loading,     dict_lstack_size
+DEFWORD dict_lframe_comma, "(lframe,)",   forth_lframe_comma, dict_thr_tramp
+DEFWORD dict_loading,     "(loading?)",   forth_loading,     dict_lframe_comma
 DEFWORD dict_cf_open,     "(cf-open?)",   forth_cf_open,     dict_loading
 DEFWORD dict_loc_add,     "(loc-add)",    forth_loc_add,     dict_cf_open
 DEFWORD dict_loc_count,   "(loc-count)",  forth_loc_count,   dict_loc_add
@@ -11695,6 +13220,11 @@ DEFWORD dict_fill,        "fill",         forth_fill,        dict_move
 # Reading past sp0 hits the underflow guard page → SIGSEGV → handler recovers.
 # Writing past bottom hits the overflow guard page → SIGSEGV → handler recovers.
 .bss
+# The chains FIND walks (name_chain): the newest header of each, or 0.
+.align 8
+chain_heads:
+    .space CHAINS*CELL
+
 # Scratch buffer for BASICFORTH_PATH/filename concatenation
 .align 8
 incl_path_buf:
@@ -11845,7 +13375,27 @@ tail_self_count:                    # `recurse exit`s waiting for `;`...
 .global tail_self_sites
 tail_self_sites:                    # ...each its call and its return
     .space MAX_SELF_EXITS * 16
-# What is waiting to be compiled (wait_push). tail_reset forgets it.
+# What it has on the return stack (rs_count). tail_reset clears all but the last two.
+rs_note:                            # all of this in 32 bits, with RS_DEAD
+rs_cells:                           # how many cells
+    .space 2
+rs_unloops:                         # UNLOOPs since the innermost DO, on the way here
+    .space 1
+    .space 5
+rs_lost:                            # true: paths have met that do not agree on it
+    .space 8
+rs_locals:                          # true: the definition has locals, in a frame or not
+    .space 8
+rs_dest:                            # the note in the tag that cf_check_tag saw last
+    .space 8
+rs_floors:                          # rs_cells behind each DO that is open
+    .space RS_LOOPS * 8
+.global wait_direct
+wait_direct:                        # true: the interpreter itself is running a
+    .space 8                        #   word with F2_WAITS, so it may leave some
+# What is waiting to be compiled (wait_push). tail_reset forgets it. All of it from here to
+# wait_state_end is what whole_keep keeps.
+wait_state:
 .global wait_count
 wait_count:                         # how many items
     .space 8
@@ -11855,13 +13405,10 @@ depth_known:                        # how many items are known to be on the stac
 .global depth_at
 depth_at:                           # ...where the code pointer is this, and only
     .space 8                        #   there. 0: nowhere
-.global wait_direct
-wait_direct:                        # true: the interpreter itself is running a
-    .space 8                        #   word with F2_WAITS, so it may leave some
 .global wait_held
 wait_held:                          # how many items >R has taken and R> has not. They end
     .space 8                        #   where wait_items begins, the last one first
-    .space MAX_HELD * 16
+    .space (MAX_HELD + CARRY_LOCALS) * 16
 .global wait_items
 wait_items:                         # each its value and its type, oldest first
     .space (MAX_WAITING + 4) * 16   #   and room for what one word adds or pulls
@@ -11884,6 +13431,67 @@ lay_bias:                           # what R15 has moved down while they are wri
     .space 8
 lay_flags:                          # true: with instructions that leave the flags alone
     .space 8
+wait_state_end:
+.equ WAIT_STATE_SIZE, wait_state_end - wait_state
+# The body of the loop that is open, if it is one block so far (carry_loop).
+carry_on:                           # 0, or CARRY_NOTE or CARRY_LAY. wait_forget clears it
+    .space 8
+carry_head:                         # where the body begins
+    .space 8
+carry_at:                           # the code pointer behind the last thing noted
+    .space 8
+carry_sure:                         # how many items are known to be there before the loop
+    .space 8                        #   does anything that can be seen
+carry_under:                        # ...and before DO
+    .space 8
+carry_seen:                         # true: it has done something that can
+    .space 8
+carry_reads:                        # bit n set: the body reads cell n
+    .space 8
+carry_changed:                      # bit n set: it leaves another item there
+    .space 8
+carry_homes:                        # the register of cell n between two rounds, or 0
+    .space MAX_WAITING + 8
+carry_end:                          # how many items carry_back has to do with
+    .space 8
+carry_begins:                       # how many items are in the queue at the head...
+    .space 8
+carry_load:                         # ...and bit n set: cell n is loaded for that
+    .space 8
+# The locals of that loop (carry_choose), and the ones that are in registers
+carry_total:                        # how many the body uses
+    .space 8
+carry_want:                         # how many of them are to be in registers
+    .space 8
+carry_locals:                       # how many of what wait_held counts are locals
+    .space 8
+carry_first:                        # bit n set: local n is read before it is changed
+    .space 8
+carry_set:                          # bit n set: it is changed
+    .space 8
+carry_to:                           # true: what is noted next is a `to`
+    .space 8
+carry_rs:                           # rs_note at the head of the loop
+    .space 8
+carry_number:                       # which local each of them is
+    .space LOCALS_MAX
+carry_uses:                         # how often it is used
+    .space LOCALS_MAX
+carry_local_homes:                  # the register it has between two rounds, or 0
+    .space CARRY_LOCALS
+carry_count:                        # how many things are noted
+    .space 8
+carry_items:                        # a primitive's xt and its header, or an item that
+    .space CARRY_MAX * 16           #   joined the queue: its value and its type
+# In front of {: , for a definition that may need no frame (whole_end)
+whole_args:                         # how many arguments it has...
+    .space 8
+whole_total:                        # ...and how many locals in all
+    .space 8
+whole_head:                         # the code pointer
+    .space 8
+whole_state:                        # and the state of what waited there
+    .space WAIT_STATE_SIZE
 # What the definition is made of so far, for `;` to keep if it is short (body_ref).
 # tail_reset forgets it.
 .global body_kind
@@ -11904,27 +13512,6 @@ body_items:
 .global compiler_state_end
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state
-
-# ---------- Locals Stack Memory ----------
-# Same shape as the data stack above, and fenced the same way, so overflowing a
-# locals frame is a reported error rather than a silent walk into whatever
-# follows. Only frame setup and teardown touch it: a definition that declares
-# no locals never moves LP.
-#
-# This is the REPL thread's. Each worker gets its own from the block threads.fs
-# allocates, because LP is per-thread (see the .tdata block).
-.balign 4096
-.global lguard_page_overflow
-lguard_page_overflow:
-    .space 4096
-.global locals_stack_bottom
-locals_stack_bottom:
-    .space LOCALS_STACK_SIZE
-.global locals_stack_top
-locals_stack_top:
-.global lguard_page_underflow
-lguard_page_underflow:
-    .space 4096
 
 # ---------- Per-thread variables (TLS) ----------
 # These three must read differently in each thread, so they live in thread-local
@@ -11953,17 +13540,6 @@ is_repl:                            # 1 on the REPL thread, 0 in a worker. The
 thread_ctx:                         # This worker's context block (0 on the REPL
     .quad 0                         #   thread). Holds ctx across the Forth call,
                                     #   where no scratch register survives.
-.global lp
-lp:                                 # Locals pointer: the current frame's first
-    .quad 0                         #   local. Grows down, like the data stack.
-                                    #   In TLS rather than a register: they are
-                                    #   all taken, R14 by the top of the data
-                                    #   stack and the rest by live scratch use.
-.global lp0
-lp0:                                # This thread's empty-locals-stack mark. The
-    .quad 0                         #   unwind contract is "every path that
-                                    #   reaches repl_loop with a reset return
-                                    #   stack resets LP to this".
 .global thread_csp
 thread_csp:                         # The C stack pointer to return on. Kept in
     .quad 0                         #   TLS, NOT in the context block: the
@@ -12073,6 +13649,8 @@ data_limit:
 header_base:                        # the headers of words
     .quad 0
 header_limit:
+    .quad 0
+dict_chains:                        # where the chains that FIND walks start (name_chain)
     .quad 0
 .global rp0
 rp0:                                # Return stack pointer at repl_loop entry

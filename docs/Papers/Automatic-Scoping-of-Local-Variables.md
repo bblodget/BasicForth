@@ -35,7 +35,7 @@ notes are kept with the other papers, outside this repository.
 ## What It Offers BasicForth
 
 Read against the source and `docs/Locals.md` on 2026-12-21. `{: ... :}`
-has a separate locals stack, with reads, writes and frames compiled
+has its frame on the return stack, with reads, writes and frames compiled
 open-coded. A word has one declaration, outside control structures.
 
 ### Tail calls in a word with locals
@@ -43,7 +43,7 @@ open-coded. A word has one declaration, outside control structures.
 The tail-call item in `docs/TODO.md` first ruled these out. That was
 stricter than needed. The word can release its frame and then jump: the
 called word takes its arguments from the data stack, and the release
-compiled at `;` only moves the locals pointer. It would be unsafe only if
+compiled at `;` only moves the stack pointer. It would be unsafe only if
 the address of a local could be passed on, and `{: ... :}` locals do not
 give out addresses. What it costs the compiler: today the release is
 compiled after the last call, so `;` has to take that call back, compile
@@ -57,7 +57,7 @@ path, so it can sit inside the caller's `if` or loop. Simplest first:
 
 1. **Call it.** A good first version: the best words to inline are tiny,
    and most of those have no locals.
-2. **Copy its machine code.** Reads and writes are relative to the locals
+2. **Copy its machine code.** Reads and writes are relative to the stack
    pointer, so the copied frame works on top of the caller's. Each return
    has to become a jump to the end of the copy, after its release, and
    relative calls to other words have to be adjusted for the new address.

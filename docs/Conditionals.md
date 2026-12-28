@@ -89,8 +89,9 @@ ARM64 offsets are encoded as bitfields within the instruction word:
 branch as one. [Compiler.md](Compiler.md) has every form, under "A Comparison and
 Its Branch".
 
-Patching reads the instruction, tells B from the others by its top three bits,
-calculates the word offset, and encodes it into the appropriate bitfield.
+Until it is patched, a branch forward has a note of the compiler's in its place
+([Compiler.md](Compiler.md#what-is-on-the-return-stack)). Patching makes the instruction of that,
+tells B from the others by its top three bits, calculates the word offset, and encodes it into the appropriate bitfield.
 
 ## Compile-Time Stack Tags
 
@@ -102,6 +103,11 @@ control flow word pushes a **tag** alongside its address:
 | CF_ORIG  | 1     | IF, ELSE, WHILE, DO    | THEN, ELSE, REPEAT, LOOP       |
 | CF_DEST  | 2     | BEGIN, DO              | UNTIL, AGAIN, WHILE, REPEAT, LOOP |
 | CF_LEAVE | 3     | DO (saved leave count) | LOOP, +LOOP                    |
+
+Only the lowest byte of a CF_DEST tag is the 2. Above it is a note of what the
+definition has on the return stack at that place, which a branch back is compared with
+([Compiler.md](Compiler.md#what-is-on-the-return-stack)). A branch forward has that note in its
+offset until it is patched, and on ARM64 in the whole instruction.
 
 The compile-time stack for `: test IF 42 THEN ;` looks like:
 
@@ -190,7 +196,8 @@ from nested contexts (EVALUATE inside INCLUDED). The mechanism:
 ## Word Reference
 
 ### IF ( flag -- )
-Compile: emit conditional forward branch, push patch address.
+Compile: emit conditional forward branch, push patch address. A comparison in front of it, or a
+`?dup`, is part of the test (see [Compiler.md](Compiler.md#a-comparison-and-its-branch)).
 Runtime: pop flag; if false, skip to matching THEN or ELSE.
 
 ### THEN ( -- )
@@ -233,9 +240,11 @@ Runtime: call self recursively.
 Compile: emit inline code to pop limit and index from the data stack,
 compare, skip the loop if equal, save the two loop registers on the return
 stack and load them (see [Counted Loops](#counted-loops)). A limit or an index that
-the words in front of it have in a register, or a number, is taken from there and never pushed
+the words in front of it have in a register, or a number, is taken from there and never pushed.
+If both are known, as in `10 0 DO`, there is no compare: the loop runs, or an unconditional branch skips it
 (see [Compiler.md](Compiler.md#the-bounds-of-a-loop)).
-Pushes three pairs to the compile-time stack: (skip-patch, CF_ORIG),
+Pushes three pairs to the compile-time stack: (skip-patch, CF_ORIG), where skip-patch has bit 63 set if there
+is no branch to patch,
 (saved-leave-count, CF_LEAVE), (body-addr, CF_DEST).
 Runtime: set up counted loop. If limit == index, skip the body entirely.
 `?DO` is the same.
@@ -245,12 +254,16 @@ Compile: emit inline code to add 1 to the biased index and branch back to the
 loop body if that did not overflow, and behind it the code that restores the
 two registers. Patches DO's skip-if-equal forward branch and all LEAVE forward
 branches to land after that. Restores the leave count for nesting.
+A loop whose body has no call or branch in it is compiled with its stack items in
+registers all the way round, if it can be: they are loaded in front of the loop and stored behind
+it (see [Compiler.md](Compiler.md#items-carried-round-a-loop)).
 Runtime: increment and test counted loop.
 
 ### +LOOP ( n -- ) (R: loop-sys -- )
 Compile: like LOOP, but adds the item on the data stack and pops it. If the step is a
 number that is [waiting](Compiler.md#the-index-of-a-loop), as in `8 +LOOP`, it is added
-from the instruction and nothing is popped. The loop
+from the instruction and nothing is popped. Nor is it if the loop has its items in registers,
+as in `dup +LOOP`. The loop
 ends when the index crosses the boundary between the limit and the number below
 it, in either direction, so a step need not land on the limit:
 `10 0 DO ... 3 +LOOP` exits after 0, 3, 6, 9.
@@ -310,7 +323,9 @@ x86-64:                          ARM64:
 from below the limit to the limit or above, and a step down when it goes from
 the limit or above to below it, which is where a loop has to end. The step is
 popped by instructions that leave the flags alone, `mov` and `lea` on x86-64
-and `ldr` on ARM64. A step that is known when compiling is in the addition itself:
+and `ldr` on ARM64. A loop [that has its items in
+registers](Compiler.md#items-carried-round-a-loop) adds the step from the register it is in, and
+`DO 0 I C! DUP +LOOP` is three instructions a round, or four if the item has to be probed for. A step that is known when compiling is in the addition itself:
 `8 +LOOP` is `add $8,%rbx` and `jno`, or `adds x27, x27, #8` and `b.vc`. All of it is arithmetic that wraps, so a loop may run up to the largest
 number or start at the smallest.
 

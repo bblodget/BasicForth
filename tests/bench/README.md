@@ -127,6 +127,38 @@ loop of `matrix` is 13 instructions on both.
 1.0.2, built from source under a home directory, on the same day. `docs/Optimizing_BasicForth.md` has all of
 them side by side.
 
+`carried-laptop.json` and `carried-pi400.json` are the laptop and the Pi with a counted loop's stack items in registers
+from round to round, saved on 2026-12-26, each the first of three runs.
+
+`hashed-laptop.json` and `hashed-pi400.json` are the laptop and the Pi with names looked up in 256 hashed chains,
+saved on 2026-12-26, each the first of three runs. The programs compile to the same instructions as in the pair
+before; the start-up row is what changed.
+
+`locals-laptop.json` and `locals-pi400.json` are the laptop and the Pi with a local kept in a register inside a
+block, saved on 2026-12-26, each from one run. No program or loop of the suite has a local in it.
+
+`locals-loop-laptop.json` and `locals-loop-pi400.json` are the laptop and the Pi with the locals of a counted loop
+kept in registers, saved on 2026-12-26 and 2026-12-27, each from one run.
+
+`locals-noframe-laptop.json` and `locals-noframe-pi400.json` are the laptop and the Pi with no frame for the
+locals of a definition that is one block, saved on 2026-12-27, each from one run. The start-up row of the Pi is
+6.5 ms there and in a run of the build before on the same day; the 3.2 ms in `locals-loop-pi400.json` was not
+seen again.
+
+`locals-rstack-laptop.json` and `locals-rstack-pi400.json` are the laptop and the Pi with the frame of locals
+on the return stack, saved on 2026-12-27, each from one run. Runs of the build before on that day differ by less
+than their spread in every row: no program of the suite has locals.
+`locals-stack-gone-laptop.json` and `locals-stack-gone-pi400.json` are the two machines the same day with the
+locals stack removed from the engine, which changed no compiled code.
+
+`small-batch-laptop.json` and `small-batch-pi400.json` are the laptop and the Pi with `?dup` as part of a
+test, loops with two known bounds, and on ARM64 the addresses of a loop made in front of it, saved on
+2026-12-28, each from one run.
+
+`v0.32.0-laptop.json` and `v0.32.0-pi400.json` are the same engine as in the pair before, and
+`gforth-fast-1.0.2-dec28-laptop.json` and `-pi400.json` are Gforth 1.0.2, saved the same day with the two
+systems timed in turn, each the first of three runs.
+
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the
 machine being measured.

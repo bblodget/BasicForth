@@ -39,11 +39,12 @@ ENDS = ("repl_loop",)
 # compiler copies: the start of the program, and where a thread that faulted goes on
 # in the middle of the trampoline.
 INSIDE = ("_start", "forth_thread_done")
-INNER = ("operands", "wait_write", "lay_flag", "add_known", "alu_items", "known_drop",
+INNER = ("operands", "wait_write", "lay_flag", "lay_question", "add_known", "alu_items", "known_drop",
          "known_step", "known_add", "known_sub", "known_mul", "known_alu", "known_compare",
          "known_two_fetch", "known_plus_store", "known_two_store", "known_swap", "known_rot",
          "known_minus_rot", "known_nip", "known_scale", "known_shift", "known_fetch",
-         "known_store", "known_tuck", "known_to_r", "known_unary", "known_two_div", "known_abs")
+         "known_store", "known_tuck", "known_to_r", "known_unary", "known_two_div", "known_abs",
+         "carry_back", "local_keep")
 
 
 def disassemble(path):

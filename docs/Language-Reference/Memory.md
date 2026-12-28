@@ -107,6 +107,13 @@ Store the low 32 bits of `x`.
 
     create h 8 allot  -1 h l!  h l@ .   \ 4294967295
 
+## cell ( -- 8 )
+The size of a cell in bytes, a constant. `cell` is `1 cells`. It is not
+in the standard; Gforth has it under the same name.
+
+    cell .            \ 8
+    : sum  ( a-addr u -- n )  0 -rot cells bounds do i @ + cell +loop ;
+
 ## cell+ ( a-addr -- a-addr+8 )
 Advance an address by one cell.
 
@@ -232,9 +239,13 @@ aligned).
 `allocate`, `free`, and `resize` manage memory **outside** the dictionary
 (backed by the OS), so large or transient buffers don't consume dictionary
 space. Each returns an `ior` — `0` on success, non-zero on failure — so check it.
+Every block is its own anonymous `mmap`, taking whole pages (4 KB on most
+systems), so the heap suits a few large buffers better than many small ones.
 
 ## allocate ( u -- a-addr ior )
-Allocate `u` bytes. On success `a-addr` is the block and `ior` is `0`.
+Allocate `u` bytes. On success `a-addr` is the block and `ior` is `0`. A
+request for 0 bytes is refused with a non-zero ior, and so is one for more
+than the system can give.
 
     16 allocate nip .     \ 0   (ior: success)
 
@@ -256,7 +267,8 @@ is a mistake rather than an idiom, so it returns a non-zero ior.
 
 ## resize ( a-addr1 u -- a-addr2 ior )
 Grow or shrink a block to `u` bytes, preserving its contents; `a-addr2` may
-differ from `a-addr1`.
+differ from `a-addr1`. If it fails, the block is left as it was and `a-addr2`
+is `a-addr1`.
 
     16 allocate drop 32 resize nip .   \ 0   (ior: success)
 
