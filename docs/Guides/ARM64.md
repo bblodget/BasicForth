@@ -350,14 +350,13 @@ If the flag is in a register that is not needed for the stack, one instruction d
 `dup if` is a `cbz x20`, which compares with zero and branches.
 
 `do`/`loop` keeps the index in two registers, `x27` and `x28`, whose sum it is. What
-they held goes on the return stack, for the loop around this one. The limit is in `x11` here
-and the start in `x10`, as in `10 1 do`. If they were worked out or are on the stack, they come
-from there:
+they held goes on the return stack, for the loop around this one. Here the limit was
+on the stack and comes in `x1`, and the start in `x10`, as in `1 do`:
 
-    cmp x10, x11               // the same? Then no round at all
+    cmp x10, x1                // the same? Then no round at all
     b.eq 0x46caec
     stp x27, x28, [sp, #-16]!              // the loop around it
-    eor x28, x11, #0x8000000000000000      // from the limit
+    eor x28, x1, #0x8000000000000000       // from the limit
     sub x27, x10, x28                      // from the index
     str x20, [x19, #-8]!       // i: make room
     add x20, x27, x28          // ...and get it
@@ -368,6 +367,13 @@ from there:
 
 The numbers are chosen so that the addition overflows just when the index reaches
 the limit. That saves the compare: `b.vc` branches if there was no overflow.
+
+If both are numbers, as in `10 0 do`, it is known that the loop runs, and what the two registers get:
+
+    stp x27, x28, [sp, #-16]!
+    mov x28, #0xa                          // the limit...
+    movk x28, #0x8000, lsl #48             // ...with its top bit turned over
+    neg x27, x28                           // the start, which is 0, less that
 
 A word that can take the index from the two registers does, and then `i` is not pushed.
 These are `i @`, `0 i c!` and `8 +loop`:

@@ -960,6 +960,26 @@ x86-64                               ARM64
 ARM64 has a 0 in `XZR`. It keeps the registers of the two in `lay_keep` while the rest is written
 out, so that nothing else goes there. On x86-64 each has its register to itself.
 
+**If both are known, there is no compare.** Whether the loop runs is known too, and so is what its two
+registers start with: the limit less 2<sup>63</sup>, and the start less that. This is all of `10 0 do`:
+
+```
+x86-64                               ARM64
+  push %rbp                            stp  x27, x28, [sp, #-16]! \ the loop around it
+  push %rbx
+  mov  $0x800000000000000a,%rbp        mov  x28, #0xa             \ the limit, with its top bit
+  mov  $0x7ffffffffffffff6,%rbx        movk x28, #0x8000, lsl #48 \ turned over
+                                       neg  x27, x28              \ the start is 0
+```
+
+A start that is not 0 is made in X10 on ARM64, and X28 taken from it. An address is known as well: `arr 80 + arr do`
+is such a loop. If the two are the same, a jump past the loop comes first. The
+body is compiled all the same, since what is wrong in it has to be found, but nothing gets to it.
+
+`compile_do` gives `do` no branch to resolve if the loop runs. What it hands to `loop` on the compile-time
+stack is then the [count of the return stack](#what-is-on-the-return-stack) alone, with bit 63 set, and `patch_forward`
+only joins that count at the end of the loop.
+
 If nothing waits, or without optimizations, the two come off the stack
 ([Conditionals.md](Conditionals.md#counted-loops)).
 
@@ -1334,7 +1354,8 @@ only read, and is not one of those, stays in memory, and is read from there in e
 of the body that are not covered stay where they are, as the one in `do 0 i c! dup +loop`
 does behind the store.
 
-All of it is behind the branch for equal bounds, so a loop that has no round touches nothing.
+All of it is behind the branch for equal bounds, or behind the jump if they are
+[known to be equal](#the-bounds-of-a-loop), so a loop that has no round touches nothing.
 
 ##### What Can Be Seen
 

@@ -239,9 +239,11 @@ Runtime: call self recursively.
 Compile: emit inline code to pop limit and index from the data stack,
 compare, skip the loop if equal, save the two loop registers on the return
 stack and load them (see [Counted Loops](#counted-loops)). A limit or an index that
-the words in front of it have in a register, or a number, is taken from there and never pushed
+the words in front of it have in a register, or a number, is taken from there and never pushed.
+If both are known, as in `10 0 DO`, there is no compare: the loop runs, or an unconditional branch skips it
 (see [Compiler.md](Compiler.md#the-bounds-of-a-loop)).
-Pushes three pairs to the compile-time stack: (skip-patch, CF_ORIG),
+Pushes three pairs to the compile-time stack: (skip-patch, CF_ORIG), where skip-patch has bit 63 set if there
+is no branch to patch,
 (saved-leave-count, CF_LEAVE), (body-addr, CF_DEST).
 Runtime: set up counted loop. If limit == index, skip the body entirely.
 `?DO` is the same.

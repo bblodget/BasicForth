@@ -5788,9 +5788,13 @@ compile_branch:
     ret
 
 # patch_forward — patch a forward branch to jump to the current code pointer.
-# Input: RAX = address of the 4-byte offset field.
+# Input: RAX = address of the 4-byte offset field. Or, with bit 63 set, a note of the return
+# stack: from a DO that knows there is a round, and has no branch. What comes behind that loop
+# goes on with the note all the same.
 patch_forward:
     TAIL_FLOW
+    test %rax, %rax
+    js 1f
     mov (%rax), %ecx
     call rs_join
     mov %r13, tail_join(%rip)      # a return compiled here has two ways in
@@ -5799,6 +5803,8 @@ patch_forward:
     sub $4, %rcx                   # RCX = the code pointer - (offset_addr + 4)
     mov %ecx, (%rax)               # write 32-bit offset
     ret
+1:  mov %eax, %ecx
+    jmp rs_join
 
 # compile_branch_back — emit unconditional backward branch to known target.
 # Input: RAX = target address.
@@ -11275,15 +11281,27 @@ compile_do_inline:
 # register for itself, which is not R14.
 #   cmp start, limit ; je skip ; push %rbp ; push %rbx
 #   mov limit, %rbp ; btc $63, %rbp ; mov start, %rbx ; sub %rbp, %rbx
-# Returns RAX as compile_do_inline does.
+# If both are known, so are the two registers, and whether there is a round at all:
+#   push %rbp ; push %rbx ; mov $limit-2^63, %rbp ; mov $start-(limit-2^63), %rbx
+# with a JMP past the loop in front if there is none.
+# Returns RAX as compile_do_inline does, or 0 if there is no branch.
 compile_do:
     cmpq $0, optimize(%rip)
     je compile_do_inline
     call wait_flag
     call wait_room
-    cmpq $0, wait_count(%rip)
-    je 1f
-    call wait_ready
+    mov wait_count(%rip), %rcx
+    cmp $1, %rcx
+    jb 1f
+    je 3f
+    shl $4, %rcx
+    lea wait_items-32(%rip), %rax
+    add %rax, %rcx
+    mov 8(%rcx), %rdx
+    or 24(%rcx), %rdx
+    cmp $WAIT_REG, %rdx
+    jb .Ldo_known
+3:  call wait_ready
     cmpq $0, wait_count(%rip)
     jne 2f
 1:  call wait_flush
@@ -11339,6 +11357,34 @@ compile_do:
     pop %rax
     pop %rbp
     pop %rbx
+    ret
+
+.Ldo_known:
+    push (%rcx)                     # the limit
+    push 16(%rcx)                   # the start
+    subq $2, wait_count(%rip)
+    call wait_flush                 # what is under them
+    call wait_room
+    pop %rcx
+    pop %rax
+    xor %edx, %edx                  # no branch
+    cmp %rax, %rcx
+    jne 1f
+    movb $0xE9, (%r13)              # jmp rel32: no round
+    lea 1(%r13), %rdx
+    add $5, %r13
+1:  push %rdx
+    movw $0x5355, (%r13)            # push %rbp ; push %rbx
+    add $2, %r13
+    btc $63, %rax
+    sub %rax, %rcx
+    push %rcx
+    mov $5, %r9d
+    call lay_imm
+    pop %rax
+    mov $3, %r9d
+    call lay_imm
+    pop %rax
     ret
 
 # do_operand — the item RAX, R10 is in a register, with nothing to add: R9 is that. Or else it
@@ -12454,8 +12500,13 @@ forth_do:
     call carry_before
     call compile_do                 # RAX = skip-patch address
     mov rs_note(%rip), %ecx         # that branch comes before the two pushes
+    test %rax, %rax
+    jz 1f
     mov %ecx, (%rax)
-    mov $2, %ecx
+    jmp 2f
+1:  mov %rcx, %rax                  # none: the note itself, for patch_forward
+    bts $63, %rax
+2:  mov $2, %ecx
     call rs_step
     movb $0, rs_unloops(%rip)
     call carry_begin

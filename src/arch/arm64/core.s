@@ -6286,8 +6286,12 @@ compile_branch:
 // Detects instruction type:
 //   B (unconditional): bits [31:29] = 000 → 26-bit offset in [25:0]
 //   CBZ / B.cond:      everything else    → 19-bit offset in [23:5]
+// Or X0 is, with bit 63 set, a note of the return stack: from a DO that knows there is a
+// round, and has no branch. What comes behind that loop goes on with the note all the same.
 patch_forward:
     TAIL_FLOW
+    MOV W13, W0
+    TBNZ X0, #63, rs_join
     STP X29, X30, [SP, #-16]!
     BL rs_take
     BL rs_join
@@ -12584,7 +12588,10 @@ do_biased_tmpl:
 // register that is not X20, and lay_keep has that until all is written out.
 //   CMP start, limit ; B.EQ skip ; STP X27, X28, [SP, #-16]!
 //   EOR X28, limit, #0x8000000000000000 ; SUB X27, start, X28
-// Returns X0 as compile_do_inline does.
+// If both are known, so are the two registers, and whether there is a round at all:
+//   STP X27, X28, [SP, #-16]! ; the number limit-2^63 in X28 ; SUB X27, start, X28
+// with a B past the loop in front if there is none.
+// Returns X0 as compile_do_inline does, or 0 if there is no branch.
 compile_do:
     STP X29, X30, [SP, #-16]!
     STP X23, X24, [SP, #-16]!
@@ -12594,7 +12601,16 @@ compile_do:
     ADR X9, wait_count
     LDR X9, [X9]
     CBZ X9, 1f
-    BL wait_ready
+    SUBS X9, X9, #2
+    B.LO 4f
+    ADR X10, wait_items
+    ADD X10, X10, X9, LSL #4
+    LDP X23, X11, [X10]             // the limit
+    LDP X24, X12, [X10, #16]        // the start
+    ORR X11, X11, X12
+    CMP X11, #WAIT_REG
+    B.LO .Ldo_known
+4:  BL wait_ready
     ADR X9, wait_count
     LDR X9, [X9]
     CBNZ X9, 2f
@@ -12642,6 +12658,33 @@ compile_do:
     LDP X23, X24, [SP], #16
     LDP X29, X30, [SP], #16
     RET
+
+.Ldo_known:
+    MOV X2, #2
+    BL wait_less
+    BL wait_flush                   // what is under them
+    BL wait_room
+    MOV X25, XZR                    // no branch
+    CMP X23, X24
+    B.NE 1f
+    MOV X25, X21
+    MOV W9, #INSN_B                 // no round
+    STR W9, [X21], #4
+1:  LAY do_save_tmpl
+    EOR X23, X23, #0x8000000000000000
+    MOV X0, X23
+    MOV X2, #28
+    BL lay_number
+    MOV X2, #31                     // the start in X10, or XZR
+    CBZ X24, 1f
+    MOV X0, X24
+    MOV X2, #10
+    BL lay_number
+1:  LDR W9, do_biased_tmpl
+    BFI W9, W2, #5, #5
+    STR W9, [X21], #4
+    MOV X0, X25
+    B 3b
 
 // do_bound — the item at X3 goes to one of X1-X8, if it is not in one with nothing to be added,
 // and lay_keep has that. Nothing for an item that is known, or an index.
@@ -13815,8 +13858,13 @@ forth_do:
     STP X29, X30, [SP, #-16]!
     BL carry_before
     BL compile_do                   // X0 = B.EQ patch address
+    CBZ X0, 2f
     BL rs_put                       // that branch comes before the push
-    MOV X10, #1
+    B 3f
+2:  ADR X9, rs_note                 // none: the note itself, for patch_forward
+    LDR W0, [X9]
+    ORR X0, X0, #(1 << 63)
+3:  MOV X10, #1
     BL rs_step
     ADR X9, rs_unloops
     STRB WZR, [X9]

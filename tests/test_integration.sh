@@ -13183,7 +13183,7 @@ case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
-tj_do=30; [ $wk_arch = arm64 ] && tj_do=5
+tj_do=43; [ $wk_arch = arm64 ] && tj_do=7
 tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=1
 tj_pre=': p [ ] 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : iv [ ] invert ; : du [ ] dup ; : mi [ ] 1- ; : dr [ ] drop ;
@@ -14088,6 +14088,55 @@ wt "a call that until falls to"           ': t begin 1- pa dup 0= until pb ; : u
 tb "a comparison and until, between unloop and exit"  ': t 3 0 do begin unloop 1 < until exit loop ;'  n
 
 # =========================================================================
+section "Loops With Known Bounds"
+# =========================================================================
+# With two bounds that are known while compiling there is no compare in front of a loop: it
+# runs, or a jump goes past it (docs/Compiler.md, "The Bounds of a Loop"). What a loop does is
+# what it does with bounds from the stack, so each is compared with that too.
+kb() {  # <name> <limit> <start> <the rest of the loop> <what it prints>
+    wx "known bounds: $1" ": a $2 $3 do $4 ; : b $2 $3 ?do $4 ; : c do $4 ; a .\" / \" b .\" / \" $2 $3 c .\" / \" depth ."  "$5 / $5 / $5 / 0"
+}
+kb "up"                         3 0 'i . loop'                        "0 1 2"
+kb "one round"                  1 0 'i . loop'                        "0"
+kb "negative ones"              -3 -5 'i . loop'                      "-5 -4"
+kb "a step down"                3 7 'i . -1 +loop'                    "7 6 5 4 3"
+kb "a step down that goes past" 0 5 'i . -2 +loop'                    "5 3 1"
+kb "a step up that goes past"   5 0 'i . 2 +loop'                     "0 2 4"
+kb "up to the end of the range" 9223372036854775807 9223372036854775805 'i . loop'  "9223372036854775805 9223372036854775806"
+kb "over the end of the range"  -9223372036854775807 9223372036854775806 'i . loop'  "9223372036854775806 9223372036854775807 -9223372036854775808"
+kb "from the start of the range" -9223372036854775806 -9223372036854775808 'i . loop'  "-9223372036854775808 -9223372036854775807"
+kb "down over the start of the range" 9223372036854775807 -9223372036854775807 'i . -1 +loop'  "-9223372036854775807 -9223372036854775808 9223372036854775807"
+kb "a limit of the smallest number" -9223372036854775808 9223372036854775806 'i . loop'  "9223372036854775806 9223372036854775807"
+kb "a limit below the start goes round the range" 0 5 'i . i 7 = if leave then loop'  "5 6 7"
+kb "wide ones"                  5000000003 5000000001 'i . loop'      "5000000001 5000000002"
+kb "one wide and one not"       5000000000 -3 'i . 2500000002 +loop'  "-3 2499999999"
+kb "leave"                      10 0 'i . i 2 = if leave then loop 99 .'  "0 1 2 99"
+kb "a step from the stack"      10 0 'i . i 1+ +loop'                 "0 1 3 7"
+kb "nested, with j"             2 0 '12 10 do j . i . loop loop'      "0 10 0 11 1 10 1 11"
+kb "nested, with none inside"   2 0 '7 7 do 1 . loop i . loop'        "0 1"
+kb "nested, with none outside"  2 2 '7 0 do 1 . loop i . loop 5 .'    "5"
+wx "known bounds: equal ones run nothing"  ': a 5 5 do 1 . loop 7 . ; : b 0 0 ?do 1 . loop 7 . ; : c -9223372036854775808 dup do 1 . loop 7 . ;
+: d 5 5 do 1 . -1 +loop 7 . ; : e 5 5 do 0 @ leave loop 7 . ; a b c d e depth .'  "7 7 7 7 7 0"
+wx "known bounds: equal ones, with a way out inside"  ': a 5 5 do unloop exit loop 7 . ; : b {: x :} 5 5 do unloop x exit loop x 1+ ; a 3 b . depth .'  "7 4 0"
+wx "known bounds: with items under them"  ': a dup 1+ 3 0 do i + loop ; : b 2dup + 5 5 do 1+ loop ; : c 2 * 3 0 do 1+ swap 1+ swap loop ; 7 a . . 1 2 b . . . 5 6 c . . depth .'  "11 7 3 2 1 15 8 0"
+wx "known bounds: unloop and exit"  ': a 9 0 do i 3 = if i unloop exit then loop 77 ; : b 3 0 do 4 0 do i j + 4 = if j i unloop unloop exit then loop loop 88 ; a . b . . depth .'  "3 3 1 0"
+wx "known bounds: in a word with locals"  ': a {: x y :} 3 0 do x i + . y . loop x y ; : b {: x | s :} 4 0 do 2 0 do s j i + x * + to s loop loop s ; 5 6 a . . 10 b . depth .'  "5 6 6 6 7 6 6 5 160 0"
+wx "known bounds: a call and an exit in a word with locals"  ': f [ ] 1+ ; : a {: x :} 5 0 do x f to x i 2 = if x unloop exit then loop 99 ; 1 a . depth .'  "4 0"
+wx "known bounds: with >r held, and under it"  ': a >r 3 0 do i . loop r> . ; : b 3 0 do i >r 2 0 do i . loop r> . loop ; : c {: x :} 8 >r 2 0 do x . i . loop r> . x . ; 5 a b 4 c depth .'  "0 1 2 5 0 1 0 0 1 1 0 1 2 4 0 4 1 8 4 0"
+wx "known bounds: r> of what is outside the loop is refused in a word with locals"  ': t {: x :} 5 >r 3 0 do r> drop loop ;'  "nothing of this word's own on the return stack (it has locals): r>"
+wx "known bounds: something left in the loop is refused in a word with locals"  ': t {: x :} 3 0 do x >r loop ;'  "paths meet with unequal return stacks (this word has locals): loop"
+wx "known bounds: something left behind the loop is refused in a word with locals"  ': t {: x :} x >r 3 0 do loop ;'  "something left on the return stack (this word has locals): ;"
+wx "known bounds: r> behind the loop"  ': t {: x :} x >r 3 0 do unloop r> exit loop r> 1+ ; 5 t . depth .'  "5 0"
+wx "known bounds: from addresses and constants"  'create a 1 , 2 , 3 , 4 , here constant end 2 constant two
+: t a 4 cells + a do i @ . cell +loop ; : u end a do i @ . two cells +loop ; : v a a 3 cells + do i @ . -1 cells +loop ; t u end end = . v'  "1 2 3 4 1 3 -1 4 3 2 1"
+wx "known bounds: a loop that is run by a program"  ': m postpone do ; immediate : t 3 0 m i . loop ; : u 3 0 [ ] do i . loop ; t u'  "0 1 2 0 1 2"
+wx "known bounds: what is known of the stack is not, behind the loop"  ': t dup drop 3 0 do 5 leave loop ; t'  "stack underflow"
+wx "known bounds: a call last in a word, behind the loop"  ': p 65 emit ; : t 2 0 do i . loop p ; : u 2 2 do i . loop p ; t u'  "0 1 AA"
+wx "known bounds: a fault in the loop"  'variable v : t 3 0 do i v ! i 1 = if 0 @ then loop ; t
+v @ . depth . 1 2 + .'  "invalid memory address 1 0 3"
+wx "known bounds: a throw in the loop, caught"  ": f 7 throw ; : t 3 0 do i . i 1 = if f then loop ; ' t constant x : u 5 0 do x catch . loop ; u depth ."  "0 1 7 0 1 7 0 1 7 0 1 7 0 1 7 0"
+wx "known bounds: Ctrl-C in a loop, caught"  ': t 9 0 do 4 0 do i 2 = if -28 throw then loop loop ; : u [ '"'"' t ] literal catch . 3 0 do i . loop ; u depth .'  "-28 0 1 2 0"
+# =========================================================================
 section "Compare And Branch: What Gets Compiled"
 # =========================================================================
 # The bytes, in hexadecimal, since a compare and branch on two stack items takes
@@ -14160,6 +14209,27 @@ wsz '5 < depth'                 22 12
 wsz '0= if depth then'          21 16
 wsz '0= if depth exit then depth'  25 20
 wsz '5 < if depth else depth then'  32 24
+
+# --- a loop with known bounds ---
+# The two registers get what the code for any bounds would work out: limit-2^63 and the start
+# less that. ARM64 makes the first and subtracts it.
+wcode '10 0 do loop' \
+    "55 53 48bd0a00000000000080 48bbf6ffffffffffff7f 4883c301 0f81f6ffffff 5b 5d" \
+    "a9bf73fb d280015c f2f0001c cb1c03fb b100077b 54ffffe7 a8c173fb"
+wcode '3 7 do -1 +loop' \
+    "55 53 48bd0300000000000080 48bb0400000000000080 4883c3ff 0f81f6ffffff 5b 5d" \
+    "a9bf73fb d280007c f2f0001c d28000ea cb1c015b f100077b 54ffffe7 a8c173fb"
+wcode '-9223372036854775808 5 do loop' \
+    "55 53 bd00000000 bb05000000 4883c301 0f81f6ffffff 5b 5d" \
+    "a9bf73fb d280001c d28000aa cb1c015b b100077b 54ffffe7 a8c173fb"
+# With no round there is a jump, and a loop that nothing gets to.
+wcode '5 5 do loop' \
+    "e922000000 55 53 48bd0500000000000080 48bb0000000000000080 4883c301 0f81f6ffffff 5b 5d" \
+    "14000009 a9bf73fb d28000bc f2f0001c d28000aa cb1c015b b100077b 54ffffe7 a8c173fb"
+wcode 'dup 1+ 3 0 do + dup loop' \
+    "498b07 4983ef08 4d8937 4983c601 55 53 48bd0300000000000080 48bbfdffffffffffff7f
+     498b37 4c03f6 498bf6 4883c301 0f81f0ffffff 498937 5b 5d" \
+    "f940027f f81f8e74 91000694 a9bf73fb d280007c f2f0001c cb1c03fb f9400261 8b140034 aa1403e1 b100077b 54ffffa7 f9000261 a8c173fb"
 
 # =========================================================================
 section "Copied Primitives: Results"
@@ -15031,8 +15101,8 @@ if command -v $lb_objdump >/dev/null 2>&1; then
     lb_same "[ ] at the end"           '{: a b c :} a b + b c + * [ ]'            "17 0"  "16 0"
     lb_same "+to"                      '{: a :} a 1+ +to a a'                     "19 0"  "18 0"
     lb_same "an if"                    '{: a :} a if 5 to a then a'               "14 0"  "15 0"
-    lb_same "a loop"                   '{: a :} 0 5 0 do a + loop'                "22 0"  "19 0"
-    lb_same "a loop with to in it"     '{: a :} 0 5 0 do a + dup to a loop a'     "27 0"  "23 0"
+    lb_same "a loop"                   '{: a :} 0 5 0 do a + loop'                "16 0"  "17 0"
+    lb_same "a loop with to in it"     '{: a :} 0 5 0 do a + dup to a loop a'     "21 0"  "21 0"
     lb_same "a word that is copied"    '{: a b c :} a b / c +'                    "18 0"  "16 0"
     lb_same "nine locals"              '{: | a b c d e f g h k :} 9 to k k'       "16 0"  "14 0"
 fi
@@ -15186,11 +15256,11 @@ wcode '2dup do 0 i c! dup +loop' \
     "f940067f f9400261 aa1403e2 eb01005f 54000100 a9bf73fb d241003c cb1c005b
      383c6b7f ab14037b 54ffffc7 a8c173fb"
 wcode '3 0 do >r over @ over @ * r> + >r swap cell+ swap 800 + r> loop' \
-    "ba03000000 b800000000 483bd0 0f8446000000 55 53 488bea 480fbafd3f 488bd8 4829eb
+    "55 53 48bd0300000000000080 48bbfdffffffffffff7f
      498b4710 498b7708 498b3f
      4c8b06 4c8b0f 4d0fafc1 4d03f0 4883c608 4881c720030000 4883c301 0f81deffffff
      49897708 49893f 5b 5d" \
-    "d280006b eb0b03ff 54000200 a9bf73fb d241017c cb1c03fb f9400a7f a9400662
+    "a9bf73fb d280007c f2f0001c cb1c03fb f9400a7f a9400662
      f9400023 f9400044 9b047c63 8b140074 91002021 910c8042 b100077b 54ffff27
      a9000662 a8c173fb"
 # A circle, by way of RDX or X12.
