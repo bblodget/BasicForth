@@ -148,6 +148,8 @@ seen again.
 `locals-rstack-laptop.json` and `locals-rstack-pi400.json` are the laptop and the Pi with the frame of locals
 on the return stack, saved on 2026-12-27, each from one run. Runs of the build before on that day differ by less
 than their spread in every row: no program of the suite has locals.
+`locals-stack-gone-laptop.json` and `locals-stack-gone-pi400.json` are the two machines the same day with the
+locals stack removed from the engine, which changed no compiled code.
 
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the
