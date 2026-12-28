@@ -167,17 +167,15 @@ once, each belonging to one call, and each `n *` on the way out finds its own.
 
 ## …and its own room
 
-Those frames take room on a stack, so recursion is what consumes it, and a
-runaway is caught rather than let loose:
+Those frames take room on the return stack, so recursion is what consumes it,
+and a runaway is caught rather than let loose:
 
     \ : runaway ( n -- )  {: n :}  n 1+ recurse  n drop ;
     \ 1 runaway          →  return stack overflow
 
 Type those two lines without the `\` if you want to see it. It reports and
 returns you to the prompt, like any other stack overflow: the stack is fenced by
-a guard page, so overflowing it is a message rather than corruption. (On ARM64
-the frames are on a stack of their own, with room for 2048 cells, and the message
-is `locals stack overflow`.)
+a guard page, so overflowing it is a message rather than corruption.
 
 ## Is it faster?
 
@@ -203,9 +201,10 @@ loop — identical loops, so only the *difference* means anything:
 they arrived in, and nothing is built for them. A word that does have one of
 those after `{:` gets a frame: memory for its locals, set up when the word
 starts and released when it ends, and a reference is then a memory load, never
-a call. That is a little more work: about half a nanosecond a call on a laptop,
-and about six on a Raspberry Pi 400. (Started with `BASICFORTH_OPTIMIZE=0`, every
-stack word is a call, and on x86-64 the locals win.)
+a call. That is a little more work: too little to measure on a laptop, and about
+four nanoseconds a call on a Raspberry Pi 400. (Started with
+`BASICFORTH_OPTIMIZE=0`, every stack word is a call, and on x86-64 the locals
+win.)
 
 Run it on the machine you care about. Under emulation the result belongs to
 neither machine: an emulator turns each instruction into some number of host

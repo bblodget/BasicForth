@@ -1858,7 +1858,71 @@ before: the same instructions. The conductor ran 300,000 more cases on
 its own seeds, half of the 240,000 with locals with optimizations off,
 words and refusals of its own on both builds, and the gates on the
 laptop and the Pi. No difference, but for what is refused now.
-ARM64 follows, and then the locals stack goes on both.
+
+A review at the end of that session found that the count could come
+round: it has 16 bits, and a definition that pushed 65536 cells was
+taken to have pushed none. No program does that, but the count is the
+one thing the frame is found by. It now stays within 28672 either
+way. A word with locals that goes past that is refused, and one
+without has lost its count, which `{:` refuses. Five tests that fail
+on the build before go with it.
+
+**ARM64** does the same. This is `twice` there, the start and the end:
+
+    stp  x29, x30, [sp, #-16]!   \ it has calls: save the return address
+    ldr  xzr, [x19, #16]         \ probe: are there three?
+    sub  sp, sp, #0x20           \ room for three, in steps of 16 bytes
+    str  x20, [sp, #16]          \ c
+    ldp  x12, x9, [x19]          \ b and a
+    stp  x9, x12, [sp]
+    ...
+    bl   f-juggle
+    ldr  x1, [sp, #16]           \ c, with no pointer to fetch
+    ...
+    add  sp, sp, #0x20           \ the frame goes
+    ldp  x29, x30, [sp], #16
+    ret
+
+It is 23 instructions where it was 31.
+
+- **The pointer cost more there:** two instructions to fetch it, where
+  x86-64 needed one, and four to make or release a frame.
+- **Everything on the return stack takes 16 bytes** on ARM64: an item
+  of `>r`, the pair of a loop, and a frame in steps of that. The count
+  is in those slots.
+- **A branch has no room for the note in its offset,** which may have
+  19 bits. Until it is patched the whole instruction is the note,
+  with a few bits that say which branch it is to become.
+- **A load of a local that is taken back** when items are written
+  out, and laid down again behind the pushes of what `>r` took, is
+  corrected for those pushes.
+
+| Pi 400, user seconds, 30 million calls | Before | After |
+|---|---|---|
+| `twice`, which has two calls | 0.77 | 0.55 |
+| `f-locals` with a `[ ]`, which gives it a frame | 0.42 | 0.27 |
+| `f-locals`, which has none | 0.16 | 0.15 |
+| `sumsq`, 100 rounds, a million calls | 0.19 | 0.18 |
+
+Three runs of each build in turn; the middle one.
+
+- **`twice` is at 0.72 of its time before** on the Pi, which had been
+  0.82 of its time before step 27: 0.59 together, where the kernel
+  had said 0.55.
+- **A frame now costs about 4 ns a call on the Pi,** 9.0 against 5.1
+  for `f-locals` with and without one. It was 9 ns before this step.
+- **The programs of the suite are within their spread** there too.
+- **The engine grew by 1048 bytes** on ARM64.
+
+The worker broke the ARM64 code 104 ways and its tests caught 99
+(`docs/TODO.md` has the five). It ran 126,000 random cases under qemu
+and compared 42,000 definitions with the build before: those with no
+frame in both have the same instructions, and 44 have none now that
+had one, since the pointer no longer takes a register. The conductor
+ran 220,000 more cases on the Pi, its words, refusals and faults on
+both builds there, and the gates on the laptop and the Pi. No
+difference, but for what is refused now. The locals stack itself goes
+next: nothing that the compiler lays down uses it any more.
 
 ## Still Open
 
