@@ -252,11 +252,11 @@ A push that follows a pop stays: nothing is taken out between two copies. A copy
 without its probe, where the items are known to be there
 ([Probes Left Out](#probes-left-out)): the `um*` above is.
 
-These are marked as ones that may be copied, 64 of them, the same on both architectures:
+These are marked as ones that may be copied, 65 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
-| stack | `dup` `drop` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `2drop` `pick` |
+| stack | `dup` `?dup` `drop` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `2drop` `pick` |
 | arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` |
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
@@ -267,6 +267,10 @@ These are marked as ones that may be copied, 64 of them, the same on both archit
 without a return address under it: straight through from its first instruction to
 a single return at the end, with no call, no jump, no address of a variable or of
 another routine, and no use of the return stack.
+
+`?dup` has a jump, to its own return, and may be copied too. In a copy the jump goes to what is
+behind it. That is a place where a branch lands, and the count of
+[items known to be there](#probes-left-out) goes on with the fewer of the two ways.
 
 **The return stack words are the exception.** When `>r` is called, its own return
 address is on the return stack in front of the caller's items. When it is copied
@@ -318,7 +322,7 @@ stops it before it has written anything.
 **These stay calls:**
 
 - a primitive that is not marked, because it loops, branches, calls, traps, or
-  uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `>body` `type`;
+  uses an address: `/` `mod` `depth` `base` `popcount` `execute` `>body` `type`;
 - a reference with no header, from `compile,`;
 - a reference to LATEST;
 - the calls the compiler lays down itself, such as the `type` of `."`.
@@ -620,7 +624,7 @@ it. A line that is typed, and the text of an `evaluate`, end with it.
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
 Nineteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
-7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
+7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) or a [`?dup`](#dup-and-a-test) and
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
 `loop` and `+loop` first see if [the loop can keep its items in
 registers](#items-carried-round-a-loop), and then nothing is written out until it is over.
@@ -794,6 +798,42 @@ it made a flag first (`wait_flag`). So `known_fold` and the `known_` routines ne
 ARM64 that is a `CSETM`, and on x86-64 `u<` `u>=` `0=` `0<>` get it from
 the carry with an `sbb`. `5 < 0= if` makes a flag of `5 <` and one compare and jump of
 `0= if`.
+
+#### `?dup` and a Test
+
+`?dup` leaves one item or two, and the queue has no room for a number that it does not know. In
+front of a branch the two are apart: the item is there on one way, and on the other it is a 0 that
+nobody has a use for. So `?dup` waits too, in the place of a comparison (`K_QDUP` in
+`wait_compare`), and so does `?dup 0=` (`K_QDUP_ZEQ`). `if`, `while` and `until` compile a test with it:
+
+```
+x86-64                               ARM64
+  mov  (%r15),%rax                     ldr  xzr, [x19]        \ ?dup if:  the probe
+  test %r14,%r14                       cbnz x20, 1f
+  jne  1f                              ldr  x20, [x19], #8    \ it is 0: gone
+  mov  (%r15),%r14                     b    ...               \ to `else` or `then`
+  add  $8,%r15                       1:                       \ it is still in X20
+  jmp  ...
+1:
+
+  mov  (%r15),%rax                     ldr  xzr, [x19]        \ ?dup 0= if
+  test %r14,%r14                       cbnz x20, ...
+  jne  ...                             ldr  x20, [x19], #8    \ as DROP leaves it
+  mov  (%r15),%r14
+  add  $8,%r15
+```
+
+- **Everything else is written out in front of the test,** and the item is in R14 or X20 on
+  both ways.
+- **The way that goes on has its count of items:** as many as before `?dup` behind `?dup if`, and one
+  less behind `?dup 0= if`. The `drop` there waits for the next word, so in `?dup 0= if 3 then` the 3
+  is moved to the top's register and nothing else.
+- **`?dup if` has the branch that `then`, `else` and `repeat` patch behind the test,** a `JMP` or a `B`. `until` patches
+  one as well.
+- **Anything else that comes has `?dup` laid down** (`lay_question`), as a copy of the primitive, with the flag of
+  the `0=` behind it. That ends the block, and a loop round it is
+  [not carried](#items-carried-round-a-loop).
+- **A `?dup` with a known operand** is [folded](#folding), as in `5 ?dup`.
 
 `of` compiles its `=` and its branch as one too (see [Conditionals.md](Conditionals.md)).
 
@@ -1184,7 +1224,8 @@ nineteen, and the end of a line. Besides those
   off the stack too, since an instruction has only so much room for how far away a cell is.
 
 `?dup` ends a block on both, unless its operand is known: how many items it leaves is not
-known when compiling, and the queue has to know it.
+known when compiling, and the queue has to know it. In front of a branch that is
+[known on each way](#dup-and-a-test).
 
 `tests/block_cases.py` compiles random phrases with optimizations and without, runs both and
 compares the stacks and the memory. The integration suite has a few thousand, and it takes a

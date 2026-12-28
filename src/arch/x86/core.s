@@ -139,6 +139,9 @@
 .equ K_TO_R, 56
 .equ K_R_FROM, 57
 .equ K_R_FETCH, 58
+# In no header, and only in wait_compare: ?DUP, and ?DUP 0=, that wait for a branch.
+.equ K_QDUP, 64
+.equ K_QDUP_ZEQ, 65
 # The last argument of DEFWORD: the primitive is straight-line code that means the
 # same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 # longer than COPY_MAX bytes is called all the same.
@@ -462,6 +465,7 @@ forth_question_dup:
     test %r14, %r14
     jz 1f
     SAVE_TOP
+.Lforth_question_dup_end:
 1:  ret
 
 # >R ( x -- ) ( R: -- x )
@@ -3171,7 +3175,9 @@ compile_does_ref:
 #   of these (carry_locals).
 # - A comparison (wait_compare, its K_ code), for IF, WHILE or UNTIL to make one compare
 #   and jump of it (compile_test). Its operands are still in the queue. Anything else that
-#   touches the queue has it made a flag first (wait_flag).
+#   touches the queue has it made a flag first (wait_flag). ?DUP waits in the same place, with
+#   its operand: each way out of a branch that tests it has a number of items that is known.
+#   If 0= comes next it waits on with that, and anything else has it laid down (lay_question).
 # - The last load (wait_late), whose item is in the queue as the register it will be in.
 #   If that turns out to be the top when the items are written out, it goes to R14 at
 #   once. It is laid down before anything else is. The load of the new top that is the probe
@@ -4470,7 +4476,14 @@ known_word:
     mov %r13, carry_at(%rip)
     ret
 lay_known_word:
-    call wait_flag
+    cmpq $K_QDUP, wait_compare(%rip)
+    jne 1f
+    lea dict_zero_equal(%rip), %rcx
+    cmp %rcx, %rdx
+    jne 1f
+    movq $K_QDUP_ZEQ, wait_compare(%rip)
+    ret
+1:  call wait_flag
     push %rax
     push %rsi
     mov %rdx, %rax
@@ -4504,7 +4517,10 @@ lay_known_word:
     pop %rsi
     pop %rax
     jmp known_fold
-1:  test %cl, %cl
+1:  lea dict_question_dup(%rip), %rax
+    cmp %rax, %rdx
+    je .Lkw_question
+    test %cl, %cl
     jz .Lkw_none
     cmp $K_PICK, %cl                # this has a form only for a number on top
     jne .Lkw_model
@@ -4521,6 +4537,17 @@ lay_known_word:
     call wait_flush                 # no comparison: wait_flag saw to that
     movq $0, carry_on(%rip)         # that may have had nothing to write out
     jmp copy_word
+# ?DUP waits. How many items there are behind it is not known, so no loop is carried round it.
+.Lkw_question:
+    pop %rsi
+    pop %rax
+    call wait_room
+    call wait_ready
+    movq $0, carry_on(%rip)
+    mov $1, %ecx
+    call wait_pull
+    movq $K_QDUP, wait_compare(%rip)
+    ret
 # >R, R> and R@. What >R took waits beside the queue, up to MAX_HELD of them. If none does,
 # R> and R@ are for the return stack itself, and copied.
 .Lkw_return:
@@ -5337,6 +5364,8 @@ lay_compare:
 #   sar $63, %r64                                    0<
 # U< and U>= have the carry for their answer too.  Clobbers all but R12, R14, R15.
 lay_flag:
+    cmpq $K_QDUP, wait_compare(%rip)
+    jae lay_question
     call wait_room
     call compare_items
     call operands
@@ -5594,6 +5623,32 @@ known_pick:
     pop %rcx
     jmp item_copy
 
+# lay_question — ?DUP waits, and no branch comes: it is laid down as it is, behind all that
+# waits, and the flag of its 0= behind that.  Clobbers what lay_flag does.
+lay_question:
+    push wait_compare(%rip)
+    movq $0, wait_compare(%rip)
+    call wait_write
+    lea forth_question_dup(%rip), %rax
+    lea dict_question_dup(%rip), %rdx
+    push %rax
+    mov %rdx, %rax
+    call meta_from_entry
+    movzwl 2(%rax), %r10d
+    movzwl 6(%rax), %ecx
+    shl $16, %r10d
+    or %ecx, %r10d
+    pop %rax
+    call copy_word
+    pop %rax
+    cmp $K_QDUP, %rax
+    je 1f
+    lea forth_zero_equal(%rip), %rax
+    lea dict_zero_equal(%rip), %rdx
+    call lay_known_word
+    jmp lay_flag
+1:  ret
+
 # ---------- compile_ret (internal) ----------
 # Compile a RET instruction at the code pointer.  Advances the code pointer by 1 byte.
 .global compile_ret
@@ -5692,6 +5747,14 @@ compile_literal:
 #   0F 8x [offset32]   jCC rel32            (6)
 # The jump is taken when the comparison is false.
 #
+# If ?DUP waits, or ?DUP 0=, its item is dropped on one way only (.Lct_question):
+#   4D 85 F6           test %r14, %r14      (3)  ?DUP and what comes next   ?DUP 0= the same
+#   75 0C              jne 1f               (2)                             0F 85 [offset32]
+#   4D 8B 37           mov (%r15), %r14     (3)                             DROP, which waits
+#   49 83 C7 08        add $8, %r15         (4)
+#   E9 [offset32]      jmp rel32            (5)
+#                   1:
+#
 # branch emits 5 bytes:
 #   E9 [offset32]      jmp rel32            (5)
 #
@@ -5724,6 +5787,8 @@ compile_test:
     push %rbx
     push %rbp
     call wait_room
+    cmpq $K_QDUP, wait_compare(%rip)
+    jae .Lct_question
     cmpq $0, wait_compare(%rip)
     jne 1f
     call wait_ready
@@ -5771,6 +5836,46 @@ compile_test:
     add $6, %r13
     DEPTH_MARK
     pop %rbp
+    pop %rbx
+    ret
+# The item is in R14 on both ways, and all others are where they belong.
+.Lct_question:
+    push wait_compare(%rip)
+    movq $0, wait_compare(%rip)
+    call wait_write
+    pop %rbp
+    mov $1, %ecx
+    xor %edx, %edx
+    call depth_step
+    jae 1f
+    call lay_probe
+1:  TAIL_FLOW
+    movl $0x0FF6854D, (%r13)        # test %r14, %r14
+    add $3, %r13
+    mov rs_note(%rip), %ecx
+    cmp $K_QDUP, %ebp
+    je 2f
+    movb $0x85, 1(%r13)             # jne rel32
+    mov %ecx, 2(%r13)               # in place of the offset, for rs_join
+    lea 2(%r13), %rax
+    add $6, %r13
+    DEPTH_MARK
+    push %rax
+    lea forth_drop(%rip), %rax      # it is 0 here
+    lea dict_drop(%rip), %rdx
+    call compile_ref
+    call wait_settle
+    pop %rax
+    jmp 3f
+2:  movl $0x8B4D0C75, (%r13)        # jne 1f ; mov (%r15), %r14
+    movl $0xC7834937, 4(%r13)       # add $8, %r15
+    movw $0xE908, 8(%r13)           # jmp rel32
+    mov %ecx, 10(%r13)
+    lea 10(%r13), %rax
+    add $14, %r13
+    mov %r13, tail_join(%rip)
+    DEPTH_MARK
+3:  pop %rbp
     pop %rbx
     ret
 
@@ -12883,7 +12988,7 @@ DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 
 DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, K_TWO_DUP, 2, COPY, 2, 2, P_FIRST
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, K_TWO_DROP, 2, COPY, 2, -2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
-DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
+DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, K_TO_R, 0, COPY_FORM, 1, -1
 DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, K_R_FROM, 0, COPY_FORM, 0, 1
 DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, K_R_FETCH, 0, COPY_FORM, 0, 1

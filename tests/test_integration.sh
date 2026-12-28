@@ -14115,6 +14115,7 @@ kb "a step from the stack"      10 0 'i . i 1+ +loop'                 "0 1 3 7"
 kb "nested, with j"             2 0 '12 10 do j . i . loop loop'      "0 10 0 11 1 10 1 11"
 kb "nested, with none inside"   2 0 '7 7 do 1 . loop i . loop'        "0 1"
 kb "nested, with none outside"  2 2 '7 0 do 1 . loop i . loop 5 .'    "5"
+wx "known bounds: one of the two is not known"  ': a 5 swap do i . loop ; : b 3 do i . loop ; : c dup 1+ 3 swap do i . loop ; 2 a 6 b 0 c depth .'  "2 3 4 3 4 5 1 2 1"
 wx "known bounds: equal ones run nothing"  ': a 5 5 do 1 . loop 7 . ; : b 0 0 ?do 1 . loop 7 . ; : c -9223372036854775808 dup do 1 . loop 7 . ;
 : d 5 5 do 1 . -1 +loop 7 . ; : e 5 5 do 0 @ leave loop 7 . ; a b c d e depth .'  "7 7 7 7 7 0"
 wx "known bounds: equal ones, with a way out inside"  ': a 5 5 do unloop exit loop 7 . ; : b {: x :} 5 5 do unloop x exit loop x 1+ ; a 3 b . depth .'  "7 4 0"
@@ -14136,6 +14137,112 @@ wx "known bounds: a fault in the loop"  'variable v : t 3 0 do i v ! i 1 = if 0 
 v @ . depth . 1 2 + .'  "invalid memory address 1 0 3"
 wx "known bounds: a throw in the loop, caught"  ": f 7 throw ; : t 3 0 do i . i 1 = if f then loop ; ' t constant x : u 5 0 do x catch . loop ; u depth ."  "0 1 7 0 1 7 0 1 7 0 1 7 0 1 7 0"
 wx "known bounds: Ctrl-C in a loop, caught"  ': t 9 0 do 4 0 do i 2 = if -28 throw then loop loop ; : u [ '"'"' t ] literal catch . 3 0 do i . loop ; u depth .'  "-28 0 1 2 0"
+# =========================================================================
+section "?dup In Front Of a Test"
+# =========================================================================
+# `?dup if` compiles one test. The item is dropped on the way where it is 0, and so there
+# is a known number of items on each (docs/Compiler.md, "?dup and a Test"). Each phrase runs
+# with 0 and with others, over two more items, and is compared with a word that calls ?dup.
+qd() {  # <name> <phrase, with ?dup> [<lines to run first>]
+    wx "?dup: $1" ": q? [ ] ?dup ; variable v variable w 5 value u
+$3
+: x $2 ; : y ${2//\?dup/q?} ;
+variable a 64 allot : kept ( .. -- ) depth dup a ! 0 ?do a i 1+ cells + ! loop v @ a 56 + ! ;
+variable b 64 allot : same? depth a @ = a @ 0 ?do swap a i 1+ cells + @ = and loop v @ a 56 + @ = and ;
+: go ( x -- f ) >r 0 v ! 70 80 r@ y kept 0 v ! 70 80 r> x same? ;
+0 go . 1 go . -1 go . 4294967296 go . -9223372036854775808 go . 3 go . depth ."  "-1 -1 -1 -1 -1 -1 0"
+}
+qd "if"                       '?dup if 1+ else 3 then'
+qd "if, with no else"         '?dup if v ! then'
+qd "0= if"                    '?dup 0= if 3 else 1+ then'
+qd "0= if, with no else"      '?dup 0= if 3 then'
+qd "0= if, that needs what is under it"  '?dup 0= if swap 1+ swap then'
+qd "0= 0= if"                 '?dup 0= 0= if 1+ else 3 then'
+qd "0<> if"                   '?dup 0<> if 1+ else 3 then'
+qd "0= and a [ ]"             '?dup 0= [ ] if 3 then'
+qd "[ ] and if"               '?dup [ ] if 1+ else 3 then'
+qd "of a sum"                 '1+ 1- ?dup if 2* else swap then'
+qd "with others that wait"    '5 swap 6 rot ?dup if + else 9 then'
+qd "with others that wait, 0= if"  '5 swap 6 rot ?dup 0= if 9 then + -'
+qd "behind a load"            'w ! w @ ?dup if 1+ else 3 then'
+qd "behind a comparison"      '3 = ?dup if 1+ else 3 then'
+qd "behind dup"               'dup ?dup if drop else 4 + then'
+qd "behind ?dup"              '?dup ?dup if drop else 5 then'
+qd "?dup 0= and ?dup"         '?dup 0= ?dup if drop 1 then'
+qd "in front of a call"       '?dup u drop'
+qd "at the end"               '?dup'
+qd "0= at the end"            '?dup 0='
+qd "in front of exit"         '?dup exit'
+qd "if exit then"             '?dup if exit then 8'
+qd "0= if exit then"          '?dup 0= if exit then 8'
+qd "if, with an if in it"     '?dup if dup 3 = if 1+ then else 3 then'
+qd "with an item held"        '>r 5 r@ ?dup if r> + else r> then'
+qd "that is on the return stack"  '>r r@ ?dup 0= if 3 then r> +'
+qd "with a call in both ways" '?dup if c else 8 c then'  ': c [ ] 1+ ;'
+qd "in a loop"                '3 0 do ?dup if 1- else 5 then loop'
+qd "in a loop, last"          'drop 0 3 0 do i ?dup if + then loop'
+qd "+loop behind it"          'drop 1 9 0 do 2 ?dup drop +loop'
+qd "+loop on one way"         'drop 1 9 0 do i ?dup 0= if 3 then +loop'
+qd "?dup loop"                'drop 1 3 0 do 1- ?dup drop 1 loop'
+qd "in a loop from an index"  'drop 4 0 do i 2 = ?dup if v +! then loop'
+qd "while"                    '7 and begin ?dup while 1- 1 v +! repeat'
+qd "while, 0="                '7 and begin 1- 7 and ?dup 0= while 7 repeat'
+qd "until"                    'drop 0 v ! begin 1 v +! v @ 4 and ?dup until'
+qd "until, 0="                '7 and 1+ begin 1- 1 v +! ?dup 0= until'
+qd "while, with another"      '7 and begin ?dup while dup 3 = if 1- then 1- dup 5 < while 1 v +! repeat 8 then'
+qd "of a number"              '5 ?dup if 1+ then 0 ?dup if 1+ then v ?dup drop drop + +'
+qd "in a case"                'case ?dup 1 of 5 endof 3 of 6 endof 7 swap endcase'
+qd "a program between"        '?dup m if 1+ else 3 then'  ': m ; immediate'
+qd "a program between, behind 0="  '?dup 0= m if 3 then'  ': m ; immediate'
+qd "a comment between"        '?dup ( so ) if 1+ else 3 then'
+qd "the end of a line between"  '?dup
+if 1+ else 3 then'
+wx "?dup: in a short word"    ': z ?dup ; : nz ?dup 0= ; : t z if 1+ else 3 then nz if 6 then ; 0 t . -1 t . 4 t . depth .'  "3 6 5 0"
+wx "?dup: run by a program, with if and by itself"  ': m postpone ?dup postpone if ; immediate : n postpone ?dup ; immediate
+: t m 1+ else 3 then ; : u n if 1+ else 3 then ; : v n 0= if 4 then ; 0 t . 5 t . 0 u . 5 u . 0 v . 5 v . depth .'  "3 6 3 6 4 5 0"
+wx "?dup: in a word with locals"  ': t {: a b | c :} a ?dup if to c else 9 to c then b ?dup 0= if a then c ; 0 0 t . . 5 0 t . . 0 7 t . . 3 4 t . . depth .'  "9 0 5 5 9 7 3 4 0"
+wx "?dup: in a word with locals and a loop"  ': t {: a :} 0 4 0 do i ?dup if a * + then loop a 0 do i ?dup 0= if 100 then a + to a loop a ; 3 t . . depth .'  "106 18 0"
+wx "?dup: a way out with locals and with an item held"  ': t {: a :} a >r a ?dup if r> drop exit then r> 1- ; 4 t . 0 t . depth .'  "4 -1 0"
+wx "?dup: a word that leaves an item on the return stack on one way is refused"  ': t {: a :} a ?dup if >r then ;'  "paths meet with unequal return stacks (this word has locals): then"
+wx "?dup: last calls behind it"  ': p 65 emit ; : t ?dup if . p else p then ; : u ?dup 0= if p exit then . ; 0 t 5 t 0 u 6 u depth .'  "A5 AA6 0"
+wx "?dup: a definition that is given up behind it"  ': bad ?dup nosuchword
+: t if 1 . else 2 . then ; 0 t 1 t : bad ?dup 0= nosuchword
+0 t : u if 3 . then ; 1 u depth .'  "? nosuchword 2 1 ? nosuchword 2 3 0"
+wx "?dup: something thrown and caught in a definition behind it"  ": f 7 throw ; : t ?dup [ ' f catch drop ] if 1 . else 2 . then ; 0 t 5 t . depth ."  "2 1 5 0"
+# --- too few items ---
+wx "?dup: with nothing there"  'variable v : a 1 v ! ?dup if 2 v ! then ; : b 3 v ! ?dup 0= if 4 v ! then ; : c 5 v ! ?dup 6 v ! ; : d 7 v ! begin ?dup until ;
+a
+v @ . depth .
+b
+v @ . depth .
+c
+v @ . depth .
+d
+v @ . depth .'  "stack underflow 1 0 stack underflow 3 0 stack underflow 5 0 stack underflow 7 0"
+wx "?dup: with nothing under it"  'variable v : a ?dup if drop then 1 v ! drop ; : b ?dup 0= if 2 v ! drop then ; : c ?dup if 3 v ! 2drop then ; 0 a
+v @ . depth .
+0 b
+v @ . depth .
+5 c
+v @ . depth .
+0 b
+v @ .'  "stack underflow 1 0 stack underflow 2 0 stack underflow 3 0 stack underflow 2"
+wx "?dup: on the way that dropped it, what is known is one less"  ': a dup drop ?dup if drop else drop 9 . then ; 0 a
+5 a depth . : b dup drop ?dup 0= if drop 8 . then ; 0 b
+depth .'  "stack underflow 0 stack underflow 0"
+wx "?dup: with one too few for a word that reads none of them"  'variable v : a ?dup if nip 1 v ! then ; : b ?dup nip 2 v ! ; : c ?dup 0= if else nip 3 v ! then ; : d ?dup 0= if nip 4 v ! then ; 5 a
+v @ . 0 b
+v @ . 5 c
+v @ . 9 0 d
+v @ .'  "stack underflow 0 stack underflow 0 stack underflow 0 stack underflow 0"
+wx "?dup: last in a loop"     ': t 3 0 do 1+ ?dup loop ; : u 3 0 do 1+ ?dup 0= loop ; : w 3 0 do 1+ ?dup +loop ; 5 t . . . . -1 t . . . -2 u . . . . 4 w . depth .'  "8 8 7 6 2 2 1 0 1 1 -1 5 0"
+wx "?dup: a bad address in front of it"  ': t 0 @ ?dup if 1 . then ; t
+: u 0 @ ?dup 0= if 1 . then ; u
+depth .'  "invalid memory address invalid memory address 0"
+wx "?dup: a full stack"  ': f begin 1 again ; : t begin 1 ?dup [ ] again ; f
+t
+depth .'  "stack overflow stack overflow 0"
+
 # =========================================================================
 section "Compare And Branch: What Gets Compiled"
 # =========================================================================
@@ -14210,6 +14317,32 @@ wsz '0= if depth then'          21 16
 wsz '0= if depth exit then depth'  25 20
 wsz '5 < if depth else depth then'  32 24
 
+# --- ?dup and a test ---
+wcode '?dup if then' \
+    "498b07 4d85f6 750c 4d8b37 4983c708 e900000000" \
+    "f940027f b5000074 f8408674 14000001"
+wcode '?dup 0= if then' \
+    "498b07 4d85f6 0f8507000000 4d8b37 4983c708" \
+    "f940027f b5000054 f8408674"
+wcode '?dup 0= if 3 then' \
+    "498b07 4d85f6 0f8506000000 41be03000000" \
+    "f940027f b5000054 d2800074"
+wcode 'begin ?dup until' \
+    "498b07 4d85f6 750c 4d8b37 4983c708 e9ecffffff" \
+    "f940027f b5000074 f8408674 17fffffd"
+wcode 'begin ?dup 0= until' \
+    "498b07 4d85f6 0f85f4ffffff 4d8b37 4983c708" \
+    "f940027f b5fffff4 f8408674"
+# Known to be there: no probe. And by itself it is laid down where it is.
+wcode 'dup drop ?dup if then' \
+    "498b07 4d85f6 750c 4d8b37 4983c708 e900000000" \
+    "f940027f b5000074 f8408674 14000001"
+wcode '?dup' \
+    "498b07 4d85f6 7407 4983ef08 4d8937" \
+    "f940027f b4000054 f81f8e74"
+wcode '1+ ?dup 1+' \
+    "498b07 4983c601 4d85f6 7407 4983ef08 4d8937 4983c601" \
+    "f940027f 91000694 b4000054 f81f8e74 91000694"
 # --- a loop with known bounds ---
 # The two registers get what the code for any bounds would work out: limit-2^63 and the start
 # less that. ARM64 makes the first and subtracts it.
@@ -14461,7 +14594,7 @@ if [ $ck_status = 3 ]; then
     ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
-    "$ck_status ${ck_out%%:*}"  "0 64 may be copied"
+    "$ck_status ${ck_out%%:*}"  "0 65 may be copied"
 
 # =========================================================================
 section "Probes: Results"

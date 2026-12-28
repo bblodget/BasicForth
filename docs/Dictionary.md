@@ -201,7 +201,7 @@ DEFWORD entry, "name", label, link, flags, type, known, inputs, copy, need, net,
 | `inputs`  | With `F2_PURE`, how many stack items the word takes |
 | `copy`    | Optional `COPY`: a definition gets a copy of the code and not a call to it. The label `.L<label>_end` has to stand in front of the `ret`. `COPY_FORM` on x86-64: the copy is of the code from `.L<label>_form` to `.L<label>_form_end`, after the routine |
 | `need`    | With `copy`: how many stack items there have to be |
-| `net`     | With `copy`: how many more there are after it |
+| `net`     | With `copy`: how many more there are after it, and for `?dup` the fewer of its two |
 | `probe`   | With `copy`: `P_FIRST` if it has a load that is there only to fault with too few items, and that is the first instruction. On x86-64 also `P_LAST` and `P_KEPT`, for the last and for one in the middle |
 
 A primitive has no source text, so the four bytes of the header's source offset

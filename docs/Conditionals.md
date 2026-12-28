@@ -196,7 +196,8 @@ from nested contexts (EVALUATE inside INCLUDED). The mechanism:
 ## Word Reference
 
 ### IF ( flag -- )
-Compile: emit conditional forward branch, push patch address.
+Compile: emit conditional forward branch, push patch address. A comparison in front of it, or a
+`?dup`, is part of the test (see [Compiler.md](Compiler.md#a-comparison-and-its-branch)).
 Runtime: pop flag; if false, skip to matching THEN or ELSE.
 
 ### THEN ( -- )

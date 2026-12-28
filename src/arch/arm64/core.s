@@ -140,6 +140,9 @@
 .equ K_TO_R, 56
 .equ K_R_FROM, 57
 .equ K_R_FETCH, 58
+// In no header, and only in wait_compare: ?DUP, and ?DUP 0=, that wait for a branch.
+.equ K_QDUP, 64
+.equ K_QDUP_ZEQ, 65
 // The last argument of DEFWORD: the primitive is straight-line code that means the
 // same wherever it sits, so a reference to it can be a copy of it (copy_word). One
 // longer than COPY_MAX bytes is called all the same.
@@ -499,6 +502,7 @@ forth_question_dup:
     NEED 1
     CBZ X20, 1f
     SAVE_TOP
+.Lforth_question_dup_end:
 1:  RET
 
 // >R ( x -- ) ( R: -- x )
@@ -4790,7 +4794,18 @@ known_word:
     LDP X29, X30, [SP], #16
     RET
 lay_known_word:
-    STP X29, X30, [SP, #-16]!
+    ADR X9, wait_compare
+    LDR X10, [X9]
+    CMP X10, #K_QDUP
+    B.NE 1f
+    ADRP X10, dict_zero_equal
+    ADD X10, X10, :lo12:dict_zero_equal
+    CMP X10, X1
+    B.NE 1f
+    MOV X10, #K_QDUP_ZEQ
+    STR X10, [X9]
+    RET
+1:  STP X29, X30, [SP, #-16]!
     BL wait_flag                    // keeps X0, X1 and X12
     MOV X10, X1
     BL meta_from_entry              // clobbers X11
@@ -4823,7 +4838,11 @@ lay_known_word:
     B.NE 2b
     LDP X29, X30, [SP], #16
     B known_fold
-1:  CBZ X13, .Lkw_none
+1:  ADRP X9, dict_question_dup
+    ADD X9, X9, :lo12:dict_question_dup
+    CMP X9, X1
+    B.EQ .Lkw_question
+    CBZ X13, .Lkw_none
     CMP X13, #K_PICK                // this has a form only for a number on top
     B.NE model_word
     BL known_top
@@ -4839,6 +4858,19 @@ lay_known_word:
     LDP X29, X30, [SP], #16
     MOV X2, X15
     B copy_word
+// ?DUP waits. How many items there are behind it is not known, so no loop is carried round it.
+.Lkw_question:
+    BL wait_room
+    BL wait_ready
+    ADR X9, carry_on
+    STR XZR, [X9]
+    MOV X2, #1
+    BL wait_pull
+    MOV X10, #K_QDUP
+    ADR X9, wait_compare
+    STR X10, [X9]
+    LDP X29, X30, [SP], #16
+    RET
 // >R, R> and R@. What >R took waits beside the queue, up to MAX_HELD of them. If none does,
 // R> and R@ are for the return stack itself, and copied.
 .Lkw_return:
@@ -5735,6 +5767,10 @@ lay_compare:
 //   CMP ; CSETM X20, cc         or for 0<  ASR X20, X20, #63
 // Clobbers all but X19-X22, X27, X28.
 lay_flag:
+    ADR X9, wait_compare
+    LDR X10, [X9]
+    CMP X10, #K_QDUP
+    B.HS lay_question
     STP X29, X30, [SP, #-16]!
     BL wait_room
     BL compare_items
@@ -5766,6 +5802,34 @@ lay_flag:
 4:  BL lay_over
     DEPTH_MARK
     LDP X29, X30, [SP], #16
+    RET
+
+// lay_question — ?DUP waits, and no branch comes: it is laid down as it is, behind all that
+// waits, and the flag of its 0= behind that. X9 = wait_compare, X10 = what is there.
+// Clobbers what lay_flag does.
+lay_question:
+    STP X29, X30, [SP, #-16]!
+    STP X10, XZR, [SP, #-16]!
+    STR XZR, [X9]
+    BL wait_write
+    ADRP X10, dict_question_dup
+    ADD X10, X10, :lo12:dict_question_dup
+    BL meta_from_entry
+    LDRH W2, [X10, #6]
+    LDRH W9, [X10, #2]
+    ORR X2, X2, X9, LSL #16
+    ADR X0, forth_question_dup
+    BL copy_word
+    LDP X10, X9, [SP], #16
+    CMP X10, #K_QDUP
+    B.EQ 1f
+    ADR X0, forth_zero_equal
+    ADRP X1, dict_zero_equal
+    ADD X1, X1, :lo12:dict_zero_equal
+    BL lay_known_word
+    LDP X29, X30, [SP], #16
+    B lay_flag
+1:  LDP X29, X30, [SP], #16
     RET
 
 // ---------- Memory ----------
@@ -6148,6 +6212,14 @@ compile_literal:
 //   LDP X9, X20, [X19], #16
 //   CMP X9, X10
 //   B.cond +0
+// If ?DUP waits, or ?DUP 0=, its item is dropped on one way only (.Lct_question). ?DUP by itself:
+//   CBNZ X20, 1f
+//   LDR X20, [X19], #8
+//   B +0
+// 1:
+// and with 0=, where the LDR waits as what DROP leaves:
+//   CBNZ X20, +0
+//   LDR X20, [X19], #8
 //
 // branch emits 4 bytes:
 //   B +0                  unconditional (0x14000000)
@@ -6180,7 +6252,8 @@ compile_0branch:
 // used up here. Anything else is compared with 0. What else waits is written out between
 // the compare and the branch, which leaves the flags alone. If what is compared with 0 is in
 // a register that this leaves alone too, that is tested by the branch itself (lay_keep).
-// Returns: X0 = address of the branch, which is a note until it is patched (rs_put).
+// Returns: X0 = address of the branch, which is a note until it is patched (rs_put). That is a
+// B behind ?DUP.
 compile_test:
     ADR X9, optimize
     LDR X9, [X9]
@@ -6191,6 +6264,8 @@ compile_test:
     BL wait_room
     ADR X9, wait_compare
     LDR X9, [X9]
+    CMP X9, #K_QDUP
+    B.HS .Lct_question
     CBNZ X9, 1f
     BL wait_ready
     MOV X2, #1
@@ -6265,6 +6340,49 @@ compile_test:
     B rs_put
 lay_cbz_tmpl:
     CBZ X0, .
+// The item is in X20 on both ways, and all others are where they belong.
+.Lct_question:
+    STP X9, XZR, [SP, #-16]!
+    ADR X9, wait_compare
+    STR XZR, [X9]
+    BL wait_write
+    LDP X23, X9, [SP], #16
+    DEPTH 1, 0
+    B.HS 1f
+    MOV X0, #1
+    BL lay_probe
+1:  TAIL_FLOW
+    CMP X23, #K_QDUP
+    B.EQ 2f
+    MOV X0, X21
+    LAY question_tmpl
+    DEPTH_MARK
+    BL rs_put
+    MOV X23, X0
+    ADR X0, forth_drop              // it is 0 here
+    ADRP X1, dict_drop
+    ADD X1, X1, :lo12:dict_drop
+    BL compile_ref
+    BL wait_settle
+    MOV X0, X23
+    B 3f
+2:  LAY question_tmpl + 4
+    LAY question_tmpl + 8
+    MOV X0, X21
+    LAY question_tmpl + 12
+    ADR X9, tail_join
+    STR X21, [X9]
+    DEPTH_MARK
+    BL rs_put
+3:  LDP X25, X26, [SP], #16
+    LDP X23, X24, [SP], #16
+    LDP X29, X30, [SP], #16
+    RET
+question_tmpl:
+    CBNZ X20, .
+    CBNZ X20, . + 12
+    LDR X20, [X19], #CELL
+    B .
 
 // compile_branch — emit forward unconditional branch with placeholder.
 // Returns: X0 = address of the B instruction, which is a note until it is patched (rs_put).
@@ -6302,6 +6420,7 @@ patch_forward:
     SUB X10, X21, X0               // byte offset = the code pointer - instr_addr
     ASR X10, X10, #2               // word offset = byte_offset / 4
     // Check for B (unconditional): bits [31:29] = 000
+.Lpf_offset:                        // UNTIL joins here
     LSR W11, W9, #29               // W11 = top 3 bits
     CBNZ W11, .Lpf_19bit           // non-zero → B.cond or CBZ
     // B: 26-bit offset in bits [25:0]
@@ -6310,7 +6429,7 @@ patch_forward:
     ORR W9, W9, W10                 // insert new offset
     STR W9, [X0]
     RET
-.Lpf_19bit:                         // UNTIL joins here
+.Lpf_19bit:
     // CBZ or B.cond: 19-bit offset in bits [23:5]
     AND X10, X10, #0x7FFFF         // mask to 19 bits
     BIC W9, W9, #(0x7FFFF << 5)    // clear old offset bits
@@ -8914,7 +9033,7 @@ forth_until:
     SUB X10, X10, X0
     ASR X10, X10, #2                // word offset
     LDR W9, [X0]
-    B .Lpf_19bit
+    B .Lpf_offset
 
 // AGAIN ( C: dest -- )  IMMEDIATE, COMPILE_ONLY
 .global forth_again
@@ -14301,7 +14420,7 @@ DEFWORD dict_tuck,       "tuck",       forth_tuck,        dict_nip, 0, F2_PURE, 
 DEFWORD dict_two_dup,    "2dup",       forth_two_dup,     dict_tuck, 0, F2_PURE, K_TWO_DUP, 2, COPY, 2, 2, P_FIRST
 DEFWORD dict_two_drop,   "2drop",      forth_two_drop,    dict_two_dup, 0, F2_PURE, K_TWO_DROP, 2, COPY, 2, -2
 DEFWORD dict_depth,      "depth",      forth_depth,       dict_two_drop
-DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1
+DEFWORD dict_question_dup, "?dup",     forth_question_dup, dict_depth, 0, F2_PURE, 0, 1, COPY, 1, 0, P_FIRST
 DEFWORD dict_to_r,       ">r",         forth_to_r,        dict_question_dup, F_COMPILE_ONLY, F2_CALLED, K_TO_R, 0, COPY, 1, -1
 DEFWORD dict_r_from,     "r>",         forth_r_from,      dict_to_r, F_COMPILE_ONLY, F2_CALLED, K_R_FROM, 0, COPY, 0, 1
 DEFWORD dict_r_fetch,    "r@",         forth_r_fetch,     dict_r_from, F_COMPILE_ONLY, F2_CALLED, K_R_FETCH, 0, COPY, 0, 1
