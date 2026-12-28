@@ -14236,6 +14236,7 @@ v @ . 5 c
 v @ . 9 0 d
 v @ .'  "stack underflow 0 stack underflow 0 stack underflow 0 stack underflow 0"
 wx "?dup: last in a loop"     ': t 3 0 do 1+ ?dup loop ; : u 3 0 do 1+ ?dup 0= loop ; : w 3 0 do 1+ ?dup +loop ; 5 t . . . . -1 t . . . -2 u . . . . 4 w . depth .'  "8 8 7 6 2 2 1 0 1 1 -1 5 0"
+wx "?dup: last in a loop, with a local in it"  ': t {: a :} 3 0 do a 1+ to a ?dup loop a ; : u {: a :} 3 0 do a 1+ to a ?dup 0= loop a ; 5 1 t . . . . . 0 1 t . . 7 1 u . . . . depth .'  "4 5 5 5 5 4 0 4 0 -1 7 0"
 wx "?dup: a bad address in front of it"  ': t 0 @ ?dup if 1 . then ; t
 : u 0 @ ?dup 0= if 1 . then ; u
 depth .'  "invalid memory address invalid memory address 0"
@@ -16412,8 +16413,37 @@ nf "a loop left early"               ': t 0 10 0 do i 5 = if leave then 1+ loop 
 nf "unloop and exit"                 ': t 10 0 do i 5 = if i unloop exit then loop 99 ;'  none 0  't .'  '5'
 nf "begin and until"                 ': t begin 1- dup 0= until ;' none 0  '9 t .'  '0'
 nf "locals"                          ': t {: a b :} a b + ;'       none 0  '3 4 t .'  '7'
-nf "the return stack keeps it"       ': t >r 1+ r> ;'              frame 1
+# With words that work on the return stack one is not clean, but if they stay with what the
+# definition has put there, and that is gone at each way out, it is the same.
+nf "an item on the return stack"     ': t >r 1+ r> + ;'            none 0  '3 4 t . depth .'  '8 0'
+nf "one that is pushed there"        ': t >r [ ] 1+ r> + ;'        none 0  '3 4 t . depth .'  '8 0'
+nf "...in one arm of an if"          ': t dup if >r [ ] r> 1+ else drop 9 then ;'  none 0  '3 t . 0 t . depth .'  '4 9 0'
+nf "...with two ways out"            ': t >r [ ] dup if r> exit then r> 1+ ;'  none 0  '5 7 t . . 0 7 t . . depth .'  '7 5 8 0 0'
+nf "...in a loop, and round one"     ': t >r 3 0 do i >r [ ] r> drop r@ [ ] drop loop r> ;'  none 0  '5 t . depth .'  '5 0'
+nf "two there, with 2>r and 2r@"     ': t 2>r 2r@ + 2r> * + ;'     none 0  '3 4 t . depth .'  '19 0'
+nf "one there, with locals"          ': t {: a :} a >r [ ] r@ r> + a ;'  none 0  '3 t . . depth .'  '3 6 0'
+nf "one there, and a jump to another word"  ': t >r [ ] r> p ;'    none 0  't depth .'  'stack underflow'
+nf "one there, and a call"           ': t >r p r> ;'               frame 1  '5 t . depth .'  '5 0'
+nf "one that is left there"          ': t >r ;'                    frame 1
+nf "...at one of two ways out"       ': t >r [ ] dup if exit then r> ;'  frame 2
+nf "...on one way to the end"        ': t dup if >r then ;'        frame 1
 nf "a word that drops a return"      ': t r> drop ;'               frame 1
+nf "...and puts one back"            ': t r> 5 >r drop ;'          frame 1
+nf "a word that looks at a return"   ': t r@ drop ;'               frame 1
+nf "...behind one of its own"        ': t >r [ ] 2r@ 2drop r> ;'   frame 1
+nf "2r> with one of its own"         ': t >r [ ] 2r> >r drop ;'    frame 1
+nf "r> of what do has put there"     ': t 3 0 do r> drop leave loop ;'  frame 1
+nf "one there, and a call by xt"     ": t >r [ ' p compile, ] r> ;"  frame 1
+nf "one there, and execute"          ': t >r execute r> ;'         frame 1
+nf "one there, and code laid by hand"  ': t >r [ ] r> [ $D503201F 4 (code,) ] ;'  frame 1
+nf "one there, in front of does>"    ': t >r [ ] create r> , does> @ ;'  frame 2
+wx "no frame: a fault, a throw and an abort, with an item on the return stack" "$nf_pre
+true (optimize) ! : a >r [ ] @ r> ; : b >r [ ] drop drop r> ; : c [ ] >r [ ] r> ; : th [ ] 7 throw ; : d [ ] >r th r> ;
+: e >r [ ] r> [ ] ; 1 0 5 a
+depth . 1 b
+depth . 5 ' d catch . drop 4 5 e . . depth ."  "invalid memory address 0 stack underflow 0 7 5 4 0"
+assert_result "no frame: called from a loop, with one there" "$nf_pre
+true (optimize) ! : t >r [ ] 1+ r> + ; : u 0 5 0 do i t loop ; u . depth ."  "15 0"
 nf "execute keeps it"                ': t execute ;'               frame 1
 nf "a string is only numbers"        ': t s" abc" ;'               none 0  't type'  'abc'
 nf "a string that is printed"        ': t ." abc" 1 ;'             frame 1

@@ -115,7 +115,7 @@ Two practical consequences when reading a listing:
 - **A definition that calls nothing has a `nop` in their place.** With no
   `BL` in it, X30 still holds the way home at the end, so there is nothing
   to save. `: sq dup * ;` starts with a `nop` and ends `nop`, `ret`. A word
-  that uses `>r` or `r>` keeps the pair.
+  that uses `r>` for more than its own `>r` has put on the return stack keeps the pair.
 - **Primitives usually have no prologue.** `dis dup` is three instructions
   with no `stp`, because it calls nothing and never disturbs X30. A `stp`
   at the top of a primitive means it makes a call.

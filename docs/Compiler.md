@@ -82,10 +82,20 @@ The code keeps its length, so no branch in it moves and nothing that reads a
 definition by offset changes.
 
 It applies to a definition that is clean (F2_CLEAN, under
-[Tail Calls](#tail-calls)) with the optimizations on. That leaves out any word
-that uses `>r`, `r>` or `r@`, which reach the return stack, and any that calls
-a word that might. A `do` loop is no obstacle: what it saves goes on the
+[Tail Calls](#tail-calls)) with the optimizations on. That leaves out any that calls
+a word that might look for a return address. A `do` loop is no obstacle: what it saves goes on the
 return stack and comes off again, and nothing in the loop looks below it.
+
+A definition with `>r` `r>` `r@` `2>r` `2r>` or `2r@` is not clean, but it can do without the pair too
+if they stay with what it has put there itself. The compiler
+[counts that](#what-is-on-the-return-stack), and `tail_unclean` is `UNCLEAN_RS` as long as
+
+- nothing else made the definition unclean;
+- none of the six takes or reads more than is there (`rs_count`);
+- nothing is left there at any `exit` or at `;` (`compile_return`), and all paths that meet agree on
+  how much it is (`rs_lost`).
+
+So `: mix >r 1+ r> + ;` has no pair, and `: q r> drop ;` and `: t >r ;` have theirs.
 
 Whether a call is left is read from the code itself, after the tail calls are
 jumps. One BL or BLR anywhere in the definition, however it got there, keeps

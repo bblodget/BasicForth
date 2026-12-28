@@ -2476,7 +2476,7 @@ tail_judge:
     B.EQ .Ltj_unclean
     LDRB W9, [X1, #9]               // Flags2
     TST W9, #F2_CALLED
-    B.NE .Ltj_unclean
+    B.NE .Ltj_called
     TST W9, #F2_CLEAN
     B.NE .Ltj_may
     AND W9, W9, #F2_TYPE_MASK
@@ -2507,6 +2507,19 @@ tail_judge:
     B.EQ .Ltj_unclean
 .Ltj_may:
     MOV X12, #1
+    RET
+.Ltj_called:                        // a word on the return stack, or LIT or EXECUTE
+    STP X29, X30, [SP, #-16]!
+    BL rs_find
+    LDP X29, X30, [SP], #16
+    CBZ X9, .Ltj_unclean
+    ADR X9, tail_unclean
+    LDR X10, [X9]
+    CMP X10, #UNCLEAN_RS
+    B.EQ .Ltj_done
+    CBNZ X10, .Ltj_unclean
+    MOV X10, #UNCLEAN_RS
+    STR X10, [X9]
     RET
 .Ltj_unclean:
     ADR X9, tail_unclean
@@ -2805,13 +2818,23 @@ rs_table:                           // how many slots it puts there, and how man
     .quad 0
 .text
 
-// rs_count — a copy of the primitive X0 is laid down, or a call to it.  Clobbers X9, X10.
+// rs_count — a copy of the primitive X0 is laid down, or a call to it. If that has to do with
+// what was there before the definition, its frame is wanted (tail_unclean).
+// Clobbers X9, X10, X16.
 rs_count:
     STP X29, X30, [SP, #-16]!
     BL rs_find
     LDP X29, X30, [SP], #16
     CBZ X9, 2f
-    LDRSW X10, [X9, #8]
+    LDR W10, [X9, #12]              // does it take or read more than is there?
+    ADR X16, rs_slots
+    LDRSH X16, [X16]
+    CMP X10, X16
+    B.LE 3f
+    ADR X10, tail_unclean
+    MOV X16, #1
+    STR X16, [X10]
+3:  LDRSW X10, [X9, #8]
     // fall through
 
 // rs_step — the code laid down puts X10 more slots there, or takes that many off if it is
@@ -3018,7 +3041,13 @@ compile_return:
     TBNZ W10, #RS_DEAD_BIT, 1f
     TST W10, #0xFFFF                // rs_slots: with locals nothing else may be left there
     B.NE rs_left
-1:  ORR W10, W10, #RS_DEAD
+1:  TBNZ W10, #RS_DEAD_BIT, 2f
+    TST W10, #0xFFFF                // what is left there is in front of the return address
+    B.EQ 2f
+    ADR X11, tail_unclean
+    MOV X12, #1
+    STR X12, [X11]
+2:  ORR W10, W10, #RS_DEAD
     STR W10, [X9]
     ADR X9, tail_unloops            // what follows is reached some other way
     STR XZR, [X9]
@@ -3128,7 +3157,8 @@ tail_self_exits:
 .Ltse_done:
     RET
 
-// tail_no_frame — at `;`, after tail_self_exits, in a definition that is clean.
+// tail_no_frame — at `;`, after tail_self_exits, in a definition that is clean, or that is not
+// only for >R and the like, and has nothing on the return stack at any way out (UNCLEAN_RS).
 // If no call is left in it, nothing in it changes X30, and nothing in it or
 // under it looks for the saved pair: so the STP that opens it and each LDP in
 // front of a way out become NOPs. The code keeps its length, so no branch moves.
@@ -7289,9 +7319,11 @@ forth_semicolon:
     LDR X9, [X9]
     CMP X9, #1
     B.EQ .Lsemi_unclean
-    LDRB W9, [X22, #8]              // LATEST is the word being ended, unless
-    TST W9, #F_HIDDEN               //   STATE was set by hand with none open
+    LDRB W10, [X22, #8]             // LATEST is the word being ended, unless
+    TST W10, #F_HIDDEN              //   STATE was set by hand with none open
     B.EQ .Lsemi_unclean
+    CMP X9, #UNCLEAN_RS
+    B.EQ .Lsemi_rstack
     BL body_keep
     ADR X9, tail_unclean
     LDR X9, [X9]
@@ -7303,6 +7335,15 @@ forth_semicolon:
     LDR X9, [X9]
     CBZ X9, .Lsemi_unclean
     BL tail_self_exits
+    BL tail_no_frame
+    B .Lsemi_unclean
+.Lsemi_rstack:                      // >R and the like, that leave its frame alone. It is no
+    ADR X9, optimize                //   clean word, but if it calls nothing it can do
+    LDR X9, [X9]                    //   without one
+    CBZ X9, .Lsemi_unclean
+    ADR X9, rs_lost                 // is the count of what it has there right?
+    LDR X9, [X9]
+    CBNZ X9, .Lsemi_unclean
     BL tail_no_frame
 .Lsemi_unclean:
     TAIL_RESET
@@ -14796,6 +14837,8 @@ tail_unloops:                       // UNLOOPs since the last way out
 tail_unclean:                       // true: this definition, or a word it calls,
     .space 8                        //   may touch a return address not its own.
                                     //   2: only in what is before its does>
+.equ UNCLEAN_RS, 3                  //   3: it has words that work on the return stack, and
+                                    //      none so far but for what it has put there itself
 .global tail_by_hand
 tail_by_hand:                       // true: `,` `c,` or `allot` ran in it
     .space 8
