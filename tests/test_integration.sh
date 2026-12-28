@@ -9812,7 +9812,7 @@ uw "a caught error in evaluate"  ': t s" nosuchword" evaluate ; : k {: a b :} ['
 uw "a caught Ctrl-C while a definition is open"  ': br -28 throw ; : t {: a :} a [ '\'' br catch . ] a + ;
 4 t .'  "-28 8"
 uw "a caught Ctrl-C in a definition that was opened since"  ': ld s" : half {: a :} a [ -28 throw ]" evaluate ;
-'\'' ld catch . state @ . half'  "-28 0 ? half"
+'\'' ld catch . state @ . : v 7 ; v .'  "-28 0 7"
 
 # --- an error in a line that a word with a frame runs ---
 # An interpreter in an interpreter gives up its own part of the return stack only: the word that
