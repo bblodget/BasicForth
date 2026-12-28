@@ -398,7 +398,7 @@ Used by DOT, DOT-S, TYPE, error messages, and other multi-character output.
 
 ### platform_init_guard_pages
 
-mprotect the guard pages around the data and locals stacks, and set up the handler
+mprotect the guard pages around the data stack, and set up the handler
 for SIGSEGV and SIGBUS, on an alternate stack and with every signal blocked. Must be called before `platform_raw_mode` (early in startup).
 See [Error_Handling.md](Error_Handling.md) for details.
 

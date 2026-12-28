@@ -610,9 +610,11 @@ report("a caught ctrl-c gives back the depth in a counted loop", held, t.last)
 # So it has its locals. They go with their frame, and the word with the CATCH has its own.
 t.run(b": spins {: a b :} 1 0 do a 1+ to a b a xor to b 0 +loop a ;")
 t.run(b": held3 {: a b :} a 1+ to a a b ['] spins catch . 2drop a . b . ;")
+t.run(b"include " + os.path.join(REPO_ROOT, "tests", "rstack.fs").encode())
+t.run(b"rs-mark")
 held = True
 for i in range(5):
-    t.keys(b"5 9 held3 (lp@) (lp0@) = . depth .\r")
+    t.keys(b"5 9 held3 rs-back? . depth .\r")
     held = t.stop(b"-28 6 9 -1 0  ok\r\n> ", 0.05 + 0.017 * i) and held
 report("a caught ctrl-c in a loop with locals leaves those of the catcher", held, t.last)
 t.keys(b"5 6 7 turning\r")

@@ -165,9 +165,6 @@ _start:
     xor %r14d, %r14d                # nothing on top yet
     mov %r15, %fs:sp0@tpoff             # save initial DSP for .S / guards
     movq $1, %fs:is_repl@tpoff      # this is the REPL thread; workers get 0
-    lea locals_stack_top(%rip), %rax    # LP = lp0 (no frames)
-    mov %rax, %fs:lp@tpoff
-    mov %rax, %fs:lp0@tpoff
     call regions_init
     mov code_base(%rip), %r13       # where the next code goes
     lea dict_fill(%rip), %r12       # LATEST (the newest of the built-in words)
@@ -813,11 +810,9 @@ dict_full:                          # no room for a header
 .Ldf_report:
     call platform_write
 
-    # Reset return stack, data stack and locals stack
+    # Reset return stack and data stack
     mov rp0(%rip), %rsp
     mov %fs:sp0@tpoff, %r15
-    mov %fs:lp0@tpoff, %rax
-    mov %rax, %fs:lp@tpoff
 
     # UNCONDITIONAL, above the STATE test below: we are going to repl_loop
     # either way, and neither of these is tied to being mid-definition.

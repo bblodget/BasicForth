@@ -1181,4 +1181,4 @@ frame has to be built and released, and a reference is a load.
 `>r` and `r>` work beside locals, and a worker cannot reach another thread's frames. `{:` may appear
 once per definition, where no control structure is still open. `tutorial Locals`
 works through all of it; `help locals` is the reference, and `docs/Locals.md`
-records the design and the measurements.
+records the design.

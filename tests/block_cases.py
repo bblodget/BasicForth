@@ -34,7 +34,7 @@ and the deep ones.
                   0 or a THROW somewhere. The message, the depth and the memory have to be the
                   same. The frame of a word with locals is not compared: it is on the return stack,
                   and the prompt has written over it.
-                  In all of them the locals pointer has to be back where it was.
+                  In all of them the return stack has to be back where it was.
 
 A longer run by hand, from the top of the repository:
 
@@ -836,21 +836,23 @@ create kept 2048 allot  variable odd  variable now  variable done
 variable xt-off  variable xt-on  variable seed  variable sum
 : fill-one 128 0 do i 2654435761 * seed @ + i 5 lshift xor over i + c! loop drop ;
 : fill-mem mem fill-one v fill-one  7 to u ;
+\\ (rs@) is where the return stack is: a number, and the stack pointer in the place of it.
+: nothing ;  (code-here) 4 - l@ $D65F03C0 = constant arm?
+: (rs@) 0 [ arm? [if] $910003F4 4 [else] $E68949 3 [then] (code,) ] ;  variable rs0
 : note kept odd @ + !  8 odd +! ;
 : same? kept odd @ + @ = 8 odd +! ;
 : value-of seed @ + 7919 * 2147483648 - ;
 create numbers %s
 : number seed @ 5 * + %d mod cells numbers + @ ;
-: keep (lp@) note depth dup note 0 ?do note loop
+: keep (rs@) note depth dup note 0 ?do note loop
   128 0 do mem i + @ note  v i + @ note 8 +loop u note ;
-: compare-to (lp@) same? >r depth dup same? r> and swap 0 ?do swap same? and loop
+: compare-to (rs@) same? >r depth dup same? r> and swap 0 ?do swap same? and loop
   128 0 do mem i + @ same? and  v i + @ same? and 8 +loop u same? and ;
 : report 0 sum !  128 0 do sum @ 31 * mem i + @ + 31 * v i + @ + sum ! 8 +loop
-  ." = " depth . sum @ . u . (lp0@) (lp@) - . ." . " cr ;
+  ." = " depth . sum @ . u . (rs@) rs0 @ - . ." . " cr ;
 : clear begin depth while drop repeat ;
 \\ Is there a frame in the code from a to b? On x86-64 that is sub $n,%%rsp, and on ARM64
 \\ sub sp, sp, #n, where a word ends in the ret that arm? looks for.
-: nothing ;  (code-here) 4 - l@ $D65F03C0 = constant arm?
 : arm-finds? ( a b -- f )  swap ?do i l@ $FFC003FF and $D10003FF = if unloop true exit then 4 +loop
   false ;
 : x86-finds? ( a b -- f )  3 - swap ?do i l@ $FFFFFF and dup $EC8348 = swap $EC8148 = or
@@ -859,6 +861,8 @@ create numbers %s
 variable frameless  true (optimize) !
 : has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \\ no: every word has one
 : note-frame ( xt -- )  (code-here) finds? told 0= or 0= 1 and frameless +! ;
+: rs-mark (rs@) rs0 ! ;
+rs-mark
 create anchor (dict-record) allot  anchor (dict-save)
 """
 
@@ -934,7 +938,8 @@ def check(kind, cases):
     if faults:
         for n in range(len(cases)):
             off, on = got.get((n, "off"), "nothing"), got.get((n, "on"), "nothing")
-            if off != on or "=" not in off:
+            # the last number is how far the return stack is from where it was
+            if off != on or "=" not in off or off.split()[-2:] != ["0", "."]:
                 wrong[n] = "off: %s  on: %s" % (off, on)
     for n in sorted(wrong, key=lambda n: len(cases[n].words))[:10]:
         p = cases[n]

@@ -45,7 +45,8 @@ Read against the source on 2026-12-21.
 
 - **Quotations come first** (`docs/TODO.md`). They are useful alone, and
   closures build on them.
-- **The locals stack fits.** A closure copies its values onto it. `does>`
+- **The frame of locals fits.** A closure copies its values into one, on the
+  return stack. `does>`
   after locals is refused today because its body outlives the frame
   (`docs/Locals.md`); a closure copies the values, so it does not have
   that problem.
