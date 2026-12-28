@@ -9807,6 +9807,13 @@ uw "...in one that a word with a frame called"  ": t {: a b :} a [ ] drop postpo
 uw "a caught error in evaluate"  ': t s" nosuchword" evaluate ; : k {: a b :} ['\''] t catch . a . b . ;
 42 43 k'  "? nosuchword -260 42 43"
 
+# The frame of CATCH has LATEST too. A Ctrl-C, which is a throw of -28, drops a definition
+# that was opened since, and one that was open already goes on.
+uw "a caught Ctrl-C while a definition is open"  ': br -28 throw ; : t {: a :} a [ '\'' br catch . ] a + ;
+4 t .'  "-28 8"
+uw "a caught Ctrl-C in a definition that was opened since"  ': ld s" : half {: a :} a [ -28 throw ]" evaluate ;
+'\'' ld catch . state @ . half'  "-28 0 ? half"
+
 # --- an error in a line that a word with a frame runs ---
 # An interpreter in an interpreter gives up its own part of the return stack only: the word that
 # started it goes on, and its frame has to be where it was. (included?) hands the error back as a
