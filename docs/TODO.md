@@ -2492,6 +2492,19 @@ parked here so they stay visible without pretending to be queue items.
 
 ## Known Bugs
 
+- [ ] **`allocate` and `resize` take a size within a cell of 2^64.**
+      Found 2026-12-27 by a docs worker. `-1 allocate` gives ior 0 and
+      an address: `cell+` on the size comes round to 7, so a 7-byte
+      block is mapped and the caller believes it has 2^64 - 1 bytes.
+      `a -1 resize` does the same and the block then faults. Refuse a
+      size that `cell+` wraps, with a non-zero ior, in both, with a
+      test that fails on this build.
+- [ ] **What is left of `session.fs`.** Nothing loads one. Comments
+      still speak of it (`src/forth/core.fs` near `(cwd0)` and the
+      loader, `main.s` on both architectures where the start-up
+      directory is saved), and `session_fs_name` in both `main.s` has
+      no user.
+
 - [x] **More than 8 pending `leave`s in one definition overwrite other
       state. FIXED 2026-12-22:** the table holds 32, and one more is
       refused with `too many pending (limit 32): leave`. *As found:* Found 2026-12-21 during step 2 of the engine plan. `leave`
