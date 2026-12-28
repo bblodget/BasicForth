@@ -1,136 +1,46 @@
 # Changelog
 
-## Unreleased
+## v0.32.0 — 2026-12-28
 
-### Added: `cell`, the size of a cell
+### Changed: locals are kept in registers
 
-`cell` is a constant, 8: the same as `1 cells`, under the name Gforth
-gives it. It is not in the standard. `cell +loop` steps a loop over an
-array of cells and compiles to an add of 8 (`help cell`).
+A word written with `{:` compiles to much less code, on both
+architectures, and often to what the same word written with `over` and
+`>r` compiles to.
 
-### Changed: a counted loop keeps its stack items in registers
-
-A `do` or `?do` loop whose body has no call and no branch in it loads
-the stack items it works on once, in front of the loop, keeps them in
-registers from round to round, and stores those it changed once, behind
-the loop. `+loop` takes a step that is a stack item from where it is. Both
-architectures do this.
-
-- **What it does to code:** the inner loop of a sieve,
-  `do 0 i c! dup +loop`, is three instructions a round, where it was
-  eight on x86-64 and six on ARM64, and the inner loop of a matrix
-  product eight where it was thirteen.
-- **Results are the same,** and so are the message and the stores made
-  before a stack underflow or a bad address. A loop that has no round
-  touches nothing.
-- **A caught Ctrl-C can see a difference.** `catch` gives back the depth
-  as before. The cells under the -28 hold what the stack had before the
-  loop, where they held the items of some round.
-- **A step made by `dup` or `over` is not pushed** in such a loop, so the
-  loop needs one cell of stack less.
-- **Which loops:** the body must leave the stack as deep as it found it,
-  and work no deeper than six cells down. A loop with a call, a branch,
-  `leave`, `unloop` or `j` in its body compiles as before, and
-  so does every loop with `BASICFORTH_OPTIMIZE=0`.
-
-### Changed: a local is kept in a register between two calls
-
-A word that declares locals with `{:` compiles to less code, on both
-architectures.
-
-- **A reference is one load,** into a register, with no push through
-  the data stack. The pointer to the locals is fetched once in a stretch
-  of code with no call and no label in it, where each reference fetched
-  it again.
-- **`to` stores the value from where it is,** and `{:` takes its
-  arguments from where they are.
-- **What it does to code:** `: f {: a b c :} a b + b c + * ;` is 20
-  instructions on x86-64, was 33, and 21 on ARM64, was 52. Called from
-  a loop it takes 2.0 ns a call on the laptop, was 3.2, and 11.7 ns on
-  the Pi 400, was 19.9; the same word written with `over`, `>r` and
-  `r>` takes 1.5 and 5.9. A word whose loop adds to a local each round
-  takes half the time it took on the laptop and two thirds on the Pi.
-- **Results are the same,** and so are the messages and what is stored
-  before a fault. With `BASICFORTH_OPTIMIZE=0` locals compile as before.
-
-### Fixed: `allocate` and `resize` refuse a size within a cell of 2^64
-
-`-1 allocate` gave ior 0 and an address: the size and the cell that
-`allocate` keeps in front of a block came round to 7 bytes, which the
-system granted, and the caller was told it had all it asked for.
-`-1 resize` did the same and the block then faulted. Both now give a
-non-zero ior, 12, and `resize` leaves the block as it was.
-
-### Changed: the manual is a short front door
-
-`docs/BasicForth_Manual.md` is 139 lines where it was 1184: how to get
-to a prompt, a first session, how to find things with `help` and
-`tutorial`, and where everything is documented.
-
-- **What it said and no other page did is in the reference pages and
-  the guides now,** under the word it belongs to: what a failing
-  script does, Ctrl-C and Ctrl-D at the prompt, `edit` on a deferred
-  word, what `save` and `reload` do after a `cd`, `read-line` and a
-  CR, the mode of a created file, what a block of the heap is, how
-  `help` pages its output, and more of that kind.
-- **Two things it said were not so,** and are right where they are
-  now: a script that fails exits with status 1 only when its input is
-  not a terminal, and at a terminal goes to the prompt; and an ARM64
-  binary run by name under QEMU needs
-  `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu`.
-- **Three reference pages disagreed and now agree:** a file that is
-  loaded does note a redefinition, on stderr; `edit` takes `$VISUAL`,
-  then `$EDITOR`, then `vi`; and `docs/Shelling_Out.md` no longer
-  calls the binary statically linked.
-- `README.md` no longer says that `edit` recalls a definition onto
-  the prompt or that a `session.fs` is loaded.
-
-### Changed: a counted loop keeps its locals in registers
-
-A `do` or `?do` loop whose body has no call and no branch in it loads
-the locals it reads once, in front of the loop, keeps them in registers
-from round to round, and stores those that `to` changed once, behind
-the loop. Both architectures do this.
-
-- **What it does to code:** the loop of
+- **A definition with no call, no branch and no loop** between `{:` and
+  `;` builds no frame. Its arguments stay in the registers and stack
+  cells they arrived in. `: f {: a b c :} a b + b c + * ;` is 7
+  instructions on x86-64, where it was 35, and 8 on ARM64, where it was
+  52. The juggled word, `over + >r + r> *`, is 8 and 10.
+- **A `do` or `?do` loop with no call and no branch in its body** loads
+  the locals it reads once, in front of the loop, and stores those that
+  `to` changed once, behind it. The loop of
   `: sumsq 0 {: n acc :} n 0 do i i * acc + to acc loop acc ;` is five
-  instructions a round and none of them reads or writes memory, where
-  it was seven on x86-64 and nine on ARM64, with a load and a store of
-  `acc` and a fetch of the pointer.
-- **What it does to time:** on the Pi 400 the word takes about half
-  the time it took, with 100 rounds a call and with 1000. On the laptop
-  it takes 0.65 of it with 1000 rounds; with 100 it takes 0.60 or 0.97,
-  by where the code of the loop happens to lie.
-- **Results are the same,** and so are the messages. A loop that has no
-  round changes no local.
-- **Which loops:** those that keep their stack items in registers
-  (above), now with locals in the body too. `+to` in the body still
-  compiles the loop as before. Up to eight locals are kept; if the
+  instructions a round, none of which reads or writes memory, where it
+  was 18 on x86-64 and 20 on ARM64. Up to eight locals are kept; if the
   registers do not suffice, the ones used least stay in the frame.
+- **Everywhere else** a reference is one load into a register, with no
+  push through the data stack, `to` stores the value from where it is,
+  and `{:` takes its arguments from where they are.
 
-### Changed: a word with locals and no call or branch has no frame
+| s | Laptop, before | after | Pi 400, before | after |
+|---|---|---|---|---|
+| `f`, 100 million calls | 0.33 | 0.16 | 1.99 | 0.45 |
+| the same, juggled | 0.17 | 0.16 | 0.56 | 0.51 |
+| `sumsq` of 100, a million calls | 0.10 | 0.03 | 0.63 | 0.18 |
+| a word with a frame and two calls, 100 million calls | 0.34 | 0.29 | 2.13 | 1.12 |
 
-A definition that has no call, no branch and no loop between `{:` and
-`;` no longer builds a frame for its locals. Its arguments stay in the
-registers and stack cells they arrived in, and nothing is written to
-memory for them. Both architectures do this.
-
-- **What it does to code:** `: f {: a b c :} a b + b c + * ;` is 7
-  instructions on x86-64, where it was 20, and 8 on ARM64, where it
-  was 21. The same word written with `over` and `>r` is 8 and 10.
-- **What it does to time:** on the laptop 100 million calls of it take
-  0.16 s, where they took 0.20; the juggled word takes 0.16. On the
-  Pi 400 30 million calls take 0.16 s, where they took 0.35; the
-  juggled word takes 0.18.
-- **Results are the same,** and so are the messages and the stack
-  after a fault.
-- **Which words keep the frame:** one with a call, `if`, a loop,
-  `exit`, `+to`, `[ ]`, or a word that is compiled as a copy, such as
-  `/`, after `{:`; one with more than eight locals; one typed over
-  several lines at the prompt (in a file it may span lines); and any
-  word with `BASICFORTH_OPTIMIZE=0`.
-- **`tutorial Locals`** now says that such a word costs what its
-  juggled twin costs, and what a frame costs where there is one.
+- **Results are the same,** and so are the messages and what is stored
+  before a fault. A loop that has no round changes no local.
+- **Which words keep a frame:** one with a call, `if`, a loop, `exit`,
+  `+to`, `[ ]`, or a word that is compiled as a copy, such as `/`,
+  after `{:`; one with more than eight locals; one typed over several
+  lines at the prompt (in a file it may span lines); and any word with
+  `BASICFORTH_OPTIMIZE=0`. A loop with `+to` in its body keeps nothing
+  in registers from round to round.
+- **`tutorial Locals`** now says that a word without a frame costs what
+  its juggled twin costs, and what a frame costs where there is one.
 
 ### Changed: the frame of locals is on the return stack
 
@@ -140,14 +50,10 @@ architectures, with optimizations on and off.
 
 - **What it does to code:** the frame is one `sub` from the stack
   pointer and one `add`, and a reference is one load from it. Nothing
-  reaches into thread-local memory. A word with three locals and two
-  calls is 26 instructions on x86-64, where it was 29, and 23 on
-  ARM64, where it was 31. On ARM64 a frame is a multiple of 16 bytes.
-- **What it does to time:** on the laptop, 100 million calls of the
-  word with two calls take 0.32 s, where they took 0.40, and of
-  `(a+b)*(b+c)` with a frame 0.17 s, where they took 0.30. On the
-  Pi 400, 30 million calls take 0.55 s, where they took 0.77, and
-  0.27 s, where they took 0.42. A word with no frame is unchanged.
+  reaches into thread-local memory. `: two {: a b c :} a sq b sq + c + ;`,
+  where `sq` is called, is 21 instructions on x86-64, where it was 33,
+  and 19 on ARM64, where it was 47. On ARM64 a frame is a multiple of
+  16 bytes.
 - **Recursion in a word with locals goes deeper.** The locals stack
   had room for 2048 cells. The return stack of the main thread is the
   stack of the process, about 8 MB. A runaway recursion now reports
@@ -201,8 +107,72 @@ themselves is gone, on both architectures.
   has no locals stack and one fence less.
 - **Compiled code is the same.** What went is in the engine: the
   pointer, and its save and restore in `catch`, `throw`, the
-  interpreter and every reset. The engine is about 760 bytes smaller
-  on each architecture.
+  interpreter and every reset, about 760 bytes on each architecture.
+
+### Changed: a counted loop keeps its stack items in registers
+
+A `do` or `?do` loop whose body has no call and no branch in it loads
+the stack items it works on once, in front of the loop, keeps them in
+registers from round to round, and stores those it changed once, behind
+the loop. `+loop` takes a step that is a stack item from where it is. Both
+architectures do this.
+
+- **What it does to code:** the inner loop of a sieve,
+  `do 0 i c! dup +loop`, is three instructions a round, where it was
+  eight on x86-64 and six on ARM64, and the inner loop of a matrix
+  product eight where it was thirteen.
+- **Results are the same,** and so are the message and the stores made
+  before a stack underflow or a bad address. A loop that has no round
+  touches nothing.
+- **A caught Ctrl-C can see a difference.** `catch` gives back the depth
+  as before. The cells under the -28 hold what the stack had before the
+  loop, where they held the items of some round.
+- **A step made by `dup` or `over` is not pushed** in such a loop, so the
+  loop needs one cell of stack less.
+- **Which loops:** the body must leave the stack as deep as it found it,
+  and work no deeper than six cells down. A loop with a call, a branch,
+  `leave`, `unloop` or `j` in its body compiles as before, and
+  so does every loop with `BASICFORTH_OPTIMIZE=0`.
+
+The programs of the benchmark suite, against v0.31.0. The sieve and
+`matrix` are the ones with such loops:
+
+| ms | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
+|---|---|---|---|---|---|---|---|
+| Laptop, before | 16.5 | 10.6 | 0.65 | 10.7 | 3.5 | 11.9 | 89 |
+| Laptop, after | 16.5 | 7.4 | 0.60 | 11.7 | 3.7 | 11.5 | 85 |
+| Pi 400, before | 77 | 95 | 4.5 | 98 | 23 | 65 | 406 |
+| Pi 400, after | 77 | 71 | 2.4 | 101 | 22 | 62 | 397 |
+
+Medians of three runs of each build in turn. The differences in the
+other programs are inside the spread of their runs. In a longer run
+`bubble`, whose inner loop is the same instructions, was 1 to 2% slower
+on the laptop.
+
+### Changed: a name is looked up in one of 256 chains
+
+`find`, the interpreter, `'`, `to`, `is` and `see` no longer walk the
+whole dictionary for a name. Each word is in one of 256 chains as well,
+picked by a hash of its name, and a lookup walks only that chain.
+
+- **Starting and loading are faster.** Wall time, the mean of 10 runs:
+
+  | | Laptop, before | after | Pi 400, before | after |
+  |---|---|---|---|---|
+  | start, then `bye` | 11.6 ms | 2.2 ms | 52 ms | 7.1 ms |
+  | start and all 16 libraries | 55 ms | 4.4 ms | 290 ms | 28 ms |
+  | start and the two font files | 27.7 ms | 2.6 ms | 140 ms | 9.0 ms |
+
+- **What is found is the same:** the newest word of a name, in any
+  case of its letters, and never a word that is still being defined.
+  `words` and `marker` go by the list from the newest word, as
+  before, and that list has the same order.
+- **A header is 8 bytes longer.** The link of its chain is in front of
+  it, so every offset from a header's address is what it was. A header
+  with a name of up to 6 characters takes 48 bytes of the header region.
+- **Compiled code is the same.**
+- **New word:** `(find-nt) ( c-addr u -- nt | 0 )` gives the header a
+  name is found at.
 
 ### Changed: `?dup` in front of a test is part of the test
 
@@ -235,9 +205,9 @@ though both are numbers.
 
 - **An address used in a counted loop is made once,** in front of the
   loop, and kept in a register: up to five of them. A pass of
-  `0 10 0 do arr i cells + @ + loop` is five instructions where it
-  was seven, and summing an array is about a fifth faster on a
-  Raspberry Pi 400.
+  `0 1000 0 do arr i cells + @ + loop` is five instructions where it
+  was eight, and 300,000 of them take 0.35 s on a Raspberry Pi 400
+  where they took 0.55.
 - **A word with `>r` and `r>` that calls nothing saves no return
   address,** if it takes back what it put there:
   `: mix >r 1+ r> + ;` begins and ends with a `nop`.
@@ -249,30 +219,43 @@ though both are numbers.
   A word that takes its own return address and puts it back,
   `r> >r`, works as before.
 
-### Changed: a name is looked up in one of 256 chains
+### Added: `cell`, the size of a cell
 
-`find`, the interpreter, `'`, `to`, `is` and `see` no longer walk the
-whole dictionary for a name. Each word is in one of 256 chains as well,
-picked by a hash of its name, and a lookup walks only that chain.
+`cell` is a constant, 8: the same as `1 cells`, under the name Gforth
+gives it. It is not in the standard. `cell +loop` steps a loop over an
+array of cells and compiles to an add of 8 (`help cell`).
 
-- **Starting and loading are faster.** Wall time, the mean of 10 runs:
+### Changed: the manual is a short front door
 
-  | | Laptop, before | after | Pi 400, before | after |
-  |---|---|---|---|---|
-  | start, then `bye` | 11.6 ms | 2.2 ms | 52 ms | 7.1 ms |
-  | start and all 16 libraries | 55 ms | 4.4 ms | 290 ms | 28 ms |
-  | start and the two font files | 27.7 ms | 2.6 ms | 140 ms | 9.0 ms |
+`docs/BasicForth_Manual.md` is 139 lines where it was 1184: how to get
+to a prompt, a first session, how to find things with `help` and
+`tutorial`, and where everything is documented.
 
-- **What is found is the same:** the newest word of a name, in any
-  case of its letters, and never a word that is still being defined.
-  `words` and `marker` go by the list from the newest word, as
-  before, and that list has the same order.
-- **A header is 8 bytes longer.** The link of its chain is in front of
-  it, so every offset from a header's address is what it was. A header
-  with a name of up to 6 characters takes 48 bytes of the header region.
-- **Compiled code is the same.**
-- **New word:** `(find-nt) ( c-addr u -- nt | 0 )` gives the header a
-  name is found at.
+- **What it said and no other page did is in the reference pages and
+  the guides now,** under the word it belongs to: what a failing
+  script does, Ctrl-C and Ctrl-D at the prompt, `edit` on a deferred
+  word, what `save` and `reload` do after a `cd`, `read-line` and a
+  CR, the mode of a created file, what a block of the heap is, how
+  `help` pages its output, and more of that kind.
+- **Two things it said were not so,** and are right where they are
+  now: a script that fails exits with status 1 only when its input is
+  not a terminal, and at a terminal goes to the prompt; and an ARM64
+  binary run by name under QEMU needs
+  `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu`.
+- **Three reference pages disagreed and now agree:** a file that is
+  loaded does note a redefinition, on stderr; `edit` takes `$VISUAL`,
+  then `$EDITOR`, then `vi`; and `docs/Shelling_Out.md` no longer
+  calls the binary statically linked.
+- `README.md` no longer says that `edit` recalls a definition onto
+  the prompt or that a `session.fs` is loaded.
+
+### Fixed: `allocate` and `resize` refuse a size within a cell of 2^64
+
+`-1 allocate` gave ior 0 and an address: the size and the cell that
+`allocate` keeps in front of a block came round to 7 bytes, which the
+system granted, and the caller was told it had all it asked for.
+`-1 resize` did the same and the block then faulted. Both now give a
+non-zero ior, 12, and `resize` leaves the block as it was.
 
 ### Fixed: `find` in a worker thread
 
