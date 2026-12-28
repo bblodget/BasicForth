@@ -71,11 +71,6 @@ the loop. Both architectures do this.
   by where the code of the loop happens to lie.
 - **Results are the same,** and so are the messages. A loop that has no
   round changes no local.
-- **A program that reads a frame after it was released can see a
-  difference.** After a fault or a caught Ctrl-C in such a loop, the
-  memory under the locals pointer holds the locals as they were before
-  the loop, where it held those of the round that stopped. No local of
-  a word that is still running is affected.
 - **Which loops:** those that keep their stack items in registers
   (above), now with locals in the body too. `+to` in the body still
   compiles the loop as before. Up to eight locals are kept; if the
@@ -86,7 +81,7 @@ the loop. Both architectures do this.
 A definition that has no call, no branch and no loop between `{:` and
 `;` no longer builds a frame for its locals. Its arguments stay in the
 registers and stack cells they arrived in, and nothing is written to
-the locals stack. Both architectures do this.
+memory for them. Both architectures do this.
 
 - **What it does to code:** `: f {: a b c :} a b + b c + * ;` is 7
   instructions on x86-64, where it was 20, and 8 on ARM64, where it
@@ -97,16 +92,11 @@ the locals stack. Both architectures do this.
   juggled word takes 0.18.
 - **Results are the same,** and so are the messages and the stack
   after a fault.
-- **A program that looks under the locals pointer can see a
-  difference.** After a fault in such a word that memory does not hold
-  its locals. The pointer itself is what it was. A chain of calls that
-  ends in such a word uses one frame less of the locals stack.
 - **Which words keep the frame:** one with a call, `if`, a loop,
   `exit`, `+to`, `[ ]`, or a word that is compiled as a copy, such as
   `/`, after `{:`; one with more than eight locals; one typed over
   several lines at the prompt (in a file it may span lines); and any
-  word with `BASICFORTH_OPTIMIZE=0`. What comes in front of `{:` does
-  not matter.
+  word with `BASICFORTH_OPTIMIZE=0`.
 - **`tutorial Locals`** now says that such a word costs what its
   juggled twin costs, and what a frame costs where there is one.
 
@@ -164,8 +154,23 @@ architectures, with optimizations on and off.
 - **`tutorial Locals`** says where the frames are now, and its runaway
   example recurses in a place that is not the last: as it was written
   it had run forever since calls in the last place became jumps.
-- The locals stack, `(lp@)`, `(lframe)` and the words that go with
-  them are still there. Compiled code does not use them.
+
+### Removed: the locals stack
+
+With every frame on the return stack, the stack that locals had to
+themselves is gone, on both architectures.
+
+- **Seven words are gone:** `(lframe)`, `(lunframe)`, `(local@)`,
+  `(local!)`, `(lp@)`, `(lp0@)` and `(lstack-size)`. They were the
+  frame built by hand, for tests and for `threads.fs`.
+- **`locals stack overflow` is no longer a message.** A recursion
+  with locals that runs away is a `return stack overflow` (above).
+- **A worker thread takes 106,552 bytes,** where it took 127,040: it
+  has no locals stack and one fence less.
+- **Compiled code is the same.** What went is in the engine: the
+  pointer, and its save and restore in `catch`, `throw`, the
+  interpreter and every reset. The engine is about 760 bytes smaller
+  on each architecture.
 
 ### Changed: a name is looked up in one of 256 chains
 

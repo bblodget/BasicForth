@@ -802,9 +802,18 @@ carry no such limit and run in parallel freely.
             one: the pointer no longer takes a register.
           - A frame is stored and then loaded again where the first
             reference follows `{:`, as on x86-64.
-          Merge 3 is next: the locals stack, its guard pages, `lp`
-          and `lp0`, the slot in the frame of `catch`, the test words
-          and the old sections of `docs/Locals.md`.
+          Merge 3, done 2026-12-27: the locals stack, its guard
+          pages, `lp` and `lp0`, the slot in the frame of `catch` and
+          the seven words that built a frame by hand are gone, on both
+          architectures. Compiled code is the same, instruction for
+          instruction, in 14,037 generated definitions, the core and
+          nine libraries. The tests of every way out of a word with
+          a frame ask where the return stack is (`tests/rstack.fs`).
+          The frame of `catch` is two cells shorter on x86-64 and has
+          a spare cell on ARM64; a worker's context is 56 bytes. What
+          earlier notes in this file say of a locals pointer, of
+          `(lframe)` and of timings "in docs/Locals.md" is history:
+          that page describes the design as it is now.
     4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64, `>r` on ARM64 storing a zero in the half it
@@ -3707,6 +3716,8 @@ docs/Graphics.md for the API.
   Original research entry follows.
 
 - [ ] Locals word set (section 13) — Gforth-style separate locals stack
+  (2026-12-27: the frames are on the return stack now and the separate
+  stack is gone; step 4 under "Stack items in registers" has it)
   - **Researched 2026-08-10: see docs/Locals.md.** Verdict: build it, runtime
     frame, separate stack, `lp` in the existing TLS block. Measured on x86: a
     primitive call ~1 ns, so the `rot over swap` a 3-arg word does today costs

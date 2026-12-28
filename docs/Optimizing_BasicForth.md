@@ -1921,8 +1921,34 @@ frame in both have the same instructions, and 44 have none now that
 had one, since the pointer no longer takes a register. The conductor
 ran 220,000 more cases on the Pi, its words, refusals and faults on
 both builds there, and the gates on the laptop and the Pi. No
-difference, but for what is refused now. The locals stack itself goes
-next: nothing that the compiler lays down uses it any more.
+difference, but for what is refused now.
+
+**The locals stack itself went last,** in a merge of its own that
+changed no compiled code: the stack and its guard pages, the pointer
+in thread-local memory, its slot in the frame of `catch`, its reset in
+eight places that leave a word other than by a return, and the seven
+words that built a frame by hand.
+
+- **The eight places were the cost of a second stack.** Each had to
+  put the pointer back, and a missed one leaked frames in silence.
+  Now each resets the return stack, which it did already, and the
+  frames go with it.
+- **The same instructions:** the worker compared 14,037 generated
+  definitions, the core and nine libraries with the build before, with
+  optimizations on and off. On ARM64 7 of 1,244,478 instructions
+  differ, each the address of an engine routine that moved.
+- **The engine is about 760 bytes smaller** on each architecture, and
+  a worker thread takes 106,552 bytes where it took 127,040.
+- **Times are the same** on the Pi for the four words of the table
+  above and for the programs of the suite, within their spread.
+
+The worker broke the code 34 ways (wrong cell counts in `catch`,
+`throw` and the interpreter's exits, a stack pointer not reset at each
+of the eight places, wrong offsets in a worker's block) and its tests,
+two of them added for breaks that got through at first, catch all 34.
+The conductor ran its own words, refusals and faults on both builds on
+both machines, 220,000 random cases on each machine, and the gates on
+the laptop and the Pi.
 
 ## Still Open
 
