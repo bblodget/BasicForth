@@ -41,7 +41,8 @@ the directory of the **file doing the requiring**, then the **current
 directory**. Beside-first is what lets an installed package load its own
 siblings — its `require art.fs` finds *its* `art.fs`, not one that happens to
 sit where you are standing. At the prompt there is no file being loaded, so the
-current directory is the first thing tried.
+current directory is the first thing tried. An empty entry in the list, from a
+leading, trailing or doubled `:`, is skipped.
 
 **`BASICFORTH_DOCS`** — colon-separated directories that `help`, `apropos`,
 `tutorials` and `tutorial` search. A directory's *role* comes from its last
@@ -98,8 +99,8 @@ behavior without a terminal attached.
 value forces it on, unset means "on when stdin is a terminal". Turning it off is
 what keeps piped input and script loading behaving like plain reads.
 
-**`VISUAL`, then `EDITOR`, then `vi`** — which external editor `edit` and `:e`
-open, in that order. Set `VISUAL` if you have both and they disagree.
+**`VISUAL`, then `EDITOR`, then `vi`** — which external editor `edit` and
+`define` open, in that order. Set `VISUAL` if you have both and they disagree.
 
 ## optimizing
 
@@ -175,6 +176,8 @@ And these two, which deliberately do *not* come from the checkout:
 
 If it cannot find `src/forth/core.fs` it sets **nothing** and returns 1.
 Sourcing it from outside a checkout is not a partial setup; it is no setup.
+bash finds the checkout from the script's own path, from any directory. A plain
+POSIX `sh` cannot, so there source it from the top of the checkout.
 
 **It does not set `BASICFORTH_PACKAGES`,** deliberately. A checkout is not a
 package directory, so a development shell uses `~/.basicforth` like any other.
