@@ -602,7 +602,8 @@ each build:
   `core.s` files. It catches an address or a jump in a marked one, and also a
   primitive that could be marked and is not.
 - **Left as calls, and why.** `type` (134 places) and the file and parsing words
-  do real work, so the call is not what they cost. `?dup` (26) has a branch in it.
+  do real work, so the call is not what they cost. `?dup` (26) has a branch in it
+  (it is laid down in place since 2026-12-28).
   `base` (18), `>in` (18) and `state` (12) hold the address of a variable:
   compiling them as an address, as a variable is, is what would help them.
   `depth`, `/`, `mod` and `popcount` are too long, or trap, or use an address.
