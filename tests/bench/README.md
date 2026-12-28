@@ -145,9 +145,9 @@ locals of a definition that is one block, saved on 2026-12-27, each from one run
 6.5 ms there and in a run of the build before on the same day; the 3.2 ms in `locals-loop-pi400.json` was not
 seen again.
 
-`locals-rstack-laptop.json` is the laptop with the frame of locals on the return stack, which x86-64 has
-and ARM64 does not yet, saved on 2026-12-27 from one run. Two runs of the build before and two of this
-one on that day differ by less than their spread in every row: no program of the suite has locals.
+`locals-rstack-laptop.json` and `locals-rstack-pi400.json` are the laptop and the Pi with the frame of locals
+on the return stack, saved on 2026-12-27, each from one run. Runs of the build before on that day differ by less
+than their spread in every row: no program of the suite has locals.
 
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the

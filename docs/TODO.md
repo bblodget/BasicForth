@@ -748,7 +748,8 @@ carry no such limit and run in parallel freely.
           and nested `do`, with optimizations on and off. On ARM64 a
           frame is a multiple of 16 bytes.
           Plan agreed 2026-12-27, in three merges: (1) x86-64, the
-          count and the frame, done 2026-12-27; (2) ARM64, the same; (3) on
+          count and the frame, done 2026-12-27; (2) ARM64, the same, done
+          2026-12-27; (3) on
           both, the locals stack, its guard pages, its pointer, the
           place in the frame of `catch` and the test words `(lp@)`,
           `(lframe)` and the others go, and the unwind tests and
@@ -785,12 +786,25 @@ carry no such limit and run in parallel freely.
             (`RS_MAX`, `rs_step`), and the count of `unloop`s stays at
             255: both came round before, found by the review at the
             end of the session. ARM64 needs the same bound.
-          - For merge 2: an ARM64 branch has no room for the note in
-            its offset, so the note needs another place there; the
-            tests under `[ $wk_arch != arm64 ]` in the section "Locals
-            and the Return Stack" become the refusal tests, and the
-            tutorial and `docs/Locals.md` lose their sentences about
-            ARM64.
+          Merge 2, ARM64: on the Pi `twice` takes 0.55 s for 30
+          million calls where it took 0.77, and `f-locals` with a
+          `[ ]` 0.27 where it took 0.42. `twice` is 23 instructions
+          where it was 31. The engine grew by 1048 bytes. A branch
+          forward has its note in the whole instruction until it is
+          patched (`rs_put`, `rs_take`), and the count is in slots of
+          16 bytes. Left open by it:
+          - Five of the worker's 104 breaks were caught by no test:
+            the bound of 32 in `rs_check`; the `unloop`s having to
+            agree where paths meet; the test of the instruction in
+            `local_put`; `rs_note` restored in `.Lcl_undo`; the
+            address of a far load in X10.
+          - 44 of 42,000 random definitions have no frame now that had
+            one: the pointer no longer takes a register.
+          - A frame is stored and then loaded again where the first
+            reference follows `{:`, as on x86-64.
+          Merge 3 is next: the locals stack, its guard pages, `lp`
+          and `lp0`, the slot in the frame of `catch`, the test words
+          and the old sections of `docs/Locals.md`.
     4. **A small batch:** `?dup` in a block, `do` with two known bounds,
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64, `>r` on ARM64 storing a zero in the half it

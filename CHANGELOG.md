@@ -110,21 +110,22 @@ the locals stack. Both architectures do this.
 - **`tutorial Locals`** now says that such a word costs what its
   juggled twin costs, and what a frame costs where there is one.
 
-### Changed: on x86-64 the frame of locals is on the return stack
+### Changed: the frame of locals is on the return stack
 
 A word that keeps a frame for its locals (one with a call, a branch or
-a loop after `{:`) now has it on the return stack on x86-64, with
-optimizations on and off. ARM64 still has the locals stack and gets
-the same change next.
+a loop after `{:`) now has it on the return stack, on both
+architectures, with optimizations on and off.
 
-- **What it does to code:** the frame is one `sub` from RSP and one
-  `add`, and a reference is one load from RSP. Nothing reaches into
-  thread-local memory. A word with three locals and two calls is 26
-  instructions, where it was 29.
-- **What it does to time,** on the laptop, 100 million calls: the word
-  with two calls takes 0.32 s, where it took 0.40; `(a+b)*(b+c)` with
-  a frame takes 0.17 s, where it took 0.30. A word with no frame is
-  unchanged.
+- **What it does to code:** the frame is one `sub` from the stack
+  pointer and one `add`, and a reference is one load from it. Nothing
+  reaches into thread-local memory. A word with three locals and two
+  calls is 26 instructions on x86-64, where it was 29, and 23 on
+  ARM64, where it was 31. On ARM64 a frame is a multiple of 16 bytes.
+- **What it does to time:** on the laptop, 100 million calls of the
+  word with two calls take 0.32 s, where they took 0.40, and of
+  `(a+b)*(b+c)` with a frame 0.17 s, where they took 0.30. On the
+  Pi 400, 30 million calls take 0.55 s, where they took 0.77, and
+  0.27 s, where they took 0.42. A word with no frame is unchanged.
 - **Recursion in a word with locals goes deeper.** The locals stack
   had room for 2048 cells. The return stack of the main thread is the
   stack of the process, about 8 MB. A runaway recursion now reports
@@ -149,7 +150,7 @@ the same change next.
     stack (it has locals)`. Before, `r>` took the return address.
   - `;` or `exit` with something left there: `something left on the
     return stack (this word has locals)`.
-  - More than 28672 cells put there by one word: `too much on the
+  - More than 28672 items put there by one word: `too much on the
     return stack (this word has locals)`.
 - **A called word that changes the return stack of its caller breaks
   a caller with a frame.** `: c r> drop ;` called from a word with
@@ -164,7 +165,7 @@ the same change next.
   example recurses in a place that is not the last: as it was written
   it had run forever since calls in the last place became jumps.
 - The locals stack, `(lp@)`, `(lframe)` and the words that go with
-  them are still there, and go when ARM64 has the change.
+  them are still there. Compiled code does not use them.
 
 ### Changed: a name is looked up in one of 256 chains
 
