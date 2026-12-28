@@ -25,6 +25,7 @@ About half of them are one block from `{:` on, which as a rule needs no frame, a
 says how many had none.
 `localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body,
 and the deep ones.
+Every third case also has `?dup` in front of a test, and loops with two bounds that are numbers.
 
   results, deep, moves, loops, locals, localloops
                   Each phrase runs on four stacks of eight items. The whole stack that it
@@ -61,14 +62,34 @@ BOUNDS = ("mem 80 + mem 40 + do", "mem 48 + mem 40 + do", "mem 40 + mem 80 + swa
           "mem 40 + dup 40 + swap do", "w @ dup - mem 80 + + mem 40 + ?do",
           "w @ mem 80 + mem 40 + rot drop do", "mem 80 + w @ dup - mem 40 + + do",
           "mem 40 + dup 40 + dup >r swap r> swap do", "mem 40 + >r mem 80 + r> ?do")
+# Two bounds that are numbers. The index is an offset then, and `say` makes it an address.
+NUMBERED = ("80 40 do", "48 40 ?do", "80 40 ?do", "72 40 do", "40 40 do")
+# Loops with two known bounds that do something to one item: up, down, not at all, over the ends of
+# the range, nested, and with a way out.
+COUNTED = ("7 3 do i + loop", "-3 -5 ?do i xor loop", "2 7 do i + -1 +loop", "0 9 do i xor -4 +loop",
+           "5 5 do 1+ loop", "0 0 ?do drop 0 @ loop", "-9223372036854775807 9223372036854775805 do i xor 1+ loop",
+           "9223372036854775806 -9223372036854775807 do i xor -1 +loop", "-9223372036854775808 9223372036854775800 do i + 3 +loop",
+           "4 0 do 3 1 do i j * + loop loop", "4 0 do 2 2 do i + loop i + loop", "9 0 do i + i 4 = if leave then loop",
+           "9 0 do i 3 = if leave then i + 2 +loop", "5000000003 5000000000 do i xor loop", "k 3 + k do i + loop",
+           "v 24 + v do i @ xor 8 +loop", "3 0 do [ ] i + loop", "3 0 do called 1+ loop",
+           "3 0 do >r i r> + loop", ">r 3 0 do i v +! loop r>", "3 0 do dup loop + + +")
+# `?dup` that is not in front of a comparison or an `if`, and `begin` loops that end by one.
+DUPPED = ("?dup [ ] if 5 + else 8 then", "?dup 1+ 1- if 2* else 3 then", "?dup 1+ 1 = if 3 then", "dup ?dup if drop then",
+          "dup ?dup 0= if 4 then xor", "v ?dup drop xor", "?dup [ ] 0= if 3 then", "?dup 0= 0= if else 4 then",
+          "?dup 0<> if 1+ else 2 then", "?dup 0= [ ] if 9 then", "0 ?dup drop 1+", "7 ?dup drop +",
+          "drop 3 begin 1- ?dup while repeat 6", "4 begin swap 1+ swap 1- ?dup while repeat",
+          "4 begin swap 1+ swap 1- ?dup 0= until", "w @ 0 begin drop 1+ dup 3 and ?dup 0= until +",
+          "0 turn ! begin 1 turn +! turn @ 3 and ?dup until xor",
+          "4 begin 1- ?dup 0= while 8 repeat +", "0= ?dup if else 5 then", "i? ?dup if 1+ else 3 then +")
 
 # An item is an offset in one of two rooms of 128 bytes if it is an address that may be used,
 # or None. Every access stays inside.
 
 
 class Phrase:
-    def __init__(self, rng, kind):
+    def __init__(self, rng, kind, more=False):
         self.rng, self.kind = rng, kind
+        self.more, self.numbered = more, []     # COUNTED, DUPPED and NUMBERED: and which loops have those
         self.items = [rng.choice((None, None, 48 + 8 * rng.randrange(4))) for _ in range(ITEMS)]
         self.inputs = list(self.items)
         self.words, self.low, self.loops = [], ITEMS, 0
@@ -76,11 +97,50 @@ class Phrase:
         self.faults = kind in ("faults", "loopfaults", "localfaults", "localloopfaults")
         self.trap = rng.randrange(size) if self.faults and rng.random() < .4 else None
         self.trapped = False
+        self.nested = self.kept = 0
         self.block(size, 0)
         self.needs = ITEMS - self.low
 
     def say(self, *words):
+        if self.numbered and self.numbered[-1]:
+            words = [" ".join("i mem +" if w == "i" else w for w in word.split()) for word in words]
         self.words += words
+
+    def bounds(self, some):
+        """DO, with the limit and the start"""
+        self.numbered.append(self.more and self.rng.random() < .6)
+        self.words.append(self.rng.choice(some if not self.numbered[-1] else NUMBERED))
+
+    def newer(self):
+        """`?dup` with a test, and loops with known bounds"""
+        r = self.rng
+        what = r.random()
+        self.take(1)
+        if what < .3:
+            self.words.append(r.choice(COUNTED))
+            self.items.append(None)
+        elif what < .5 or self.nested > 1:
+            self.say(r.choice(DUPPED).replace("i?", "i" if self.loops else "w @"))
+            self.items = [None] * len(self.items) + [None]
+        else:
+            zero = r.random() < .5
+            self.say("?dup", *["0="] * zero, "if")
+            start = [None] * len(self.items)
+            self.items = start + [None] * (not zero)
+            nested = self.nested
+            self.block(r.randrange(1, 5), nested + 1)
+            if zero and r.random() < .5 or r.random() < .2:     # no other arm
+                self.level(len(start) + (zero and 1))
+                self.say("then")
+            else:
+                many = len(self.items)
+                self.say("else")
+                self.items = start + [None] * zero
+                self.block(r.randrange(1, 4), nested + 1)
+                self.level(many)
+                self.say("then")
+            self.items = [None] * len(self.items)
+            self.nested = nested
 
     def take(self, n):
         """n items, the deepest first"""
@@ -182,6 +242,8 @@ class Phrase:
     def simple(self):
         r = self.rng
         kind = r.random()
+        if self.more and r.random() < .1:
+            return self.newer()
         if self.kind == "moves":
             return self.move()
         if kind < (.3 if self.kind != "deep" else .4):
@@ -327,7 +389,7 @@ class Phrase:
             elif what == 2:
                 self.items = [None] * len(self.items)
                 depth = len(self.items)
-                self.say(r.choice(BOUNDS))
+                self.bounds(BOUNDS)
                 self.loops += 1
                 self.block(r.randrange(1, 9), nested + 1)
                 self.level(depth)
@@ -335,6 +397,7 @@ class Phrase:
                 if r.random() < .3:
                     self.say("mem @ 3 and if leave then")
                 self.say(r.choice(("8 +loop", "16 +loop", "w @ drop 8 +loop")))
+                self.numbered.pop()
                 self.items = [None] * depth
             elif what == 3:
                 self.items = [None] * len(self.items)
@@ -383,6 +446,8 @@ class Loops(Phrase):
     def plain(self):
         """A word that the compiler keeps items for."""
         r = self.rng
+        if self.more and r.random() < .03:
+            return self.newer()
         kind = r.random()
         if kind < .12:
             self.push_plain()
@@ -427,8 +492,10 @@ class Loops(Phrase):
         elif kind < .97:
             a, = self.take(1)
             self.say(">r")
+            self.kept += 1                      # no `exit` in an `if` of newer
             for _ in range(r.randrange(5)):
                 self.plain()
+            self.kept -= 1
             if r.random() < .3:
                 self.say("r@")
                 self.items.append(a)
@@ -489,8 +556,11 @@ class Loops(Phrase):
         elif known < .5:
             self.say("[ ]")
         down = r.random() < .15
-        self.say("mem 40 + mem 72 + do" if down else r.choice(
-            [b for b in BOUNDS if "dup >r" not in b] + ["mem 40 + dup do"]))    # that leaves an item
+        if down:
+            self.numbered.append(self.more and r.random() < .6)
+            self.words.append("40 72 do" if self.numbered[-1] else "mem 40 + mem 72 + do")
+        else:
+            self.bounds([b for b in BOUNDS if "dup >r" not in b] + ["mem 40 + dup do"])  # that leaves an item
         # An address may be used in the body if it is the same after a round, or one cell up:
         # there are five rounds at most. The body is made again until that is so.
         head = [a if a is not None and (a == STEP or a <= 72) else None for a in self.items]
@@ -540,6 +610,7 @@ class Loops(Phrase):
         else:
             self.say(r.choice(("8 +loop", "8 +loop", "16 +loop", "w @ drop 8 +loop",
                                "v @ 7 and 8 + +loop", "w @ dup - 8 + +loop", "i 8 + i - +loop")))
+        self.numbered.pop()
         self.items = [None] * len(head)
 
 
@@ -580,8 +651,8 @@ class Locals(Loops):
         if levels:
             self.items = [None] * len(self.items)
             depth = len(self.items)
-            self.say(r.choice(("mem 80 + mem 40 + do", "mem 40 + dup 40 + swap ?do",
-                               "mem 56 + mem 40 + do", "mem 40 + dup do", "mem 40 + dup ?do")))
+            self.bounds(("mem 80 + mem 40 + do", "mem 40 + dup 40 + swap ?do",
+                         "mem 56 + mem 40 + do", "mem 40 + dup do", "mem 40 + dup ?do"))
             self.loops += 1
             self.nest(levels - 1, there + ["unloop"])
             if r.random() < .3:
@@ -596,6 +667,7 @@ class Locals(Loops):
             self.level(depth)
             self.loops -= 1
             self.say(r.choice(("8 +loop", "16 +loop", "16 +loop", "w @ drop 16 +loop")))
+            self.numbered.pop()
             self.items = [None] * depth
         elif self.trap is not None and not self.trapped:
             self.trapped = True
@@ -812,10 +884,14 @@ class LocalLoops(Locals):
 
 
 def phrases(kind, count, seed):
-    rng = random.Random("%s %d" % (kind, seed))
+    # Every third case can have what `newer` makes too, and those have random numbers of their
+    # own: the others are the same ones without them.
+    old, new = random.Random("%s %d" % (kind, seed)), random.Random("%s %d newer" % (kind, seed))
     while count:
+        more = count % 3 == 0
+        rng = new if more else old
         p = (Loops if kind.startswith("loop") else LocalLoops if kind.startswith("localloop") else
-             Locals if kind.startswith("local") else Phrase)(rng, kind)
+             Locals if kind.startswith("local") else Phrase)(rng, kind, more)
         if p.faults and p.trap is None and not p.needs:
             continue
         if p.faults:
@@ -825,7 +901,7 @@ def phrases(kind, count, seed):
 
 
 SETUP = """
-create mem 128 allot  create v 128 allot  0 value u  variable count
+create mem 128 allot  create v 128 allot  0 value u  variable count  variable turn
 variable w  12345 w !  1000003 constant k
 : s.1+ 1+ ;  : s.over over ;
 : called 1 2 3 w @ dup rot * swap - rot + + w @ over - drop 5 swap - drop ;

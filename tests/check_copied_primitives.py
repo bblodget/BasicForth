@@ -13,6 +13,9 @@ wherever it sits and does not look at how it was reached: no call, no jump, no
 operand that is relative to the instruction, nothing done to the return stack or
 the return address, and one return, at the end.
 
+One jump is allowed: a conditional one to that return, which in a copy goes to the first
+instruction behind it. There the compiler counts on the fewer items of the two ways (`?dup`).
+
 The words that work on the return stack, marked F2_CALLED, are the exception to
 the last of these. What is copied may use it, but may not look for a return
 address. On x86-64 that is other code than the routine's, COPY_FORM, laid down
@@ -96,7 +99,7 @@ def limit(path):
 
 
 def routines(path, prefix, arm):
-    """(label -> [(bytes, instruction, relocated?)], entry -> (bytes to copy, from),
+    """(label -> [(bytes, instruction, relocated?, address)], entry -> (bytes to copy, from),
     entry -> what its header says of the stack)."""
     def run(tool, *args):
         return subprocess.run([prefix + tool, *args], check=True, text=True,
@@ -112,15 +115,16 @@ def routines(path, prefix, arm):
                 now = code.setdefault(m.group(1), [])
                 continue
             m = re.match(r"\s+[0-9a-f]+:\t([0-9a-f ]+?)\s*(?:\t(.*))?$", line)
+            at = int(line.split(":")[0], 16) if m else 0
             if m and now is not None:
                 size = len(m.group(1).replace(" ", "")) // 2
                 if m.group(2) is None:              # the rest of a long instruction
                     now[-1] = (now[-1][0] + size,) + now[-1][1:]
                 else:
                     text = m.group(2).split(" // " if arm else "#")[0]
-                    now.append((size, " ".join(text.split()), False))
+                    now.append((size, " ".join(text.split()), False, at))
             elif now and re.match(r"\s+[0-9a-f]+: R_", line):
-                now[-1] = now[-1][:2] + (True,)
+                now[-1] = now[-1][:2] + (True,) + now[-1][3:]
         blob, sizes, stacks = open(data, "rb").read(), {}, {}
         for line in run("nm", obj).splitlines():
             m = re.match(r"([0-9a-f]+) d (dict_\w+)_off$", line)
@@ -148,11 +152,22 @@ def uses(text, reg):
     return "read"
 
 
+def skips(code, arm):
+    """Where the conditional jumps to the return are in CODE."""
+    end = next((i for i, c in enumerate(code) if c[1].startswith("ret")), len(code))
+    found = []
+    for i, (_, text, *_) in enumerate(code[:end]):
+        m = re.match(r"cbn?z [xw]\d+, ([0-9a-f]+)" if arm else r"(?!jmp)j[a-z]+ ([0-9a-f]+)", text)
+        if m and end < len(code) and code[end][3] == int(m.group(1), 16):
+            found.append(i)
+    return found
+
+
 def on_stack_arm(code):
     """on_stack for ARM64. A probe is a load into xzr that leaves x19 where it is."""
     moved = need = 0
     probes = []
-    for i, (size, text, _) in enumerate(code):
+    for i, (size, text, *_) in enumerate(code):
         op, _, args = text.partition(" ")
         if "x19" not in args or re.search(r"\[x19, x\d+, lsl #3\]$", args):
             continue                                        # not one with an index
@@ -173,8 +188,11 @@ def on_stack_arm(code):
 
 def on_stack(code, arm):
     """(items needed, net, where the probe is, its bytes), from the instructions."""
+    jumps = skips(code, arm)
     code = code[:next(i for i, c in enumerate(code) if c[1].startswith("ret"))]
-    need, net, probes = on_stack_arm(code) if arm else on_stack_x86(code)
+    count = on_stack_arm if arm else on_stack_x86
+    need, net, probes = count(code)
+    net = min([net] + [count(code[:i])[1] for i in jumps])
     if not probes:
         return need, net, "0", 0
     if len(probes) > 1:
@@ -188,7 +206,7 @@ def on_stack_x86(code):
     """(items needed, net, [(index of a probe, its bytes)])."""
     moved = need = 0
     probes = []
-    for i, (size, text, _) in enumerate(code):
+    for i, (size, text, *_) in enumerate(code):
         op, _, args = text.partition(" ")
         m = re.fullmatch(r"\$0x([0-9a-f]+),%r15", args)
         if m:
@@ -202,7 +220,7 @@ def on_stack_x86(code):
         need = max(need, (moved + int(m.group(1) or "0", 16)) // 8 + 1)
         m = re.fullmatch(r"(?:0x[0-9a-f]+)?\(%r15\),%r([ac]x)", args)
         if op == "mov" and m:
-            then = [u for u in (uses(t, m.group(1)) for _, t, _ in code[i + 1:]) if u]
+            then = [u for u in (uses(t, m.group(1)) for _, t, *_ in code[i + 1:]) if u]
             if not then or then[0] == "write":
                 probes.append((i, size))
     return need, -moved // 8, probes
@@ -228,12 +246,15 @@ def stack_wrong(code, fields, held, arm):
 def body(code, arm, rstack):
     """(why it may not be copied, or None; the bytes in front of its return)."""
     length = 0
-    for size, text, moved in code:
+    jumps = skips(code, arm)
+    for i, (size, text, moved, _) in enumerate(code):
         op, _, args = text.partition(" ")
         args = args.strip()
         if op in ("ret", "retq"):
             return None, length
         length += size
+        if i in jumps:
+            continue
         if not (SAFE_ARM if arm else SAFE_X86).match(op) \
                 and not (rstack and re.match(r"(push|pop)q?$", op)):
             return "has `%s`" % text, length
@@ -253,7 +274,7 @@ def body(code, arm, rstack):
 def skip(code, start):
     """The instructions from START bytes in, or none if one does not start there."""
     at = 0
-    for i, (size, _, _) in enumerate(code):
+    for i, (size, *_) in enumerate(code):
         if at >= start:
             return code[i:] if at == start else []
         at += size

@@ -82,10 +82,20 @@ The code keeps its length, so no branch in it moves and nothing that reads a
 definition by offset changes.
 
 It applies to a definition that is clean (F2_CLEAN, under
-[Tail Calls](#tail-calls)) with the optimizations on. That leaves out any word
-that uses `>r`, `r>` or `r@`, which reach the return stack, and any that calls
-a word that might. A `do` loop is no obstacle: what it saves goes on the
+[Tail Calls](#tail-calls)) with the optimizations on. That leaves out any that calls
+a word that might look for a return address. A `do` loop is no obstacle: what it saves goes on the
 return stack and comes off again, and nothing in the loop looks below it.
+
+A definition with `>r` `r>` `r@` `2>r` `2r>` or `2r@` is not clean, but it can do without the pair too
+if they stay with what it has put there itself. The compiler
+[counts that](#what-is-on-the-return-stack), and `tail_unclean` is `UNCLEAN_RS` as long as
+
+- nothing else made the definition unclean;
+- none of the six takes or reads more than is there (`rs_count`);
+- nothing is left there at any `exit` or at `;` (`compile_return`), and all paths that meet agree on
+  how much it is (`rs_lost`).
+
+So `: mix >r 1+ r> + ;` has no pair, and `: q r> drop ;` and `: t >r ;` have theirs.
 
 Whether a call is left is read from the code itself, after the tail calls are
 jumps. One BL or BLR anywhere in the definition, however it got there, keeps
@@ -252,11 +262,11 @@ A push that follows a pop stays: nothing is taken out between two copies. A copy
 without its probe, where the items are known to be there
 ([Probes Left Out](#probes-left-out)): the `um*` above is.
 
-These are marked as ones that may be copied, 64 of them, the same on both architectures:
+These are marked as ones that may be copied, 65 of them, the same on both architectures:
 
 | Group | Words |
 |---|---|
-| stack | `dup` `drop` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `2drop` `pick` |
+| stack | `dup` `?dup` `drop` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `2drop` `pick` |
 | arithmetic | `+` `-` `*` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `min` `max` `s>d` `um*` `m*` |
 | bits | `and` `or` `xor` `invert` `lshift` `rshift` |
 | comparison | `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` `0=` `0<>` `0<` `0>` |
@@ -267,6 +277,10 @@ These are marked as ones that may be copied, 64 of them, the same on both archit
 without a return address under it: straight through from its first instruction to
 a single return at the end, with no call, no jump, no address of a variable or of
 another routine, and no use of the return stack.
+
+`?dup` has a jump, to its own return, and may be copied too. In a copy the jump goes to what is
+behind it. That is a place where a branch lands, and the count of
+[items known to be there](#probes-left-out) goes on with the fewer of the two ways.
 
 **The return stack words are the exception.** When `>r` is called, its own return
 address is on the return stack in front of the caller's items. When it is copied
@@ -318,7 +332,7 @@ stops it before it has written anything.
 **These stay calls:**
 
 - a primitive that is not marked, because it loops, branches, calls, traps, or
-  uses an address: `/` `mod` `?dup` `depth` `base` `popcount` `execute` `>body` `type`;
+  uses an address: `/` `mod` `depth` `base` `popcount` `execute` `>body` `type`;
 - a reference with no header, from `compile,`;
 - a reference to LATEST;
 - the calls the compiler lays down itself, such as the `type` of `."`.
@@ -620,7 +634,7 @@ it. A line that is typed, and the text of an `evaluate`, end with it.
 | `compile_word` | `postpone` and `compile,`, which leave nothing waiting |
 
 Nineteen immediate words are exceptions, marked `F2_WAITS` in the header (Flags2 bit
-7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) and
+7). `if` `while` and `until` [take a comparison](#a-comparison-and-its-branch) or a [`?dup`](#dup-and-a-test) and
 write out anything else. `+loop` [takes a number](#the-index-of-a-loop) and does the same.
 `loop` and `+loop` first see if [the loop can keep its items in
 registers](#items-carried-round-a-loop), and then nothing is written out until it is over.
@@ -795,6 +809,42 @@ ARM64 that is a `CSETM`, and on x86-64 `u<` `u>=` `0=` `0<>` get it from
 the carry with an `sbb`. `5 < 0= if` makes a flag of `5 <` and one compare and jump of
 `0= if`.
 
+#### `?dup` and a Test
+
+`?dup` leaves one item or two, and the queue has no room for a number that it does not know. In
+front of a branch the two are apart: the item is there on one way, and on the other it is a 0 that
+nobody has a use for. So `?dup` waits too, in the place of a comparison (`K_QDUP` in
+`wait_compare`), and so does `?dup 0=` (`K_QDUP_ZEQ`). `if`, `while` and `until` compile a test with it:
+
+```
+x86-64                               ARM64
+  mov  (%r15),%rax                     ldr  xzr, [x19]        \ ?dup if:  the probe
+  test %r14,%r14                       cbnz x20, 1f
+  jne  1f                              ldr  x20, [x19], #8    \ it is 0: gone
+  mov  (%r15),%r14                     b    ...               \ to `else` or `then`
+  add  $8,%r15                       1:                       \ it is still in X20
+  jmp  ...
+1:
+
+  mov  (%r15),%rax                     ldr  xzr, [x19]        \ ?dup 0= if
+  test %r14,%r14                       cbnz x20, ...
+  jne  ...                             ldr  x20, [x19], #8    \ as DROP leaves it
+  mov  (%r15),%r14
+  add  $8,%r15
+```
+
+- **Everything else is written out in front of the test,** and the item is in R14 or X20 on
+  both ways.
+- **The way that goes on has its count of items:** as many as before `?dup` behind `?dup if`, and one
+  less behind `?dup 0= if`. The `drop` there waits for the next word, so in `?dup 0= if 3 then` the 3
+  is moved to the top's register and nothing else.
+- **`?dup if` has the branch that `then`, `else` and `repeat` patch behind the test,** a `JMP` or a `B`. `until` patches
+  one as well.
+- **Anything else that comes has `?dup` laid down** (`lay_question`), as a copy of the primitive, with the flag of
+  the `0=` behind it. That ends the block, and a loop round it is
+  [not carried](#items-carried-round-a-loop).
+- **A `?dup` with a known operand** is [folded](#folding), as in `5 ?dup`.
+
 `of` compiles its `=` and its branch as one too (see [Conditionals.md](Conditionals.md)).
 
 These are not taken as one:
@@ -960,6 +1010,26 @@ x86-64                               ARM64
 ARM64 has a 0 in `XZR`. It keeps the registers of the two in `lay_keep` while the rest is written
 out, so that nothing else goes there. On x86-64 each has its register to itself.
 
+**If both are known, there is no compare.** Whether the loop runs is known too, and so is what its two
+registers start with: the limit less 2<sup>63</sup>, and the start less that. This is all of `10 0 do`:
+
+```
+x86-64                               ARM64
+  push %rbp                            stp  x27, x28, [sp, #-16]! \ the loop around it
+  push %rbx
+  mov  $0x800000000000000a,%rbp        mov  x28, #0xa             \ the limit, with its top bit
+  mov  $0x7ffffffffffffff6,%rbx        movk x28, #0x8000, lsl #48 \ turned over
+                                       neg  x27, x28              \ the start is 0
+```
+
+A start that is not 0 is made in X10 on ARM64, and X28 taken from it. An address is known as well: `arr 80 + arr do`
+is such a loop. If the two are the same, a jump past the loop comes first. The
+body is compiled all the same, since what is wrong in it has to be found, but nothing gets to it.
+
+`compile_do` gives `do` no branch to resolve if the loop runs. What it hands to `loop` on the compile-time
+stack is then the [count of the return stack](#what-is-on-the-return-stack) alone, with bit 63 set, and `patch_forward`
+only joins that count at the end of the loop.
+
 If nothing waits, or without optimizations, the two come off the stack
 ([Conditionals.md](Conditionals.md#counted-loops)).
 
@@ -1104,7 +1174,12 @@ beside it, so that what looks for the items that are in a register looks at them
 or on ARM64 the macro `ITEMS_ALL`).
 
 **`wait_write` pushes them** (`lay_held`), the oldest first, before it moves DSP or stores
-anything. On ARM64 each takes the 16 bytes that `>r` gives it, so SP stays aligned. So at every boundary the return stack is what it always is: at a call, for a `throw`
+anything. On ARM64 each takes the 16 bytes that `>r` gives it, so SP stays aligned:
+`stp x9, xzr, [sp, #-16]!`. The zero is where a word that leaves the item there, `: t 5 >r ;`,
+loads its return address from, and address 0 is a fault that is reported. A word that has taken its own return address
+and puts it back, `r> >r`, has that in the other half still. So where a push goes below what the definition
+has put there, or what the innermost `do` has (`rs_below`), it is `str x9, [sp, #-16]!` and leaves that half
+alone. `to_r_back` and `two_to_r_back` are `>r` and `2>r` for that. So at every boundary the return stack is what it always is: at a call, for a `throw`
 and its `catch`, for a `>r` whose `r>` is on the other side of an `if`, and at `exit`, where
 what `>r` took may be the return address. A push changes no flags, so that goes for the
 place between a compare and its branch as well.
@@ -1164,7 +1239,8 @@ nineteen, and the end of a line. Besides those
   off the stack too, since an instruction has only so much room for how far away a cell is.
 
 `?dup` ends a block on both, unless its operand is known: how many items it leaves is not
-known when compiling, and the queue has to know it.
+known when compiling, and the queue has to know it. In front of a branch that is
+[known on each way](#dup-and-a-test).
 
 `tests/block_cases.py` compiles random phrases with optimizations and without, runs both and
 compares the stacks and the memory. The integration suite has a few thousand, and it takes a
@@ -1260,8 +1336,8 @@ moved.
 3. **`loop` and `+loop`** (`carry_loop`) look at the queue. With the step left out it has to have
    as many items as were taken from the stack. An item that is not in its place is a cell that is
    *changed* (`carry_scan`). The cells that are changed or read are the ones to load. If one that is
-   changed [may not be loaded in front](#which-loads-move), or there is nothing on the stack that the
-   loop has to do with, the loop stays as it is.
+   changed [may not be loaded in front](#which-loads-move), or there is nothing that the
+   loop could have in a register, the loop stays as it is.
 4. **The second time** (`CARRY_LAY`) starts from an empty queue at `carry_head`. The probe is laid
    down if there has to be one, then a load for each cell, the deepest first, and the queue is what it
    would be if the body had pulled those items itself, but in registers. `carry_homes` has the
@@ -1293,6 +1369,48 @@ starts from the same state.
   word wants three free if six items wait or are held (`wait_ready`). So five cells to load is the
   limit there too.
 
+##### Addresses In Front of the Loop
+
+**On ARM64 an address that is known takes an instruction or two each time it is used,** an `ADRP` and an `ADD`,
+or an `ADRP` with the rest in the load or the store. In a loop that is carried it is made once, in
+front, and stays in a register all the way round:
+
+```
+create arr 80 allot
+: sum 0 10 0 do arr i cells + @ + loop ;
+  ...                                  \ the bounds
+  adrp x8, arr's page
+  add  x8, x8, #offset
+head:
+  add  x11, x27, x28                   \ i
+  ldr  x1, [x8, x11, lsl #3]           \ arr i cells + @
+  add  x20, x20, x1                    \ +
+  adds x27, x27, #0x1
+  b.vc head
+```
+
+1. **The body is compiled the second time without them.** Whatever is about to lay down the address
+   of a load, a store, a sum or an item asks `carry_address` first. That notes the address and adds
+   up how many instructions a round spends on it, in `carry_addr_list` and `carry_addr_uses`.
+2. **If that went well and there are any,** the body is compiled once more. Behind the loads in front of the loop
+   each address goes to a register, the last one that is free. Now `carry_address` says which that
+   is, and it takes the place of X10 or X11 in the instruction. Where the address is wanted in a certain register
+   it is a `MOV`.
+3. **The registers** are in `carry_addr_mask`, which `regs_used` counts as in use, and `wait_ready` counts
+   each address as an item.
+
+**How many.** The cells of the stack and the locals have their registers before the addresses. A word wants three of the
+eight free, so there are five for addresses at most (`CARRY_ADDRS`), out of the first eight that a body has
+(`CARRY_ADDR_LIST`). Those that take the most instructions in a round come first. If the registers run out,
+the last of them goes back into the body and that is compiled again, until it fits (`.Lcl_fewer`).
+
+An address is one that is known in full: `arr`, `arr 8 +`, a variable, the cell of a value, or a number
+that is used as an address. `arr` and `arr 8 +` are two. A loop with an address has a reason to be carried, so
+it can be one that has nothing on the stack and no local, as `10 0 do i v +! loop`. If it turns out
+that no register is free, that one stays as it was compiled first (`carry_only`).
+
+x86-64 has the address in the instruction that uses it, and nothing of this.
+
 ##### Which Loops
 
 The loop is compiled as it would be without all this if
@@ -1300,8 +1418,8 @@ The loop is compiled as it would be without all this if
 - anything ends the block before its end: a branch, a call, a copied primitive, `j`,
   `leave`, `unloop`, `r>` of what is on the return stack, any immediate word that does not
   [wait](#when-items-are-written-out), or the end of a line that is typed;
-- there is nothing in it but the index: no item of the stack and
-  [no local](#locals-carried-round-a-loop);
+- there is nothing in it but the index: no item of the stack,
+  [no local](#locals-carried-round-a-loop), and on ARM64 [no address](#addresses-in-front-of-the-loop);
 - the stack is deeper or less deep after a round, or something that `>r` took is still held;
 - it reads or changes a cell more than 6 deep (`CARRY_DEEP`), has more than five cells to load, or
   runs out of registers;
@@ -1334,7 +1452,8 @@ only read, and is not one of those, stays in memory, and is read from there in e
 of the body that are not covered stay where they are, as the one in `do 0 i c! dup +loop`
 does behind the store.
 
-All of it is behind the branch for equal bounds, so a loop that has no round touches nothing.
+All of it is behind the branch for equal bounds, or behind the jump if they are
+[known to be equal](#the-bounds-of-a-loop), so a loop that has no round touches nothing.
 
 ##### What Can Be Seen
 
@@ -2120,6 +2239,9 @@ These are chained after `dict_bye` at the end of the built-in dictionary.
 | `carry_first`, `carry_set` | the locals that are read before the first `to` in a round, and those that have a `to`, a bit each |
 | `carry_want`, `carry_locals`, `carry_local_homes` | how many of them are to be in registers, how many are among the items that `wait_held` counts, and the register of each at the head |
 | `carry_to`           | whether what is noted next is a `to`. On ARM64 that is where in `carry_local_homes` the register of its local is, or 0 |
+| `carry_addr_total`, `carry_addr_list`, `carry_addr_uses` | ARM64: how many addresses the body makes, which, and how many instructions a round spends on each. The most first |
+| `carry_addr_want`, `carry_addrs`, `carry_addr_regs`, `carry_addr_mask` | ARM64: how many of them are to be in registers, how many are, and in which |
+| `carry_addr_tried`, `carry_only` | ARM64: whether the body has been compiled again with them, and whether the loop has nothing else to carry |
 | `body_count`, `body_items`, `body_kinds` | the list of what the definition is made of, at most `INLINE_MAX` items, and which are numbers. The count is -1 if there is to be no list |
 | `body_at`            | the code pointer behind the last item |
 | `optimize`           | the off switch, `(optimize)` in Forth            |

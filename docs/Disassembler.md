@@ -122,7 +122,9 @@ Some things follow from the way names are found:
   has no name, such as the `add` of `i +`, unless it is a load or a store.
 - **On ARM64 an address takes two instructions,** and the name is beside the one that completes
   it. There may be others between the two. `dis` follows what each register holds from line to
-  line, for this and for the index, as far as the next branch or place where one lands.
+  line, for this and for the index, as far as the next branch or place where one lands. So where a loop has an
+  address in a register, the name is beside the `add` in front of the loop, and the loads and stores in
+  it that use the register have none.
 
 In this loop `i @` loads into a register that is free, and what is added to is in `%r14` all
 along. The last two are `8 +loop`:
@@ -157,14 +159,14 @@ With an array the load has its address as well, and the index is added up first:
 > : sum ( -- n )  0 100 0 do arr i cells + @ + loop ;
  ok
 > dis sum
-sum: 76 bytes at 0046A9B0 (dictionary)
+sum: 63 bytes at 0046A8B0 (dictionary)
   ...
-  46a9e0:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
-  46a9e4:  48 8b 34 c5 10 cb 85  mov    0x585cb10(,%rax,8),%rsi  \ i cells arr + @
-  46a9eb:  05
-  46a9ec:  4c 03 f6              add    %rsi,%r14
-  46a9ef:  48 83 c3 01           add    $0x1,%rbx
-  46a9f3:  0f 81 e7 ff ff ff     jno    0x46a9e0
+  46a8d3:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
+  46a8d7:  48 8b 34 c5 10 cb 85  mov    0x585cb10(,%rax,8),%rsi  \ i cells arr + @
+  46a8de:  05
+  46a8df:  4c 03 f6              add    %rsi,%r14
+  46a8e2:  48 83 c3 01           add    $0x1,%rbx
+  46a8e6:  0f 81 e7 ff ff ff     jno    0x46a8d3
   ...
 ```
 

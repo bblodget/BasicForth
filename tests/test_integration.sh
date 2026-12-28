@@ -13183,7 +13183,7 @@ case "$(run_forth ': b ; (code-here) '\'' b - 100 + .' | sed '/^> /d')" in
     112*) wk_arch=arm64 ;;
     *)    wk_arch=x86 ;;
 esac
-tj_do=30; [ $wk_arch = arm64 ] && tj_do=5
+tj_do=43; [ $wk_arch = arm64 ] && tj_do=7
 tj_push2=5; [ $wk_arch = arm64 ] && tj_push2=1
 tj_pre=': p [ ] 1 drop ; : r r> drop ; : q r ; defer d '\'' p is d
 : iv [ ] invert ; : du [ ] dup ; : mi [ ] 1- ; : dr [ ] drop ;
@@ -13905,8 +13905,8 @@ lsz 'v i cells + 2!'  35 32
 lsz 'i cells +'     14 16
 lsz 'i 1+ ='        22 20
 lsz 'i i !'          8  8
-lsz 'i v !'         11 12
-lsz 'i to u'        11 12
+lsz 'i v !'         11 16        # one more in front of the loop, and one less in it
+lsz 'i to u'        11 16
 lsz 'i +'           10 12
 lsz 'i -'           10 12
 lsz 'i and'         10 12
@@ -14088,6 +14088,163 @@ wt "a call that until falls to"           ': t begin 1- pa dup 0= until pb ; : u
 tb "a comparison and until, between unloop and exit"  ': t 3 0 do begin unloop 1 < until exit loop ;'  n
 
 # =========================================================================
+section "Loops With Known Bounds"
+# =========================================================================
+# With two bounds that are known while compiling there is no compare in front of a loop: it
+# runs, or a jump goes past it (docs/Compiler.md, "The Bounds of a Loop"). What a loop does is
+# what it does with bounds from the stack, so each is compared with that too.
+kb() {  # <name> <limit> <start> <the rest of the loop> <what it prints>
+    wx "known bounds: $1" ": a $2 $3 do $4 ; : b $2 $3 ?do $4 ; : c do $4 ; a .\" / \" b .\" / \" $2 $3 c .\" / \" depth ."  "$5 / $5 / $5 / 0"
+}
+kb "up"                         3 0 'i . loop'                        "0 1 2"
+kb "one round"                  1 0 'i . loop'                        "0"
+kb "negative ones"              -3 -5 'i . loop'                      "-5 -4"
+kb "a step down"                3 7 'i . -1 +loop'                    "7 6 5 4 3"
+kb "a step down that goes past" 0 5 'i . -2 +loop'                    "5 3 1"
+kb "a step up that goes past"   5 0 'i . 2 +loop'                     "0 2 4"
+kb "up to the end of the range" 9223372036854775807 9223372036854775805 'i . loop'  "9223372036854775805 9223372036854775806"
+kb "over the end of the range"  -9223372036854775807 9223372036854775806 'i . loop'  "9223372036854775806 9223372036854775807 -9223372036854775808"
+kb "from the start of the range" -9223372036854775806 -9223372036854775808 'i . loop'  "-9223372036854775808 -9223372036854775807"
+kb "down over the start of the range" 9223372036854775807 -9223372036854775807 'i . -1 +loop'  "-9223372036854775807 -9223372036854775808 9223372036854775807"
+kb "a limit of the smallest number" -9223372036854775808 9223372036854775806 'i . loop'  "9223372036854775806 9223372036854775807"
+kb "a limit below the start goes round the range" 0 5 'i . i 7 = if leave then loop'  "5 6 7"
+kb "wide ones"                  5000000003 5000000001 'i . loop'      "5000000001 5000000002"
+kb "one wide and one not"       5000000000 -3 'i . 2500000002 +loop'  "-3 2499999999"
+kb "leave"                      10 0 'i . i 2 = if leave then loop 99 .'  "0 1 2 99"
+kb "a step from the stack"      10 0 'i . i 1+ +loop'                 "0 1 3 7"
+kb "nested, with j"             2 0 '12 10 do j . i . loop loop'      "0 10 0 11 1 10 1 11"
+kb "nested, with none inside"   2 0 '7 7 do 1 . loop i . loop'        "0 1"
+kb "nested, with none outside"  2 2 '7 0 do 1 . loop i . loop 5 .'    "5"
+wx "known bounds: one of the two is not known"  ': a 5 swap do i . loop ; : b 3 do i . loop ; : c dup 1+ 3 swap do i . loop ; 2 a 6 b 0 c depth .'  "2 3 4 3 4 5 1 2 1"
+wx "known bounds: equal ones run nothing"  ': a 5 5 do 1 . loop 7 . ; : b 0 0 ?do 1 . loop 7 . ; : c -9223372036854775808 dup do 1 . loop 7 . ;
+: d 5 5 do 1 . -1 +loop 7 . ; : e 5 5 do 0 @ leave loop 7 . ; a b c d e depth .'  "7 7 7 7 7 0"
+wx "known bounds: equal ones, with a way out inside"  ': a 5 5 do unloop exit loop 7 . ; : b {: x :} 5 5 do unloop x exit loop x 1+ ; a 3 b . depth .'  "7 4 0"
+wx "known bounds: with items under them"  ': a dup 1+ 3 0 do i + loop ; : b 2dup + 5 5 do 1+ loop ; : c 2 * 3 0 do 1+ swap 1+ swap loop ; 7 a . . 1 2 b . . . 5 6 c . . depth .'  "11 7 3 2 1 15 8 0"
+wx "known bounds: unloop and exit"  ': a 9 0 do i 3 = if i unloop exit then loop 77 ; : b 3 0 do 4 0 do i j + 4 = if j i unloop unloop exit then loop loop 88 ; a . b . . depth .'  "3 3 1 0"
+wx "known bounds: in a word with locals"  ': a {: x y :} 3 0 do x i + . y . loop x y ; : b {: x | s :} 4 0 do 2 0 do s j i + x * + to s loop loop s ; 5 6 a . . 10 b . depth .'  "5 6 6 6 7 6 6 5 160 0"
+wx "known bounds: a call and an exit in a word with locals"  ': f [ ] 1+ ; : a {: x :} 5 0 do x f to x i 2 = if x unloop exit then loop 99 ; 1 a . depth .'  "4 0"
+wx "known bounds: with >r held, and under it"  ': a >r 3 0 do i . loop r> . ; : b 3 0 do i >r 2 0 do i . loop r> . loop ; : c {: x :} 8 >r 2 0 do x . i . loop r> . x . ; 5 a b 4 c depth .'  "0 1 2 5 0 1 0 0 1 1 0 1 2 4 0 4 1 8 4 0"
+wx "known bounds: r> of what is outside the loop is refused in a word with locals"  ': t {: x :} 5 >r 3 0 do r> drop loop ;'  "nothing of this word's own on the return stack (it has locals): r>"
+wx "known bounds: something left in the loop is refused in a word with locals"  ': t {: x :} 3 0 do x >r loop ;'  "paths meet with unequal return stacks (this word has locals): loop"
+wx "known bounds: something left behind the loop is refused in a word with locals"  ': t {: x :} x >r 3 0 do loop ;'  "something left on the return stack (this word has locals): ;"
+wx "known bounds: r> behind the loop"  ': t {: x :} x >r 3 0 do unloop r> exit loop r> 1+ ; 5 t . depth .'  "5 0"
+wx "known bounds: from addresses and constants"  'create a 1 , 2 , 3 , 4 , here constant end 2 constant two
+: t a 4 cells + a do i @ . cell +loop ; : u end a do i @ . two cells +loop ; : v a a 3 cells + do i @ . -1 cells +loop ; t u end end = . v'  "1 2 3 4 1 3 -1 4 3 2 1"
+wx "known bounds: a loop that is run by a program"  ': m postpone do ; immediate : t 3 0 m i . loop ; : u 3 0 [ ] do i . loop ; t u'  "0 1 2 0 1 2"
+wx "known bounds: what is known of the stack is not, behind the loop"  ': t dup drop 3 0 do 5 leave loop ; t'  "stack underflow"
+wx "known bounds: a call last in a word, behind the loop"  ': p 65 emit ; : t 2 0 do i . loop p ; : u 2 2 do i . loop p ; t u'  "0 1 AA"
+wx "known bounds: a fault in the loop"  'variable v : t 3 0 do i v ! i 1 = if 0 @ then loop ; t
+v @ . depth . 1 2 + .'  "invalid memory address 1 0 3"
+wx "known bounds: a throw in the loop, caught"  ": f 7 throw ; : t 3 0 do i . i 1 = if f then loop ; ' t constant x : u 5 0 do x catch . loop ; u depth ."  "0 1 7 0 1 7 0 1 7 0 1 7 0 1 7 0"
+wx "known bounds: Ctrl-C in a loop, caught"  ': t 9 0 do 4 0 do i 2 = if -28 throw then loop loop ; : u [ '"'"' t ] literal catch . 3 0 do i . loop ; u depth .'  "-28 0 1 2 0"
+# =========================================================================
+section "?dup In Front Of a Test"
+# =========================================================================
+# `?dup if` compiles one test. The item is dropped on the way where it is 0, and so there
+# is a known number of items on each (docs/Compiler.md, "?dup and a Test"). Each phrase runs
+# with 0 and with others, over two more items, and is compared with a word that calls ?dup.
+qd() {  # <name> <phrase, with ?dup> [<lines to run first>]
+    wx "?dup: $1" ": q? [ ] ?dup ; variable v variable w 5 value u
+$3
+: x $2 ; : y ${2//\?dup/q?} ;
+variable a 64 allot : kept ( .. -- ) depth dup a ! 0 ?do a i 1+ cells + ! loop v @ a 56 + ! ;
+variable b 64 allot : same? depth a @ = a @ 0 ?do swap a i 1+ cells + @ = and loop v @ a 56 + @ = and ;
+: go ( x -- f ) >r 0 v ! 70 80 r@ y kept 0 v ! 70 80 r> x same? ;
+0 go . 1 go . -1 go . 4294967296 go . -9223372036854775808 go . 3 go . depth ."  "-1 -1 -1 -1 -1 -1 0"
+}
+qd "if"                       '?dup if 1+ else 3 then'
+qd "if, with no else"         '?dup if v ! then'
+qd "0= if"                    '?dup 0= if 3 else 1+ then'
+qd "0= if, with no else"      '?dup 0= if 3 then'
+qd "0= if, that needs what is under it"  '?dup 0= if swap 1+ swap then'
+qd "0= 0= if"                 '?dup 0= 0= if 1+ else 3 then'
+qd "0<> if"                   '?dup 0<> if 1+ else 3 then'
+qd "0= and a [ ]"             '?dup 0= [ ] if 3 then'
+qd "[ ] and if"               '?dup [ ] if 1+ else 3 then'
+qd "of a sum"                 '1+ 1- ?dup if 2* else swap then'
+qd "with others that wait"    '5 swap 6 rot ?dup if + else 9 then'
+qd "with others that wait, 0= if"  '5 swap 6 rot ?dup 0= if 9 then + -'
+qd "behind a load"            'w ! w @ ?dup if 1+ else 3 then'
+qd "behind a comparison"      '3 = ?dup if 1+ else 3 then'
+qd "behind dup"               'dup ?dup if drop else 4 + then'
+qd "behind ?dup"              '?dup ?dup if drop else 5 then'
+qd "?dup 0= and ?dup"         '?dup 0= ?dup if drop 1 then'
+qd "in front of a call"       '?dup u drop'
+qd "at the end"               '?dup'
+qd "0= at the end"            '?dup 0='
+qd "in front of exit"         '?dup exit'
+qd "if exit then"             '?dup if exit then 8'
+qd "0= if exit then"          '?dup 0= if exit then 8'
+qd "if, with an if in it"     '?dup if dup 3 = if 1+ then else 3 then'
+qd "with an item held"        '>r 5 r@ ?dup if r> + else r> then'
+qd "that is on the return stack"  '>r r@ ?dup 0= if 3 then r> +'
+qd "with a call in both ways" '?dup if c else 8 c then'  ': c [ ] 1+ ;'
+qd "in a loop"                '3 0 do ?dup if 1- else 5 then loop'
+qd "in a loop, last"          'drop 0 3 0 do i ?dup if + then loop'
+qd "+loop behind it"          'drop 1 9 0 do 2 ?dup drop +loop'
+qd "+loop on one way"         'drop 1 9 0 do i ?dup 0= if 3 then +loop'
+qd "?dup loop"                'drop 1 3 0 do 1- ?dup drop 1 loop'
+qd "in a loop from an index"  'drop 4 0 do i 2 = ?dup if v +! then loop'
+qd "while"                    '7 and begin ?dup while 1- 1 v +! repeat'
+qd "while, 0="                '7 and begin 1- 7 and ?dup 0= while 7 repeat'
+qd "until"                    'drop 0 v ! begin 1 v +! v @ 4 and ?dup until'
+qd "until, 0="                '7 and 1+ begin 1- 1 v +! ?dup 0= until'
+qd "while, with another"      '7 and begin ?dup while dup 3 = if 1- then 1- dup 5 < while 1 v +! repeat 8 then'
+qd "of a number"              '5 ?dup if 1+ then 0 ?dup if 1+ then v ?dup drop drop + +'
+qd "in a case"                'case ?dup 1 of 5 endof 3 of 6 endof 7 swap endcase'
+qd "a program between"        '?dup m if 1+ else 3 then'  ': m ; immediate'
+qd "a program between, behind 0="  '?dup 0= m if 3 then'  ': m ; immediate'
+qd "a comment between"        '?dup ( so ) if 1+ else 3 then'
+qd "the end of a line between"  '?dup
+if 1+ else 3 then'
+wx "?dup: in a short word"    ': z ?dup ; : nz ?dup 0= ; : t z if 1+ else 3 then nz if 6 then ; 0 t . -1 t . 4 t . depth .'  "3 6 5 0"
+wx "?dup: run by a program, with if and by itself"  ': m postpone ?dup postpone if ; immediate : n postpone ?dup ; immediate
+: t m 1+ else 3 then ; : u n if 1+ else 3 then ; : v n 0= if 4 then ; 0 t . 5 t . 0 u . 5 u . 0 v . 5 v . depth .'  "3 6 3 6 4 5 0"
+wx "?dup: in a word with locals"  ': t {: a b | c :} a ?dup if to c else 9 to c then b ?dup 0= if a then c ; 0 0 t . . 5 0 t . . 0 7 t . . 3 4 t . . depth .'  "9 0 5 5 9 7 3 4 0"
+wx "?dup: in a word with locals and a loop"  ': t {: a :} 0 4 0 do i ?dup if a * + then loop a 0 do i ?dup 0= if 100 then a + to a loop a ; 3 t . . depth .'  "106 18 0"
+wx "?dup: a way out with locals and with an item held"  ': t {: a :} a >r a ?dup if r> drop exit then r> 1- ; 4 t . 0 t . depth .'  "4 -1 0"
+wx "?dup: a word that leaves an item on the return stack on one way is refused"  ': t {: a :} a ?dup if >r then ;'  "paths meet with unequal return stacks (this word has locals): then"
+wx "?dup: last calls behind it"  ': p 65 emit ; : t ?dup if . p else p then ; : u ?dup 0= if p exit then . ; 0 t 5 t 0 u 6 u depth .'  "A5 AA6 0"
+wx "?dup: a definition that is given up behind it"  ': bad ?dup nosuchword
+: t if 1 . else 2 . then ; 0 t 1 t : bad ?dup 0= nosuchword
+0 t : u if 3 . then ; 1 u depth .'  "? nosuchword 2 1 ? nosuchword 2 3 0"
+wx "?dup: something thrown and caught in a definition behind it"  ": f 7 throw ; : t ?dup [ ' f catch drop ] if 1 . else 2 . then ; 0 t 5 t . depth ."  "2 1 5 0"
+# --- too few items ---
+wx "?dup: with nothing there"  'variable v : a 1 v ! ?dup if 2 v ! then ; : b 3 v ! ?dup 0= if 4 v ! then ; : c 5 v ! ?dup 6 v ! ; : d 7 v ! begin ?dup until ;
+a
+v @ . depth .
+b
+v @ . depth .
+c
+v @ . depth .
+d
+v @ . depth .'  "stack underflow 1 0 stack underflow 3 0 stack underflow 5 0 stack underflow 7 0"
+wx "?dup: with nothing under it"  'variable v : a ?dup if drop then 1 v ! drop ; : b ?dup 0= if 2 v ! drop then ; : c ?dup if 3 v ! 2drop then ; 0 a
+v @ . depth .
+0 b
+v @ . depth .
+5 c
+v @ . depth .
+0 b
+v @ .'  "stack underflow 1 0 stack underflow 2 0 stack underflow 3 0 stack underflow 2"
+wx "?dup: on the way that dropped it, what is known is one less"  ': a dup drop ?dup if drop else drop 9 . then ; 0 a
+5 a depth . : b dup drop ?dup 0= if drop 8 . then ; 0 b
+depth .'  "stack underflow 0 stack underflow 0"
+wx "?dup: with one too few for a word that reads none of them"  'variable v : a ?dup if nip 1 v ! then ; : b ?dup nip 2 v ! ; : c ?dup 0= if else nip 3 v ! then ; : d ?dup 0= if nip 4 v ! then ; 5 a
+v @ . 0 b
+v @ . 5 c
+v @ . 9 0 d
+v @ .'  "stack underflow 0 stack underflow 0 stack underflow 0 stack underflow 0"
+wx "?dup: last in a loop"     ': t 3 0 do 1+ ?dup loop ; : u 3 0 do 1+ ?dup 0= loop ; : w 3 0 do 1+ ?dup +loop ; 5 t . . . . -1 t . . . -2 u . . . . 4 w . depth .'  "8 8 7 6 2 2 1 0 1 1 -1 5 0"
+wx "?dup: last in a loop, with a local in it"  ': t {: a :} 3 0 do a 1+ to a ?dup loop a ; : u {: a :} 3 0 do a 1+ to a ?dup 0= loop a ; 5 1 t . . . . . 0 1 t . . 7 1 u . . . . depth .'  "4 5 5 5 5 4 0 4 0 -1 7 0"
+wx "?dup: a bad address in front of it"  ': t 0 @ ?dup if 1 . then ; t
+: u 0 @ ?dup 0= if 1 . then ; u
+depth .'  "invalid memory address invalid memory address 0"
+wx "?dup: a full stack"  ': f begin 1 again ; : t begin 1 ?dup [ ] again ; f
+t
+depth .'  "stack overflow stack overflow 0"
+
+# =========================================================================
 section "Compare And Branch: What Gets Compiled"
 # =========================================================================
 # The bytes, in hexadecimal, since a compare and branch on two stack items takes
@@ -14160,6 +14317,53 @@ wsz '5 < depth'                 22 12
 wsz '0= if depth then'          21 16
 wsz '0= if depth exit then depth'  25 20
 wsz '5 < if depth else depth then'  32 24
+
+# --- ?dup and a test ---
+wcode '?dup if then' \
+    "498b07 4d85f6 750c 4d8b37 4983c708 e900000000" \
+    "f940027f b5000074 f8408674 14000001"
+wcode '?dup 0= if then' \
+    "498b07 4d85f6 0f8507000000 4d8b37 4983c708" \
+    "f940027f b5000054 f8408674"
+wcode '?dup 0= if 3 then' \
+    "498b07 4d85f6 0f8506000000 41be03000000" \
+    "f940027f b5000054 d2800074"
+wcode 'begin ?dup until' \
+    "498b07 4d85f6 750c 4d8b37 4983c708 e9ecffffff" \
+    "f940027f b5000074 f8408674 17fffffd"
+wcode 'begin ?dup 0= until' \
+    "498b07 4d85f6 0f85f4ffffff 4d8b37 4983c708" \
+    "f940027f b5fffff4 f8408674"
+# Known to be there: no probe. And by itself it is laid down where it is.
+wcode 'dup drop ?dup if then' \
+    "498b07 4d85f6 750c 4d8b37 4983c708 e900000000" \
+    "f940027f b5000074 f8408674 14000001"
+wcode '?dup' \
+    "498b07 4d85f6 7407 4983ef08 4d8937" \
+    "f940027f b4000054 f81f8e74"
+wcode '1+ ?dup 1+' \
+    "498b07 4983c601 4d85f6 7407 4983ef08 4d8937 4983c601" \
+    "f940027f 91000694 b4000054 f81f8e74 91000694"
+# --- a loop with known bounds ---
+# The two registers get what the code for any bounds would work out: limit-2^63 and the start
+# less that. ARM64 makes the first and subtracts it.
+wcode '10 0 do loop' \
+    "55 53 48bd0a00000000000080 48bbf6ffffffffffff7f 4883c301 0f81f6ffffff 5b 5d" \
+    "a9bf73fb d280015c f2f0001c cb1c03fb b100077b 54ffffe7 a8c173fb"
+wcode '3 7 do -1 +loop' \
+    "55 53 48bd0300000000000080 48bb0400000000000080 4883c3ff 0f81f6ffffff 5b 5d" \
+    "a9bf73fb d280007c f2f0001c d28000ea cb1c015b f100077b 54ffffe7 a8c173fb"
+wcode '-9223372036854775808 5 do loop' \
+    "55 53 bd00000000 bb05000000 4883c301 0f81f6ffffff 5b 5d" \
+    "a9bf73fb d280001c d28000aa cb1c015b b100077b 54ffffe7 a8c173fb"
+# With no round there is a jump, and a loop that nothing gets to.
+wcode '5 5 do loop' \
+    "e922000000 55 53 48bd0500000000000080 48bb0000000000000080 4883c301 0f81f6ffffff 5b 5d" \
+    "14000009 a9bf73fb d28000bc f2f0001c d28000aa cb1c015b b100077b 54ffffe7 a8c173fb"
+wcode 'dup 1+ 3 0 do + dup loop' \
+    "498b07 4983ef08 4d8937 4983c601 55 53 48bd0300000000000080 48bbfdffffffffffff7f
+     498b37 4c03f6 498bf6 4883c301 0f81f0ffffff 498937 5b 5d" \
+    "f940027f f81f8e74 91000694 a9bf73fb d280007c f2f0001c cb1c03fb f9400261 8b140034 aa1403e1 b100077b 54ffffa7 f9000261 a8c173fb"
 
 # =========================================================================
 section "Copied Primitives: Results"
@@ -14391,7 +14595,7 @@ if [ $ck_status = 3 ]; then
     ck_status=0; ck_out=$(sed '/^not disassembled/d' <<< "$ck_out")
 fi
 hw_check "the primitives that can be copied are marked, the same on both architectures" \
-    "$ck_status ${ck_out%%:*}"  "0 64 may be copied"
+    "$ck_status ${ck_out%%:*}"  "0 65 may be copied"
 
 # =========================================================================
 section "Probes: Results"
@@ -14586,8 +14790,8 @@ stx "four of them, and a 2@ from an address that is there twice"  'create tb 1 ,
 : t over tb @ >r tb 8 + @ >r tb 16 + @ >r tb 24 + @ >r 2@ r> r> r> r> ; tb 48 + 100 t . . . . . . . tb - . depth .'  "1 2 3 4 7 8 100 48 0"
 stx "a number of each width, and an address"  ': t 5000000000 >r -5 >r 3000000000 >r v >r [ ] r> @ . r> . r> . r> . ; t'  "40 3000000000 -5 5000000000"
 # J adds up the two cells on top of the return stack, whatever they are. On ARM64 one that
-# >R pushes takes two, and nothing is written to the second: there what J reads for two items
-# is compared.
+# >R pushes takes two, and the second is a 0.
+[ $wk_arch = arm64 ] && stx "what j reads is the last item"  ': a 7 >r [ ] 9 >r j r> drop r> drop ; : b 7 >r 9 >r j r> drop r> drop ; a . b .'  "9 9"
 [ $wk_arch = x86 ] && stx "what j reads is as before"  ': a 7 >r [ ] 9 >r j r> drop r> drop ; : b 7 >r 9 >r j r> drop r> drop ;
 : c 3 1 do 2 0 do i 100 + >r j r> drop 9223372036854775807 + . loop loop ; a . b . c'  "16 16 97 98 98 99"
 [ $wk_arch = arm64 ] && stx "what j reads is what >r took last"  ': t 0 2 0 do i 5 + >r i 100 * >r j r> r> 2drop swap - loop ; t .'  "100"
@@ -14746,13 +14950,13 @@ wcode '>r over @ over @ * r> + >r swap cell+ swap 800 + r>' \
     "f9400261 f9400a7f f9400662 f9400043 f9400024 9b047c63 8b140074 910c8029 f9000269 91002049 f9000669"
 wcode '>r' \
     "4156 4d8b37 4983c708" \
-    "f81f0ff4 f8408674"
+    "a9bf7ff4 f8408674"
 wcode '>r exit' \
     "4156 4d8b37 4983c708 c3" \
-    "f81f0ff4 f8408674 a8c17bfd d65f03c0"
+    "a9bf7ff4 f8408674 a8c17bfd d65f03c0"
 wcode 'swap >r + r@ [ ] r>' \
     "498b4708 498b4710 4d037708 41ff37 4d897708 4d8b37 4983c708 4983ef08 4d8937 415e" \
-    "f940067f f9400a7f f9400661 8b140034 f9400269 f81f0fe9 f9000674 f8408674 f81f8e74 f84107f4"
+    "f940067f f9400a7f f9400661 8b140034 f9400269 a9bf7fe9 f9000674 f8408674 f81f8e74 f84107f4"
 # PICK takes the item from where it is, and a shift or a MIN has it for an operand.
 wcode '3 pick +' \
     "498b4718 4d037710" \
@@ -15031,8 +15235,8 @@ if command -v $lb_objdump >/dev/null 2>&1; then
     lb_same "[ ] at the end"           '{: a b c :} a b + b c + * [ ]'            "17 0"  "16 0"
     lb_same "+to"                      '{: a :} a 1+ +to a a'                     "19 0"  "18 0"
     lb_same "an if"                    '{: a :} a if 5 to a then a'               "14 0"  "15 0"
-    lb_same "a loop"                   '{: a :} 0 5 0 do a + loop'                "22 0"  "19 0"
-    lb_same "a loop with to in it"     '{: a :} 0 5 0 do a + dup to a loop a'     "27 0"  "23 0"
+    lb_same "a loop"                   '{: a :} 0 5 0 do a + loop'                "16 0"  "17 0"
+    lb_same "a loop with to in it"     '{: a :} 0 5 0 do a + dup to a loop a'     "21 0"  "21 0"
     lb_same "a word that is copied"    '{: a b c :} a b / c +'                    "18 0"  "16 0"
     lb_same "nine locals"              '{: | a b c d e f g h k :} 9 to k k'       "16 0"  "14 0"
 fi
@@ -15062,6 +15266,26 @@ section "Items Carried Round a Loop"
 wca() { wx "carried: $1" "variable v variable w 9 w ! 5 value u : called 1 drop ; : m ; immediate
 create a 11 , 22 , 33 , 44 , 55 ,
 $2"  "$3"; }
+wca "an array and its sum"           ': t 0 5 0 do a i cells + @ + loop ; t .'                     "165"
+wca "an array that is changed"       ': t 5 0 do a i cells + @ i + a i cells + ! loop ; t a @ . a 32 + @ .'  "11 59"
+wca "an array, with +!"              ': t 5 0 do i a i cells + +! loop ; t a @ . a 32 + @ .'       "11 59"
+wca "an array, a byte at a time"     ': t 0 40 0 do a i + c@ + loop ; t . : u 40 0 do i a i + c! loop ; u a c@ . a 39 + c@ .'  "165 0 39"
+wca "addresses that are not aligned" ': t 5 0 do i a 1+ i 2* + w! loop ; t a c@ . a 1+ w@ . a 9 + w@ . : u 0 3 0 do a 9 + w@ + loop ; u .'  "11 0 4 12"
+wca "two cells at an address"        ': t 0 3 0 do a 2@ + + 1 2 a 2! loop ; t . a 2@ . .'           "39 2 1"
+wca "a variable and a value"         ': t 5 0 do i v +! v @ to u loop ; t v @ . u .'                 "10 10"
+wca "five addresses"                 ': t 0 3 0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + loop ; t .'  "495"
+wca "seven addresses"                ': t 0 3 0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + w @ + v @ - 1 v +! loop ; t . v @ .'  "519 3"
+wca "ten addresses"                  'create b 100 allot : t 3 0 do b b 8 + b 16 + b 24 + b 32 + ! ! drop b 40 + b 48 + b 56 + b 64 + ! ! v w ! loop ;
+: x b - . ; t b 32 + @ x b 16 + @ x b 64 + @ x b 48 + @ x w @ v - .'                              "24 8 56 40 0"
+wca "an address that stays on the stack" ': t 7 3 0 do drop a loop ; t a - . : u 3 0 do nip a swap loop ; 5 6 u . a - .'  "0 6 0"
+wca "an address that is changed"     ': t 0 3 0 do a cell+ i + a - + loop ; t .'                    "27"
+wca "addresses, and items for all registers"  ': t 3 0 do >r >r 1+ swap 1+ swap r> 1+ r> a @ + v @ + u + 1 v +! loop ; 1 2 3 4 t .s'  "<4> 4 5 6 55"
+wca "addresses, and locals"          ': t 0 0 {: p q :} 5 0 do a i cells + @ p + to p p q + to q p v ! loop p q v @ ; t . . .'  "165 385 165"
+wca "an address behind the loop, and two loops"  ': t 0 5 0 do a i cells + @ + loop a @ + 5 0 do a i cells + @ - loop a @ + v @ + ; t .'  "22"
+wca "a loop in a loop, with one array"  ': t 0 3 0 do 5 0 do a i cells + @ + loop a @ + loop ; t .'  "528"
+wca "an address that is a number"    'v constant k : t 0 3 0 do 1 k +! k @ + loop ; t .'             "6"
+wca "a step that is an address"      ': t 0 a 1+ 0 do i + a +loop ; t a = .'                         "-1"
+wca "a loop that goes no further, and the next word"  ': t 0 3 0 do a i cells + @ + loop dup if drop 1 then ; : x a @ ; t . x .'  "1 11"
 wca "one below the top"              ': t 5 0 do swap 1+ swap loop ; 10 20 t . .'                "20 15"
 wca "two that change places"         ': t 5 0 do swap loop ; : u 4 0 do swap loop ; 1 2 t . . 1 2 u . .'  "1 2 2 1"
 wca "three in a circle"              ': t 0 do rot loop ; 1 2 3 1 t . . . 1 2 3 2 t . . . 1 2 3 3 t . . .'  "1 3 2 2 1 3 3 2 1"
@@ -15160,6 +15384,8 @@ wcf "a bad address comes first"      ': t 3 0 do 0 @ drop swap 1+ swap loop ; 1 
 wcf "a bad address comes last"       ': t 3 0 do swap 1+ swap 0 @ drop loop ; 1 t'                "stack underflow 0 0 0 0"
 wcf "a load of a variable comes first" ': t 3 0 do v @ drop swap 1+ swap loop ; 1 t'              "stack underflow 0 0 0 0"
 wcf "a bad store in a later round"   ': t 3 0 do swap 1+ swap 1 v +! i 2 = 0= a and c@ drop loop ; 5 6 t'  "invalid memory address 0 3 0 0"
+wcf "a bad address behind that of a variable"  ': t 3 0 do 1 v +! a i cells + @ i 1 = and @ drop loop ; t'  "invalid memory address 0 1 0 0"
+wcf "one too few, with an array in it"  ': t 3 0 do a i cells + @ xor v ! loop ; 1 t'            "stack underflow 0 1 0 0"
 wcf "no round at all"                ': t 3 3 do swap 1+ swap dup +loop ; t : u ?do rot 1+ -rot loop ; 4 4 u'  "0 0 0 0"
 wcf "just enough"                    ': t 3 0 do 7 v ! swap 1+ swap loop ; 1 2 t . w !'           "2 0 7 4 0"
 wcf "in a comparison"                ': t 3 0 do 7 v ! < 1 swap loop ; 1 t'                       "stack underflow 0 7 0 0"
@@ -15171,7 +15397,7 @@ wcr_round=': round (code-here) 6 - swap ?do i w@ $810F = if i 2 + l@ $FFFFFFFF x
 if 5 rshift $7FFFF and $80000 swap - 1+ . else drop then 4 +loop ;'
 wcr() {  # <body> <x86-64 bytes> <ARM64 instructions>
     local want="$2"; [ $wk_arch = arm64 ] && want="$3"
-    wx "carried, a round of: $1" "true (optimize) ! variable v variable w 5 value u : foo [ ] ; : m ; immediate : md postpone do ; immediate
+    wx "carried, a round of: $1" "true (optimize) ! variable v variable w create a 64 allot 5 value u : foo [ ] ; : m ; immediate : md postpone do ; immediate
 $wcr_round
 : t $1 ; ' t round"  "$want"; }
 # The inner loop of the sieve, with the probe and without, and the one of a matrix product.
@@ -15186,11 +15412,11 @@ wcode '2dup do 0 i c! dup +loop' \
     "f940067f f9400261 aa1403e2 eb01005f 54000100 a9bf73fb d241003c cb1c005b
      383c6b7f ab14037b 54ffffc7 a8c173fb"
 wcode '3 0 do >r over @ over @ * r> + >r swap cell+ swap 800 + r> loop' \
-    "ba03000000 b800000000 483bd0 0f8446000000 55 53 488bea 480fbafd3f 488bd8 4829eb
+    "55 53 48bd0300000000000080 48bbfdffffffffffff7f
      498b4710 498b7708 498b3f
      4c8b06 4c8b0f 4d0fafc1 4d03f0 4883c608 4881c720030000 4883c301 0f81deffffff
      49897708 49893f 5b 5d" \
-    "d280006b eb0b03ff 54000200 a9bf73fb d241017c cb1c03fb f9400a7f a9400662
+    "a9bf73fb d280007c f2f0001c cb1c03fb f9400a7f a9400662
      f9400023 f9400044 9b047c63 8b140074 91002021 910c8042 b100077b 54ffff27
      a9000662 a8c173fb"
 # A circle, by way of RDX or X12.
@@ -15206,14 +15432,36 @@ wcr '0 do nip i swap loop'                              8       3
 wcr '0 do swap 1+ swap >r r@ r> drop loop'              8       3
 wcr '0 do 4 pick + 5 pick xor swap 1+ swap loop'        14      5
 # The items that drop and >r may find missing are in the queue from the start.
-wcr '0 do swap 1+ swap 7 v ! 2drop drop 1 2 3 loop'     35      9
-wcr '0 do swap 1+ swap 7 v ! 2drop >r r> 1 2 loop'      30      8
+wcr '0 do swap 1+ swap 7 v ! 2drop drop 1 2 3 loop'     35      8
+wcr '0 do swap 1+ swap 7 v ! 2drop >r r> 1 2 loop'      30      7
 wcr '0 do i 1+ +loop'                                   8       4
 wcr '0 do dup 2* swap +loop'                            15      5
-wcr '0 do w @ +loop'                                    10      4
-wcr '0 do v @ + swap 1+ swap loop'                      18      6      # that cannot fault
-wcr '0 do swap 1+ swap u + to u 1 loop'                 31      9
-wcr '2over 2over 0 do 7 v ! swap 1+ swap loop'          19      6      # known in front of the loop
+wcr '0 do w @ +loop'                                    10      3
+wcr '0 do v @ + swap 1+ swap loop'                      18      5      # that cannot fault
+wcr '0 do swap 1+ swap u + to u 1 loop'                 31      7
+wcr '2over 2over 0 do 7 v ! swap 1+ swap loop'          19      5      # known in front of the loop
+# On ARM64 an address is made in front of the loop. There are five at most, and fewer if the
+# items take the registers: then those stay that take the most instructions in a round.
+wcr '0 do a i cells + @ + loop'                                        22      6
+wcr '0 do a i cells + @ i a + c! loop'                                 24      6
+wcr '0 do 1 a i cells + +! loop'                                       17      7
+wcr '0 do i v +! loop'                                                 15      6
+wcr '0 do a 1+ @ + loop'                                               14      4
+wcr '0 do a i 3 + cells + @ + loop'                                    22      6
+wcr '0 do a i + @ + loop'                                              18      6
+wcr '0 do a i cells + 1+ c@ + loop'                                    22      7
+wcr '0 do a 2@ + + loop'                                               24      5
+wcr '0 do dup a + drop a xor loop'                                     11      4
+wcr '0 do a a 8 + a 16 + a 24 + a 32 + ! ! drop loop'                  26      4
+wcr '0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + loop'       89      17
+wcr '0 do a @ a 8 + @ a 16 + @ a 24 + @ a 32 + @ + + + + + v @ + loop' 99      20
+wcr '0 do v @ a @ + a @ + a 8 + @ + a 16 + @ + a 24 + @ + a 32 + @ + + loop' 74      19
+wcr '0 do swap a @ + swap over + 2 pick + v @ + 3 pick + loop'         33      10
+wcr '0 do >r >r 1+ swap 1+ swap r> r> a @ + v @ + loop'                32      9
+wcr '0 do >r >r 1+ swap 1+ swap r> 1+ r> a @ + v @ + u + loop'         46      13
+wcr '0 do v w ! a a 8 + ! a 16 + a 24 + ! a 32 + a 40 + ! loop'          48      9
+wcr '0 do drop a loop'                                                 10      3
+wcr '0 do 1073741824 @ + loop'                                         17      5
 # These are as they were.
 wcr '0 do 7 v ! swap 1+ swap loop'                      29      9
 wcr '0 do 0 @ + swap 1+ swap loop'                      31      10
@@ -15233,7 +15481,7 @@ wcr '0 do foo swap 1+ swap loop'                        23      7
 wcr '0 do 2r@ i 1+ +loop'                               42      10
 wcr '0 do 2>r 2r> swap 1+ swap loop'                    41      13
 wcr '0 do swap 1+ dup >r swap loop'                     23      8
-wcr '0 do 7 v ! drop 5 loop'                            24      7
+wcr '0 do 7 v ! drop 5 loop'                            24      6
 wcr '0 do swap 1+ swap 1 loop'                          32      8
 wcr '0 do swap 1+ swap drop loop'                       19      5
 wcr '0 do
@@ -15427,7 +15675,7 @@ if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "a sum"  '0 {: n acc :} n 0 do i i * acc + to acc loop acc'  1 "add mul add adds b.vc" 0 1
     lc_round "two that are only read"  '{: a b :} 0 5 0 do a + b xor loop'  2 "add eor adds b.vc" 0 0
     lc_round "one that is only written"  '{: | a :} 5 0 do i to a loop a'  0 "add adds b.vc" 0 1 0,0+1
-    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "adrp ldr-mem mov adds b.vc" 0 2
+    lc_round "two that are only written, from one item"  '{: | a b :} 5 0 do v @ dup to a to b loop a b'  0 "ldr-mem mov adds b.vc" 0 2
     lc_round "one that is written before it is read"  '{: | a s :} 5 0 do i 3 * to a a a * s + to s loop a s'  1 "mov add mul mul add adds b.vc" 0 2
     lc_round "fibonacci"  '{: n | a b :} n 0 do a b dup to a + to b loop a'  2 "add mov mov adds b.vc" 0 2 0,1+1
     lc_round "a step from one"  '{: a c :} 0 9 0 do a + c +loop'  2 "add adds b.vc" 0 0
@@ -15461,7 +15709,7 @@ if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     lc_round "eight that are only written, behind a loop with eight in registers"  '{: a b c d e f g h :} 3 0 do a b to b to a c d to d to c e f to f to e g h to h to g loop 5 0 do i to a i to b i 1+ to c i 2* to d i to e 7 to f i to g i to h loop a'  0 "add add mov add add lsl add add add add adds b.vc" 0 8
     lc_round "eight, and a cell that has a register too"  '{: a b c d e f g h :} 1 2 5 0 do b a to a to b to a to b b a c d to c to d e f to e to f g h to g to h loop + a'  4 "ldr-mem ldr-mem stp-mem ldr-mem ldr-mem stp-mem mov mov mov mov mov adds b.vc" 0 4
     lc_round "four on the stack, and a register for one local of two"  '{: a b :} 1 2 3 4 5 5 0 do drop a v ! b v ! >r >r 1+ swap 1+ swap r> 1+ r> 1+ 3 loop b'  1 "adrp str-mem ldr-mem adrp str-mem add add add add mov adds b.vc" 0 0
-    lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov adrp str-mem ldr-mem ldr-mem adds b.vc" 0 1
+    lc_round "a cell that may not be loaded in front, for a local"  '{: | a :} 5 0 do 7 v ! over to a loop a'  0 "mov str-mem ldr-mem ldr-mem adds b.vc" 0 1
     lc_round "two that change places"  '{: a b :} 5 0 do a b to a to b loop a'  2 "mov mov mov adds b.vc" 0 2 0,1+1
     lc_round "a circle of a local and the top"  '{: a :} 5 0 do a swap to a loop a'  1 "mov mov mov adds b.vc" 0 1
     lc_round "a sum for the top, while a local is free"  '{: a :} 0 5 0 do a 1+ 3 xor to a a + loop'  1 "add eor add adds b.vc" 0 1
@@ -16209,8 +16457,37 @@ nf "a loop left early"               ': t 0 10 0 do i 5 = if leave then 1+ loop 
 nf "unloop and exit"                 ': t 10 0 do i 5 = if i unloop exit then loop 99 ;'  none 0  't .'  '5'
 nf "begin and until"                 ': t begin 1- dup 0= until ;' none 0  '9 t .'  '0'
 nf "locals"                          ': t {: a b :} a b + ;'       none 0  '3 4 t .'  '7'
-nf "the return stack keeps it"       ': t >r 1+ r> ;'              frame 1
+# With words that work on the return stack one is not clean, but if they stay with what the
+# definition has put there, and that is gone at each way out, it is the same.
+nf "an item on the return stack"     ': t >r 1+ r> + ;'            none 0  '3 4 t . depth .'  '8 0'
+nf "one that is pushed there"        ': t >r [ ] 1+ r> + ;'        none 0  '3 4 t . depth .'  '8 0'
+nf "...in one arm of an if"          ': t dup if >r [ ] r> 1+ else drop 9 then ;'  none 0  '3 t . 0 t . depth .'  '4 9 0'
+nf "...with two ways out"            ': t >r [ ] dup if r> exit then r> 1+ ;'  none 0  '5 7 t . . 0 7 t . . depth .'  '7 5 8 0 0'
+nf "...in a loop, and round one"     ': t >r 3 0 do i >r [ ] r> drop r@ [ ] drop loop r> ;'  none 0  '5 t . depth .'  '5 0'
+nf "two there, with 2>r and 2r@"     ': t 2>r 2r@ + 2r> * + ;'     none 0  '3 4 t . depth .'  '19 0'
+nf "one there, with locals"          ': t {: a :} a >r [ ] r@ r> + a ;'  none 0  '3 t . . depth .'  '3 6 0'
+nf "one there, and a jump to another word"  ': t >r [ ] r> p ;'    none 0  't depth .'  'stack underflow'
+nf "one there, and a call"           ': t >r p r> ;'               frame 1  '5 t . depth .'  '5 0'
+nf "one that is left there"          ': t >r ;'                    frame 1
+nf "...at one of two ways out"       ': t >r [ ] dup if exit then r> ;'  frame 2
+nf "...on one way to the end"        ': t dup if >r then ;'        frame 1
 nf "a word that drops a return"      ': t r> drop ;'               frame 1
+nf "...and puts one back"            ': t r> 5 >r drop ;'          frame 1
+nf "a word that looks at a return"   ': t r@ drop ;'               frame 1
+nf "...behind one of its own"        ': t >r [ ] 2r@ 2drop r> ;'   frame 1
+nf "2r> with one of its own"         ': t >r [ ] 2r> >r drop ;'    frame 1
+nf "r> of what do has put there"     ': t 3 0 do r> drop leave loop ;'  frame 1
+nf "one there, and a call by xt"     ": t >r [ ' p compile, ] r> ;"  frame 1
+nf "one there, and execute"          ': t >r execute r> ;'         frame 1
+nf "one there, and code laid by hand"  ': t >r [ ] r> [ $D503201F 4 (code,) ] ;'  frame 1
+nf "one there, in front of does>"    ': t >r [ ] create r> , does> @ ;'  frame 2
+wx "no frame: a fault, a throw and an abort, with an item on the return stack" "$nf_pre
+true (optimize) ! : a >r [ ] @ r> ; : b >r [ ] drop drop r> ; : c [ ] >r [ ] r> ; : th [ ] 7 throw ; : d [ ] >r th r> ;
+: e >r [ ] r> [ ] ; 1 0 5 a
+depth . 1 b
+depth . 5 ' d catch . drop 4 5 e . . depth ."  "invalid memory address 0 stack underflow 0 7 5 4 0"
+assert_result "no frame: called from a loop, with one there" "$nf_pre
+true (optimize) ! : t >r [ ] 1+ r> + ; : u 0 5 0 do i t loop ; u . depth ."  "15 0"
 nf "execute keeps it"                ': t execute ;'               frame 1
 nf "a string is only numbers"        ': t s" abc" ;'               none 0  't type'  'abc'
 nf "a string that is printed"        ': t ." abc" 1 ;'             frame 1
@@ -17218,6 +17495,42 @@ mf_twice "a store in a definition"        ': t 5 0 ! ;'                't'  "$mf
 mf_twice "a return to a number"           ': t 5 >r ;'                 't'  "$mf_bad"
 mf_twice "...with another under it"       ': t 5 >r 6 >r ;'            't'  "$mf_bad"
 mf_twice "...or zeros"                    ': t 0 >r 0 >r ;'            't'  "$mf_bad"
+# `litter` leaves return addresses in the part of the return stack that the item goes to. If that
+# is where the word returns to, it runs once more from behind `litter`, and `n` says so.
+mf_left() {  # <name> <what leaves something there>
+    local m
+    for m in true false; do
+        mf "fault: a return to $1 where a call has been, optimizations $m" "variable n
+: p [ ] n drop ; : p2 p p p ; : litter p2 p2 p2 ; $m (optimize) !
+: t litter 1 n +! n @ 3 > if 99 throw then $2 ;
+t
+n @ . depth ." "$mf_bad|1 0|exit 0"
+    done
+}
+mf_left "a number"                        '5 >r'
+mf_left "an item"                         '5 [ ] >r'
+mf_left "one of two"                      '5 6 [ ] 2>r [ ]'
+mf_left "the first of two"                '5 6 [ ] 2>r [ ] r> [ ] drop'
+mf_left "the first of two numbers"        '5 6 2>r [ ] r> [ ] drop'
+# A word that takes a return address off and puts it back returns to it, and a loop that finds
+# its own pair again goes on. On ARM64 the other half of what `r>` read is not in the item.
+mf_back() {  # <name> <definitions, and what runs them> <output>
+    local m
+    for m in true false; do
+        wx "return stack: $1 is put back, optimizations $m"  "$m (optimize) !
+$2 depth ."  "$3 0"
+    done
+}
+mf_back "a return address"                ': t r> [ ] >r 5 ; : u r> >r 6 ; t . u .'  "5 6"
+mf_back "...of the caller as well"        ': t 2r> [ ] 2>r 5 ; : u 2r> 2>r 6 ; : x t u ; x . .'  "6 5"
+mf_back "...one at a time"                ': t 2r> [ ] swap >r >r 5 ; : u r> r> swap [ ] 2>r 6 ; : v t . ; : x u . ; v 7 .'  "5 7"
+mf_back "...in front of locals"           ': c [ ] 1+ ; : t r> [ ] >r {: a :} a c a ; 5 t . .'  "5 6"
+mf_back "what a loop has there"           ': t 5 0 do r> [ ] >r i . loop ; : u 3 0 do r> >r i . loop ; t u'  "0 1 2 3 4 0 1 2"
+mf_back "...of the loop around it"        ': t 2 0 do 3 0 do r> [ ] >r i . loop i . loop ; : u 2 0 do 2 0 do r> >r i . loop i . loop ; t u'  "0 1 2 0 0 1 2 1 0 1 0 0 1 1"
+mf_back "...where ways have met that took one and two"  ': t if r> else r> r> drop then [ ] >r 5 ; : u 1 t . 6 ; u .'  "5 6"
+mf_back "...both cells, or slots"         ': t 5 0 do 2r> [ ] 2>r i . loop ; t'  "0 1 2 3 4"
+mf_back "...with an item above it"        ': t 5 0 do r> [ ] 9 >r r> drop >r i . loop ; t'  "0 1 2 3 4"
+[ $wk_arch = arm64 ] && mf_back "one of two, the other dropped" ': rdrop r> r> drop [ ] >r ; : t rdrop 8 ; : u t 9 ; u .'  "9"
 mf_twice "exit out of a loop"             ': t 10 0 do i 5 = if exit then loop ;'  't'  "$mf_bad"
 mf_twice "a return stack popped too far"  ': t begin r> drop again ;'  't'  "$mf_bad"
 mf_twice "a full return stack"            ': t 1 2 begin dup >r again ;'  't'  "$mf_rs"
