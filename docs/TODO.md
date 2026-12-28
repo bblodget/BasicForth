@@ -289,8 +289,8 @@ carry no such limit and run in parallel freely.
     `fcp`); and a `drop` followed by a push, as a phrase rule.
 
 - [ ] **`[ENGINE]` Still called, and short.** `base`, `>in` and `state`
-      push the address of a variable and could compile as one. `?dup`
-      has a branch. `1 of` pushes the 1 and copies `over` before it
+      push the address of a variable and could compile as one. (`?dup`
+      was one of these until 2026-12-28: the small batch.) `1 of` pushes the 1 and copies `over` before it
       compares, as `1 over = if drop` does; comparing with the known
       number directly would be shorter.
   - **Done 2026-12-24: a short colon word is compiled in place of a
@@ -514,8 +514,9 @@ carry no such limit and run in parallel freely.
     - No test covers Ctrl-C or a full code space while `>r` holds an
       item, and on ARM64 three guards in `cell_take_back` are in no
       test: no case was found that needs them.
-    - Left as boundaries: `?dup`, since how many items it leaves is not
-      known when compiling, and `2>r 2r> 2r@`, not tried.
+    - Left as boundaries: `2>r 2r> 2r@`, not tried. `?dup` was left
+      too, since how many items it leaves is not known when compiling;
+      done 2026-12-28 in the small batch.
     - `fib` has the same instructions as before on both and measured
       3 ms faster on the laptop and 2 ms slower on the Pi. Where its
       code sits was not looked into.
@@ -531,7 +532,9 @@ carry no such limit and run in parallel freely.
       (79136 now) and 69232 on ARM64 (73692).
     - The hot words of `matrix`, `mandel`, `fib` and `bubble` are at
       the instruction counts of their kernels after step 2.
-  - **Seen 2026-12-26 in `dis` while testing v0.31.0, not built:**
+  - **Seen 2026-12-26 in `dis` while testing v0.31.0.** The first and
+    the third were built on 2026-12-28 in the small batch, and so was
+    the address of `arr` in the second; the probe in a loop is open.
     - `10 0 do` compiles the compare and the branch that skip an empty
       loop though both bounds are numbers: two instructions on the way
       in, none in a pass. With two known bounds the compiler can decide
@@ -561,7 +564,7 @@ carry no such limit and run in parallel freely.
     - `cd16sim`: no word above 15%; a quarter of the laptop's samples
       are in the `:noname` words behind its deferred words.
     - `fcp`: no word above 11%. `?dup` is called (1.2% and 1.7%) and
-      ends a block in `gencapslider`.
+      ends a block in `gencapslider`. (Not since 2026-12-28.)
     - `find` is 1.4% to 6.4% of a run on the laptop and 1.3% to 4.0% on
       the Pi. The bench takes loading off, so its times do not have it.
     - **Timed and left:** `INLINE_MAX` at 16 where it is 8. `mandel`
@@ -594,7 +597,8 @@ carry no such limit and run in parallel freely.
        from 11.6 ms to 2.2 on the laptop and from 52 to 7.1 on the Pi;
        "Dictionary lookup is most of load time", below, has the table.
        Left open:
-       - On ARM64 `>r` writes 8 of its 16 bytes, so a word that leaves
+       - Done 2026-12-28 in the small batch, as described here.
+         On ARM64 `>r` writes 8 of its 16 bytes, so a word that leaves
          an item on the return stack returns to what the other 8 held.
          The tests expect a fault there, and got one only because of
          what the old `find` had left on the stack. `forth_find` now
@@ -818,6 +822,32 @@ carry no such limit and run in parallel freely.
        the frame of `mix` on ARM64, the address of an array made once
        for a loop on ARM64, `>r` on ARM64 storing a zero in the half it
        does not use (item 2).
+       **Done 2026-12-28,** all five, in one branch.
+       - **What it gave.** `?dup if` for 300M rounds: 0.41 s to 0.13
+         on the laptop, 1.93 to 1.09 on the Pi; `?dup 0= if` 0.35 to
+         0.13 and 1.92 to 0.97; `?dup` by itself 0.32 to 0.25 and 1.17
+         to 1.01. The sum of an array on the Pi, 200M rounds: 0.30 to
+         0.23. The known bounds, the frame of `mix` and the zero of
+         `>r` make the code shorter and gave no time that could be
+         measured on either machine.
+       - **Checked on both machines:** the gates; 51,000 random
+         definitions with `?dup`, known bounds, variables and arrays
+         in loops, the same on the build before, on this one, and on
+         this one with the optimizations off; the return-stack idioms
+         (`r> >r`, `r> drop`, `5 >r ;`) on the Pi.
+       - **Left over.** Five breaks the tests do not catch: `?dup`
+         clearing `carry_on`; the `drop` of `?dup 0= if` settling when
+         a program compiles it; `tail_join` behind `?dup if`; eight
+         addresses allowed in place of five; and `rs_below` with a
+         lost count. The tree at the fourth commit was never built by
+         itself. A loop whose rounds each take more off the return
+         stack than they put there can run a `>r` that writes its
+         zero over a slot the word took earlier: no program is known
+         that does. On x86-64 `dis` does not name an address that is
+         a loop's bound. A Ctrl-C in these loops was tried by hand
+         and is in no test. On the laptop one kernel (`3 mix drop` in
+         a loop) is 20% slower with the same instructions three bytes
+         further on: where code sits, as above.
   - The idea came from a talk at SVFIG, November 2026, on Machine
     Forth for RISC-V, sent by the papers session on 2026-12-23; static
     stack caching, as in the 2005 paper by Ertl and Gregg.

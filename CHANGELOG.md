@@ -204,6 +204,51 @@ themselves is gone, on both architectures.
   interpreter and every reset. The engine is about 760 bytes smaller
   on each architecture.
 
+### Changed: `?dup` in front of a test is part of the test
+
+`?dup if`, `?dup 0= if`, and the same in front of `while` and `until`
+compile to one test and a branch, on both architectures. `?dup` was a
+call.
+
+- **300 million rounds of `?dup if`** take 0.13 s on the laptop where
+  they took 0.41, and 1.09 s on a Raspberry Pi 400 where they took
+  1.93.
+- **Anywhere else `?dup` is laid down in place** of the call: 18 bytes
+  on x86-64 where the call was 5, and about a fifth faster on the
+  laptop.
+- **`dis` shows the test** and no `?dup`.
+
+### Changed: a loop with two known bounds has no compare
+
+`10 0 do` loads the loop's two registers with their values. It used
+to compare the bounds and branch past the loop if they were equal,
+though both are numbers.
+
+- **Two instructions on x86-64** where there were eight, and three on
+  ARM64 where there were five. They are on the way in, so a loop that
+  is entered often gains and a long one does not.
+- **Equal bounds** compile a jump past the loop. The body is compiled
+  all the same, so an error in it is still reported.
+- **An address is a known bound too,** as in `arr 80 + arr do`.
+
+### Changed: three smaller things on ARM64
+
+- **An address used in a counted loop is made once,** in front of the
+  loop, and kept in a register: up to five of them. A pass of
+  `0 10 0 do arr i cells + @ + loop` is five instructions where it
+  was seven, and summing an array is about a fifth faster on a
+  Raspberry Pi 400.
+- **A word with `>r` and `r>` that calls nothing saves no return
+  address,** if it takes back what it put there:
+  `: mix >r 1+ r> + ;` begins and ends with a `nop`.
+- **`>r` and `2>r` write a zero in the half of their 16 bytes that
+  holds no item.** A word that leaves an item on the return stack,
+  `: t 5 >r ;`, now stops with `invalid memory address` wherever it
+  is called from. Before, that was sure only for a word typed at the
+  prompt; called from another word it returned to whatever was there.
+  A word that takes its own return address and puts it back,
+  `r> >r`, works as before.
+
 ### Changed: a name is looked up in one of 256 chains
 
 `find`, the interpreter, `'`, `to`, `is` and `see` no longer walk the

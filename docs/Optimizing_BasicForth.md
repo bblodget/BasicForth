@@ -1183,7 +1183,8 @@ ARM64 the same day.
 Where ARM64 differs:
 
 - **A held item is pushed with 16 bytes,** `str x1, [sp, #-16]!`, as
-  `>r` does there to keep SP aligned.
+  `>r` does there to keep SP aligned. (Step 31 made both an `stp`
+  with a zero.)
 - **`abs` is `cmp` and `cneg`, `min` and `max` `cmp` and `csel`,** and a
   shift by a count in a register one instruction.
 - **`pick` deeper than 3900 items** writes everything out first, so the
@@ -1227,7 +1228,7 @@ before; its three runs went from 8.1 to 11.1.
   49.9 and 50.2 on the Pi. `core.fs` compiles to 79136 bytes of code on
   x86-64 where it was 82639, and to 73692 on ARM64 where it was 75632.
 - **`?dup` still ends a block:** how many items it leaves is not known
-  when compiling. `2>r`, `2r>` and `2r@` were not tried.
+  when compiling. (Until step 31.) `2>r`, `2r>` and `2r@` were not tried.
 - **`dis` names fewer words again:** `>r`, `negate`, `invert`, `abs`,
   `2/`, `min` and `max` have no line of their own.
 
@@ -1950,9 +1951,107 @@ The conductor ran its own words, refusals and faults on both builds on
 both machines, 220,000 random cases on each machine, and the gates on
 the laptop and the Pi.
 
+### 31. A Small Batch: `?dup`, Known Bounds, and Three on ARM64
+
+Five things seen in `dis` and in the profiles, none of them a step by
+itself.
+
+**`?dup` in front of a test.** `?dup` leaves one item or two, so the
+compiler could not keep count past it: it was a call, and it ended a
+block. In front of `if`, `while` or `until` the two cases part at the
+branch, and each has a count that is known. So `?dup` waits as a
+comparison does, and the branch tests the item itself. This is
+`: a ?dup if 1+ then ;`:
+
+    x86-64, before                       after
+    call ?dup                            mov  (%r15),%rax      \ probe
+    test %r14,%r14                       test %r14,%r14
+    mov  (%r15),%r14                     jne  1f
+    lea  0x8(%r15),%r15                  mov  (%r15),%r14      \ it is 0: gone
+    je   1f                              add  $0x8,%r15
+    mov  (%r15),%rax                     jmp  2f
+    add  $0x1,%r14                    1: add  $0x1,%r14
+ 1: ret                               2: ret
+
+On ARM64 the word had a frame for the call and is `cbnz`, a load and a
+`b` now. `?dup 0= if` is the test with the other sense, and its drop
+waits for the next word. Anywhere else `?dup` is a copy of the
+primitive in place.
+
+| 300M rounds, user s | laptop before | after | Pi before | after |
+|---|---|---|---|---|
+| `i 1 and ?dup if v ! then` | 0.41 | 0.13 | 1.93 | 1.09 |
+| `i 1 and ?dup 0= if 7 then v !` | 0.35 | 0.13 | 1.92 | 0.97 |
+| `i 1+ ?dup v ! v !` | 0.32 | 0.25 | 1.17 | 1.01 |
+
+**A loop with two known bounds.** `10 0 do` compared its bounds and
+branched past the loop if they were equal, though both are numbers.
+Now the two registers are loaded with their values: `mov` and `mov` on
+x86-64, where there were eight instructions, and three on ARM64 where
+there were five. Equal bounds put a jump past the loop. An address is
+known too, so `arr 80 + arr do` is such a loop. No time could be
+measured: it is on the way in, and not in a pass.
+
+**An address made once for a loop, on ARM64.** An address takes an
+`adrp` and an `add` there, and they were in every pass. A carried loop
+(step 25) is compiled twice already; now the first time notes the
+addresses in its body, and the second puts up to five of them in
+registers in front. A pass of `: sum 0 10 0 do arr i cells + @ + loop ;`
+is five instructions, where it was seven:
+
+    adrp x8, arr's page                  \ once
+    add  x8, x8, #0xad8
+ 1: add  x11, x27, x28                   \ i
+    ldr  x1, [x8, x11, lsl #3]
+    add  x20, x20, x1
+    adds x27, x27, #0x1
+    b.vc 1b
+
+The sum of a thousand cells, 200,000 times, is 0.23 s on the Pi where
+it was 0.30. A loop with one variable in it, `1000 0 do i v +! loop`,
+saves an instruction a pass and measured the same. x86-64 has the
+address in the instruction that uses it.
+
+**No saved return address for `>r` and `r>`, on ARM64.** Step 8 left
+the pair out of a word that calls nothing, but any word with `>r` in
+it counted as one that might reach a return address. The compiler
+counts what a word has on the return stack since step 30. A word that
+takes only what it put there, leaves nothing at any way out and calls
+nothing has `nop` for its `stp` and `ldp` now, as `: mix >r 1+ r> + ;`.
+It measured the same.
+
+**`>r` writes a zero beside its item, on ARM64.** An item takes 16
+bytes there and `>r` wrote 8. A word that left one, `: t 5 >r ;`,
+returned to whatever the other 8 held; `find` stored zeros on the
+stack so that a word run from the prompt found one there. Now `>r` is
+`stp x20, xzr`, such a word faults at address 0 wherever it is called
+from, and `find` stores nothing. Where a word puts back what it took,
+`r> >r` on its own return address or on what `do` saved, the push is
+still the `str`: the compiler's count says where that is.
+
+- **The programs of the suite** are within their spread on both
+  machines, or a little faster: `fcp`, which has `?dup` in its hot
+  words, 90 ms to 82 on the laptop and 411 to 399 on the Pi, the
+  second inside its spread.
+- **The engine grew** by 600 bytes on x86-64 and 1688 on ARM64.
+- **One kernel is slower on the laptop:** `3 mix drop` in a loop,
+  0.104 s to 0.125, with the same instructions three bytes further
+  on. See [Where Code Sits](#where-code-sits).
+
+The worker's tests for each item fail on the build before. It ran
+random cases on both architectures, compared 35,000 definitions with
+the build before and sorted every difference into one of the five,
+and broke the code on purpose: five breaks get past the tests
+(`docs/TODO.md` has them). The conductor read the diff, ran its own
+words and the return-stack idioms on both builds, and 51,000 random
+definitions with `?dup`, known bounds, variables and arrays in loops
+on the laptop and the Pi: the same on the build before, on this one,
+and on this one with the optimizations off. The gates passed on both
+machines.
+
 ## Still Open
 
-- **`?dup`, `2>r`, `2r>` and `2r@` end a block.**
+- **`2>r`, `2r>` and `2r@` end a block.**
 - **`i` in front of a called word, `i 3 *` and `i 3 mod`** still push
   it. `j` does not wait.
 - **A short word with `[char]`, a string or a local in it is still
@@ -1961,7 +2060,7 @@ the laptop and the Pi.
 - **Three probes in a byte loop helped the Pi** (step 14). A loop of that
   shape in a program may be a few percent slower there without them.
 - **`cd16sim` is 3% slower on the Pi after step 7.** Not explained.
-- **Still called, and short:** `base`, `>in`, `state` and `?dup`.
+- **Still called, and short:** `base`, `>in` and `state`.
   `and if` still makes a flag and tests it.
 
 ## Against Gforth

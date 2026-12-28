@@ -151,6 +151,10 @@ than their spread in every row: no program of the suite has locals.
 `locals-stack-gone-laptop.json` and `locals-stack-gone-pi400.json` are the two machines the same day with the
 locals stack removed from the engine, which changed no compiled code.
 
+`small-batch-laptop.json` and `small-batch-pi400.json` are the laptop and the Pi with `?dup` as part of a
+test, loops with two known bounds, and on ARM64 the addresses of a loop made in front of it, saved on
+2026-12-28, each from one run.
+
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the
 machine being measured.
