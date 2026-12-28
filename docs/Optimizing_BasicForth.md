@@ -126,10 +126,9 @@ before step 14 there, so its row is first.
 The laptop ended at 0.02 to 0.16 of its starting times and the Pi at
 0.05 to 0.26. Steps 26 to 31 have no rows of their own but the last:
 they are about looking names up, locals and short tests, and these
-programs have no locals. `bubble` on the laptop measured 11 to 14 ms in
-the six runs of that last day and 9 to 11 in v0.31.0; with 20 sorts in a
-run the two are 1 to 2% apart, and the inner loop is the same
-instructions. `fib` on the laptop has had the same instructions since
+programs have no locals. `bubble` on the laptop did not get slower after
+step 24: its rows from there on differ by where its code lies ("Where
+Code Sits"). `fib` on the laptop has had the same instructions since
 step 24; it measured 20 ms on the day of step 25, before and after it,
 with the code at another address. Step 7 did most of it on the laptop
 and step 13 on the Pi. On the laptop step 13 made four programs faster
@@ -576,6 +575,26 @@ memory, with the instructions unchanged.
     one benchmark would gain, at about 24 bytes a word. A change of the
     laptop's `fib` row from one step to the next of up to a quarter can
     be this alone.
+- **`bubble`, from 9.8 ms after step 24 to 13.4 after step 31.** The
+  builds of steps 24, 25 and 31 were run again on 2026-12-28 with the
+  program shifted 16 bytes at a time, 16 shifts, 20 sorts in a run:
+
+  | ms a sort | Least | Middle | Most |
+  |---|---|---|---|
+  | Step 24 | 11.0 | 12.1 | 13.9 |
+  | Step 25 | 11.2 | 12.4 | 13.8 |
+  | Step 31 | 11.5 | 12.4 | 13.9 |
+
+  - The times repeat every 64 bytes. A sort is 143.7 million
+    instructions in all three builds, and 54 to 66 million cycles by the
+    shift. The inner loop is the same instructions.
+  - No shift of any build came to 10 ms as a median that day.
+- **A short start-up may cost a short program some speed.** The suite
+  times one sort in a process, right after start-up, which was 11 ms of
+  work until step 26 and is about 1 ms since. With a loop in front to
+  warm the processor, `bubble` after step 31 took 0.8 to 1.6 ms less at
+  each of four shifts; steps 24 and 25 did not change in one direction.
+  Single runs vary by several ms, so this is likely and not certain.
 
 The Pi showed none of these.
 
