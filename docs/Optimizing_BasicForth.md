@@ -91,7 +91,8 @@ that commit again; the others were saved when the step merged.
 | 23. Items in registers in a block | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
 | 24. `>r`, `pick` and loop bounds in a block | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
 | 25. Items carried round a loop | 19.7 | 8.3 | 0.49 | 10.5 | 3.6 | 11.4 | 89 |
-| Of v0.24.0 | 0.19 | 0.05 | 0.02 | 0.02 | 0.04 | 0.02 | 0.05 |
+| 31. The last step, measured 2026-12-28 | 16.8 | 8.0 | 0.51 | 13.4 | 3.8 | 12.4 | 85 |
+| Of v0.24.0 | 0.16 | 0.05 | 0.02 | 0.03 | 0.05 | 0.02 | 0.05 |
 
 Pi 400, in ms. Steps 1 and 4 are from the tables made when they merged;
 step 1 was not timed there on three of the programs. Step 15 went in
@@ -119,18 +120,25 @@ before step 14 there, so its row is first.
 | 23. Items in registers in a block | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
 | 24. `>r`, `pick` and loop bounds in a block | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
 | 25. Items carried round a loop | 78 | 71 | 2.1 | 100 | 23 | 62 | 411 |
-| Of v0.24.0 | 0.26 | 0.12 | 0.04 | 0.10 | 0.13 | 0.05 | 0.11 |
+| 31. The last step, measured 2026-12-28 | 77 | 71 | 2.3 | 101 | 22 | 62 | 396 |
+| Of v0.24.0 | 0.26 | 0.12 | 0.05 | 0.10 | 0.13 | 0.05 | 0.10 |
 
-The laptop ended at 0.02 to 0.19 of its starting times and the Pi at 0.04
-to 0.26. `fib` on the laptop has had the same instructions since step
-24; it measured 20 ms on the day of step 25, before and after it, with
-the code at another address. Step 7 did most of it on the laptop and step 13 on the Pi. On
-the laptop step 13 made four programs faster and one slower, and step 14
-took that one back to where it was. Step 15 is the two programs that
-copy and fill, on both machines, and step 16 the two real programs.
-Step 18 is `mandel` and `cd16sim`; `fib` on the laptop is 2 ms slower
-after it with the same instructions at another address. Step 19 is
-`cd16sim` alone, and steps 20 and 21 the sieve and `bubble`.
+The laptop ended at 0.02 to 0.16 of its starting times and the Pi at
+0.05 to 0.26. Steps 26 to 31 have no rows of their own but the last:
+they are about looking names up, locals and short tests, and these
+programs have no locals. `bubble` on the laptop measured 11 to 14 ms in
+the six runs of that last day and 9 to 11 in v0.31.0; with 20 sorts in a
+run the two are 1 to 2% apart, and the inner loop is the same
+instructions. `fib` on the laptop has had the same instructions since
+step 24; it measured 20 ms on the day of step 25, before and after it,
+with the code at another address. Step 7 did most of it on the laptop
+and step 13 on the Pi. On the laptop step 13 made four programs faster
+and one slower, and step 14 took that one back to where it was. Step 15
+is the two programs that copy and fill, on both machines, and step 16
+the two real programs. Step 18 is `mandel` and `cd16sim`; `fib` on the
+laptop is 2 ms slower after it with the same instructions at another
+address. Step 19 is `cd16sim` alone, and steps 20 and 21 the sieve and
+`bubble`.
 
 ## The Techniques
 
@@ -2051,6 +2059,9 @@ machines.
 
 ## Still Open
 
+- **A division by a known number is a divide.** A multiply and a shift
+  give the same quotient for a divisor that is known when the word is
+  compiled. On the Pi, Gforth is ahead on `i 7 /` (below).
 - **`2>r`, `2r>` and `2r@` end a block.**
 - **`i` in front of a called word, `i 3 *` and `i 3 mod`** still push
   it. `j` does not wait.
@@ -2066,8 +2077,9 @@ machines.
 ## Against Gforth
 
 gforth-fast on the laptop, in ms, on the same programs. The rows were
-measured on different days between 2026-12-21 and 2026-12-23, and
-Gforth's runs spread by 2 to 8 ms.
+measured on different days from 2026-12-21 on, and Gforth's runs spread
+by 2 to 8 ms. The two rows of 2026-12-28 are the ones to compare: three
+runs of each system in turn, the middle one.
 
 | | fib | siev | matrix | bubble | mandel | cd16sim | fcp |
 |---|---|---|---|---|---|---|---|
@@ -2083,8 +2095,10 @@ Gforth's runs spread by 2 to 8 ms.
 | BasicForth after step 21 | 24.1 | 12.4 | 1.7 | 18 | 8.6 | 15.2 | 115 |
 | BasicForth after step 23 | 20.8 | 10.7 | 1.3 | 11.5 | 5.8 | 12.6 | 92 |
 | BasicForth after step 24 | 17.0 | 10.0 | 0.66 | 9.8 | 3.7 | 12.0 | 87 |
+| **BasicForth after step 31, 2026-12-28** | 16.8 | 8.0 | 0.51 | 13.4 | 3.8 | 12.4 | 85 |
+| **gforth-fast 1.0.2, 2026-12-28** | 28.6 | 21 | 1.4 | 22 | 22 | 52 | 138 |
 | gforth-fast 0.7.3 (2014) | 101 | 78 | 15.7 | 127 | 104 | 296 | 1216 |
-| gforth-fast 1.0.2 (2026) | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
+| gforth-fast 1.0.2 (2026), 2026-12-23 | 29.4 | 20 | 1.5 | 23 | 24.2 | 55 | 142 |
 
 - v0.24.0 was behind 0.7.3 on six of the seven. v0.25.0 is ahead of it on
   all seven.
@@ -2110,6 +2124,10 @@ Gforth's runs spread by 2 to 8 ms.
   2 on the sieve and `bubble`, and about 4 on `mandel` and `cd16sim`.
 - After step 24 `matrix` is at 0.66 ms to Gforth's 1.5, ahead by 2.3
   times. The seven are ahead by 1.6 times (`fcp`) to 6.5 (`mandel`).
+- After step 31, measured the same day, the seven are ahead by 1.6 times
+  on `bubble` and `fcp`, 1.7 on `fib`, 2.6 on the sieve, 2.8 on `matrix`,
+  4.1 on `cd16sim` and 5.9 on `mandel`. Starting and leaving takes
+  1.1 ms of CPU time to Gforth's 7.2.
 - In Gforth 1.0.2 the loops `i 1+ 1+ 1+ 1+ drop`, `var @ drop` and
   `i dup drop drop` measure within 0.2 ns of the empty loop. It keeps
   stack items in registers.
@@ -2133,7 +2151,9 @@ result. Its runs spread by 9 to 34 ms.
 | BasicForth after step 21 | 104 | 113 | 14.5 | 185 | 40 | 86 | 594 |
 | BasicForth after step 23 | 78 | 107 | 10.6 | 97 | 28 | 64 | 449 |
 | BasicForth after step 24 | 80 | 96 | 4.1 | 102 | 22 | 64 | 405 |
-| gforth-fast 1.0.2 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
+| **BasicForth after step 31, 2026-12-28** | 77 | 71 | 2.3 | 101 | 22 | 62 | 396 |
+| **gforth-fast 1.0.2, 2026-12-28** | 177 | 200 | 9.6 | 196 | 100 | 629 | 970 |
+| gforth-fast 1.0.2, 2026-12-23 | 179 | 201 | 9.2 | 188 | 94 | 638 | 941 |
 
 - v0.25.0 is level on `fib` and `cd16sim` and behind on the other five,
   by 1.6 to 3.3 times: further behind than on the laptop.
@@ -2159,6 +2179,12 @@ result. Its runs spread by 9 to 34 ms.
 - After step 24 `matrix` is at 4.1 ms to Gforth's 9.2, and all seven
   are ahead: by 1.8 times on `bubble`, 2.1 to 2.3 on the sieve, `fib`,
   `matrix` and `fcp`, 4.2 on `mandel` and 10 on `cd16sim`.
+- After step 31, measured the same day in turn, they are ahead by 1.9 times
+  on `bubble`, 2.3 on `fib`, 2.5 on `fcp`, 2.8 on the sieve, 4.1 on
+  `matrix`, 4.4 on `mandel` and 10 on `cd16sim`. Starting and leaving takes
+  6.5 ms of CPU time to Gforth's 40.
+- **Where Gforth is ahead there:** a division by a known number. A round
+  with `i 7 /` in it takes 12.1 ns to Gforth's 10.6, loop included.
 
 ## What Comes Next
 

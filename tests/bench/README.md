@@ -155,6 +155,10 @@ locals stack removed from the engine, which changed no compiled code.
 test, loops with two known bounds, and on ARM64 the addresses of a loop made in front of it, saved on
 2026-12-28, each from one run.
 
+`v0.32.0-laptop.json` and `v0.32.0-pi400.json` are the same engine as in the pair before, and
+`gforth-fast-1.0.2-dec28-laptop.json` and `-pi400.json` are Gforth 1.0.2, saved the same day with the two
+systems timed in turn, each the first of three runs.
+
 The gforth-fast runs varied a lot, so treat its numbers as approximate. A
 baseline from one machine says nothing about another: save a new one on the
 machine being measured.
