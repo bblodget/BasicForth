@@ -2397,6 +2397,19 @@ parked here so they stay visible without pretending to be queue items.
       off-screen grid drawn to the screen once per frame makes a small
       sprite display, moving by half a row vertically and still a whole
       column sideways. Braille gives 2 by 4 dots per cell in one color.
+  11. **A Braille plotting word.** Added 2026-12-28. Set a dot at x, y in a
+      grid, then draw the grid as characters: 2 by 4 dots to a cell, one
+      color to a cell. It needs item 2, since the character is worked out
+      from its dots (0x2800 plus one bit for each). It serves small graphs,
+      and lines finer than a cell for an asteroids-type game.
+
+  **An example to build with these: a system monitor,** in the manner of
+  `btop`: bars of `■` that go from green to red, Braille graphs of the load,
+  thin frames, and the clock speed, load and temperatures read from `/proc`
+  and `/sys`, drawn with `buffered` on. What a GPU reports depends on its
+  driver. Items 2, 4 and 11 are what it needs. A loaded file can already
+  print such characters in a string, and send the true-color escapes by
+  hand (tried 2026-12-28).
 
 - **Package scopes: system-wide, and per-project.** Decided 2026-08-22 to ship
   **per-user only** for now, and to make the layering a deliberate design
