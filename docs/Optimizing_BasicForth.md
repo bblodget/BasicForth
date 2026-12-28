@@ -589,6 +589,29 @@ memory, with the instructions unchanged.
     instructions in all three builds, and 54 to 66 million cycles by the
     shift. The inner loop is the same instructions.
   - No shift of any build came to 10 ms as a median that day.
+  - **What counts is where the inner loop starts in its 64-byte line.**
+    The loop is 46 bytes, so it lies in one line or across two. Counted
+    with `perf` on the three builds at four shifts each, in millions a
+    sort, 18 million rounds:
+
+    | Loop starts at byte | Builds | Cycles | Slots with no instruction to fill them |
+    |---|---|---|---|
+    | 5 and 8 | 24, 25, 31 | 56 | 144 to 148 |
+    | 21 and 24 | 24, 25, 31 | 59 to 60 | 192 to 198 |
+    | 37 and 40 | 24, 25, 31 | 53 to 54 | 154 to 183 |
+    | 53 and 56 | 24, 25, 31 | 65 to 66 | 232 to 236 |
+
+  - Two builds with the loop at the same byte take the same cycles,
+    within 2%. Instructions and taken branches are the same in every row,
+    and about 0.1 million branches are missed in each.
+  - The time goes in the delivery of instructions. From byte 37 to 53
+    there are 80 million more empty slots; at six slots a cycle that is
+    13 million cycles, which is the difference. Nearly all instructions
+    came from the cache of decoded ones, so it is not the decoding. It is
+    not known whether the branch predictor or that cache loses the time.
+  - At byte 53 only two whole instructions of the loop come before the
+    end of the line. A start at the beginning of a line is not the best
+    one here: bytes 37 and 40 are.
 - **A short start-up may cost a short program some speed.** The suite
   times one sort in a process, right after start-up, which was 11 ms of
   work until step 26 and is about 1 ms since. With a loop in front to
