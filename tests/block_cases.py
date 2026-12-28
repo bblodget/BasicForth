@@ -492,8 +492,10 @@ class Loops(Phrase):
         elif kind < .97:
             a, = self.take(1)
             self.say(">r")
+            self.kept += 1                      # no `exit` in an `if` of newer
             for _ in range(r.randrange(5)):
                 self.plain()
+            self.kept -= 1
             if r.random() < .3:
                 self.say("r@")
                 self.items.append(a)
