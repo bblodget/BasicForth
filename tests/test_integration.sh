@@ -14999,19 +14999,19 @@ lb_same() {  # <what> <definition of t> <x86-64: instructions, and how many name
     hw_check "locals: $1 keeps its frame: $want"  "=$(grep -c . <<< "$code") $(grep -c "$lb_tls" <<< "$code")="  "$want"
 }
 if command -v $lb_objdump >/dev/null 2>&1; then
-    lb_shape "no frame, not first"  'dup {: a b :} a b +'  3 0  5 0
-    lb_shape "no frame, numbers for arguments"  '5 7 {: a b | c :} a b * to c c c +'  4 0  5 0
-    lb_shape "no frame, a flag"  '1 = {: f :} f 1+ f'  9 0  8 0
-    lb_shape "no frame, six arguments"  '{: x1 y1 r1 x2 y2 r2 :} x2 x1 - dup * y2 y1 - dup * + r1 r2 + dup * <='  16 0  19 0
+    lb_shape "no frame, not first"  'dup {: a b :} a b +'  3  5
+    lb_shape "no frame, numbers for arguments"  '5 7 {: a b | c :} a b * to c c c +'  4  5
+    lb_shape "no frame, a flag"  '1 = {: f :} f 1+ f'  9  8
+    lb_shape "no frame, six arguments"  '{: x1 y1 r1 x2 y2 r2 :} x2 x1 - dup * y2 y1 - dup * + r1 r2 + dup * <='  16  19
     # One that is not read, or not before the next `to`, has no register, and the last
     # reference has the one of the local.
-    lb_shape "no frame, one of three is used"  '{: a b c :} b'  4 0  5 0
-    lb_shape "no frame, the last use of each"  '{: a b :} a 1+ to b b 2* to a a b * to b a'  9 0  9 0
-    lb_shape "no frame, the top is not used"  '{: a b c :} a b +'  5 0  6 0
-    lb_shape "no frame, a value from to is not used"  '{: a b c :} c to b c 3 xor'  4 0  5 0
-    lb_shape "no frame, behind a loop that had locals in registers"  '{: a b c :} a b swap + c * to a a'  6 0  7 0
-    lb_shape "no frame, one that is written over"  '{: a b :} b 3 * to a a a *'  5 0  7 0
-    lb_shape "no frame, one that is not read after to"  '{: a b :} b 3 * to b b a xor'  5 0  8 0
+    lb_shape "no frame, one of three is used"  '{: a b c :} b'  4  5
+    lb_shape "no frame, the last use of each"  '{: a b :} a 1+ to b b 2* to a a b * to b a'  9  9
+    lb_shape "no frame, the top is not used"  '{: a b c :} a b +'  5  6
+    lb_shape "no frame, a value from to is not used"  '{: a b c :} c to b c 3 xor'  4  5
+    lb_shape "no frame, behind a loop that had locals in registers"  '{: a b c :} a b swap + c * to a a'  6  7
+    lb_shape "no frame, one that is written over"  '{: a b :} b 3 * to a a a *'  5  7
+    lb_shape "no frame, one that is not read after to"  '{: a b :} b 3 * to b b a xor'  5  8
     lb_same "a call in the middle"     '{: a b c :} [ ] a b + b c + *'            "21 0"  "19 0"
     lb_same "[ ] at the end"           '{: a b c :} a b + b c + * [ ]'            "17 0"  "16 0"
     lb_same "+to"                      '{: a :} a 1+ +to a a'                     "19 0"  "18 0"
@@ -15029,10 +15029,10 @@ if [ $wk_arch = arm64 ] && command -v $lb_objdump >/dev/null 2>&1; then
     hw_check "locals: no frame, and what is known to be under the arguments has no probe"  \
         "=$(lb_dis 'over over {: a b :} + a *' | awk '{print $1}' | tr '\n' ' ')="  "=nop ldr ldr add mul nop ret ="
     # One that nothing reads would take a register that others need. Both would have a frame then.
-    lb_shape "no frame, five in registers that are not read"  'w @ dup 2* dup 2* dup 2* dup 2* {: a b c d e :} w @ w @ 2* w @ 2/ + + *'  - -  21 0
-    lb_shape "no frame, seven from to that are not read"  '{: | a b c d e f g h :} w @ to a w @ 2* to b w @ 2/ to c w @ negate to d w @ invert to e w @ 5 * to f w @ 6 * to g w @ 7 *'  - -  30 0
+    lb_shape "no frame, five in registers that are not read"  'w @ dup 2* dup 2* dup 2* dup 2* {: a b c d e :} w @ w @ 2* w @ 2/ + + *'  -  21
+    lb_shape "no frame, seven from to that are not read"  '{: | a b c d e f g h :} w @ to a w @ 2* to b w @ 2/ to c w @ negate to d w @ invert to e w @ 5 * to f w @ 6 * to g w @ 7 *'  -  30
     # The loop in `warm` had its locals in registers, and that says nothing about this one.
-    lb_shape "no frame, a value from to that can be in X20"  '{: a :} w @ to a a 0< a + a'  - -  9 0
+    lb_shape "no frame, a value from to that can be in X20"  '{: a :} w @ to a a 0< a + a'  -  9
     hw_check "locals: five arguments and two more are four stores"  \
         "$(lb_dis '{: a b c d e | f g :} a [ ]' | grep -c '^st[rp].*\[sp\(,\|\]\)')"  "4"
     hw_check "locals: a store that goes with the one in front"  \
