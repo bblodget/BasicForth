@@ -54,6 +54,9 @@ else is a reference section listed under that name.
 `<prefix>/bin/basicforth` implies `<prefix>/share/basicforth/{forth,docs}` — so
 `help` and `require` work under `env -i`. A checkout has no such structure, so
 without `setup.sh` you get built-in primitives and no documentation.
+A binary that finds no `core.fs` says so as it starts, with
+`core.fs not found - only built-in primitives are available`; set
+`BASICFORTH_PATH` to the directory that holds it (`src/forth` in a checkout).
 
 ## packagedir
 
