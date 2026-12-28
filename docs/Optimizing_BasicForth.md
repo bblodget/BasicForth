@@ -1459,7 +1459,7 @@ same day, built from the design that the x86-64 step wrote down.
   at `;` is two instructions with the pointer still in its register
   and one, an add to the cell in thread-local storage, without.
 
-`: f-locals {: a b c :} a b + b c + * ;` is 20 instructions, was 33:
+`: f-locals {: a b c :} a b + b c + * ;` is 20 instructions, was 35:
 
     mov  0x10(%r15),%rax         \ the probe: three items are there
     mov  %fs:lp,%rsi             \ the pointer, once
