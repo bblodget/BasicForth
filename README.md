@@ -130,7 +130,7 @@ What works today:
 - Interactive REPL with a full line editor: arrow-key cursor movement,
   Ctrl-A/Ctrl-E, insert/delete anywhere, up/down command history, horizontal
   scrolling for long lines, and a `...` continuation prompt for open definitions
-- `EDIT <word>` recalls a definition onto the prompt, pre-filled and editable
+- `EDIT <word>` opens a definition in your editor and recompiles it when you save
 - Colon definitions (`: square dup * ;`) and anonymous (`:NONAME`)
 - Defining words: `CREATE`, `CONSTANT`, `VARIABLE`, `VALUE`/`TO`, `DOES>`
 - Locals (Forth 2012 section 13): `{: a b c :}` names a word's arguments so
@@ -216,7 +216,7 @@ What works today:
   seeded from the kernel (`RANDOM`, `RND`, `ENTROPY`)
 - Examples: Snake (`snake.fs`, `snake-mini.fs`) plus Unix-style utilities
   (`cat.fs`, `sort.fs`, `tac.fs`, `echo.fs`, `lines.fs`) — x86-64 and ARM64
-- File loading: auto-load `core.fs` (and `session.fs`) at startup;
+- File loading: auto-load `core.fs` at startup;
   `BASICFORTH_PATH` multi-directory search
 - Dependencies: a file states what it needs at the top — `NEEDS-CMD` and
   `NEEDS-LIB` stop the load with an actionable message rather than half-loading,
