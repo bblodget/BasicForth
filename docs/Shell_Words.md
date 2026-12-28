@@ -113,7 +113,7 @@ directory-read (`getdents`) failure the same way.
 
 ## See Also
 
-- `docs/BasicForth_Manual.md` — the "Shell-Like Words" section.
+- `docs/Language-Reference/Shell.md` — the page `help shell` shows.
 - `docs/Help_System.md` — `help` / `tutorials` / `apropos`, which share the
   `(getdents)` directory-walk and `page-file` pager.
 - `docs/Persistence.md` — `save` / `reload` and `session.fs`, now pinned to the

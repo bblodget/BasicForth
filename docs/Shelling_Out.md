@@ -54,7 +54,7 @@ globs, redirection, `$VARS`:
 ```
 
 BasicForth also has a few **built-in** shell-like words — `pwd`, `cd`, `ls`,
-`cat`, `more`, `pushd`/`popd`/`dirs` (see the Manual's *Shell-Like Words*). Those
+`cat`, `more`, `pushd`/`popd`/`dirs` (see `help shell`). Those
 are tiny native conveniences with no flags; `sh` is the escape hatch to the real
 programs and everything else (`sh ls -la`, `sh git diff`). One important
 difference: `cd` changes BasicForth's own working directory, but a directory

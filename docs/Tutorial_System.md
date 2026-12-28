@@ -195,4 +195,5 @@ just replays.
 
 - `docs/Help_System.md` — `help` / `tutorials` / `apropos`, which share the
   `BASICFORTH_DOCS` sections and file-resolution that tutorials use.
-- `docs/BasicForth_Manual.md` — the "Built-in Help" section.
+- `docs/Language-Reference/Tools.md` — the "Tutorials" section, what a user
+  sees of this.
