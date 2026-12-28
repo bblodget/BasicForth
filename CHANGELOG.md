@@ -145,9 +145,9 @@ The programs of the benchmark suite, against v0.31.0. The sieve and
 | Pi 400, after | 77 | 71 | 2.4 | 101 | 22 | 62 | 397 |
 
 Medians of three runs of each build in turn. The differences in the
-other programs are inside the spread of their runs. In a longer run
-`bubble`, whose inner loop is the same instructions, was 1 to 2% slower
-on the laptop.
+other programs are inside the spread of their runs. `bubble` on the
+laptop takes 11 to 14 ms in both builds, by where its code lies in
+memory.
 
 ### Changed: a name is looked up in one of 256 chains
 
