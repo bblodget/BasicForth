@@ -329,7 +329,7 @@ For the fault path to work, `rp0` is initialized *before* the startup load
 (previously it was only set on the first `repl_loop` iteration, so a fault
 during startup would have recovered onto an invalid return stack). Errors while
 loading `core.fs` are deliberately excluded — a broken bootstrap drops to the
-REPL for debugging. See also the "Exiting With a Status" section of the Manual.
+REPL for debugging. See also `bye-code` in `docs/Language-Reference/Scripting.md`.
 
 ## Error Messages
 

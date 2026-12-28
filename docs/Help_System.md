@@ -233,7 +233,8 @@ topic-summary and per-word forms. `apropos` is unchanged.
 
 - `docs/Tutorial_System.md` — `tutorial` / `next` / `back`, an interactive walk
   through a docs file one `## ` step at a time, built on this same machinery.
-- `docs/BasicForth_Manual.md` — the "Built-in Help" section and the
-  `BASICFORTH_DOCS` environment variable.
+- `docs/Language-Reference/Tools.md` — "Browsing the docs", what a user sees
+  of this, and `docs/Guides/Environment.md` for the `BASICFORTH_DOCS`
+  environment variable.
 - `docs/Outer_Interpreter.md` — `INCLUDED` and file loading, which share the
   `BASICFORTH_PATH` directory-search convention that `BASICFORTH_DOCS` mirrors.
