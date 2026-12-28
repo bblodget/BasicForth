@@ -30,7 +30,7 @@
 # R12-R15 are callee-saved in the System V AMD64 ABI,
 # so C functions won't clobber them.
 
-# Tunable sizes (CELL, DATA_STACK_SIZE, LOCALS_STACK_SIZE) live in one file
+# Tunable sizes (CELL, DATA_STACK_SIZE) live in one file
 # shared with the ARM64 build, so a size cannot drift between architectures.
 .include "../../config.inc"
 .include "stack.inc"
@@ -6738,7 +6738,7 @@ forth_tick:
     # find a name, and it needs the same gate -- without it,
     # `: foo [ s" ' nosuchword" evaluate ] ;` destroyed foo mid-line.
     mov il_rsp(%rip), %rax
-    cmpq $0, 8(%rax)                # previous il_rsp: 0 only at the top level
+    cmpq $0, (%rax)                 # previous il_rsp: 0 only at the top level
     jne .Lcf_longjmp
     jmp .Lcf_abort
     # (fall-through impossible; both arms jump)
@@ -6764,17 +6764,6 @@ interpret_more:
     push %rbp
     push %rax                       # does nothing wait at the end of this line?
     pushq il_rsp(%rip)              # save previous il_rsp (for nesting)
-    # LP at entry, saved in place of what used to be alignment padding (still
-    # 5 pushes + ret addr = 48, still 16-byte aligned).
-    #
-    # NOT lp0 on the error path, which is the trap: interpret_line NESTS. A
-    # compiled word holding locals can call EVALUATE, and an error inside that
-    # evaluation longjmps to the INNER frame -- resetting to lp0 there would
-    # discard the caller's live frame and it would keep running against freed
-    # slots. Restoring to entry is right at any nesting depth, and at the
-    # outermost level entry IS lp0.
-    mov %fs:lp@tpoff, %rax
-    push %rax
     mov %rsp, il_rsp(%rip)          # save RSP for cf_check_tag recovery
 
 .Lil_loop:
@@ -6961,7 +6950,7 @@ interpret_more:
     # so the previous value being zero IS "outermost"; it is derived rather than
     # counted because the longjmp path unwinds without running an epilogue.
     mov il_rsp(%rip), %rax
-    cmpq $0, 8(%rax)                # previous il_rsp: 0 only at the top level
+    cmpq $0, (%rax)                 # previous il_rsp: 0 only at the top level
     jne .Lil_err_return
 .Lil_err_abort:
     movq $0, state(%rip)            # reset to interpret mode
@@ -6974,8 +6963,6 @@ interpret_more:
 
 .Lil_err_return:
     mov $1, %eax                    # return 1 = error
-    pop %rcx                        # LP at entry -- this is an error exit like
-    mov %rcx, %fs:lp@tpoff          #   .Lcf_longjmp, and needs the same release
     popq il_rsp(%rip)               # restore previous il_rsp
     pop %rcx
     pop %rbp
@@ -6983,7 +6970,7 @@ interpret_more:
     ret
 
 .Lil_done:
-    cmpq $0, 16(%rsp)
+    cmpq $0, 8(%rsp)
     je 1f
     movq $0, carry_on(%rip)
     call body_flush                 # what runs next may look at the code pointer
@@ -6991,11 +6978,6 @@ interpret_more:
     # End of line — drop 0 0 from PARSE-WORD
     DROPN 2
     xor %eax, %eax                  # return 0 = success
-    # Discard the saved LP without applying it. A balanced line has already
-    # left LP where it found it; restoring here anyway would REPAIR a leaked
-    # frame instead of letting it show, and a silently repaired leak is the one
-    # thing the locals tests cannot catch.
-    add $8, %rsp
     popq il_rsp(%rip)               # restore previous il_rsp
     pop %rcx
     pop %rbp
@@ -7973,8 +7955,6 @@ cf_check_tag:
     # Longjmp back to forth_interpret_line's error return
     mov il_rsp(%rip), %rsp          # unwind to interpret_line's frame
     mov $1, %eax                    # return error
-    pop %rcx                        # LP at this interpret_line's entry
-    mov %rcx, %fs:lp@tpoff          #   -- release every frame opened since
     popq il_rsp(%rip)               # restore previous il_rsp (nesting)
     pop %rcx
     pop %rbp                        # restore callee-saved registers
@@ -9904,11 +9884,11 @@ forth_source:
 #   [ 32] walk_base      [ 40] in_load       [ 48] cur_line_off
 #   [ 56] cur_source_id  [ 64] file_line_num [ 72] file_name_len
 #   [ 80] file_name_addr [ 88] il_rsp        [ 96] source_id
-#   [104] name_end       [112] (padding)     [120] to_in
-#   [128] source_len     [136] source_addr   [144] LATEST
-#   [152] saved LP       [160] saved DSP     [168] RBX, and
-#   [176] RBP: the loop that was running     [184] CATCH's return address
-.equ CATCH_SOURCE, 17*CELL          # the interpreter's part: [8] up to [144]
+#   [104] name_end       [112] to_in         [120] source_len
+#   [128] source_addr    [136] LATEST        [144] saved DSP
+#   [152] RBX, and       [160] RBP: the loop that was running
+#   [168] CATCH's return address
+.equ CATCH_SOURCE, 16*CELL          # the interpreter's part: [8] up to [136]
 
 # The compile-time locals table's shape. LOCALS_MAX 16 comfortably exceeds the
 # 8 that Forth 2012 requires a system to accept; LOCAL_NAME_MAX matches the
@@ -9917,111 +9897,14 @@ forth_source:
 .equ LOCAL_NAME_MAX,  31
 .equ LOCAL_ENTRY,     32            # 1 length byte + 31 name bytes
 
-# ---------- Locals frame primitives ----------
-# Frames on a stack of their own, with no syntax on top: for a program that calls
-# these words. What the compiler lays down for {: does not use them. The frame of
-# a word with locals is on the return stack (compile_local_fetch, rs_note).
-#
-# The frame is n cells at LP, first-declared local at offset 0. Teardown is a
-# fixed add, because n is known at compile time -- so no per-frame size field
-# and no saved-LP cell.
-
-# (lframe) ( x1 .. xn n -- )  Push a frame of n cells; x1 becomes local 0.
-.balign 16
-.global forth_lframe
-forth_lframe:
-    DPOP %rcx                       # n
-    test %rcx, %rcx
-    jz .Llframe_done                # a zero-cell frame is a no-op, not a fault
-    SAVE_TOP                        # xn to memory, with the others
-    mov (%r15,%rcx,CELL), %rax      # are there n of them?
-    mov %fs:lp@tpoff, %rdx
-    lea (,%rcx,CELL), %rax
-    sub %rax, %rdx                  # LP -= n cells
-    mov %rdx, %fs:lp@tpoff
-    # x1 is DEEPEST on the data stack ((n-1)*CELL above DSP) and must land at
-    # offset 0, so the copy runs backwards: source j from the top maps to
-    # local (n-1-j).
-    xor %eax, %eax                  # j = 0
-.Llframe_copy:
-    mov (%r15,%rax,CELL), %rsi      # x(n-j)
-    mov %rcx, %rdi
-    sub %rax, %rdi
-    dec %rdi                        # n-1-j
-    mov %rsi, (%rdx,%rdi,CELL)
-    inc %rax
-    cmp %rcx, %rax
-    jb .Llframe_copy
-    lea CELL(%r15,%rcx,CELL), %r15  # drop x1..xn
-    mov -CELL(%r15), %r14           # and what was under them is the top
-.Llframe_done:
-    ret
-
-# (lunframe) ( n -- )  Pop a frame of n cells.
-.balign 16
-.global forth_lunframe
-forth_lunframe:
-    DPOP %rax                       # n
-    shl $3, %rax                    # n cells
-    add %fs:lp@tpoff, %rax
-    mov %rax, %fs:lp@tpoff
-    ret
-
-# (l@) ( i -- x )  Fetch local i of the current frame.
-.balign 16
-.global forth_local_fetch
-forth_local_fetch:
-    NEED 1
-    mov %fs:lp@tpoff, %rdx
-    mov (%rdx,%r14,CELL), %r14
-    ret
-
-# (l!) ( x i -- )  Store to local i of the current frame. Locals are
-# assignable; this is what `to <local>` will compile to.
-.balign 16
-.global forth_local_store
-forth_local_store:
-    mov %r14, %rax                  # i
-    mov (%r15), %rcx                # x
-    DROPN 2
-    mov %fs:lp@tpoff, %rdx
-    mov %rcx, (%rdx,%rax,CELL)
-    ret
-
-# (lp@) ( -- a )  Current locals pointer.
-.balign 16
-.global forth_lp_fetch
-forth_lp_fetch:
-    SAVE_TOP
-    mov %fs:lp@tpoff, %r14
-    ret
-
-# (lp0@) ( -- a )  This thread's empty mark. `(lp@) (lp0@) =` is the assertion
-# every unwind test makes.
-.balign 16
-.global forth_lp0_fetch
-forth_lp0_fetch:
-    SAVE_TOP
-    mov %fs:lp0@tpoff, %r14
-    ret
-
-# (lstack-size) ( -- n )  Bytes per locals stack. threads.fs reads this rather
-# than keeping its own copy, so the worker stacks cannot drift from the REPL's.
-.balign 16
-.global forth_lstack_size
-forth_lstack_size:
-    DPUSH $LOCALS_STACK_SIZE
-    ret
-
 # ---------- Locals: compile-time name list ----------
 # Set by `{:` and read by the outer interpreter, which must resolve a local
 # BEFORE consulting the dictionary. That is why this lives here and not in
 # core.fs -- name resolution IS the outer interpreter.
 #
-# This is per-DEFINITION compile-time state, distinct from the runtime LP, and
-# it needs its own reset on every path that abandons a definition. Miss that
-# and the NEXT definition inherits stale names -- which would compile, and be
-# wrong, which is worse than a crash.
+# This is per-DEFINITION compile-time state, and it needs its own reset on every
+# path that abandons a definition. Miss that and the NEXT definition inherits
+# stale names -- which would compile, and be wrong, which is worse than a crash.
 
 # locals_lookup — is this name a local in scope?
 # Input:  ( c-addr u ) on the data stack, NOT consumed.
@@ -10124,7 +10007,7 @@ lay_local:
 #   mov (nargs-1)*CELL(%r15), %r14      drop the arguments: a stack underflow
 #   add $nargs*CELL, %r15               if there were not that many
 #
-# A zero-cell frame emits NOTHING, matching (lframe)'s own no-op case.
+# A zero-cell frame emits NOTHING.
 .balign 16
 .global forth_lframe_comma
 forth_lframe_comma:
@@ -10554,11 +10437,6 @@ forth_thread_tramp:
     mov %r15, %fs:sp0@tpoff         # so depth/.s measure against OUR stack
     xor %r14d, %r14d                # nothing on top yet
     mov 16(%rdi), %rsp              # return stack = this thread's own
-    mov 56(%rdi), %rax              # ctx.locals-top (the spare cell in the 64
-    mov %rax, %fs:lp@tpoff          #   byte context block, see threads.fs)
-    mov %rax, %fs:lp0@tpoff         # a worker's empty mark is its OWN, so an
-                                    #   unwind here cannot reset LP onto the
-                                    #   REPL thread's stack
 
     # Run the xt through CATCH, not by calling it: an uncaught THROW in a
     # worker would otherwise reset to the REPL, which is meaningless off the
@@ -10635,12 +10513,6 @@ forth_catch:
     push %rbp                       # frame: the loop that is running (DO). THROW
     push %rbx                       #   may leave loops that would put these back
     push %r15                       # frame: data-stack pointer
-    # Frame: locals pointer. The one place a saved LP is unavoidable -- every
-    # other release is a compile-time add of a known frame size, but THROW
-    # unwinds past an arbitrary number of frames at once and cannot know how
-    # many. RDX, not RAX: RAX holds the xt until the `call *%rax` below.
-    mov %fs:lp@tpoff, %rdx
-    push %rdx
     push %r12                       # frame: LATEST, so that a Ctrl-C can tell a
                                     #   definition opened since from one that
                                     #   was already open
@@ -10655,7 +10527,6 @@ forth_catch:
     pushq source_addr(%rip)         # frame: input source + error context
     pushq source_len(%rip)
     pushq to_in(%rip)
-    pushq name_end(%rip)            # (padding: an even number of cells)
     pushq name_end(%rip)
     pushq source_id(%rip)
     pushq il_rsp(%rip)
@@ -10677,8 +10548,8 @@ forth_catch:
     mov %rsp, %fs:handler@tpoff
     call *%rax
     popq %fs:handler@tpoff              # normal return: unlink the frame,
-    add $CATCH_SOURCE+5*CELL, %rsp  #   discard the snapshot (globals are live)
-                                    #   with LATEST, LP, DSP and the loop above it
+    add $CATCH_SOURCE+4*CELL, %rsp  #   discard the snapshot (globals are live)
+                                    #   with LATEST, DSP and the loop above it
     DPUSH $0                        # report success
     ret
 
@@ -10740,7 +10611,6 @@ throw_rax:                          # break_entry joins here, with n in RAX
     popq il_rsp(%rip)
     popq source_id(%rip)
     popq name_end(%rip)
-    popq name_end(%rip)
     popq to_in(%rip)
     popq source_len(%rip)
     popq source_addr(%rip)
@@ -10767,22 +10637,20 @@ throw_rax:                          # break_entry joins here, with n in RAX
 .Lthrow_dsp:
     pop %rdx                        # LATEST when CATCH ran
     cmp $THROW_BREAK, %rax
-    jne .Lthrow_lp
+    jne .Lthrow_unwind
     # A Ctrl-C can land half way through a definition the caught word was
     # loading or evaluating. Nothing will finish it, so drop it. One that was
     # already open when CATCH ran belongs to whoever opened it.
     cmp %rdx, %r12
-    je .Lthrow_lp
+    je .Lthrow_unwind
     testb $F_HIDDEN, 8(%r12)
-    jz .Lthrow_lp
+    jz .Lthrow_unwind
     call drop_partial_header
     movq $0, state(%rip)
     movq $0, locals_count(%rip)
     movq $0, do_depth(%rip)
     movq $0, leave_count(%rip)
-.Lthrow_lp:
-    pop %rcx                        # restore LP saved by CATCH: releases every
-    mov %rcx, %fs:lp@tpoff          #   frame opened inside the caught word
+.Lthrow_unwind:
     pop %r15                        # restore DSP saved by CATCH
     pop %rbx                        # and its loop
     pop %rbp
@@ -10814,8 +10682,6 @@ throw_rax:                          # break_entry joins here, with n in RAX
 .Lthrow_reset:
     mov %fs:sp0@tpoff, %r15             # reset data stack
     mov rp0(%rip), %rsp             # reset return stack
-    mov %fs:lp0@tpoff, %rax         # reset locals stack -- the return stack
-    mov %rax, %fs:lp@tpoff          #   unwinds itself, this one does not
     call drop_partial_header        # an uncaught throw abandons any open def
     movq $0, state(%rip)            # reset compile state
     movq $0, locals_count(%rip)     # ...and the names it declared
@@ -10890,8 +10756,6 @@ drop_partial_header:
 .global forth_quit
 forth_quit:
     mov rp0(%rip), %rsp             # reset return stack
-    mov %fs:lp0@tpoff, %rax         # and the locals stack with it
-    mov %rax, %fs:lp@tpoff
     call drop_partial_header        # ABORT/THROW abandons any open definition
     movq $0, state(%rip)            # reset compile state
     movq $0, locals_count(%rip)     # ...and the names it declared
@@ -13143,15 +13007,8 @@ DEFWORD dict_catch,       "catch",        forth_catch,       dict_inc_opened
 DEFWORD dict_acq_fetch,   "(acq@)",       forth_acq_fetch,   dict_catch
 DEFWORD dict_prot_none,   "(prot-none)",  forth_prot_none,   dict_acq_fetch
 DEFWORD dict_thr_tramp,   "(thread-tramp)", forth_thread_tramp_addr, dict_prot_none
-DEFWORD dict_lframe,      "(lframe)",     forth_lframe,      dict_thr_tramp
-DEFWORD dict_lunframe,    "(lunframe)",   forth_lunframe,    dict_lframe
-DEFWORD dict_lframe_comma, "(lframe,)",   forth_lframe_comma, dict_lunframe
-DEFWORD dict_local_fetch, "(local@)",     forth_local_fetch, dict_lframe_comma
-DEFWORD dict_local_store, "(local!)",     forth_local_store, dict_local_fetch
-DEFWORD dict_lp_fetch,    "(lp@)",        forth_lp_fetch,    dict_local_store
-DEFWORD dict_lp0_fetch,   "(lp0@)",       forth_lp0_fetch,   dict_lp_fetch
-DEFWORD dict_lstack_size, "(lstack-size)", forth_lstack_size, dict_lp0_fetch
-DEFWORD dict_loading,     "(loading?)",   forth_loading,     dict_lstack_size
+DEFWORD dict_lframe_comma, "(lframe,)",   forth_lframe_comma, dict_thr_tramp
+DEFWORD dict_loading,     "(loading?)",   forth_loading,     dict_lframe_comma
 DEFWORD dict_cf_open,     "(cf-open?)",   forth_cf_open,     dict_loading
 DEFWORD dict_loc_add,     "(loc-add)",    forth_loc_add,     dict_cf_open
 DEFWORD dict_loc_count,   "(loc-count)",  forth_loc_count,   dict_loc_add
@@ -13500,27 +13357,6 @@ body_items:
 compiler_state_end:
 .equ COMPILER_STATE_SIZE, compiler_state_end - compiler_state
 
-# ---------- Locals Stack Memory ----------
-# Same shape as the data stack above, and fenced the same way, so overflowing a
-# locals frame is a reported error rather than a silent walk into whatever
-# follows. Only (lframe) and (lunframe) move LP: {: has its frame on the return
-# stack.
-#
-# This is the REPL thread's. Each worker gets its own from the block threads.fs
-# allocates, because LP is per-thread (see the .tdata block).
-.balign 4096
-.global lguard_page_overflow
-lguard_page_overflow:
-    .space 4096
-.global locals_stack_bottom
-locals_stack_bottom:
-    .space LOCALS_STACK_SIZE
-.global locals_stack_top
-locals_stack_top:
-.global lguard_page_underflow
-lguard_page_underflow:
-    .space 4096
-
 # ---------- Per-thread variables (TLS) ----------
 # These three must read differently in each thread, so they live in thread-local
 # storage rather than .data: the linker assigns each an offset and the access is
@@ -13548,17 +13384,6 @@ is_repl:                            # 1 on the REPL thread, 0 in a worker. The
 thread_ctx:                         # This worker's context block (0 on the REPL
     .quad 0                         #   thread). Holds ctx across the Forth call,
                                     #   where no scratch register survives.
-.global lp
-lp:                                 # Locals pointer: the current frame's first
-    .quad 0                         #   local. Grows down, like the data stack.
-                                    #   In TLS rather than a register: they are
-                                    #   all taken, R14 by the top of the data
-                                    #   stack and the rest by live scratch use.
-.global lp0
-lp0:                                # This thread's empty-locals-stack mark. The
-    .quad 0                         #   unwind contract is "every path that
-                                    #   reaches repl_loop with a reset return
-                                    #   stack resets LP to this".
 .global thread_csp
 thread_csp:                         # The C stack pointer to return on. Kept in
     .quad 0                         #   TLS, NOT in the context block: the

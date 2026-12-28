@@ -4011,13 +4011,9 @@ variable (loc-args)
 \ counts, because both are known now, while {: is running and the user's
 \ definition is being compiled.
 \
-\ This used to POSTPONE a `0` push per uninitialized local and then
-\ `n (lframe)`, so a frame cost two LITERALs plus one per val, each of them the
-\ engine's most expensive dispatch (10.6 ns on a Pi 400 -- see docs/Locals.md).
-\ (lframe,) writes the zeros straight into the val slots instead, so they cost
-\ a store each rather than a push and a copy. The standard says such locals are
-\ merely uninitialized; zeroing them turns "whatever was there" into something
-\ you can rely on, and now it is cheaper than not doing it.
+\ (lframe,) writes a zero into the place of each local behind the `|`. The
+\ standard says such locals are merely uninitialized; zeroing them turns
+\ "whatever was there" into something you can rely on, at a store each.
 : (loc-frame!) ( -- )
     (loc-args) @ dup 0< if  drop (loc-count)  then   ( nargs )
     (loc-count) (lframe,) ;
@@ -4040,8 +4036,8 @@ variable (loc-args)
         ." {: only inside a definition" cr abort  then
     \ The compile-time stack must be EMPTY. The frame is built where {: appears
     \ but released once at `;`, so a {: inside a branch releases a frame that an
-    \ untaken call never built -- LP drifted 8 bytes per call toward the guard
-    \ page, in silence. Inside a loop it is the reverse: a frame per iteration,
+    \ untaken call never built, and the return address is then not where `;`
+    \ looks for it. Inside a loop it is the reverse: a frame per iteration,
     \ released once. A CLOSED structure before it is fine: the build is still
     \ unconditional and still happens once.
     \
@@ -4054,7 +4050,7 @@ variable (loc-args)
         ." {: needs an empty compile-time stack: close any if/begin/do/case"
         ."  first, and leave nothing behind in [ ]" cr abort  then
     \ ...and only once. A second {: builds a second frame while `;` still
-    \ releases one, which leaked 8 bytes of LP per call just as quietly.
+    \ releases one, so the word would not return to its caller.
     (loc-count) if
         ." {: already declared in this definition" cr abort  then
     -1 (loc-args) !                             \ no `|` seen yet

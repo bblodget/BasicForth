@@ -20,9 +20,10 @@
  *
  *   DATA_STACK_SIZE    how much a single expression can hold, and how deep
  *                      recursion can go when each level leaves items behind.
- *   LOCALS_STACK_SIZE  recursion depth times locals per frame. A word with
- *                      eight locals uses eight cells per level; nothing else
- *                      touches this stack.
+ *   THREAD_RSTACK_SIZE how deep a worker can recurse. A level takes the return
+ *                      address and the frame of a word with locals, a cell for
+ *                      each: nine cells with eight locals on x86-64, ten on
+ *                      ARM64, where the stack pointer moves by two at a time.
  *
  * Both are fenced by PROT_NONE guard pages, so overflowing either is a clean
  * reported error rather than corruption -- but it IS an error, and the size is
@@ -51,16 +52,15 @@
                                    direction, since no working program breaks
                                    by being given more room, whereas halving
                                    the workers' could break one that works. */
-.equ LOCALS_STACK_SIZE, 16384   /* 2048 cells */
 
 /* --- workers only -------------------------------------------------------- */
 
 .equ THREAD_RSTACK_SIZE, 81920  /* The one size with no counterpart: the REPL's
                                    return stack is the process stack (~8 MB),
                                    handed to it by the kernel, so there is
-                                   nothing here to unify it with. It has
-                                   the frames of locals too: 64 KB, and
-                                   as much as LOCALS_STACK_SIZE for those. */
+                                   nothing here to unify it with. The
+                                   frames of locals are on it too, and 16 KB
+                                   of the 80 are for those. */
 
 /* --- signals ------------------------------------------------------------- */
 
@@ -106,6 +106,6 @@
 /* The REPL's stacks are reserved in .bss by core.s; a worker's are carved from
  * the single allocate block in threads.fs. Different mechanisms, same numbers:
  * threads.fs repeats none of them, reading each back through the
- * (dstack-size) / (thread-rsize) / (lstack-size) primitives, so the Forth side
+ * (dstack-size) / (thread-rsize) primitives, so the Forth side
  * and the assembler side cannot disagree about how big a stack is or where to
  * fence it. */
