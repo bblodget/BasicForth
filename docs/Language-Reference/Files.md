@@ -3,6 +3,8 @@
 Reading and writing files on disk. The pattern is always: open (or create) to get
 a **fileid**, do some reads/writes, then close. Every operation returns an
 **ior** — `0` on success, non-zero on error — so check it (`abort"` is handy).
+For a file operation a non-zero ior is the system's error number (`errno`): 2
+for no such file, 9 for a bad fileid.
 
 A full round trip — write a line, then read it back:
 
@@ -63,7 +65,8 @@ Open an existing file named by the string, with access method `fam`.
     \ s" demo.txt" r/o open-file abort" not found"
 
 ## create-file ( c-addr u fam -- fileid ior )
-Create a new file (truncating any existing one) and open it.
+Create a new file (truncating any existing one) and open it. A new file gets
+mode 0666, less your `umask`.
 
     \ s" out.txt" w/o create-file abort" cannot create"
 
@@ -78,12 +81,15 @@ read (`0` at end of file).
 
 ## read-line ( c-addr u1 fileid -- u2 flag ior )
 Read one line (up to `u1` bytes, newline stripped) into `c-addr`. `u2` is its
-length and `flag` is true while a line was read, false at end of file.
+length and `flag` is true while a line was read, false at end of file. A CR just
+before the newline is dropped too. A line longer than `u1` is cut to `u1` and
+the rest of it is discarded, so the next call reads the following line.
 
     \ pad 80 fileid read-line   ( -- u2 flag ior )
 
 ## write-file ( c-addr u fileid -- ior )
-Write `u` bytes from `c-addr` to the file.
+Write `u` bytes from `c-addr` to the file. All of them are written before it
+returns, unless there is an error.
 
 ## write-line ( c-addr u fileid -- ior )
 Write `u` bytes followed by a newline.
@@ -114,7 +120,8 @@ write fills the gap with zero bytes. A pipe or a terminal has no position and
 answers a non-zero ior.
 
 ## rename-file ( c-addr1 u1 c-addr2 u2 -- ior )
-Rename the file named by the first string to the second.
+Rename the file named by the first string to the second. A file already at the
+new name is replaced, in one step.
 
     \ s" old.txt" s" new.txt" rename-file drop
 
@@ -130,7 +137,9 @@ characters is refused.
 Load and interpret the Forth source file named by the next word — the usual way
 to load a program. Always loads, even if the file was loaded before — that's
 the edit-and-reload workflow (`require` is the load-only-once variant). A
-missing file is an error (`cannot open <name>`).
+missing file is an error (`cannot open <name>`). So is a file that ends inside
+a definition: the unfinished word is abandoned, with
+`game.fs: definition not closed: draw-ship (missing ;)`.
 
 **Where it looks:** the directory of the file *doing the loading* first, then
 the current directory, then each directory in `BASICFORTH_PATH` in order,
@@ -406,7 +415,8 @@ zombie process).
 ## stdin stdout stderr ( -- fileid )
 The standard streams (file descriptors 0, 1, 2) as constants, usable wherever
 a `fileid` is — read piped input with `stdin read-line`, or send diagnostics
-to `stderr` without disturbing redirected output.
+to `stderr` without disturbing redirected output. `type` and `emit` always
+write to standard output.
 
     : warn  s" watch out" stderr write-line drop ;
     \ pad 80 stdin read-line   ( in a filter script )

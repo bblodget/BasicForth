@@ -239,9 +239,12 @@ aligned).
 `allocate`, `free`, and `resize` manage memory **outside** the dictionary
 (backed by the OS), so large or transient buffers don't consume dictionary
 space. Each returns an `ior` — `0` on success, non-zero on failure — so check it.
+Every block is its own anonymous `mmap`, taking whole pages (4 KB on most
+systems), so the heap suits a few large buffers better than many small ones.
 
 ## allocate ( u -- a-addr ior )
-Allocate `u` bytes. On success `a-addr` is the block and `ior` is `0`.
+Allocate `u` bytes. On success `a-addr` is the block and `ior` is `0`. A
+request for 0 bytes is refused with a non-zero ior.
 
     16 allocate nip .     \ 0   (ior: success)
 
@@ -263,7 +266,8 @@ is a mistake rather than an idiom, so it returns a non-zero ior.
 
 ## resize ( a-addr1 u -- a-addr2 ior )
 Grow or shrink a block to `u` bytes, preserving its contents; `a-addr2` may
-differ from `a-addr1`.
+differ from `a-addr1`. If it fails, the block is left as it was and `a-addr2`
+is `a-addr1`.
 
     16 allocate drop 32 resize nip .   \ 0   (ior: success)
 
