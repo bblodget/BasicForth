@@ -102,9 +102,10 @@ syntax-highlight it as Forth. Quit without changes and nothing happens
 ("edit: unchanged").
 
 On a deferred word, `edit` follows the binding. A `:noname` action opens its
-source. A named action is pointed out (`edit r: r is deferred — its action is
-dup; edit dup instead`), and a word with no action yet asks you to set one with
-`is` first.
+source. A named action is pointed out instead, and a word with no action yet
+asks you to set one with `is` first:
+
+    edit r    \ edit: r is deferred — its action is dup; edit dup instead
 
 ## define ( "name" -- )
 `edit`'s creating twin: open your editor on a skeleton for a **new** word

@@ -266,9 +266,9 @@ which prints and returns. See docs/Tutorial_System.md.
 ## tutorial ( "name" ["step"] -- )
 Start tutorial `<name>` (resolved case-insensitively across the docs dirs) at
 step 1 — or at an optional step number. With no name, prints a hint and the
-tutorial list. At a terminal each step starts on a cleared screen. Steps are the
-file's `## ` headings, so any docs page can be walked this way (`tutorial
-stack`).
+tutorial list. At a terminal each step starts on a cleared screen. Steps are
+the file's `## ` headings, so any docs page can be walked this way, as with
+`tutorial stack`.
 
     tutorial snake        \ step 1 of the Snake lesson appears
 
