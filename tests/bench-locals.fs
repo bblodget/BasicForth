@@ -101,9 +101,8 @@ variable gv
 
 \ ---------------------------------------------------------------- PART 3
 \ If PART 2 goes against locals, this says where the time went: the frame is
-\ built and released once per CALL, and the count reaches (lframe)/(lunframe)
-\ as a LITERAL each time. A frame of 1 costing the same as a frame of 3 is the
-\ tell that the fixed part dominates the copying.
+\ built and released once per CALL. A frame of 1 costing the same as a frame of
+\ 3 is the tell that the fixed part dominates the copying.
 : p-nop   ( a b c -- )  drop drop drop ;
 \ The [ ] ends the block. Without it there would be no frame (docs/Compiler.md,
 \ "Locals Without a Frame"), as there is none in the f-locals of PART 2.

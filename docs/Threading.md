@@ -209,14 +209,13 @@ channel the prompt-peek drains; a control loop receiving setpoints).
   ([Error_Handling.md](Error_Handling.md)), and asks which it is on. In a worker it
   prints the message at once and sends the thread to `forth_thread_done`, the part
   of the trampoline after the word has returned, with a code for `join`: -4 stack
-  underflow, -3 stack or locals stack overflow, -5 return stack overflow, -9 invalid
+  underflow, -3 stack overflow, -5 return stack overflow, -9 invalid
   memory address. As with an uncaught `throw`, a lock the worker held stays held. A
   `catch` in the worker does not see it. A fault in C code, or in a thread that a C
   library started, ends the process.
 - **`bye`** already uses `SYS_exit_group` (all threads die) — the SDL
   sound work paid this cost in advance. No change needed.
-- **Locals (Phase 8 sibling)**: the planned locals stack must be
-  per-thread from day one — one more slot in the thread context.
+- **Locals** have their frames on the return stack, so a worker has its own.
 - **Stack sizing**: data/return stack sizes for workers (the main thread's
   generous defaults are overkill × N threads). Constants in v1.
 
@@ -235,7 +234,7 @@ channel the prompt-peek drains; a control loop receiving setpoints).
    `(prot-none)` primitive. Unfenced, the two stacks were neighbors: a return
    stack that overflowed walked into the data stack, and a data stack popped
    past empty read the return stack — wrong answers, no crash. The fault
-   handler finds a worker's fences from its `sp0`, `lp0` and context. The page
+   handler finds a worker's fences from its `sp0` and context. The page
    between the data and return stacks guards both: a fault there is the return
    stack's if the stack pointer is beside it, else a data stack underflow.
 
