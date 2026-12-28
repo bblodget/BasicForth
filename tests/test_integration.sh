@@ -9892,6 +9892,24 @@ go was ! '"'"' w2 thread drop join 2drop
 go was @ = . was @ (rs-arm?) [if] 32 [else] 24 [then] * thread-rstack - abs 512 < . rs-back? .' \
 "-1 -1 -1"
 
+# Where the parts of a worker's block are: a fence at each end of each stack, all of it, and the
+# context behind the last. The stacks are read at both ends, and the context has the xt.
+thr_out=$(thr_run "require threads.fs
+variable h  variable go1  : w begin go1 @ until ;
+' w thread drop h !
+h @ (t>g0) c@
+h @ (t>g0) 4095 + c@
+h @ (t>g1) c@
+h @ (t>g1) 4095 + c@
+h @ (t>g2) c@
+h @ (t>g2) 4095 + c@
+h @ (t>dlow) c@ h @ (t>dtop) 1- c@ h @ (t>rlow) c@ h @ (t>rtop) 1- c@ 2drop 2drop
+h @ (t>dtop) h @ (t>dlow) - . h @ (t>rtop) h @ (t>rlow) - .
+h @ (t>ctx) @ ' w = . 1 go1 ! h @ join . ." | sed '/^> /d; s/ *ok$//' | tr -s ' \n' ' ')
+thr_bad="invalid memory address "
+hw_check "a worker's stacks have a fence at each end, and the context is behind the last" \
+    "=$thr_out"  "=$thr_bad$thr_bad$thr_bad$thr_bad$thr_bad${thr_bad}8192 81920 -1 0 0"
+
 # --- words there are none of ---
 # What a stack for locals beside the return stack would need. (lframe,) is what {: uses.
 for w in "(lframe)" "(lunframe)" "(local@)" "(local!)" "(lp@)" "(lp0@)" "(lstack-size)"; do
