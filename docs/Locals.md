@@ -12,22 +12,16 @@ The ARM64 timings the note originally called for were taken on a Raspberry Pi
 was a call, and that was the wrong call", "The literal was fixed too", and "Why
 ARM64 still loses", which explains the one performance gap that remains: a
 reference costs six instructions on ARM64 to x86's four, because finding LP
-takes four instructions there and one on x86. All of that is about the code with
-optimizations off.
+takes four instructions there and one on x86. All of that is about a frame on a stack of its own.
 
-**On x86-64 the frame is on the return stack,** with optimizations and without:
-`sub $n,%rsp` makes it, `add $n,%rsp` releases it, and a reference is one load from RSP. The
-compiler counts what the word itself puts on top of it, and refuses a word with locals
+**The frame is on the return stack,** with optimizations and without:
+`sub $n,%rsp` or `sub sp, sp, #n` makes it, an `add` releases it, and a reference is one load from the
+stack pointer. The compiler counts what the word itself puts on top of it, and refuses a word with locals
 that uses the return stack in a way it cannot count. [Compiler.md](Compiler.md#what-is-on-the-return-stack)
 has the rules and the messages. What this note says of the locals stack, the locals pointer
-and their timings is about ARM64, and about x86-64 only where a program uses `(lframe)`
-and the words that go with it.
-
-**With optimizations on, the compiler lays down less than this note describes** on ARM64 too: a
-reference is one load, an item of the block model, and the locals pointer stays
-in a register between calls. See "What optimizations compile", next. With
-`BASICFORTH_OPTIMIZE=0` ARM64 compiles what the rest of the note
-describes.
+and their timings is about what a program does with `(lframe)`
+and the words that go with it, and not about the code of `{:`. See "What optimizations compile",
+next, for that.
 
 Still open by design: `does>` is refused rather than supported — deliberately,
 see below.
@@ -40,40 +34,35 @@ and what the building of it corrected.
 With optimizations on, **a definition that is one block from `{:` to `;`** (no call,
 no branch, no loop) **has no frame.** Its locals are items of the block model from start to end: an
 argument stays in the register or the cell it came in, a reference is a copy of the item, and `to` puts
-another in its place. Nothing is written to a frame, and neither RSP nor the locals pointer is moved.
+another in its place. Nothing is written to a frame, and the stack pointer is not moved.
 [Compiler.md](Compiler.md#locals-without-a-frame) says which
 definitions keep theirs.
 
 In all others:
 
-- **on ARM64 the locals pointer is loaded once in a block,** and again behind a call or a
-  place where a branch lands. On x86-64 there is none: RSP has the frame;
 - **a reference is one load** into a register, and the word that takes it works on it
   there. On x86-64 it is laid down when the item is used or the local changes, and
   on ARM64 at once;
 - **`to` is one store** from the register the value is in, or of a number;
 - **the frame** takes its arguments from the registers and cells they are in, and
-  its release is one instruction on x86-64, and on ARM64 uses the pointer if it is still in a
-  register;
+  its release is one instruction;
 - **a `do` loop whose body is one block** (no call, no branch) has its locals
   in registers all the way round. They are loaded in front of it and those that `to`
   changes are stored behind it, so a round has neither. If there are more than there
   is room for, those that are used least stay in the frame.
 
-On ARM64 the frame, the separate stack and the unwind contract below are the same: the
-pointer in TLS is up to date at every call, branch and fault. On x86-64 whatever resets the
-return stack releases the frames. The frame in memory is up to date at each of those places on both, but for the locals of such a loop while it runs. A fault or a Ctrl-C there
+Whatever resets the
+return stack releases the frames. The frame in memory is up to date at every call, branch and fault, but for the locals of such a loop while it runs. A fault or a Ctrl-C there
 releases the frame, so what it has then is read by nothing. [Compiler.md](Compiler.md#locals) has the listings and the routines.
 
 What `dis` shows on ARM64, in instructions, with optimizations and without:
 
 | | on | off |
 |---|---|---|
-| finding the locals pointer | 2 | 4 |
-| `: f-locals {: a b c :} a b + b c + * ;`, which has no frame | 8, two of them `nop` | 49, and three calls |
-| the same with a `[ ]` in front of the `;`, which gives it one | 22 | 49, and three calls |
-| one round of the `acc` loop below | 5 | 21, and two calls |
-| the same with its locals in memory | 9 | |
+| `: f-locals {: a b c :} a b + b c + * ;`, which has no frame with them | 8, two of them `nop` | 23, three of them calls |
+| the same with a `[ ]` in front of the `;`, which gives it one | 16, two of them `nop` | 23, three of them calls |
+| one round of the `acc` loop below | 5 | 12, two of them calls |
+| the same with its locals in memory | 7 | |
 
 On x86-64, measured on a Ryzen 9 8945HS, three runs each, with these on and with the code
 described in the rest of this note in the place of them, the rest of the engine

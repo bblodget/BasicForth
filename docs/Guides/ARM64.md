@@ -404,30 +404,21 @@ array `arr`, these are `arr i cells + @` and `7 arr i cells + !`:
     add x10, x10, #0xad0
     str x9, [x10, x11, lsl #3]     // nothing on the stack here either
 
-Locals reach their frame through a TLS slot, so they are per-thread:
+Locals have their frame on the return stack, so each thread has its own. An ordinary
+load from SP reads one. What the word itself has put there with `>r` or `do` is on top of
+the frame, and the compiler adds that to the offset.
 
-    mrs x9, tpidr_el0          // thread pointer
-    ldr x1, [x9, #56]          // this thread's locals pointer
-
-Two instructions to find the frame, where x86 needs one `mov %fs:...`, then an ordinary
-offset load for each local. The pointer stays in its register until a call, or until a place
-where a branch lands.
-
-This is `: f {: a b :} a b + ;`, between the two NOPs:
+This is `: f {: a b :} a b + [ ] ;`, between the two NOPs. The `[ ]` is there because a word
+with no call, branch or loop needs no frame:
 
     ldr xzr, [x19, #8]         // are there two?
-    mrs x9, tpidr_el0
-    ldr x1, [x9, #56]          // this thread's locals pointer
-    sub x1, x1, #0x10          // room for two
-    str x1, [x9, #56]
+    sub sp, sp, #0x10          // room for two, and always a multiple of 16 bytes
     ldr x9, [x19], #8          // a, and one item fewer
-    stp x9, x20, [x1]          // a and b
-    ldr x20, [x1]              // a b +
-    ldr x2, [x1, #8]
-    add x20, x20, x2
-    mrs x9, tpidr_el0          // the frame goes
-    add x1, x1, #0x10
-    str x1, [x9, #56]
+    stp x9, x20, [sp]          // a and b
+    ldur x20, [sp]             // a b +
+    ldr x1, [sp, #8]
+    add x20, x20, x1
+    add sp, sp, #0x10          // the frame goes
 
 **A `b` where you expect a `ret`** ends a definition whose last word is a call:
 it goes to that word, named beside it.

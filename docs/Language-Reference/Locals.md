@@ -50,9 +50,8 @@ call — the compiler resolves the name while compiling and emits the load
 directly. That is about the cost of a `dup`.
 
 `>r` and `r>` work beside locals, and take only what the word itself has put
-on the return stack since `{:`. On ARM64 locals live on a stack of their own. On
-x86-64 they are on the return stack, under that, so there a word with locals is
-refused where the two would mix:
+on the return stack since `{:`. The locals are on the return stack too, under that,
+so a word with locals is refused where the two would mix:
 
 - `r>` or `r@` with nothing of the word's own there, or `;` or `exit` with something left;
 - an `if` or a loop that leaves more or less there on one way than on the other;
@@ -113,8 +112,7 @@ that abandons the definition, as is a `{:` with no closing `:}`.
 
 Recursion is what consumes the room for locals: each level in flight holds its own
 copy of every local. Going deeper than the stack allows reports
-`locals stack overflow`, or on x86-64 `return stack overflow`, and returns you to
-the prompt, like any other stack overflow.
+`return stack overflow` and returns you to the prompt, like any other stack overflow.
 
 ### `does>` cannot see them
 A `does>` body runs when the *created* word is executed — long after the

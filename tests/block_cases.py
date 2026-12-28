@@ -22,7 +22,7 @@ around calls of words that have locals themselves, in branches and loops, and in
 Some have loops up to four deep, with items on the return stack around and between them, a reference at
 each depth, and a way out from the middle by `leave` or `exit`.
 About half of them are one block from `{:` on, which as a rule needs no frame, and the last line
-says how many had none. In those the memory for a frame is not compared after a fault.
+says how many had none.
 `localloops` and `localloopfaults` have both: loops like those of `loops`, with locals in the body,
 and the deep ones.
 
@@ -32,9 +32,8 @@ and the deep ones.
   faults, loopfaults, localfaults, localloopfaults
                   Each phrase runs with fewer items than it needs, or has a load from address
                   0 or a THROW somewhere. The message, the depth and the memory have to be the
-                  same. For the two with locals so do the cells of the frame that a fault left,
-                  if it was in no loop. That goes for ARM64: on x86-64 the frame is on the return
-                  stack, and the prompt has written over it.
+                  same. The frame of a word with locals is not compared: it is on the return stack,
+                  and the prompt has written over it.
                   In all of them the locals pointer has to be back where it was.
 
 A longer run by hand, from the top of the repository:
@@ -292,9 +291,6 @@ class Phrase:
             self.say(self.rng.choice(("w @", "5")))
             self.items.append(None)
 
-    def around_loop(self, in_front):
-        pass
-
     def block(self, size, nested):
         r = self.rng
         for n in range(size):
@@ -331,7 +327,6 @@ class Phrase:
             elif what == 2:
                 self.items = [None] * len(self.items)
                 depth = len(self.items)
-                self.around_loop(True)
                 self.say(r.choice(BOUNDS))
                 self.loops += 1
                 self.block(r.randrange(1, 9), nested + 1)
@@ -340,7 +335,6 @@ class Phrase:
                 if r.random() < .3:
                     self.say("mem @ 3 and if leave then")
                 self.say(r.choice(("8 +loop", "16 +loop", "w @ drop 8 +loop")))
-                self.around_loop(False)
                 self.items = [None] * depth
             elif what == 3:
                 self.items = [None] * len(self.items)
@@ -552,16 +546,6 @@ class Loops(Phrase):
 class Locals(Loops):
     """A definition with locals. About half are one block from {: to the end, or nearly so."""
 
-    # The frame is looked at if a fault left it as it was, and not once it is released: a word
-    # that the definition ends in a jump to has its own there. A loop can have its locals in
-    # registers. Then the frame has what they were before the loop, or in some round of it, so a
-    # fault in a loop does not count either. A word that is one block has none (`framed` in SETUP).
-    OVER = "0 built !"
-
-    def around_loop(self, in_front):
-        if self.faults and self.names:
-            self.say(self.OVER if in_front else "1 built !")
-
     def block(self, size, nested):
         if not nested and self.rng.random() < .5:
             self.whole(size)
@@ -571,19 +555,15 @@ class Locals(Loops):
             Phrase.block(self, size, nested)
             if not nested and self.rng.random() < .3:
                 self.deep()
-        if self.faults and not nested:
-            self.say(self.OVER)
 
     def deep(self):
         """Loops in loops, with things on the return stack around them"""
         r = self.rng
-        self.around_loop(True)
         self.kept += 1                          # no `exit` but the ones from here
         self.nested = 2
         self.nest(r.choice((1, 2, 2, 3, 3, 4)), [])
         self.kept -= 1
         self.nested = 0
-        self.around_loop(False)
         for _ in range(r.randrange(4)):
             self.simple()
 
@@ -711,8 +691,6 @@ class Locals(Loops):
         self.at.update((n, False) for n in names[args:])
         self.say("{:", *names[:args], *(["|"] + names[args:] if args < total else []), ":}")
         self.names = names
-        if self.faults:
-            self.say("1 built !")
 
     def local(self):
         """One of them, and mostly one of the first few"""
@@ -747,7 +725,7 @@ class Locals(Loops):
             self.say(word)
             self.items += [None] * (1 if word != "['] l.throws catch" else 2)
         elif self.nested and not self.kept:
-            self.say(*[self.OVER] * self.faults, "unloop " * self.loops + "exit")
+            self.say("unloop " * self.loops + "exit")
 
     def held(self):
         self.kept += 1
@@ -771,12 +749,10 @@ class LocalLoops(Locals):
         for _ in range(r.randrange(3)):
             self.plain()
         for _ in range(r.choice((1, 1, 2, 3))):
-            self.around_loop(True)
             self.loop(size)
-            self.around_loop(False)
             for _ in range(r.randrange(3)):
                 self.plain()
-            if self.faults and r.random() < .3:     # with the frame as the loop left it
+            if self.faults and r.random() < .3:     # with the locals as the loop left them
                 self.say(r.choice(TRAPS))
                 self.trapped = True
         if r.random() < .25:
@@ -784,8 +760,6 @@ class LocalLoops(Locals):
         for name in r.sample(self.names, min(len(self.names), r.choice((0, 2, 6)))):
             self.say(name)
             self.items.append(None)
-        if self.faults:
-            self.say(self.OVER)
 
     def declare(self):
         Locals.declare(self)
@@ -855,7 +829,6 @@ create mem 128 allot  create v 128 allot  0 value u  variable count
 variable w  12345 w !  1000003 constant k
 : s.1+ 1+ ;  : s.over over ;
 : called 1 2 3 w @ dup rot * swap - rot + + w @ over - drop 5 swap - drop ;
-variable built
 : l.one {: p :} p 3 + to p p p xor p + ;
 : l.sum {: p | q r :} 4 0 do p i + dup to q r + to r loop q r + l.one ;
 : l.throws {: p | q :} p to q q 1 and throw q p + ;
@@ -872,22 +845,20 @@ create numbers %s
   128 0 do mem i + @ note  v i + @ note 8 +loop u note ;
 : compare-to (lp@) same? >r depth dup same? r> and swap 0 ?do swap same? and loop
   128 0 do mem i + @ same? and  v i + @ same? and 8 +loop u same? and ;
-variable framed
 : report 0 sum !  128 0 do sum @ 31 * mem i + @ + 31 * v i + @ + sum ! 8 +loop
-  built @ framed @ and if 16 0 do sum @ 31 * (lp0@) i 1+ cells - @ + sum ! loop then
   ." = " depth . sum @ . u . (lp0@) (lp@) - . ." . " cr ;
 : clear begin depth while drop repeat ;
-\\ Is there a frame in the code from a to b? On x86-64 that is sub $n,%%rsp, and on ARM64 it
-\\ takes mrs reg,tpidr_el0 to find the locals pointer. A word ends there in the ret that arm? looks for.
+\\ Is there a frame in the code from a to b? On x86-64 that is sub $n,%%rsp, and on ARM64
+\\ sub sp, sp, #n, where a word ends in the ret that arm? looks for.
 : nothing ;  (code-here) 4 - l@ $D65F03C0 = constant arm?
-: arm-finds? ( a b -- f )  swap ?do i l@ $FFFFFFE0 and $D53BD040 = if unloop true exit then 4 +loop
+: arm-finds? ( a b -- f )  swap ?do i l@ $FFC003FF and $D10003FF = if unloop true exit then 4 +loop
   false ;
 : x86-finds? ( a b -- f )  3 - swap ?do i l@ $FFFFFF and dup $EC8348 = swap $EC8148 = or
   if unloop true exit then loop false ;
 : finds? ( a b -- f )  arm? if arm-finds? else x86-finds? then ;
 variable frameless  true (optimize) !
 : has-one {: p :} p [ ] p ;  ' has-one (code-here) finds? constant told   \\ no: every word has one
-: note-frame ( xt -- )  (code-here) finds? told 0= or dup arm? and framed ! 0= 1 and frameless +! ;
+: note-frame ( xt -- )  (code-here) finds? told 0= or 0= 1 and frameless +! ;
 create anchor (dict-record) allot  anchor (dict-save)
 """
 
@@ -926,7 +897,7 @@ def source(kind, cases):
                 " ".join("mem %d +" % a if a is not None else "%d number" % i for i, a in
                          list(enumerate(p.inputs))[ITEMS - p.caller:])
             for off_on in ("off", "on"):
-                print("clear fill-mem 0 built ! (lp0@) 128 - 128 0 fill .\" case %d %s \"" % (n, off_on))
+                print("clear fill-mem .\" case %d %s \"" % (n, off_on))
                 lines([pushes, "xt-%s @ execute" % off_on])
                 print("report")
         else:

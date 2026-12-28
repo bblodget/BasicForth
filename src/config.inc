@@ -58,8 +58,8 @@
 .equ THREAD_RSTACK_SIZE, 81920  /* The one size with no counterpart: the REPL's
                                    return stack is the process stack (~8 MB),
                                    handed to it by the kernel, so there is
-                                   nothing here to unify it with. On x86-64 it
-                                   has the frames of locals too: 64 KB, and
+                                   nothing here to unify it with. It has
+                                   the frames of locals too: 64 KB, and
                                    as much as LOCALS_STACK_SIZE for those. */
 
 /* --- signals ------------------------------------------------------------- */

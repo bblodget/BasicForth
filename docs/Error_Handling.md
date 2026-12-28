@@ -94,7 +94,7 @@ The handler:
    | In Forth code, within 1 KB of the stack pointer, below the top of the return stack | `return stack overflow` |
    | ...the same, above the top: popped too far | `invalid memory address` |
    | In the page above or below the data stack | `stack underflow`, `stack overflow` |
-   | In the page above or below the locals stack, which has the frames of locals on ARM64 | `locals stack underflow`, `locals stack overflow` |
+   | In the page above or below the locals stack, which only a program that uses `(lframe)` has anything on | `locals stack underflow`, `locals stack overflow` |
    | Any other, in Forth code | `invalid memory address` |
    | Any other, in C code | none: the default action, which ends the process |
 
@@ -337,7 +337,7 @@ REPL for debugging. See also the "Exiting With a Status" section of the Manual.
 |-------------------|---------------------|----------------------|
 | Stack underflow   | Guard page (SIGSEGV)| `stack underflow`    |
 | Stack overflow    | Guard page (SIGSEGV)| `stack overflow`     |
-| Locals stack overflow (ARM64) | Guard page (SIGSEGV)| `locals stack overflow` |
+| Locals stack overflow, by `(lframe)` | Guard page (SIGSEGV)| `locals stack overflow` |
 | Return stack overflow | SIGSEGV beside SP | `return stack overflow` |
 | Bad address: fetch, store, `execute`, return | Any other SIGSEGV or SIGBUS in Forth code | `invalid memory address` |
 | Code space full   | CHECK_CODE macro    | `code space full`    |
