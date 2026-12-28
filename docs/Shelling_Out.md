@@ -16,10 +16,9 @@ There are two ways to reach the outside world:
 - **Link** a library — call its functions in-process (an FFI / dynamic linker).
 
 BasicForth uses **spawn**. It costs nothing architecturally: `fork`/`execve`/
-`wait` are ordinary Linux syscalls, so BasicForth stays a pure-assembly,
-no-libc, statically linked binary — running a program is not the same as linking
-it. (Linking libraries — for Vulkan, audio, an in-window editor — is a separate,
-later decision that would end the no-libc design; see WildIdeas.md.)
+`wait` are ordinary Linux syscalls, which the platform layer makes itself, and
+running a program is not the same as linking it. (The binary is dynamically
+linked, for the FFI: see FFI.md.)
 
 ## `sh` — run a command at the prompt
 

@@ -1,10 +1,16 @@
 # Scripting
 
 Run a Forth file as a Unix program: `basicforth file.fs args...`, or make it
-executable with a first line of `#!/usr/bin/env basicforth` (the shebang line
-is skipped by the loader). A script reads its command-line arguments with the
-words below and ends with `bye` — or `bye-code` to report success/failure to
-the shell. See `examples/hello.fs` and `examples/echo.fs`.
+executable with a first line of `#!/usr/bin/env basicforth`. The loader skips
+that line when it is the first one and starts with exactly `#!`, so a number
+such as `#10` is read as usual; error messages still count it as line 1. A
+script reads its command-line arguments with the words below and ends with
+`bye` — or `bye-code` to report success/failure to the shell. See
+`examples/hello.fs` and `examples/echo.fs`.
+
+A script that hits an error, run with input that is not a terminal (a pipe,
+cron, `</dev/null`), prints it and exits with status 1. At a terminal you get
+the prompt instead, to look into it.
 
 A script that writes a lot to a file or a pipe should say `buffered` on its
 first line: see `help buffered`.
@@ -70,7 +76,8 @@ but it is not yours to write through, and it reflects the environment
 BasicForth started with, not later changes made by a child process.
 
 ## bye-code ( n -- )
-Exit with status `n`, so shells and Makefiles can test the result. Like
+Exit with status `n`, so shells and Makefiles can test the result. It prints
+no `Goodbye!`. Like
 `bye`, the dirty-guard asks about unsaved work first at a terminal.
 
     : main  ok? if 0 else 1 then bye-code ;

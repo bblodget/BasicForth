@@ -189,6 +189,9 @@ Define a dictionary restore point (also a defining word — see
 ## version ( -- )
 Print the version line — the first line of the startup banner, and exactly
 what `basicforth -v` prints (the build's `git describe` string).
+`basicforth --version` is the same. Either prints that one line and exits,
+through a pipe too. The rest of the startup banner appears only when the prompt
+starts with output going to a terminal.
 
     version           \ *** BasicForth v0.12.0 (Linux/x86-64) ***
 
@@ -209,7 +212,8 @@ Run Linux programs from the prompt. See `docs/Shelling_Out.md`, and
 
 ## sh ( "[command]<eol>" -- )
 Run the rest of the line as a shell command (`/bin/sh -c`), the way you'd type it
-at a terminal — `sh ls -la`, `sh git status`. Output goes to the terminal; it's
+at a terminal — `sh ls -la`, `sh git status`. The whole rest of the line is the
+command, so pipes, globs and `$VARS` work. Output goes to the terminal; it's
 transient, so nothing is captured to the module.
 
 **Bare `sh` opens a shell** — your `$SHELL`, or `/bin/sh` — for when you have
@@ -240,7 +244,13 @@ The front door to the reference manual. Three forms:
 A topic name matches its `.md` file case-insensitively, folding `-` and `_`
 (`help help-system` finds `Help_System.md`). Anything that isn't a topic is
 looked up as a word across the reference pages — and every entry naming it
-is shown, so `help begin` prints all three `begin …` loop forms.
+is shown, so `help begin` prints all three `begin …` loop forms. Each page's
+entries come under its name, such as `Memory:`, the topic to ask for related
+words.
+
+At a terminal long output pauses a screenful at a time (space for more, `q` to
+stop) and the markdown is rendered in bold and color. Piped output is the
+page's text as it is, with no pauses.
 
 ## tutorials ( -- )
 List the interactive tutorials — start one with `tutorial <name>`.
@@ -256,9 +266,16 @@ which prints and returns. See docs/Tutorial_System.md.
 ## tutorial ( "name" ["step"] -- )
 Start tutorial `<name>` (resolved case-insensitively across the docs dirs) at
 step 1 — or at an optional step number. With no name, prints a hint and the
-tutorial list.
+tutorial list. At a terminal each step starts on a cleared screen. Steps are
+the file's `## ` headings, so any docs page can be walked this way, as with
+`tutorial stack`.
 
     tutorial snake        \ step 1 of the Snake lesson appears
+
+The step can also be a `value`, which makes a bookmark that `save` keeps:
+
+    11 value tstep
+    tutorial Snake tstep  \ step 11
 
 ## next ( -- )
 Show the tutorial's next step.

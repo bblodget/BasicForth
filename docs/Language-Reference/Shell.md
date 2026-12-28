@@ -8,6 +8,9 @@ These words look around; they never change a file. Moving, copying, deleting
 and making directories is the shell's job: `sh mv old.txt new.txt` runs one
 command, and `sh` alone opens a shell until you type `exit` (`help sh`).
 
+One of these words that fails prints a message and gives no ` ok`: like
+`abort`, it empties the stack and skips the rest of the line.
+
 At a glance:
 
     pwd          ( -- )        print the working directory
@@ -27,8 +30,8 @@ Print the current working directory.
 ## cd ( "dir" -- )
 Change the process working directory — relative `include`/`open-file` paths
 follow. **Bare `cd` returns to the startup directory** (where BasicForth was
-launched — not `$HOME` as in a Unix shell; use `cd ~` for home). The session
-file stays pinned to the startup directory regardless of `cd`.
+launched — not `$HOME` as in a Unix shell; use `cd ~` for home). A bare `save`
+writes the current module file wherever you have gone (`help save`).
 
     cd src            \ into ./src
     cd                \ back to where you launched
@@ -67,4 +70,4 @@ most recent first.
 
 - `help tools` — `sh`, one shell command or a whole sub-shell.
 - `help files` — `open-file` / `include`, which follow `cd`.
-- docs/Shell_Words.md — `~` expansion rules, the session-file anchor, details.
+- docs/Shell_Words.md — `~` expansion rules and other details.
