@@ -5575,6 +5575,34 @@ smaller risk surface.
     and returns hide part of the gain while every short word is a call.
   The table and the history are in `docs/Papers/Forth-for-ARM-64-CPUs.md`.
 
+- [ ] **Division by a known number as a multiplication. IDEA 2026-12-30,
+  nothing agreed or built.** `7 /` compiles the 7 and calls `/mod`, which
+  divides. When the divisor is known while compiling, a multiply and a shift
+  give the same quotient. It is the one row where Gforth is ahead on the Pi:
+  12.1 ns for a round with `i 7 /` in it to Gforth's 10.6
+  (`docs/Optimizing_BasicForth.md`, "Still Open"). A talk on an x86-64 Linux
+  Forth (Andrew McKewan, "x86 Linux Forth", SVFIG, 2026-12-19,
+  <https://www.youtube.com/watch?v=A3Gemeh6oXE>, at 15:02) does it, and gives
+  no separate timing for it.
+  - *Count first.* In `src/forth` and `examples` nearly every divisor written
+    as a number is 2 or 8, one is 3, and a few are named constants. In the
+    two large benchmark programs a search found one, `2 /mod` in `cd16sim`.
+    So powers of two matter most, and no program of the suite may move.
+  - *Where it goes.* A known divisor is a waiting operand, so `/`, `mod` and
+    `/mod` would take it as `+` does. `/` and `mod` are colon words in
+    `core.fs` that are compiled in place, so the number has to reach them
+    before their `/mod` does.
+  - *Powers of two.* A shift rounds down and our division rounds toward zero,
+    so a negative number needs a correction before the shift.
+  - *`mod`* is the quotient multiplied back and subtracted.
+  - *Edge cases stay as they are.* A divisor of 0 gives 0 0, and the most
+    negative cell over -1 gives remainder 0 and that cell back. Leave 0 to
+    the divide, and treat 1 and -1 by themselves.
+  - *Done when* random and extreme values agree with the plain divide for
+    many divisors, on both architectures, with optimizations on and off, an
+    underflow is still reported, and `i 7 / drop` and `i 7 mod drop` in
+    `tests/bench/run.py` are timed before and after on both machines.
+
 ### Measured 2026-08-15 on the Pi 400 — the literal is the engine's slowest step
 
 `tests/bench-locals.fs`, run natively on both arches (ARM64 numbers are the Pi
