@@ -44,6 +44,11 @@ given with `--programs`. To each it adds a `check` word that prints an
 answer, and it runs `matrix` at 100x100, not 200x200, to fit the
 dictionary. Without the files it says so and times only the loops below.
 
+Every saved result here is from the files of Gforth 0.7.3. The sieve that comes
+with 1.0 is written a little differently, so its loop lies elsewhere, which on
+the laptop changes its time ("Where Code Sits" in `docs/Optimizing_BasicForth.md`).
+Compare only results made with the same files.
+
 ## Two Larger Programs
 
     tests/bench/run.py --more DIR
