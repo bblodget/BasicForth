@@ -34,7 +34,7 @@ PROGRAMS = {
     "fib": (2, 10946, "", [],
             ": check  20 fib . ;"),
     "siev": (2, 1899, "", [],
-             ": check  flags 8190 + eflag !  primes . ;"),
+             ": check  primes . ;"),
     # 100x100, not 200x200, to fit a 512 KB dictionary.
     "matrix": (8, 691200, "1 cells constant cell\n",
                [("200 constant row-size", "100 constant row-size")],
@@ -114,6 +114,10 @@ def program(directory, name):
         if old not in text:
             return None
         text = text.replace(old, new)
+    # The end of the table is a variable in Gforth 0.7.3, set only in `main`. It is
+    # a constant in 1.0, and a store to it would write past the table.
+    if "variable eflag" in text.lower():
+        check = "flags 8190 + eflag !\n" + check
     return first + text + "\n" + check + "\n"
 
 def run(forth, text, cwd=None):
@@ -255,4 +259,5 @@ def main():
             json.dump(results, f, indent=1)
     sys.exit(failed)
 
-main()
+if __name__ == "__main__":
+    main()

@@ -612,6 +612,11 @@ memory, with the instructions unchanged.
   - At byte 53 only two whole instructions of the loop come before the
     end of the line. A start at the beginning of a line is not the best
     one here: bytes 37 and 40 are.
+- **The sieve, by which Gforth its source is from.** Gforth 1.0 has the
+  end of the table in a constant where 0.7.3 has it in a variable. With
+  v0.32.0, 20,000 sieves on the laptop at eight shifts of 16 bytes took
+  164 to 186 ms from the 0.7.3 file and 146 to 232 ms from the 1.0 one,
+  repeating every 64 bytes. The saved baselines use the 0.7.3 file.
 - **A short start-up may cost a short program some speed.** The suite
   times one sort in a process, right after start-up, which was 11 ms of
   work until step 26 and is about 1 ms since. With a loop in front to
