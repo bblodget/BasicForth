@@ -26,7 +26,7 @@ The sections — each of these is `help <topic>`:
     packagedir      your own package directory
     session         forcing the interactive session on or off
     editing         which editor `edit` opens, and the line editor
-    optimize        turning the compiler's optimizations off
+    unoptimized     turning the compiler's optimizations off
     speaking        the command `voice` shells out to
     display         SDL: running with no window, and the ibus hang
     system          HOME and PATH
@@ -105,13 +105,16 @@ what keeps piped input and script loading behaving like plain reads.
 **`VISUAL`, then `EDITOR`, then `vi`** — which external editor `edit` and
 `define` open, in that order. Set `VISUAL` if you have both and they disagree.
 
-## optimize
+## unoptimized
 
 **`BASICFORTH_OPTIMIZE`** — `0` turns the compiler's optimizations off;
 any other value, or unset, leaves them on. It is read before `core.fs`
 loads, so the whole system is compiled that way, not only your words:
 
     BASICFORTH_OPTIMIZE=0 basicforth
+
+To turn them off for a few definitions in a running session, use the word
+`optimize` (`help optimize`).
 
 With them off a word in a definition is compiled as a plain call, all but
 numbers, strings, locals, control flow, `i` and `j`:

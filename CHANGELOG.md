@@ -8,8 +8,15 @@ A lesson on how the compiler thinks: why a sum of numbers, a stack word, a
 short word or a local costs little or nothing, and what makes a loop slow.
 It goes on from `tutorial Machine-Code`.
 
-- **The page on `BASICFORTH_OPTIMIZE`** is now `help optimize`. `help
-  optimizing` shows the lesson.
+- **The page on `BASICFORTH_OPTIMIZE`** is now `help unoptimized`. `help
+  optimizing` shows the lesson, and `help optimize` the new word.
+
+### Added: `optimize`
+
+`false optimize` turns the compiler's optimizations off for the definitions
+that follow, and `true optimize` turns them on again, so one session can hold
+a word compiled both ways. `BASICFORTH_OPTIMIZE=0` still turns them off for
+the whole system.
 
 ### Fixed: bold and italic text that goes over a line break
 

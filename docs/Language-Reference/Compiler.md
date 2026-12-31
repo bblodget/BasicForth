@@ -2,9 +2,10 @@
 
 The compile-time half of the interpreter — words that control what happens
 *while* a definition is being compiled. Most are **compile-only** and only make
-sense inside a `:` definition. The five bracket words at the end work anywhere:
-they choose which source text is read at all. The interpreter state itself lives
-in the `state` variable (see `help variables-constants`).
+sense inside a `:` definition. The five bracket words near the end work
+anywhere: they choose which source text is read at all. `optimize` chooses how
+the definitions after it are compiled. The interpreter state itself lives in
+the `state` variable (see `help variables-constants`).
 
 At a glance:
 
@@ -19,6 +20,7 @@ At a glance:
     [then]    ( -- )       end of [if]
     [defined]    ( "name" -- flag )   is there such a word?
     [undefined]  ( "name" -- flag )   is there no such word?
+    optimize  ( flag -- )  the compiler's optimizations, on or off
 
 ## [ ( -- )  (compile-only)
 Leave compile mode and start interpreting — temporarily, in the middle of a
@@ -126,10 +128,30 @@ is missing:
     : 3dup ( a b c -- a b c a b c )  2 pick 2 pick 2 pick ;
     [then]
 
+## optimize ( flag -- )
+Turn the compiler's optimizations off, or on again, for what is compiled from
+here on:
+
+    require disasm.fs
+    false optimize
+    : slow  3 4 + ;
+    true optimize
+    : fast  3 4 + ;
+    dis slow          \ the 3, the 4 and a call to +
+    dis fast          \ normally just the 7
+
+Both give 7. Words you already have stay as they are, and so do BasicForth's
+own. A file loaded while they are off is compiled that way too.
+
+They are on when BasicForth starts. To compile the whole system without them,
+start it with `BASICFORTH_OPTIMIZE=0` in the environment: `help unoptimized`,
+which also says what is different in a program.
+
 ## See Also
 
 - `help variables-constants` — the `state` variable this all hinges on.
 - `help defining-words` — `'`, `[']`, `immediate`, and `does>`.
 - `help conditionals` — `if … else … then`, which choose at run time.
+- `tutorial Optimizing` — what the optimizations do, and how to see it.
 - `help interpreter` — the run-time/interpret side (`evaluate`, `execute`, …).
 - docs/Conditionals.md and docs/Compiler.md — deeper background.
