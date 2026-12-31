@@ -183,13 +183,16 @@ whichever is easier to read. `next`.
 
 ## Names in a loop
 
-    : total ( n -- sum )  0 {: n sum :}  n 0 do  sum i + to sum  loop  sum ;
+    : total ( n -- sum )  {: n | sum :}  n 0 do  sum i + to sum  loop  sum ;
     : run4  100000000 total drop ;
     time run1
     time run4
 
-Those are normally about the same too. A loop without a call or an `if` in
-it keeps its first few locals in registers, and stores them once at the end.
+A name after the `|` is not taken from the stack: `sum` starts at 0.
+
+The two times are normally about the same. A loop without a call or an `if`
+in it keeps its first few locals in registers, and stores them once at the
+end.
 
 One thing to know: a word that has locals is never put in place as `add-in`
 was. It is always called. So in a hot loop, give names in the word that has
