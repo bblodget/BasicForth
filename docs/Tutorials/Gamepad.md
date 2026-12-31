@@ -12,7 +12,8 @@ is half of what this lesson teaches.
 No window needed, unlike the graphics lessons. Everything happens at the
 prompt.
 
-`next` continues, `back` re-reads, `end-tutorial` stops. Type `next` to begin.
+`next` continues, `back` goes back a step, `step` shows this one again,
+`end-tutorial` stops. Type `next` to begin.
 
 ## Plug one in
 

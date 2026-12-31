@@ -12,7 +12,8 @@ disassembler. Addresses in *your* session will differ from any shown here;
 that's normal, they depend on what you've defined.
 
 This is a *lesson*: short steps, one idea each. Type `next` to continue,
-`back` to re-read, and `end-tutorial` to stop.
+`back` for the step before, `step` to see this one again, and `end-tutorial`
+to stop.
 
 Type `next` to begin.
 

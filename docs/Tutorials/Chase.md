@@ -14,8 +14,9 @@ The game is **Chase**: you're `@`, you roam a walled arena scooping up gold
 *brain* — one chases, one ambushes, one drifts — Pac-Man style.
 
 This is hands-on. After each step BasicForth returns to the prompt so you can
-**type the examples yourself**. Type `next` for the next step, `back` to
-re-read one, `bye` to stop. Ready? Type `next` to begin.
+**type the examples yourself**. Type `next` for the next step, `back` for the
+one before, `step` to see this one again, `bye` to stop. Ready? Type `next` to
+begin.
 
 ## Top-down — sketch the shape first
 
