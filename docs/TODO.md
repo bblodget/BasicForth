@@ -5603,6 +5603,25 @@ smaller risk surface.
     underflow is still reported, and `i 7 / drop` and `i 7 mod drop` in
     `tests/bench/run.py` are timed before and after on both machines.
 
+- [ ] **`+to` and `+!` on the same cell in a loop. IDEA 2026-12-30, low
+  priority, nothing agreed or built.** 100 million rounds, in ms, a loop
+  that does nothing else, v0.32.0:
+
+  | | laptop | Pi 400 |
+  |---|---|---|
+  | `v @ 1+ v !` | 20 | 443 |
+  | `w 1+ to w` | 20 | 433 |
+  | `1 +to w` | 94 | 407 |
+  | `1 v +!` | 131 | 432 |
+
+  - *`+to`* on a value is 53 bytes for `1 +to w` and goes through the data
+    stack, where `w 1+ to w` is 19. It could compile to what that does.
+  - *`+!`* with a known address is one add to memory on x86-64, the shortest
+    form. The laptop is slower with it than with a load, an add and a store.
+    Why is not measured. Look at a program that adds to different cells
+    before changing it: there the short form may be the better one.
+  - The Pi gains nothing from either.
+
 ### Measured 2026-08-15 on the Pi 400 — the literal is the engine's slowest step
 
 `tests/bench-locals.fs`, run natively on both arches (ARM64 numbers are the Pi
