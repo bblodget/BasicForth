@@ -208,7 +208,8 @@ the loop, and not in a small word that the loop runs. `next`.
 
 `42`. `array` is a word that makes words. What follows its `does>` is what
 each of them does when it runs, with the address of its own data on top of
-the stack (`help defining-words`). `next`.
+the stack. In `3 scores` the 3 is under that address, and `swap` brings it up
+for `cells` (`help does>`). `next`.
 
 ## Only the load is left
 
