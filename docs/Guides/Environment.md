@@ -26,7 +26,7 @@ The sections — each of these is `help <topic>`:
     packagedir      your own package directory
     session         forcing the interactive session on or off
     editing         which editor `edit` opens, and the line editor
-    optimizing      turning the compiler's optimizations off
+    optimize        turning the compiler's optimizations off
     speaking        the command `voice` shells out to
     display         SDL: running with no window, and the ibus hang
     system          HOME and PATH
@@ -105,7 +105,7 @@ what keeps piped input and script loading behaving like plain reads.
 **`VISUAL`, then `EDITOR`, then `vi`** — which external editor `edit` and
 `define` open, in that order. Set `VISUAL` if you have both and they disagree.
 
-## optimizing
+## optimize
 
 **`BASICFORTH_OPTIMIZE`** — `0` turns the compiler's optimizations off;
 any other value, or unset, leaves them on. It is read before `core.fs`

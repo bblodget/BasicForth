@@ -993,7 +993,7 @@ carry no such limit and run in parallel freely.
       `docs/Engine_Plan.md`.
       The off switch is the environment variable
       `BASICFORTH_OPTIMIZE=0` (*decided 2026-12-22*), described in
-      `help optimizing`; `(optimize)` is the internal flag.
+      `help optimize`; `(optimize)` is the internal flag.
 
 - [x] **`[ENGINE]` Engine plan, step 1: the small wins. DONE
       2026-12-21.** `2@`, `2!` and `+!` are primitives on both

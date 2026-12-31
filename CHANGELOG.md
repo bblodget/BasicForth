@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added: `tutorial Optimizing`
+
+A lesson on how the compiler thinks: why a sum of numbers, a stack word, a
+short word or a local costs little or nothing, and what makes a loop slow.
+It goes on from `tutorial Machine-Code`.
+
+- **The page on `BASICFORTH_OPTIMIZE`** is now `help optimize`. `help
+  optimizing` shows the lesson.
+
 ### Added: an exception to the license, for programs
 
 BasicForth is under the GPL, version 2 only, as before. The new file

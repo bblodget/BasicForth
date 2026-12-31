@@ -8233,6 +8233,7 @@ if [[ "$real_tuts" == *"Arrays              Your First Data Structure"* \
    && "$real_tuts" == *"Strings             Text on the Stack"* \
    && "$real_tuts" == *"Sprites             Pixel Art That Moves"* \
    && "$real_tuts" == *"Machine-Code        What Your Words Compile To"* \
+   && "$real_tuts" == *"Optimizing          How the Compiler Thinks"* \
    && "$real_tuts" == *"Snake               Build Your First Game"* ]]; then
     printf "  ${GREEN}PASS${NC}  tutorials lists real names with descriptions\n"; ((passed++))
 else

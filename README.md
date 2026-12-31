@@ -115,8 +115,8 @@ run, and on v0.25.0, in which the compiler optimizes: numbers,
 constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
-turns the optimizations off (`help optimizing`).
-242 unit tests, 5388 integration tests, 159 PTY tests, 35 lesson replays and
+turns the optimizations off (`help optimize`).
+242 unit tests, 5388 integration tests, 159 PTY tests, 36 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 

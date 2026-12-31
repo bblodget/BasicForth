@@ -262,6 +262,8 @@ call targets in other listings. `next`.
 
 ## Where to go next
 
+- `tutorial Optimizing` is the next lesson: why the code comes out as it does,
+  and what makes a loop fast.
 - `see sq` shows the *source* of a word; `dis sq` shows the *code*. Two
   sides of the same coin — `help tools` lists both.
 - docs/Disassembler.md explains how `dis` works — including how it finds
