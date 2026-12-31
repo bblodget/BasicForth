@@ -13,8 +13,10 @@ architecture. Each layer gets the testing approach that fits it best.
 arithmetic, number parsing, etc.
 
 **How:** A C program links directly against the assembled `core.o` and calls
-primitives as functions. A small per-architecture `test_helper.s` provides
-bridge functions to get/set engine registers (DSP, HERE, LATEST) from C.
+primitives as functions. A small helper file for each architecture
+(`test_helper_x86.s`, `test_helper_arm64.s`) provides bridge functions that set up
+the engine registers (DSP, the top item, the code pointer, `LATEST`) for a call
+from C.
 
 **Why C:**
 - No external dependencies (no Python, no scripting runtime)
@@ -51,7 +53,8 @@ output. Tests the complete stack: platform layer + core primitives +
 interactive behavior.
 
 **How:** `tests/test_integration.sh` pipes Forth commands to the binary
-with a 2-second timeout and checks output via substring matching.
+with a 10-second timeout for most checks, and checks output via substring
+matching.
 
 **Tests things like:**
 - Arithmetic, stack operations, comparisons, logic
@@ -63,21 +66,13 @@ with a 2-second timeout and checks output via substring matching.
 - Return stack operations, case insensitivity
 - BYE exit behavior
 
-### 3. Forth Tests — Self-Hosted (Future, Phase 3+)
+### 3. Forth Tests
 
-**What:** Test Forth words written in Forth, using Forth itself.
+**What:** Test Forth words with programs written in Forth.
 
-**How:** A Forth source file (`test.fs` or block-based) that defines test
-words and runs them. Similar to BareMetalForth's `vi_tb.fs` testbench.
-
-**Tests things like:**
-- Derived words (2DUP, ROT, NIP, etc.)
-- Control flow (IF/ELSE/THEN, BEGIN/UNTIL, DO/LOOP)
-- User-defined words and the compiler
-- String handling
-
-This is the most natural way to test Forth code — the test suite runs
-inside the system it's testing.
+**How:** The standard's own core tests in `tests/standard/`, and files such as
+`tests/loop_words.fs`, `tests/copies.fs` and `tests/rstack.fs`, which the
+integration suite runs.
 
 ## Writing an integration assertion
 
@@ -107,7 +102,7 @@ The filter builds a subset — this file's header, the matching sections, and it
 summary footer — and runs that, so per-section setup and inline assertions come
 along. Most sections take well under a second.
 
-**A filtered run is a development aid, not proof.** 11 of the 70 sections lean
+**A filtered run is a development aid, not proof.** Some sections lean
 on state an earlier section builds and will fail when run alone; the run labels
 itself `FILTERED RUN` at both ends for that reason. Release verification runs
 the whole file, which is what the `make` targets do.
@@ -263,7 +258,7 @@ The compiler keeps the top of the stack in registers between two calls or branch
 ("Items in Registers" in [Compiler.md](Compiler.md)). `tests/block_cases.py` writes random
 phrases of the words that take part, and has each compiled with optimizations and without. Both
 are run on the same stack and the same memory, and what they leave has to be the same. It makes
-six kinds:
+ten kinds:
 
 | Kind | What it is |
 |---|---|
@@ -273,6 +268,10 @@ six kinds:
 | `faults` | too few items, or an address that cannot be read: the same message, the same stores in front of it, and an empty stack after it |
 | `loops` | counted loops whose body is one block, with any step, whose items can stay in registers |
 | `loopfaults` | the same with too few items, or an address that cannot be read |
+| `locals` | words with `{: :}`, up to 16 names, read and written among the other words |
+| `localfaults` | the same with too few items, or an address that cannot be read |
+| `localloops` | counted loops with locals in the body |
+| `localloopfaults` | the same with too few items, or an address that cannot be read |
 
 The integration suite runs some of each. A longer run by hand takes a count and a seed:
 
@@ -308,7 +307,6 @@ any Forth:
 | Terminal behavior | PTY harness        | 137 tests, both arches          |
 | Lessons + examples | Replay harness     | 34 tests, both arches           |
 | Standard core tests | Hayes tester      | 824 tests, both arches          |
-| `core.fs`          | Forth testbench    | Future                          |
 
 The integration counts differ by architecture on purpose. A handful of checks
 that verify a property of the *documentation* — identical on both — cost about

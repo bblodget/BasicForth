@@ -227,8 +227,9 @@ the text of compiled strings 4 MB, and none of those counts here.
     unused .          \ e.g. 67000000-ish
 
 ## environment? ( c-addr u -- false | i*x true )
-Query a system attribute by name (e.g. `/COUNTED-STRING`, `MAX-N`). Returns
-`false` if the name is unknown, otherwise the value(s) and `true`.
+Query a system attribute by name (e.g. `/COUNTED-STRING`, `MAX-N`). In the
+standard the answer is `false` for a name the system does not know, otherwise
+the value(s) and `true`. BasicForth answers `false` to every name.
 
 ## catch ( i*x xt -- j*x 0 | i*x n )
 Run the execution token like `execute`, but trap any `throw` (or `abort`)

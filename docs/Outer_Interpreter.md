@@ -142,17 +142,18 @@ forth_interpret_line:
     ├── PARSE-WORD → ( c-addr u )
     ├── u == 0? → drop 0 0, return 0 (success)
     │
+    ├── compiling, and a local has that name? → DROP c-addr u, compile the local, loop
     ├── FIND → ( xt flag | c-addr u 0 )
     │   ├── flag == 0?  → not found, fall through to NUMBER
-    │   ├── STATE == 0? → check compile-only, EXECUTE xt, loop
-    │   ├── flag == 1?  → IMMEDIATE: EXECUTE xt, loop
-    │   └── flag == -1? → normal: compile_word xt + header, loop
+    │   ├── STATE == 0? → check compile-only (flag 2 or -2), EXECUTE xt, loop
+    │   ├── flag == 1 or 2?   → IMMEDIATE: EXECUTE xt, loop
+    │   └── flag == -1 or -2? → normal: compile_ref xt + header, loop
     │
     ├── DROP 0 flag
     ├── NUMBER → ( n true | c-addr u false )
     │   ├── false?     → not a number, fall through to error
     │   ├── STATE == 0? → DROP flag, leave n on stack, loop
-    │   └── STATE != 0? → DROP flag, compile_literal n, loop
+    │   └── STATE != 0? → DROP flag, compile_number n, loop
     │
     └── Error:
         Save token in err_token_addr/err_token_len
@@ -183,18 +184,20 @@ The STATE variable controls whether the interpreter executes or compiles:
 | STATE    | Words                    | Numbers                   |
 |----------|--------------------------|---------------------------|
 | 0        | EXECUTE immediately      | Push to data stack        |
-| non-zero | compile_word (emit code) | compile_literal (emit code) |
+| non-zero | `compile_ref` (compile a reference) | `compile_number` (compile the number) |
 
 **IMMEDIATE words always execute**, even in compile mode. This is how `;`
 can end a definition and `'` can parse the next word at compile time.
 
-The FIND return flag distinguishes the two cases:
+The FIND return flag distinguishes the cases:
 - `flag == 1` — word is IMMEDIATE (always execute)
 - `flag == -1` — word is normal (compile in compile mode)
+- `flag == 2` — IMMEDIATE and compile-only: an error in interpret mode
+- `flag == -2` — normal and compile-only: an error in interpret mode
 
 ## Input Buffer Variables
 
-Three global variables in `core.s` manage the input source:
+Four global variables in `core.s` manage the input source:
 
 | Variable      | Purpose                                          |
 |---------------|--------------------------------------------------|
@@ -210,7 +213,7 @@ while it is still there, by `name_end`: WORD drops that one space, which belongs
 to the name, and keeps any other.
 
 EVALUATE and INCLUDED save and restore these variables so nested input
-sources work correctly. EVALUATE saves them in callee-saved registers;
+sources work correctly. EVALUATE saves them in callee-saved registers and on the return stack;
 INCLUDED sets them per-line as it processes the file.
 
 ## Loading a file: the line walk
@@ -312,11 +315,11 @@ A worker thread has no input source, as for REFILL.
 |------------------|----------------------------------------------------|--------------------------|
 | `ACCEPT`         | `( c-addr max -- count )`                          | Read a line with editing |
 | `PARSE-WORD`     | `( -- c-addr u )`                                  | Extract next token       |
-| `FIND`           | `( c-addr u -- xt 1 \| xt -1 \| c-addr u 0 )`    | Dictionary lookup        |
+| `FIND`           | `( c-addr u -- xt flag \| c-addr u 0 )`           | Dictionary lookup; flag 1, -1, 2 or -2 |
 | `NUMBER`         | `( c-addr u -- n true \| c-addr u false )`         | Parse as number          |
 | `EXECUTE`        | `( xt -- )`                                        | Call execution token     |
-| `compile_word`   | xt in RAX/X0, header in RDX/X1                     | Compile a reference to a word (see [Compiler.md](Compiler.md)) |
-| `compile_literal`| consumes value from RAX/X0                         | Emit LIT + value at HERE |
+| `compile_ref`    | xt in RAX/X0, header in RDX/X1                     | Compile a reference to a word (see [Compiler.md](Compiler.md)) |
+| `compile_number` | consumes value from RAX/X0                         | Compile a number, as an instruction that pushes it or as part of another one (see [Compiler.md](Compiler.md)) |
 | `DROP`           | `( a -- )`                                         | Clean up flags           |
 
 ## Stack Persistence

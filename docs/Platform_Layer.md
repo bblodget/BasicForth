@@ -44,17 +44,12 @@ the Forth layer) is written against them and nothing else.
    but never compare it to a specific number. On Linux the magnitude is the
    errno; another backend may use its own numbering.
 
-3. **No distinguished values — rule 2 has no exceptions.** There used to be
-   one: `INCLUDED` compared against an exported `platform_err_not_found`
-   (`-2` = `-ENOENT` on Linux) to tell "not found" from every other open
-   failure, so a new backend had to supply that value. **Removed 2026-08-22**,
-   because the distinction was wrong. A search path has no business reporting
-   one member's error as the whole lookup's: a plain file sitting where a
-   directory name was expected (`ENOTDIR`) or an unreadable directory
-   (`EACCES`) abandoned the search and hid every copy behind it. Every place
-   is now tried and any failure is passed over, so nothing above the boundary
-   needs to know *why* an open failed — only that it did. A backend
-   implements one fewer thing, and error magnitudes are uniformly opaque.
+3. **No distinguished values — rule 2 has no exceptions.** A search path does
+   not report one member's error as the whole lookup's: a plain file sitting
+   where a directory name was expected (`ENOTDIR`) or an unreadable directory
+   (`EACCES`) must not hide a copy behind it. Every place is tried and any
+   failure is passed over, so nothing above the boundary needs to know *why* an
+   open failed, only that it did.
 
 4. **Abstract input enums are translated below the boundary.** The
    file-access method `fam` (`r/o`=0, `w/o`=1, `r/w`=2) is a backend-neutral
@@ -83,7 +78,7 @@ Write one character to stdout.
 |--------------|------------------------------------|------------------------------------|
 | **Input**    | X0 = character                     | RDI = character                    |
 | **Output**   | none                               | none                               |
-| **Clobbers** | X0-X7 (syscall)                    | RAX, RCX, R11 (syscall)           |
+| **Clobbers** | X0-X7 (syscall)                    | RAX, RCX, RDX, RSI, RDI, R11      |
 | **Syscall**  | write(1, &char, 1) — SYS_write #64 | write(1, &char, 1) — SYS_write #1 |
 
 Implementation: stores the character byte on the stack (in the padding area
@@ -197,7 +192,7 @@ file must not push a stray byte to the terminal. The flag is cleared *before*
 the flushing write, so paying it cannot recurse.
 
 **Every other route to fd 1 has to pay too, and finding them all has been the
-recurring cost of this design.** Three so far beyond the write paths:
+recurring cost of this design.** There are four beyond the write paths:
 
 - `platform_exit`, so the shell prompt never lands on a half-finished line.
 - The **fault messages** (`stack underflow`, `invalid memory address`), which
@@ -232,7 +227,7 @@ Read one character from stdin (blocking), with ANSI escape sequence parsing.
 |--------------|-----------------------------------|----------------------------------|
 | **Input**    | none                              | none                             |
 | **Output**   | X0 = character or key code        | RDI = character or key code      |
-| **Clobbers** | X0-X7 (syscall)                   | RAX, RCX, R11 (syscall)         |
+| **Clobbers** | X0-X7 (syscall)                   | RAX, RCX, RDX, RSI, R11         |
 | **Syscall**  | read(0, &buf, 1) — SYS_read #63  | read(0, &buf, 1) — SYS_read #0  |
 
 Implementation: reads one byte. If the byte is ESC (27), checks FIONREAD
@@ -326,7 +321,7 @@ Report whether a file descriptor refers to a terminal.
 |--------------|---------------------------------------|---------------------------------------|
 | **Input**    | X0 = fd                               | RDI = fd                              |
 | **Output**   | X0 = 1 if a tty, 0 otherwise          | RAX = 1 if a tty, 0 otherwise         |
-| **Clobbers** | X0-X7 (syscall)                       | RAX, RCX, R11 (syscall)              |
+| **Clobbers** | X0-X7 (syscall)                       | RAX, RCX, RDX, RSI, R11              |
 | **Syscall**  | ioctl(fd, TCGETS, &buf) — SYS_ioctl   | ioctl(fd, TCGETS, &buf) — SYS_ioctl  |
 
 Probes with TCGETS: it succeeds on a tty and fails (`-ENOTTY`) on a
@@ -344,10 +339,11 @@ Restore the terminal and exit the process with a caller-supplied status.
 | **Output**   | does not return                  | does not return                  |
 | **Syscall**  | exit_group(status) — SYS_exit_group #94 | exit_group(status) — SYS_exit_group #231 |
 
-Calls `platform_restore_term` first (preserving the status across the call),
-then the exit syscall. This is the only safe way to exit — calling exit
-directly would leave the terminal in raw mode. Backs the Forth word `BYE-CODE`
-and the non-zero exit taken when a startup script errors.
+Pays an owed newline, writes out what is buffered, resets the text attributes
+(on a terminal) and calls `platform_restore_term`, preserving the status across
+the calls, then makes the exit syscall. This is the only safe way to exit —
+calling exit directly would leave the terminal in raw mode. Backs the Forth word
+`BYE-CODE` and the non-zero exit taken when a startup script errors.
 
 Uses `exit_group`, not plain `exit`: `exit` ends only the calling thread, and
 since the FFI brought in SDL (whose audio/video backends spawn threads), a
@@ -391,15 +387,17 @@ Write a buffer to stdout. Thin wrapper: sets fd = 1 and tail-calls
 |--------------|------------------------------------|-------------------------------------|
 | **Input**    | X0 = buffer, X1 = length           | RSI = buffer, RDX = length         |
 | **Output**   | none                               | none                               |
-| **Clobbers** | X0-X7 (syscall)                    | RAX, RCX, R11 (syscall)           |
+| **Clobbers** | X0-X7 (syscall)                    | RAX, RCX, RDI, R11                |
 | **Syscall**  | write(1, buf, len) — SYS_write #64 | write(1, buf, len) — SYS_write #1 |
 
 Used by DOT, DOT-S, TYPE, error messages, and other multi-character output.
 
 ### platform_init_guard_pages
 
-mprotect the guard pages around the data stack, and set up the handler
-for SIGSEGV and SIGBUS, on an alternate stack and with every signal blocked. Must be called before `platform_raw_mode` (early in startup).
+mprotect the guard pages around the data stack, make the code region executable
+(it is `.bss`, so mapped read-write only), and set up the handler for SIGSEGV and
+SIGBUS, on an alternate stack and with every signal blocked. Must be called before
+`platform_raw_mode` (early in startup).
 See [Error_Handling.md](Error_Handling.md) for details.
 
 |              | ARM64              | x86-64             |
@@ -522,7 +520,7 @@ passed to `execve`, so the child inherits `$EDITOR`/`$PATH`/`$TERM`. ARM64 has n
 |              | ARM64                                          | x86-64                                       |
 |--------------|------------------------------------------------|----------------------------------------------|
 | **Input**    | X0 = NUL-terminated command string             | RDI = NUL-terminated command string          |
-| **Output**   | X0 = exit status (0-255), or -1 on fork/exec   | RAX = exit status (0-255), or -1 on fork/exec |
+| **Output**   | X0 = exit status (0-255; 127 if execve failed), or -1 if the fork failed | RAX = exit status (0-255; 127 if execve failed), or -1 if the fork failed |
 | **Syscall**  | clone #220, execve #221, wait4 #260            | fork #57, execve #59, wait4 #61              |
 
 ### platform_getenv
@@ -620,7 +618,7 @@ Memory-map a file with PROT_READ, MAP_PRIVATE.
 | **Output**   | X0 = mapped address               | RAX = mapped address               |
 | **Syscall**  | mmap(0, size, 1, 2, fd, 0) #222   | mmap(0, size, 1, 2, fd, 0) #9    |
 
-Returns -1 (MAP_FAILED) on error. Used by `forth_included` to load
+Returns a negative errno on error. Used by `forth_included` to load
 source files without a fixed buffer size.
 
 ### platform_mmap_anon
@@ -927,7 +925,9 @@ On the Genio 510 (Cortex-A78), both are 64 bytes. Other cores may differ.
 
 | Call site              | When                                          |
 |------------------------|-----------------------------------------------|
-| `forth_semicolon`      | After `;` finishes compiling a colon definition |
+| `forth_semicolon`      | After `;` finishes compiling a definition |
+| `data_stub_close`      | After the stub of a word that holds data is written |
+| `(code,)`              | After a program lays down machine code of its own |
 | Test harness (C)       | `__builtin___clear_cache()` after writing LIT test code |
 
 ### Further Reading
@@ -939,24 +939,22 @@ On the Genio 510 (Cortex-A78), both are 64 bytes. Other cores may differ.
 
 ## termios Structure
 
-The terminal settings are stored in a `termios` struct. The layout differs
-between architectures:
+The terminal settings are stored in the kernel's `termios` struct, which is the
+same on both architectures:
 
-| Field     | Offset | Size                        | ARM64       | x86-64              |
-|-----------|--------|-----------------------------|-------------|----------------------|
-| c_iflag   | 0      | 4 bytes                     | same        | same                 |
-| c_oflag   | 4      | 4 bytes                     | same        | same                 |
-| c_cflag   | 8      | 4 bytes                     | same        | same                 |
-| c_lflag   | 12     | 4 bytes                     | same        | same                 |
-| c_line    | 16     | 1 byte                      | same        | same                 |
-| c_cc[]    | 17     | 19 bytes (arm64) / 32 (x86) | 19 entries  | 32 entries           |
-| c_ispeed  | —      | —                           | not present | offset 52, 4 bytes   |
-| c_ospeed  | —      | —                           | not present | offset 56, 4 bytes   |
-| **Total** |        |                             | **36 bytes**| **60 bytes**         |
+| Field     | Offset | Size     |
+|-----------|--------|----------|
+| c_iflag   | 0      | 4 bytes  |
+| c_oflag   | 4      | 4 bytes  |
+| c_cflag   | 8      | 4 bytes  |
+| c_lflag   | 12     | 4 bytes  |
+| c_line    | 16     | 1 byte   |
+| c_cc[]    | 17     | 19 bytes |
+| **Total** |        | **36 bytes** |
 
-The fields we modify (c_iflag, c_lflag, c_cc[VMIN], c_cc[VTIME]) are at
-the same offsets on both architectures. The size difference is in c_cc
-array length and the speed fields that x86 includes.
+The x86-64 code reserves 60 bytes for it, the size of the C library's struct, of
+which the kernel fills the first 36. The fields we modify are c_iflag, c_lflag,
+c_cc[VMIN] and c_cc[VTIME].
 
 VMIN and VTIME are at c_cc indices 6 and 5 respectively on both platforms.
 
@@ -1009,12 +1007,9 @@ Functions to be added as BasicForth grows:
 
 | Function            | Purpose                                       | Phase |
 |---------------------|-----------------------------------------------|-------|
-| platform_lseek      | Seek within file                              |     4 |
-| platform_fork_exec  | Fork and exec external process (for $EDITOR)  |     4 |
 | platform_gpio_open  | Open /dev/gpiochip                            |     6 |
 | platform_gpio_ioctl | GPIO read/write via ioctl                     |     6 |
 
-The planned `platform_fb_open`/`platform_fb_mmap` pair was superseded in
-v0.8.0 by the generic device gateway: `platform_ioctl` (fd, request, argp) and
-`platform_mmap_dev` (fd, offset, size — shared RW mapping of a device fd),
-exposed to Forth as `(ioctl)` and `(mmap-dev)`.
+Device access goes through the generic gateway: `platform_ioctl` (fd, request,
+argp) and `platform_mmap_dev` (fd, offset, size — shared RW mapping of a device
+fd), exposed to Forth as `(ioctl)` and `(mmap-dev)`.

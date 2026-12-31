@@ -150,7 +150,7 @@ not.
 
 Look again at what each worker got. `n0` starts at 3 and steps by 2 — every
 odd number. `n1` starts at 4 and steps by 2 — every **even** number. And
-`prime?` throws an even number out on its second line, before dividing by
+`prime?` throws an even number out on its third line, before dividing by
 anything.
 
 So one worker did all the real work and the other raced through nothing. Two

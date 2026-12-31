@@ -107,7 +107,7 @@ costs: in Forth, one digit was some 35 word calls. See docs/Performance.md.
 | U.     | ( u -- )             | Print unsigned: `0 <# #S #> TYPE SPACE`  |
 | .      | ( n -- )             | Print signed using DABS and SIGN         |
 | .R     | ( n width -- )       | Right-justified signed print             |
-| */MOD  | ( n1 n2 n3 -- r q )  | `M* FM/MOD` (double-width intermediate)  |
+| */MOD  | ( n1 n2 n3 -- r q )  | `>R M* R> SM/REM` (double-width intermediate) |
 | */     | ( n1 n2 n3 -- q )    | `*/MOD NIP`                              |
 
 ### Signed Output

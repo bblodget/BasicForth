@@ -245,7 +245,7 @@ Now you can read real machinery. If you did the Exceptions lesson:
 
 There's the whole exception frame from that lesson, laid out in
 instructions: a run of pushes saving the interpreter's state (objdump
-labels the globals by name — `<handler>`, `<source_addr>`), the indirect
+labels the globals by name — `<source_addr>`, `<to_in>`), the indirect
 `call` that runs your word, and the success path that pushes 0. Machine
 code with the lights on. `next`.
 

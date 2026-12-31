@@ -11,8 +11,7 @@ This is the design doc for the editing-workflow arc's Step 4 (module
 ownership), expanded to cover a more fundamental question that came out of
 building bare `edit`: **what is the source of truth for a module — the
 session's capture log, or the file on disk?** The answer decides how
-`edit <word>`, `:e`, `save`, and `compact` should work, so Steps 2 and 3 of
-the arc are on hold until it's settled.
+`edit <word>`, `:e` and `save` work.
 
 ## The hyper-static principle: `:` binds, `edit`/`:e` mutate
 
@@ -128,7 +127,7 @@ Concretely:
   words keep the old one, live and across save/reload alike — the
   hyper-static semantics, preserved faithfully in both worlds. When what
   you actually want is "fix it everywhere," that's a mutation: use `edit`
-  (or `:e` once it lands).
+  (or `:e`).
 
 ## What we give up: hot editing
 

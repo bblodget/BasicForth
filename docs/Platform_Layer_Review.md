@@ -13,18 +13,19 @@ Scope of the audit: `src/arch/{x86,arm64}/core.s`, `src/arch/{x86,arm64}/main.s`
 and `src/forth/{core,graphics,sdl3,ffi}.fs`, cross-referenced against the
 contract in [Platform_Layer.md](Platform_Layer.md).
 
-No code changes were made. This document records what to fix. A second
-review pass (2026-07-10) verified the original findings against the code,
-corrected one supporting example, and added findings #4–#6.
+This document records what the audit found; the table under Priority says what
+has been fixed. A second review pass (2026-07-10) verified the original findings
+against the code, corrected one supporting example, and added findings #4–#6.
 
 ## Summary
 
 The layering is in good shape. There are no raw syscalls above the platform
 layer, and no ioctl numbers, termios offsets, or struct layouts leak upward.
 The terminal-control story is exemplary and is the pattern the fixes below
-should be brought up to. Six items need attention: two structural leaks
+should be brought up to. The audit found six items: two structural leaks
 (#1, #4), two hygiene fixes (#2, #6), one contract to write down (#3), and
-one batch of hosted-OS conventions to eventually push down (#5).
+one batch of hosted-OS conventions to eventually push down (#5). All but #5
+are fixed.
 
 ## What is already clean
 
@@ -54,7 +55,8 @@ one batch of hosted-OS conventions to eventually push down (#5).
 
 ### 1. `r/o` / `w/o` / `r/w` are raw Linux `open()` flags — structural
 
-**Location:** `src/forth/core.fs:367-372`
+**Location (at the time of the audit):** `r/o`, `w/o` and `r/w` in
+`src/forth/core.fs`
 
 ```forth
 \ File-access methods (fam): the values passed to OPEN-FILE / CREATE-FILE.
@@ -90,7 +92,8 @@ rather than confess a leak.
 
 ### 2. Hardcoded `22` (Linux `EINVAL`) in portable Forth — hygiene
 
-**Location:** `src/forth/core.fs:385, 395, 405`
+**Location (at the time of the audit):** `allocate`, `free` and `resize` in
+`src/forth/core.fs`
 
 `ALLOCATE` / `FREE` / `RESIZE` synthesize `ior = 22` for their zero-size and
 null-pointer rejects:
@@ -110,7 +113,7 @@ null-pointer rejects:
 > `EINVAL` constant, and `FREE` no longer rejects a null at all — it reports
 > success, matching C and gforth, so that "free then zero the variable"
 > survives a cleanup path running twice. `ALLOCATE`'s zero-size case and
-> `RESIZE`'s null case still return `EINVAL`. The snippets below are the code
+> `RESIZE`'s null case still return `EINVAL`. The snippets above are the code
 > as it stood at the time of the audit.
 
 `22` is Linux's `EINVAL`. ANS Forth defines `ior` as system-dependent, so any
@@ -124,8 +127,9 @@ reference it at all three sites.
 
 ### 3. "negative-errno-in, magnitude-out" is an implicit contract — document
 
-**Location:** `src/forth/core.fs:388, 399` (the same convention appears in
-core.s file words, e.g. `FILE-SIZE`'s error path)
+**Location (at the time of the audit):** `allocate` and `free` in
+`src/forth/core.fs` (the same convention appears in core.s file words, e.g.
+`FILE-SIZE`'s error path)
 
 Several portable words negate a platform return value to produce an ANS
 `ior`, and the resulting *magnitude* is a raw Linux errno:
@@ -146,18 +150,14 @@ compare it to a specific number).
 [Platform_Layer.md](Platform_Layer.md) so a non-Linux backend author knows the
 sign/zero convention is load-bearing and the magnitude is opaque.
 
-**Refinement (from #4):** the rule cannot be written as a blanket "never
-compare the magnitude" — `INCLUDED` legitimately needs to distinguish
-*not-found* from every other open failure (finding #4). The contract must
-therefore sanction exactly one distinguished value: the platform layer
-exports a "file not found" code (on Linux, ENOENT) that callers may compare
-against; every other magnitude stays opaque.
+The rule has no exception: `INCLUDED` tries every place on the search path and
+passes over any failure, so no caller compares a magnitude (rule 3 in
+[Platform_Layer.md](Platform_Layer.md)).
 
 ### 4. `INCLUDED` compares a raw Linux errno (`-2`, ENOENT) in core.s — structural
 
-**Location:** `src/arch/x86/core.s:2511`, `src/arch/arm64/core.s:2758`
-(and the `(source-path)`/SEE reopen path documents the same dependence,
-`src/arch/arm64/core.s:2473`)
+**Location (at the time of the audit):** `forth_included` in both `core.s` files
+(and the `(source-path)`/SEE reopen path documents the same dependence)
 
 ```asm
 .Lincl_open_err:
@@ -187,9 +187,9 @@ refinement under #3.
 
 ### 5. Hosted-OS conventions in portable Forth: `/tmp`, `$EDITOR`, `/` — push down eventually
 
-**Location:** `src/forth/core.fs:2133` (`s" /tmp/basicforth-edit.fs"`),
-`core.fs:2152, 2156` (`${VISUAL:-${EDITOR:-vi}}` — POSIX shell syntax),
-`core.fs:611` (`s" /"` path-separator join)
+**Location (at the time of the audit):** in `src/forth/core.fs`, `(edit-tmp)`
+(`s" /tmp/basicforth-edit.fs"`), `(run-editor)` (`${VISUAL:-${EDITOR:-vi}}` —
+POSIX shell syntax) and the `s" /"` path-separator joins
 
 The `edit`/`define` words hardcode a Unix temp path, POSIX shell parameter
 expansion, and the `/` separator in the portable layer. These features are
@@ -205,7 +205,8 @@ is the only backend.
 
 ### 6. `stdin`/`stdout`/`stderr` = `0/1/2` in portable Forth — hygiene
 
-**Location:** `src/forth/core.fs:310-312`
+**Location (at the time of the audit):** `stdin`, `stdout` and `stderr` in
+`src/forth/core.fs`
 
 Same class as #1: POSIX fd numbering chosen above the boundary, and the
 whole fileid abstraction equates "file handle" with "raw OS fd". Legal

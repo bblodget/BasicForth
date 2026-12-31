@@ -63,10 +63,13 @@ All use the same offset formula: `target - (offset_field_addr + 4)`.
 
 **Conditional (0branch)** — 12 bytes (3 instructions):
 ```
-MOV X9, X20            # the flag, the top item        [AA1403E9]
+CMP X20, #0            # the flag, the top item        [F100029F]
 LDR X20, [X19], #8     # the item under it is the top  [F8408674]
-CBZ X9, offset         # branch if zero                [B4000009 + offset]
+B.EQ offset            # branch if zero                [54000000 + offset]
 ```
+With the optimizations off it is `MOV X9, X20`, the same `LDR`, and
+`CBZ X9, offset`. A flag that is in another register is tested there, with
+`CBZ` on that register.
 
 **With a comparison in front** — 12 to 28 bytes, and no flag. For `5 < if`:
 ```
@@ -103,6 +106,9 @@ control flow word pushes a **tag** alongside its address:
 | CF_ORIG  | 1     | IF, ELSE, WHILE, DO    | THEN, ELSE, REPEAT, LOOP       |
 | CF_DEST  | 2     | BEGIN, DO              | UNTIL, AGAIN, WHILE, REPEAT, LOOP |
 | CF_LEAVE | 3     | DO (saved leave count) | LOOP, +LOOP                    |
+| CF_CASE  | 4     | CASE                   | ENDCASE                        |
+| CF_OF    | 5     | OF                     | ENDOF                          |
+| CF_ENDOF | 6     | ENDOF                  | ENDCASE                        |
 
 Only the lowest byte of a CF_DEST tag is the 2. Above it is a note of what the
 definition has on the return stack at that place, which a branch back is compared with
@@ -181,17 +187,19 @@ the mistake.
 On a tag mismatch, the compiler needs to abort cleanly even when called
 from nested contexts (EVALUATE inside INCLUDED). The mechanism:
 
-1. `forth_interpret_line` saves RSP/SP and all callee-saved registers
-   at entry into `il_rsp`/`il_sp` (with nesting support — the previous
-   value is saved on the stack).
+1. `forth_interpret_line` pushes the callee-saved registers that are not
+   the engine's own (RBX and RBP; X23 to X30) and the previous
+   `il_rsp`/`il_sp`, which makes it nest, and then notes RSP/SP in
+   `il_rsp`/`il_sp`.
 
-2. On mismatch, `cf_check_tag` restores DSP, LATEST, HERE, and STATE,
-   then "longjmps" back to `forth_interpret_line` by restoring RSP/SP
-   and all callee-saved registers from the saved frame.
+2. On mismatch, `cf_check_tag` restores DSP, LATEST, HERE and the other
+   region pointers, and STATE, then "longjmps" back to
+   `forth_interpret_line` by restoring RSP/SP and popping those registers.
 
 3. `forth_interpret_line` returns error (1) to its caller, which handles
    it through the normal error path — whether that's the REPL printing
-   `"? token"`, or INCLUDED printing `"file:line: ? token"`.
+   `"mismatched control flow: then"`, or INCLUDED printing
+   `"file:line: mismatched control flow: then"`.
 
 ## Word Reference
 
@@ -442,13 +450,13 @@ are IMMEDIATE + COMPILE_ONLY.
 ### Compile-Time Stack Protocol
 
 CASE/OF/ENDOF/ENDCASE use the data stack at compile time to track
-forward branch addresses, with a 0 sentinel:
+forward branch addresses, each with a tag:
 
 ```
-CASE      pushes 0 (sentinel marker)
-OF        pushes the patch address of its branch
-ENDOF     pops OF's patch, pushes branch-patch-address
-ENDCASE   pops and patches all addresses until 0 sentinel
+CASE      pushes (0, CF_CASE); the 0 only fills the pair
+OF        pushes (patch address of its branch, CF_OF)
+ENDOF     takes OF's pair, pushes (patch address of its own branch, CF_ENDOF)
+ENDCASE   takes and patches every CF_ENDOF pair, down to CF_CASE
 ```
 
 ### Compiled Code

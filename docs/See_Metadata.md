@@ -1,6 +1,6 @@
 # SEE via Dictionary Source Metadata — Design
 
-**Status:** design / plan (branch `dict-source-meta`). Not yet implemented.
+**Status:** implemented.
 
 This is the "real fix" deferred from the session-log `SEE` MVP (see
 [See.md](See.md), the *Future* note in [TODO.md](TODO.md), and the
@@ -39,42 +39,41 @@ Why hybrid (recap of the design discussion):
 
 ## Header layout change
 
-Today (both arches), each entry is:
+On both arches, each entry is:
 
 ```
-[Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [pad→8] [CodePtr:8] [CodeLen:4]   then inline code
+[Chain:8] [Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [pad→8] [CodePtr:8] [CodeLen:4] [SrcId:2] [Len:2] [Off:4] [Body:4]
 ```
 
-Add a fixed 8-byte metadata block **after `CodeLen`, before the code body**:
-
-```
-[Link:8] [Flags+Len:1] [Flags2:1] [Name:N] [pad→8] [CodePtr:8] [CodeLen:4] [SrcId:2] [Len:2] [Off:4]   then code
-```
+The entry's address is that of Link. The code is not here but in the code region,
+where CodePtr points. The metadata is an 8-byte block after `CodeLen`:
+`SrcId`, `Len` and `Off`.
 
 - Packed to **8 bytes/word**: `SrcId` u16 (source-table id), `Len` u16 (a single
   definition's source span is never near 64 KB), `Off` u32 (byte offset into the
   source file, < 4 GB). ~2 KB total for `core.fs`. (A 12-byte three-`u32` form
   cost ~1 KB more and pushed `examples/sort.fs`'s tuned buffers over the dict
   limit — the packed form keeps the same safe ranges with room to spare.)
-- `CodePtr` keeps its current offset (`align8(9+namelen)`), so **`FIND` and the
-  Forth-side xt derivation are unchanged** — the metadata sits *past* the
-  CodePtr cell. Only the code-start cursor moves:
-  - `build_header`: `CodePtr = HERE + 8 + 4 + 8` (was `+12`); write metadata
-    placeholder (`SrcId = cur_source_id`, `Off = cur_line_off`, `Len = 0`);
-    advance HERE past the new fields.
-  - `;` (`forth_semicolon`) and the other defining words that fill `CodeLen`:
-    code-start = `code_len_addr + 4 + 8` (the `+8` is the new block). On x86
-    these are `forth_semicolon`, `forth_value`, `forth_create`,
-    `forth_constant`, and `forth_does_runtime`; `forth_recurse` reads `CodePtr`
-    (`code_len_addr − 8`) and `>BODY` is xt-relative, so both are unaffected.
+- `CodePtr` is at `align8(10+namelen)`, so **`FIND` and the
+  Forth-side xt derivation do not depend on the metadata** — it sits *past* the
+  CodePtr cell. Filling it:
+  - `build_header`: `CodePtr` = the code pointer, rounded up to a multiple of
+    16; write metadata placeholder (`SrcId = cur_source_id`,
+    `Off = cur_line_off`, `Len = 0`);
+    move the pointer of the header region past the entry. `HERE` does not move.
+  - `;` (`forth_semicolon`) and the other defining words that fill `CodeLen`
+    read the start of the code from `CodePtr`.
     A constant, a value, a `create`d word and a deferred word have the address of
-    their data between the header and the code; they set `CodePtr` themselves
-    (see "Data Words" in [Defining_Words.md](Defining_Words.md)).
+    their data in the cell in front of their code, in the code region; they set
+    `CodePtr` themselves (see "Data Words" in
+    [Defining_Words.md](Defining_Words.md)).
 - `DEFWORD` (primitives): append the fields with `SrcId = PRIM` sentinel,
-  `Off = Len = 0`.
+  and `Len` and `Off` hold what the compiler knows of the primitive: what it
+  needs and leaves, its operation, and how much of it may be copied (0 if there
+  is nothing).
 
 Metadata address from an entry (for the Forth read path):
-`codeptr_cell = entry + align8(9+namelen)`; `meta = codeptr_cell + 12`
+`codeptr_cell = entry + align8(10+namelen)`; `meta = codeptr_cell + 12`
 (skip CodePtr:8 + CodeLen:4); then `SrcId` (u16), `Len` (u16 at +2),
 `Off` (u32 at +4).
 
@@ -91,8 +90,8 @@ Metadata address from an entry (for the Forth read path):
 Two new globals: `cur_source_id` (0 = REPL/no file) and `cur_line_off` (byte
 offset of the current line within the current file).
 
-`forth_included` already has exactly what we need in its line loop: `RBX` =
-mmap base, `R14` = line-start offset, `R8` = next-line-start offset. Changes:
+The line walk of `forth_included` has exactly what is needed, in globals:
+`walk_base` (the mapped file), `walk_size`, and `walk_next` (offset of the next line). Changes:
 
 1. **On open:** assign this file a source-id and register the **resolved path**
    that was actually opened — not the as-typed name. `core.fs` is found via
@@ -102,12 +101,13 @@ mmap base, `R14` = line-start offset, `R8` = next-line-start offset. Changes:
    re-open. Save the previous `cur_source_id`/`cur_line_off`, set
    `cur_source_id` to the new id. Restore on every exit path (mirrors the
    existing source-pointer save/restore for nested includes).
-2. **Per line, before `call forth_interpret_line`:** `cur_line_off = R14`.
+2. **Per line, before `call forth_interpret_line`:** `cur_line_off` = the offset
+   of the line, set as the line is taken.
    `build_header` (called during that line) stamps `SrcId = cur_source_id`,
    `Off = cur_line_off`, `Len = 0`.
 3. **Per line, after the call:** finalize spans **per word off the HIDDEN bit**,
    not off global `STATE`. A still-compiling colon def is HIDDEN; `;` clears it.
-   With `end = R8` (next-line-start offset):
+   With `end = walk_next` (next-line-start offset):
 
    ```
    p = LATEST
@@ -145,7 +145,7 @@ This handles:
 ```
 see name:
   resolve name → entry (header address)      \ via FIND, see new primitive below
-  not found            → "not found this session"  (unchanged message family)
+  not found            → "see: name not found"
   meta = entry-derived (SrcId, Off, Len)
   SrcId == PRIM        → "name: primitive (assembly)"
   SrcId == 0           → existing session-log directory lookup (today's code)
@@ -153,16 +153,13 @@ see name:
                          open path r/o, read [Off, Off+Len) into a buffer, type, close
 ```
 
-The session-log directory (`(dir)`, the `[log-off,len,xt]` records) and all of
-`(index-seeded)` can **eventually be retired** once file metadata covers seeded
-words — but they stay for now to cover unsaved REPL words and to de-risk the
-change. (`save`/`reload` are untouched either way.)
+The session-log directory (`(dir)`, the `[log-off,len,xt]` records) covers words
+typed at the REPL and not saved yet.
 
 ### New primitives
 
-- `(>entry) ( c-addr u -- entry | 0 )` — like `FIND` but returns the header
-  address (so Forth can read the metadata block). Or extend `FIND`. *(Forth can
-  already compute `align8(9+namelen)` from an entry — the capture code does.)*
+- `(find-meta) ( c-addr u -- xt off len srcid flag )` — like `FIND`, but with the
+  metadata of the word; `flag` is 0 if there is no such word.
 - `(source-path) ( id -- c-addr u )` — path string for a source-id (`0 0` if
   none).
 - `(cur-src) ( -- id )` — the source-id `INCLUDED` is reading *right now* (`0`

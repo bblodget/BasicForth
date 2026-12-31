@@ -27,14 +27,15 @@ the FFI.**
 `pthread_create` starts the new thread as a **C function on a C stack**,
 with none of the Forth machine state — no DSP register, no data stack, no
 return-stack convention. So the heart of the feature is a small per-arch
-assembly trampoline (~20 instructions):
+assembly trampoline:
 
 1. receive a context pointer (the `arg` C hands through),
 2. load the thread's pre-allocated data stack into the DSP register
    (X19 / R15) and switch SP to its return stack. The register of the
    top item (X20 / R14) gets a 0: the stack is empty,
-3. `EXECUTE` the xt from the context,
-4. on return, `pthread_exit(0)`.
+3. run the xt from the context through `CATCH`,
+4. store the result in the context, mark it finished, and return to glibc,
+   which ends the thread.
 
 Stacks are `allocate`d by the parent at `thread` time and recorded in the
 context block, freed at `join`.
@@ -81,8 +82,8 @@ Three things the trampoline has to get right that are easy to miss:
   and a context sitting below a stack would let an ordinary overflow rewrite the
   pointer the trampoline restores before returning — turning a stack overflow
   into a wild jump. For the same reason the block is laid out
-  `[ data stack ][ return stack ][ context ]`, so both stacks grow *away* from
-  the context and the tid `join` needs stays intact.
+  `[guard][ data stack ][guard][ return stack ][guard][ context ]`, so both
+  stacks grow *away* from the context and the tid `join` needs stays intact.
 - **It gives the worker's fault handler a stack.** An alternate signal stack belongs
   to one thread, and a worker that starts has none. The C stack from glibc lies
   unused below `thread_csp` while the Forth word runs on its own stacks, so 32 KB of
@@ -119,38 +120,41 @@ callee-saved ones that are left, for no gain; `pthread_getspecific` puts a
 function call inside `depth`. TLS costs nothing at runtime and glibc allocates
 each thread's copy inside `pthread_create` automatically.
 
-Three variables moved: `base`, `sp0`, `handler` — about a dozen sites per arch,
-plus `__thread` on the C unit-test harness's `extern` declarations or the link
-fails on a TLS/non-TLS mismatch. Both arches land on an identical 24-byte TLS
-block (`base` 0, `sp0` 8, `handler` 16). Verified: local-exec TLS works in a
-`-nostartfiles -no-pie` dynamically linked binary on x86-64 and ARM64, each
-thread getting its own copy.
+Seven variables are per thread: `base`, `sp0`, `handler`, `is_repl`,
+`thread_ctx`, `thread_csp` and `seed`. The C unit-test harness needs `__thread`
+on its `extern` declarations or the link fails on a TLS/non-TLS mismatch. Both
+arches have an identical 56-byte TLS block, a cell for each in that order.
+Local-exec TLS works in a `-nostartfiles -no-pie` dynamically linked binary on
+x86-64 and ARM64, each thread getting its own copy.
 
 A quiet bonus: a new thread's TLS block is initialized from the image in
 `.tdata`, so a worker starts with `BASE` decimal and no live `CATCH` frame
-without the trampoline doing anything. Only `sp0` needs filling in.
+without the trampoline doing anything. It fills in `thread_ctx`, `thread_csp`,
+`seed` and `sp0`.
 
 **What this settles, precisely.** `BASE` no longer needs to be read-only: a
-worker doing `hex` cannot disturb the REPL. `depth`/`.s` will work in workers
-once the trampoline sets that thread's `sp0`. And the `catch` *chain* is now
+worker doing `hex` cannot disturb the REPL. `depth`/`.s` work in a worker,
+because the trampoline sets that thread's `sp0`. And the `catch` *chain* is
 per-thread, so a worker can no longer splice into the REPL's chain.
 
 **`catch`/`throw` needed one more fix, done in step 1.** Besides
-the chain link, a `CATCH` frame snapshots ten further globals — the input
-source (`source_addr`, `source_len`, `to_in`, `source_id`) and the file-error
-context (`il_rsp`/`il_sp`, `file_name_addr`, `file_name_len`, `file_line_num`,
-`cur_source_id`, `cur_line_off`) — and `THROW` writes all ten *back* while
-unwinding. Those are plain globals, so a worker's `throw` restored its snapshot
-over whatever line the REPL was parsing — per-thread `handler` was necessary
-but not sufficient.
+the chain link, the loop registers, DSP and `LATEST`, a `CATCH` frame snapshots
+sixteen globals — the input source (`source_addr`, `source_len`, `to_in`,
+`name_end`, `source_id`), how far the input has been read (`in_load`,
+`walk_base`, `walk_size`, `walk_next`, `term_reads`) and the file-error context
+(`il_rsp`/`il_sp`, `file_name_addr`, `file_name_len`, `file_line_num`,
+`cur_source_id`, `cur_line_off`) — and `THROW` writes them *back* while
+unwinding, all but `term_reads`, which it only compares. Those are plain
+globals, so a worker's `throw` restored its snapshot over whatever line the REPL
+was parsing — per-thread `handler` was necessary but not sufficient.
 
-The fix was **not** to move all ten into TLS: that is ~280 sites across both
-arches, in parser hot paths. The snapshot exists to restore the *interpreter's*
-input source across a throw, and a worker has no input source — it never
-interprets (see the dictionary rule below). So `catch` skips the snapshot and
-`throw` discards rather than restores it when `is_repl` is clear, one more cell
-in the TLS block that `.tdata` leaves 0 for workers automatically. The frame
-shape is identical on both paths, so nothing else changed.
+The fix was **not** to move all of them into TLS: that is hundreds of sites
+across both arches, in parser hot paths. The snapshot exists to restore the
+*interpreter's* input source across a throw, and a worker has no input source —
+it never interprets (see the dictionary rule below). So `catch` skips the
+snapshot and `throw` discards rather than restores it when `is_repl` is clear,
+one more cell in the TLS block that `.tdata` leaves 0 for workers automatically.
+The frame shape is identical on both paths, so nothing else changed.
 
 Worth recording how visible this was: with the gate removed, a worker looping
 on `catch`/`throw` while the REPL ran `evaluate` made the REPL re-parse
@@ -170,7 +174,7 @@ line — the classic Forth answer:
 > **The REPL thread owns the dictionary.** Worker threads run
 > already-compiled words: no `:`, no `create`, no interpret-time `s"`, no
 > `save`/`load`. They compute, they do I/O
-> on fds they own, and they talk to the main thread through channels.
+> on fds they own, and they talk to the main thread through shared memory.
 
 `HERE` is a cell in memory, so a worker that reads it gets the REPL's, and so is the
 place of the next header. The code pointer is a register that only the REPL thread has
@@ -181,7 +185,7 @@ direction, it's a sharp tool with a stated grip.
 
 ## Channels: the one blessed way to communicate
 
-Shared-memory mutation between threads is where the bugs live. v1 ships
+Shared-memory mutation between threads is where the bugs live. Step 2 is to add
 **channels** — a fixed-size ring buffer of cells with a mutex + condvar
 (pthreads, via FFI) — as the intended communication path:
 
@@ -202,9 +206,10 @@ channel the prompt-peek drains; a control loop receiving setpoints).
   the xt through `catch`, so an uncaught throw ends only that thread and its
   code comes back as `join`'s `ior`.
 - ~~Per-thread state ("user area").~~ **Settled by TLS** (above) for `base`,
-  `sp0`, `handler`. Adding another per-thread variable is now a one-line
-  change — move it into the `.tdata` block. `HERE`/`LATEST`/the `s"` buffers
-  deliberately stay shared, guarded by the dictionary rule.
+  `sp0`, `handler`, `is_repl`, `thread_ctx`, `thread_csp` and `seed`. Adding
+  another per-thread variable is now a one-line change — move it into the
+  `.tdata` block. `HERE`/`LATEST`/the `s"` buffers deliberately stay shared,
+  guarded by the dictionary rule.
 - **A fault in a worker ends that worker.** One handler serves every thread
   ([Error_Handling.md](Error_Handling.md)), and asks which it is on. In a worker it
   prints the message at once and sends the thread to `forth_thread_done`, the part
@@ -216,8 +221,9 @@ channel the prompt-peek drains; a control loop receiving setpoints).
 - **`bye`** already uses `SYS_exit_group` (all threads die) — the SDL
   sound work paid this cost in advance. No change needed.
 - **Locals** have their frames on the return stack, so a worker has its own.
-- **Stack sizing**: data/return stack sizes for workers (the main thread's
-  generous defaults are overkill × N threads). Constants in v1.
+- **Stack sizing**: the data stack is the same size in every thread,
+  `DATA_STACK_SIZE` (8 KB), and a worker's return stack is `THREAD_RSTACK_SIZE`
+  (80 KB). Both are in `src/config.inc`.
 
 ## Sequencing
 
