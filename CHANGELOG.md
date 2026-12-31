@@ -11,6 +11,12 @@ It goes on from `tutorial Machine-Code`.
 - **The page on `BASICFORTH_OPTIMIZE`** is now `help optimize`. `help
   optimizing` shows the lesson.
 
+### Fixed: bold and italic text that goes over a line break
+
+`help` and `tutorial` ended every span at the end of its line, so where one
+went on to the next line, the wrong words were bold, italic or colored. A
+span now goes on to the end of its paragraph.
+
 ### Added: an exception to the license, for programs
 
 BasicForth is under the GPL, version 2 only, as before. The new file

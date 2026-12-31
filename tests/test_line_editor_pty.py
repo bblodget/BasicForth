@@ -177,7 +177,7 @@ report("guard y without a current file cancels",
 send(fd, b"bye\r"); send(fd, b"n"); os.close(fd)
 
 # 7) y with a current file saves, then proceeds with the exit.
-import tempfile
+import shutil, tempfile
 gfd, gpath = tempfile.mkstemp(suffix=".fs", prefix="bf-guard-")
 os.close(gfd)
 fd = spawn()
@@ -377,6 +377,31 @@ report("*italic* span rendered",
        "\x1b[3mb\x1b[0m" in out.decode(errors="replace"))
 send(fd, b"\r")                # continue past a pager pause, or just re-prompt
 send(fd, b"bye\r"); os.close(fd)
+
+#    A span may go on to the next line. It is reset at the end of each and set
+#    again behind the indentation, and ends with its paragraph or list item.
+md_dir = tempfile.mkdtemp(prefix="md-")
+with open(os.path.join(md_dir, "Spans.md"), "w") as f:
+    f.write("# Spans\n\nan *it one\nit two* plain\na **bo one\nbo two** plain\n"
+            "a `co one\nco two` plain\n- **li one\n  li two** plain\n"
+            "an **open one\n\nnew para\n- an **open two\n- new item\n"
+            "- an **open three\n\n    code\n\nlast\n")
+ref_docs = os.environ["BASICFORTH_DOCS"]
+os.environ["BASICFORTH_DOCS"] = md_dir
+fd = spawn(rows=60)
+txt = send_until_done(fd, b"help spans\r").decode(errors="replace").replace("\r\n", "\n")
+for name, want in [
+        ("italic", "\x1b[3mit one\x1b[0m\n\x1b[3mit two\x1b[0m plain\x1b[0m\n"),
+        ("bold", "\x1b[1mbo one\x1b[0m\n\x1b[1mbo two\x1b[0m plain\x1b[0m\n"),
+        ("code", "\x1b[36mco one\x1b[0m\n\x1b[36mco two\x1b[0m plain\x1b[0m\n"),
+        ("list item", "\x1b[1mli one\x1b[0m\n  \x1b[1mli two\x1b[0m plain\x1b[0m\n")]:
+    report("a span goes on over a line break: %s" % name, want in txt, txt)
+for name, want in [("a blank line", "\n\nnew para\n"), ("a list item", "\n- new item\n"),
+                   ("a code block", "\n\x1b[36m    code\x1b[0m\n\nlast\n")]:
+    report("a span left open ends at %s" % name, want in txt, txt)
+send(fd, b"bye\r"); os.close(fd)
+shutil.rmtree(md_dir)
+os.environ["BASICFORTH_DOCS"] = ref_docs
 
 # 10) The startup banner is gated on stdout being a terminal, so its extra
 #     lines are invisible to the pipe suite and can only be checked here.
