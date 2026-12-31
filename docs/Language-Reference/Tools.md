@@ -203,7 +203,9 @@ an installed binary that has no source tree to look in.
     license           \ GPL-2.0-only, no warranty, where the full text lives
 
 BasicForth is free software under the GNU General Public License, version 2.
-The complete text ships as `LICENSE` in the source distribution.
+The complete text ships as `LICENSE` in the source distribution. A program
+written in BasicForth may be distributed with it, also as one executable, under any
+license its author chooses: `LICENSE-EXCEPTION` has the exact terms.
 
 ## Shelling out
 
