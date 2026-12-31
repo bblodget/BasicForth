@@ -39,6 +39,9 @@
 \ installing binutils mid-session works without reloading this file. Aborting
 \ the load here would take that away. The two do different jobs -- the probe
 \ makes `dis` recover, this line makes `deps disasm` truthful.
+\ The numbers in this file are decimal, whatever BASE is where it is loaded. The
+\ last line puts BASE back.
+base @ decimal
 require shellutil.fs
 wants-cmd objdump         install binutils
 
@@ -654,3 +657,5 @@ variable (d-in)                             \ inside our symbol's block?
     dup c@ $E8 = to (d-x86?)
     (d-target1) to (d-lit) ;
 :noname ['] dup drop ;  (d-calibrate)
+
+base !

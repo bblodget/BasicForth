@@ -24,14 +24,14 @@ signal handler catches and recovers from.
   guard_page_overflow    4096 bytes  PROT_NONE
 ```
 
-Stack grows downward.  DSP points to the top item (or equals sp0 when
-the stack is empty).
+Stack grows downward.  The top item is in a register (X20 on ARM64, R14 on
+x86-64) and DSP points to the second (or equals sp0 when the stack is empty).
 
 - **Underflow**: popping or reading past sp0 touches the underflow guard
   page.  Example: `.` on an empty stack reads `[DSP]` which is in the
   guard page.
 - **Overflow**: pushing past the bottom of the stack touches the overflow
-  guard page.  Example: a DUP loop that exceeds 512 cells.
+  guard page.  Example: a DUP loop that exceeds 1024 cells.
 
 ### Zero Runtime Cost
 

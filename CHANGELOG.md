@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed: `dis` after loading `disasm.fs` in `hex`
+
+`require disasm.fs` while BASE was not decimal read the file's own numbers
+in that base, and `dis` then said `cannot identify the running binary`. The
+file now sets decimal for itself and puts BASE back.
+
 ## v0.32.0 — 2026-12-28
 
 ### Changed: locals are kept in registers

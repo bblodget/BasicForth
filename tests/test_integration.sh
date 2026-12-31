@@ -9140,6 +9140,11 @@ else
         "$(printf '%s\n: sq depth * ;\ndis sq' "$dis_pre")"  '\ depth'
     assert_contains "dis colon word: ends at ret" \
         "$(printf '%s\n: sq dup 5 ;\ndis sq' "$dis_pre")"  "ret"
+    # Loaded in hex, its own numbers are still decimal, and BASE is hex behind it.
+    assert_contains "dis loaded in hex: finds the binary" \
+        "$(printf 'hex\n%s\n: sq dup * ;\ndis sq' "$dis_pre")"  "ret"
+    assert_result "dis loaded in hex: base is hex again, and the stack as it was" \
+        "$(printf 'hex\n%s\nff decimal . depth .' "$dis_pre")"  "255 0"
     # `two` ends in a jump to `depth`, or in a call to it and a return.
     dis_two=$(run_forth "$dis_pre
 : two dup depth ;
