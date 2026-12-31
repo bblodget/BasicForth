@@ -5,9 +5,10 @@ So far a failure has meant the nuclear option — stacks cleared, back to the
 prompt. `catch` and `throw` let your program handle the failure itself and
 keep going. Two words, one pattern, about ten minutes.
 
-This is a *lesson*: short steps, one idea each. After each step you're back
-at the prompt to try it. Type `next` to continue, `back` to re-read, and
-`end-tutorial` to stop (your definitions stay).
+This is a *lesson*: short steps, one idea each. After each step you're back at
+the prompt to try it. Type `next` to continue, `back` for the step before,
+`step` to see this one again, and `end-tutorial` to stop (your definitions
+stay).
 
 Type `next` to begin.
 

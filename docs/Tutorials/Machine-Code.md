@@ -12,7 +12,8 @@ disassembler. Addresses in *your* session will differ from any shown here;
 that's normal, they depend on what you've defined.
 
 This is a *lesson*: short steps, one idea each. Type `next` to continue,
-`back` to re-read, and `end-tutorial` to stop.
+`back` for the step before, `step` to see this one again, and `end-tutorial`
+to stop.
 
 Type `next` to begin.
 
@@ -262,6 +263,8 @@ call targets in other listings. `next`.
 
 ## Where to go next
 
+- `tutorial Optimizing` is the next lesson: why the code comes out as it does,
+  and what makes a loop fast.
 - `see sq` shows the *source* of a word; `dis sq` shows the *code*. Two
   sides of the same coin — `help tools` lists both.
 - docs/Disassembler.md explains how `dis` works — including how it finds

@@ -8016,29 +8016,32 @@ else
     printf "    Would render as italics:\n%s\n" "$md_star"; ((failed++))
 fi
 
-# Markdown lint: an inline `code span` must open and close on ONE line. The
-# renderer clears its span state at every newline ((mk-flush) in core.fs), so
-# a span that wraps leaves the NEXT line's backtick parity inverted -- the
-# closing backtick opens a span instead, and code and prose swap colors for
-# the rest of that line. CommonMark allows the wrap; our renderer does not.
-# Nine shipped that way: four reference entries (`help fonts`, `help font!`,
-# `help thread`, `help defer`) and five tutorial steps across four lessons.
-# An odd backtick count on a line is the tell.
-# Skipped: indented lines (verbatim code blocks) and fenced blocks, whose ```
-# would itself count three -- there are no fences in these dirs today, but a
-# future one must not be reported as a wrapped span.
-md_span=$(for f in "$REPO_ROOT"/docs/Language-Reference/*.md "$REPO_ROOT"/docs/Tutorials/*.md; do
-    awk '/^ {4}|^\t/            { next }
-         /^[ \t]*```/           { fence = !fence; next }
-         fence                  { next }
-         gsub(/`/, "`") % 2     { printf "%d: %s\n", FNR, substr($0, 1, 58) }' "$f" \
+# Markdown lint: every span has to end in the paragraph, list item or table row
+# that it starts in. The renderer closes it there ((mk-close) in core.fs), so a
+# marker without its partner puts the wrong attribute on all the text up to
+# there. Skipped: headings, indented lines and fenced blocks, as they are not
+# scanned for spans. `code` is taken out first, since a star in it is a star.
+md_span=$(for f in "$REPO_ROOT"/docs/Language-Reference/*.md "$REPO_ROOT"/docs/Tutorials/*.md \
+                   "$REPO_ROOT"/docs/Guides/*.md; do
+    awk 'function flush(  t) {
+             t = para; para = ""
+             gsub(/`[^`]*`/, "", t)
+             if (t ~ /`/ || gsub(/\*\*/, "", t) % 2) printf "%d: %s\n", at, first
+         }
+         /^[ \t]*```/                    { flush(); fence = !fence; next }
+         fence                           { next }
+         /^ {4}|^\t|^#|^[ \t]*$/         { flush(); next }
+         /^ *([-*] |\|)/                 { flush() }
+         para == ""                      { at = FNR; first = substr($0, 1, 58) }
+                                         { para = para " " $0 }
+         END                             { flush() }' "$f" \
         | sed "s|^|$(basename "$f"):|"
 done)
 if [ -z "$md_span" ]; then
-    printf "  ${GREEN}PASS${NC}  help prose has no wrapped code span\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  every span in help prose is closed in its paragraph\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  help prose has no wrapped code span\n"
-    printf "    Inverts code and prose on the next line:\n%s\n" "$md_span"; ((failed++))
+    printf "  ${RED}FAIL${NC}  every span in help prose is closed in its paragraph\n"
+    printf "    Left open in the paragraph at:\n%s\n" "$md_span"; ((failed++))
 fi
 
 # =========================================================================
@@ -8233,6 +8236,7 @@ if [[ "$real_tuts" == *"Arrays              Your First Data Structure"* \
    && "$real_tuts" == *"Strings             Text on the Stack"* \
    && "$real_tuts" == *"Sprites             Pixel Art That Moves"* \
    && "$real_tuts" == *"Machine-Code        What Your Words Compile To"* \
+   && "$real_tuts" == *"Optimizing          How the Compiler Thinks"* \
    && "$real_tuts" == *"Snake               Build Your First Game"* ]]; then
     printf "  ${GREEN}PASS${NC}  tutorials lists real names with descriptions\n"; ((passed++))
 else

@@ -7,7 +7,8 @@ make it transparent, and march a row of them across the window.
 Do the `Graphics` lesson first if you haven't: this one assumes you know the
 frame sandwich (`sdl-frame` ... `sdl-show`) and the drawing words.
 
-`next` continues, `back` re-reads, `end-tutorial` stops. Type `next` to begin.
+`next` continues, `back` goes back a step, `step` shows this one again,
+`end-tutorial` stops. Type `next` to begin.
 
 ## Set the stage
 

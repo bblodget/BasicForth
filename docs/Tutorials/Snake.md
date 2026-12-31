@@ -7,9 +7,9 @@ the keyboard, the screen, timing, and randomness.
 
 This is hands-on. After each step BasicForth returns to the prompt so you can
 **type the examples yourself** and watch them run. When you're ready for the
-next piece, type `next` (or `back` to re-read a step). You build the game one
-small word at a time, and each word stays defined for the rest of the session,
-so the snake grows under your fingers.
+next piece, type `next` (`back` goes back a step, and `step` shows this one
+again). You build the game one small word at a time, and each word stays
+defined for the rest of the session, so the snake grows under your fingers.
 
 Type `bye` whenever you want to stop; your definitions live until you quit.
 Ready? Type `next` to begin.

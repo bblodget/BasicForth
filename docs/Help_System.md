@@ -200,7 +200,8 @@ paged:
   `*italic*` spans italic, with the markers stripped; a span closing inside
   another (code inside bold, italic inside bold) re-opens the survivor. A
   lone star in prose (`5 * 3`) opens nothing — a single `*` starts an
-  italic span only when a printable character follows it
+  italic span only when a printable character follows it. A span may go on
+  over several lines, up to the end of its paragraph, list item or table row
 - the `-- more --` pause bar prints in reverse video
 
 The render pass lives in `(mk-line)`, called from the pager's one line-printing
