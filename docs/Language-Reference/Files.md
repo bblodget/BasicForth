@@ -185,6 +185,10 @@ a file mid-session, use `include` to force the reload (`require` will see it
 as already loaded). Loaded-ness follows the dictionary: if a `marker` forgets
 a library, `require` will happily load it again.
 
+The file is loaded in decimal, and `base` is afterward what it was before. So a
+library's numbers mean the same whether you load it in `hex` or not. `include`
+leaves `base` alone, for a file that is there to set it.
+
 A file that is already part-way through loading is skipped as well, so a ring
 of libraries that require each other settles instead of looping forever. The
 same guard stops a file that requires *itself*, which used to be easy to do by

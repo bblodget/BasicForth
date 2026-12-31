@@ -6601,6 +6601,36 @@ else
     printf "  ${RED}FAIL${NC}  where/save/reload: repl=%s file=%s\n" "$wh_still" "$wh_now"; ((failed++))
 fi
 
+# A library's numbers are decimal, whatever BASE is where it is required. BASE is
+# put back, when the load fails too, and `include` leaves it to the file.
+rb_dir=$(mktemp -d)
+printf '10 constant rb-ten\nhex\n' > "$rb_dir/lib.fs"
+printf 'hex\nrequire lib.fs\n10 constant rb-sixteen\n' > "$rb_dir/outer.fs"
+printf '10 constant rb-ten\nno-such-word\n' > "$rb_dir/bad.fs"
+assert_result "require loads in decimal, and puts BASE back" \
+              "hex
+require $rb_dir/lib.fs
+rb-ten 10 decimal . ."                                     "16 10"
+assert_result "required does too, with the stack as it was" \
+              "7 2 base !
+s\" $rb_dir/lib.fs\" required
+rb-ten 10 decimal . . . depth ."                            "2 10 7 0"
+assert_result "a require inside a file puts back that file's BASE" \
+              "require $rb_dir/outer.fs
+rb-ten . rb-sixteen . 10 ."                                "10 16 10"
+assert_result "a require that fails puts BASE back" \
+              "hex
+: rb-try s\" $rb_dir/bad.fs\" required ;
+' rb-try catch 10 decimal . ."                              "16 -260"
+assert_result "include leaves BASE as the file leaves it" \
+              "include $rb_dir/lib.fs
+rb-ten 10 decimal . ."                                     "16 10"
+assert_result "disasm.fs required in hex has its own numbers" \
+              "hex
+require disasm.fs
+(d-find-bin) decimal ."                                    "-1"
+rm -rf "$rb_dir"
+
 # where-path RETURNS the path instead of printing it. Only a file-loaded word
 # has one; the other three cases answer false, which is what makes it safe to
 # hand straight to a word that opens files.
@@ -9140,11 +9170,6 @@ else
         "$(printf '%s\n: sq depth * ;\ndis sq' "$dis_pre")"  '\ depth'
     assert_contains "dis colon word: ends at ret" \
         "$(printf '%s\n: sq dup 5 ;\ndis sq' "$dis_pre")"  "ret"
-    # Loaded in hex, its own numbers are still decimal, and BASE is hex behind it.
-    assert_contains "dis loaded in hex: finds the binary" \
-        "$(printf 'hex\n%s\n: sq dup * ;\ndis sq' "$dis_pre")"  "ret"
-    assert_result "dis loaded in hex: base is hex again, and the stack as it was" \
-        "$(printf 'hex\n%s\nff decimal . depth .' "$dis_pre")"  "255 0"
     # `two` ends in a jump to `depth`, or in a call to it and a return.
     dis_two=$(run_forth "$dis_pre
 : two dup depth ;

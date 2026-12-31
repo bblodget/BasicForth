@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-### Fixed: `dis` after loading `disasm.fs` in `hex`
+### Changed: `require` loads a file in decimal
 
-`require disasm.fs` while BASE was not decimal read the file's own numbers
-in that base, and `dis` then said `cannot identify the running binary`. The
-file now sets decimal for itself and puts BASE back.
+`require` and `required` set BASE to decimal while the file loads, and put
+it back afterward, also when the load fails. Before, a library loaded in
+`hex` had its own numbers read as hex, with no message: `dis` then said
+`cannot identify the running binary`.
+
+- **A file that sets BASE for whoever loads it** does so only through
+  `include` or `included`, which leave BASE as the file leaves it.
 
 ## v0.32.0 — 2026-12-28
 

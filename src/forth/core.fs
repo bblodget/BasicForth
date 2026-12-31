@@ -4082,8 +4082,12 @@ variable (loc-args)
     parse-word dup 0= if  2drop ." usage: include <file>" cr exit  then
     included ;
 
+\ A library writes its numbers in decimal, so that is what BASE is while one
+\ loads. The caller's BASE comes back even if the load fails. `include` leaves
+\ BASE alone: a file loaded that way may be there to set it.
 : required ( c-addr u -- )                  \ include only if not yet loaded
-    2dup (inc-recorded?) if  2drop exit  then  included ;
+    2dup (inc-recorded?) if  2drop exit  then
+    base @ >r  decimal  ['] included catch  r> base !  throw ;
 
 : require ( "name" -- )
     parse-word dup 0= if  2drop ." usage: require <file>" cr exit  then
