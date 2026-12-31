@@ -10463,6 +10463,13 @@ forth_thread_rsize:
     DPUSH $THREAD_RSTACK_SIZE
     ret
 
+# (guard-size) ( -- n )  Bytes of the guard at each end of a stack, for threads.fs.
+.balign 16
+.global forth_guard_size
+forth_guard_size:
+    DPUSH $GUARD_SIZE
+    ret
+
 # ---------- Thread trampoline ----------
 # pthread_create starts a thread as a C function on a C stack, with none of the
 # Forth machine state: no DSP, no data stack, no return-stack convention. Hand
@@ -13172,7 +13179,8 @@ DEFWORD dict_loc_clear,   "(loc-clear)",  forth_loc_clear,   dict_loc_count
 DEFWORD dict_loc_max,     "(loc-max)",    forth_loc_max,     dict_loc_clear
 DEFWORD dict_dstack_size, "(dstack-size)", forth_dstack_size, dict_loc_max
 DEFWORD dict_thr_rsize,   "(thread-rsize)", forth_thread_rsize, dict_dstack_size
-DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_thr_rsize
+DEFWORD dict_guard_size,  "(guard-size)", forth_guard_size, dict_thr_rsize
+DEFWORD dict_interrupted, "(interrupted)", forth_interrupted, dict_guard_size
 DEFWORD dict_buffered,    "buffered",     forth_buffered,    dict_interrupted
 DEFWORD dict_unbuffered,  "unbuffered",   forth_unbuffered,  dict_buffered
 DEFWORD dict_flush,       "flush",        forth_flush,       dict_unbuffered
@@ -13211,11 +13219,11 @@ DEFWORD dict_fill,        "fill",         forth_fill,        dict_move
 
 # ---------- Data Stack Memory ----------
 # Layout (grows downward):
-#   guard_page_underflow  4096 bytes — mprotect PROT_NONE at startup
-#   data_stack_top (sp0)  page-aligned
-#   data_stack            4096 bytes (512 cells)
-#   data_stack_bottom     page-aligned
-#   guard_page_overflow   4096 bytes — mprotect PROT_NONE at startup
+#   guard_page_underflow  GUARD_SIZE bytes — mprotect PROT_NONE at startup
+#   data_stack_top (sp0)  a multiple of GUARD_SIZE
+#   data_stack            DATA_STACK_SIZE bytes
+#   data_stack_bottom     a multiple of GUARD_SIZE
+#   guard_page_overflow   GUARD_SIZE bytes — mprotect PROT_NONE at startup
 #
 # Reading past sp0 hits the underflow guard page → SIGSEGV → handler recovers.
 # Writing past bottom hits the overflow guard page → SIGSEGV → handler recovers.
@@ -13267,10 +13275,10 @@ src_table_lens:                     # length of each registered path (u64)
 src_table_paths:                    # registered absolute path strings (SRC_PATH_MAX each)
     .space SRC_TABLE_MAX * SRC_PATH_MAX
 
-.balign 4096
+.balign GUARD_SIZE
 .global guard_page_overflow
 guard_page_overflow:
-    .space 4096
+    .space GUARD_SIZE
 .global data_stack_bottom
 data_stack_bottom:
     .space DATA_STACK_SIZE
@@ -13278,7 +13286,7 @@ data_stack_bottom:
 data_stack_top:
 .global guard_page_underflow
 guard_page_underflow:
-    .space 4096
+    .space GUARD_SIZE
 
 # ---------- Compiler state ----------
 # Everything the compiler holds in memory while a definition is open, in one

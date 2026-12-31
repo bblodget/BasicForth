@@ -59,7 +59,7 @@ it. When the stack is empty, DSP equals `sp0` (which points to
 
 ### Guard Pages
 
-The data stack is bracketed by two 4096-byte guard pages marked
+The data stack is bracketed by two 64 KB guard pages marked
 `PROT_NONE` via `mprotect` at startup. Any access to a guard page
 triggers a SIGSEGV, which our signal handler catches and recovers from,
 as it does any other bad address in Forth code.
@@ -79,8 +79,9 @@ item is in a register, reads a cell for this alone: see
 | Parameter       | Value                   | Notes                        |
 |-----------------|-------------------------|------------------------------|
 | CELL            | 8 bytes                 | 64-bit cells, native word    |
-| DATA_STACK_SIZE | 8192                    | 1024 cells; src/config.inc   |
-| Alignment       | page-aligned            | Required for guard pages     |
+| DATA_STACK_SIZE | 65536                   | 8192 cells; src/config.inc   |
+| GUARD_SIZE      | 65536                   | The largest page there is    |
+| Alignment       | GUARD_SIZE              | Required for guard pages     |
 
 ### Register Allocation
 
@@ -435,21 +436,20 @@ ARM64 must save/restore X30 (link register) since BL overwrites it.
 
 ## Data Stack Memory
 
-Allocated in the .bss section with page-aligned guard pages:
+Allocated in the .bss section with guard pages, both ends of each on a
+multiple of `GUARD_SIZE`, so that they are whole pages whatever the kernel's page is:
 
 ```asm
 .bss
-.balign 4096
+.balign GUARD_SIZE
 guard_page_overflow:                # mprotect PROT_NONE at startup
-    .space 4096
-.balign 4096
+    .space GUARD_SIZE
 data_stack_bottom:
-    .space DATA_STACK_SIZE          # 8192 bytes = 1024 cells
+    .space DATA_STACK_SIZE          # 65536 bytes = 8192 cells
 .global data_stack_top
 data_stack_top:                     # DSP starts here (empty stack)
-.balign 4096
 guard_page_underflow:               # mprotect PROT_NONE at startup
-    .space 4096
+    .space GUARD_SIZE
 ```
 
 `data_stack_top` is exported as a global symbol so that main.s can

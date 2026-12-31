@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed: BasicForth starts on a Raspberry Pi 5
+
+It stopped with `fatal: guard page setup failed` where the kernel's memory
+pages are larger than 4 KB. A Raspberry Pi 5 normally has pages of 16 KB, and
+some other ARM64 systems have 64 KB. The guards around the data stack, and
+those around the stacks of a thread, now fit all three.
+
+- **The data stack holds 8192 items,** where it was 1024, on every machine. A
+  word that leaves items behind in an endless loop still stops with
+  `stack overflow`, a little later.
+- **A thread's data stack is 64 KB,** where it was 8, and its return stack 128
+  KB, where it was 80. `thread-dstack` and `thread-rstack` say so.
+
 ## v0.32.1 — 2026-12-31
 
 ### Added: `tutorial Optimizing`

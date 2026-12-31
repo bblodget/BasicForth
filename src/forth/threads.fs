@@ -28,7 +28,7 @@ s" libc.so.6" dlopen value (libc)
 56 constant (t-ctx)                         \ bytes of context block
 
 \ One allocation holds both stacks and the context, so one free returns it all.
-\ The stacks are FENCED: a PROT_NONE page sits below the data stack, between the
+\ The stacks are FENCED: a PROT_NONE guard sits below the data stack, between the
 \ two, and above the return stack.
 \
 \   [guard][ data ][guard][ return ][guard][ context ]
@@ -36,32 +36,34 @@ s" libc.so.6" dlopen value (libc)
 \ Both grow down. Without the fences a worker that overflowed its return
 \ stack walked silently into its own data stack, and a data stack popped past
 \ empty walked into the return stack -- wrong answers, no crash, nothing to
-\ debug. With them every direction hits a dead page, and the fault handler
+\ debug. With them every direction hits a guard, and the fault handler
 \ (platform_linux.s) says which stack it was and ends the thread, with a code
 \ for JOIN. It works out where the fences are from this layout.
 \ The context sits above the top fence, out of reach of both stacks.
-4096  constant (t-page)
 \ Sizes come from src/config.inc via primitives -- see the note there. Keeping
 \ the names, so the rest of this file reads unchanged, but not the numbers:
 \ a worker stack sized differently from what the assembler thinks it is would
-\ fence the wrong pages.
+\ fence the wrong place.
 (dstack-size)  constant thread-dstack       \ bytes of data stack per worker --
                                             \   the SAME constant the REPL's
                                             \   stack uses, so depth limits do
                                             \   not depend on which thread runs
+(guard-size)   constant (t-guard)           \ bytes of a fence. Both of its ends
+                                            \   are a multiple of it, since the
+                                            \   kernel protects whole pages
 (thread-rsize) constant thread-rstack       \ bytes of return stack per worker
 
-: (t-pgup)  ( a -- a' )  (t-page) 1- + (t-page) negate and ;   \ round up to a page
+: (t-up)  ( a -- a' )  (t-guard) 1- + (t-guard) negate and ;   \ round up to one
 
-\ Everything is measured from the first page boundary at or above the handle.
-: (t>g0)    ( t -- a )  (t-pgup) ;                      \ fence below the data stack
-: (t>dlow)  ( t -- a )  (t>g0) (t-page) + ;
+\ Everything is measured from the first multiple of (t-guard) at or above the handle.
+: (t>g0)    ( t -- a )  (t-up) ;                        \ fence below the data stack
+: (t>dlow)  ( t -- a )  (t>g0) (t-guard) + ;
 : (t>dtop)  ( t -- a )  (t>dlow) thread-dstack + ;      \ DSP starts here
 : (t>g1)    ( t -- a )  (t>dtop) ;                      \ fence between the stacks
-: (t>rlow)  ( t -- a )  (t>g1) (t-page) + ;
+: (t>rlow)  ( t -- a )  (t>g1) (t-guard) + ;
 : (t>rtop)  ( t -- a )  (t>rlow) thread-rstack + ;      \ SP starts here
 : (t>g2)    ( t -- a )  (t>rtop) ;                      \ fence above the return stack
-: (t>ctx)   ( t -- ctx )  (t>g2) (t-page) + ;
+: (t>ctx)   ( t -- ctx )  (t>g2) (t-guard) + ;
 : (t-dtop)  ( ctx -- a )   8 + ;
 : (t-rtop)  ( ctx -- a )  16 + ;
 : (t-ior)   ( ctx -- a )  24 + ;
@@ -107,17 +109,17 @@ variable (t-head)
         (t>ctx) (t-next) @
     repeat  2drop ;
 
-\ Fence the three boundary pages, returning 0 or the first errno. Written as
+\ Set the three guards, returning 0 or the first errno. Written as
 \ its own word because the handle has to survive all three calls -- computing
 \ the second and third guard from whatever happened to be under `over` was a
-\ bug that fenced the wrong pages and left the stacks open.
+\ bug that fenced the wrong places and left the stacks open.
 : (t-fence) ( t -- ior )
-    dup (t>g0) (t-page) (prot-none)          ( t ior )
-    over (t>g1) (t-page) (prot-none) or      ( t ior )
-    swap (t>g2) (t-page) (prot-none) or ;    ( ior )
+    dup (t>g0) (t-guard) (prot-none)         ( t ior )
+    over (t>g1) (t-guard) (prot-none) or     ( t ior )
+    swap (t>g2) (t-guard) (prot-none) or ;   ( ior )
 
 : thread ( xt -- t ior )
-    (t-page) 4 * thread-dstack + thread-rstack + (t-ctx) + allocate
+    (t-guard) 4 * thread-dstack + thread-rstack + (t-ctx) + allocate
     if  2drop  0 -59  exit  then            ( xt t )
     dup (t>ctx)                             ( xt t ctx )
     rot over !                              ( t ctx )   \ xt at ctx+0
@@ -128,7 +130,7 @@ variable (t-head)
     (running) over (t-state) !              \ before create: the worker may
                                             \   publish `(finished)` immediately
     over (t-link)
-    \ Fence the three boundary pages. If mprotect fails the thread would run
+    \ Set the three guards. If mprotect fails the thread would run
     \ unfenced, which is the very thing this prevents -- so refuse to start it.
     over (t-fence)                          ( t ctx ior )
     ?dup if  >r drop dup (t-unlink) free drop  0 r>  exit  then

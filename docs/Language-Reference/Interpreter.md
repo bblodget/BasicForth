@@ -273,7 +273,7 @@ Some mistakes are no `throw`, and no `catch` sees them. They print one of these
 and go to the prompt, with both stacks empty and your definitions kept:
 
     stack underflow           a word needed more items than there were
-    stack overflow            more than 1024 items
+    stack overflow            more than 8192 items
     return stack overflow     recursion that never ends, or `>r` in a loop
     invalid memory address    `@`, `!`, `execute` or a return, to nowhere
 

@@ -873,7 +873,6 @@ platform_bye:
 .equ SYS_sigaltstack,  131
 .equ SS_DISABLE,       2
 .equ SA_RESTORER,      0x04000000
-.equ PAGE_SIZE,        4096
 
 # ucontext_t offsets for x86-64 (from kernel headers)
 .equ UC_MCONTEXT_GREGS, 40       # offset of uc_mcontext.gregs in ucontext_t
@@ -893,19 +892,19 @@ platform_bye:
 platform_init_guard_pages:
     push %rbx
 
-    # mprotect(guard_page_underflow, PAGE_SIZE, PROT_NONE)
+    # mprotect(guard_page_underflow, GUARD_SIZE, PROT_NONE)
     mov $SYS_mprotect, %rax
     lea guard_page_underflow(%rip), %rdi
-    mov $PAGE_SIZE, %rsi
+    mov $GUARD_SIZE, %rsi
     xor %edx, %edx              # PROT_NONE = 0
     syscall
     test %rax, %rax
     jnz .Lguard_fail
 
-    # mprotect(guard_page_overflow, PAGE_SIZE, PROT_NONE)
+    # mprotect(guard_page_overflow, GUARD_SIZE, PROT_NONE)
     mov $SYS_mprotect, %rax
     lea guard_page_overflow(%rip), %rdi
-    mov $PAGE_SIZE, %rsi
+    mov $GUARD_SIZE, %rsi
     xor %edx, %edx
     syscall
     test %rax, %rax
@@ -1362,10 +1361,10 @@ sigsegv_handler:
     jz .Lsig_unknown
     mov %rax, %rdx
     sub %fs:sp0@tpoff, %rdx
-    cmp $PAGE_SIZE, %rdx
+    cmp $GUARD_SIZE, %rdx
     jb .Lsig_underflow
-    add $(DATA_STACK_SIZE + PAGE_SIZE), %rdx
-    cmp $PAGE_SIZE, %rdx
+    add $(DATA_STACK_SIZE + GUARD_SIZE), %rdx
+    cmp $GUARD_SIZE, %rdx
     jb .Lsig_overflow
 
     test %r9d, %r9d

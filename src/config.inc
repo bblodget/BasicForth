@@ -5,9 +5,6 @@
  * because this file is read by two assemblers whose line-comment characters
  * differ (`#` on x86, `//` on ARM64); a slash-star comment is accepted by both.
  *
- * PAGE_SIZE is deliberately NOT here: it belongs to each platform_linux.s,
- * which is where a port to a system with different pages would change it.
- *
  * Change a value here and both architectures pick it up. The Makefiles list
  * this file as a dependency of core.o and main.o, so editing it forces a
  * rebuild -- a size that changed without one would be far worse than no
@@ -47,20 +44,27 @@
  * you actually type at got the smaller one. Two constants that are supposed to
  * stay equal is the arrangement that produced that; one makes it unrepresentable.
  */
-.equ DATA_STACK_SIZE,   8192    /* 1024 cells. Raised from 4096 when the two
-                                   were unified -- raising is the safe
-                                   direction, since no working program breaks
-                                   by being given more room, whereas halving
-                                   the workers' could break one that works. */
+.equ GUARD_SIZE,        0x10000 /* 64 KB: a guard, and what both ends of one
+                                   are a multiple of. The kernel protects whole
+                                   pages and refuses an address that does not
+                                   start one. A page is 4 KB on x86-64, and
+                                   4, 16 or 64 KB on ARM64, as the kernel was
+                                   built: a Raspberry Pi 5 has 16. */
+.equ DATA_STACK_SIZE,   0x10000 /* 8192 cells. There is a guard at each end, so
+                                   it is a multiple of GUARD_SIZE. */
 
 /* --- workers only -------------------------------------------------------- */
 
-.equ THREAD_RSTACK_SIZE, 81920  /* The one size with no counterpart: the REPL's
+.equ THREAD_RSTACK_SIZE, 0x20000 /* 128 KB, a multiple of GUARD_SIZE too.
+                                   The one size with no counterpart: the REPL's
                                    return stack is the process stack (~8 MB),
                                    handed to it by the kernel, so there is
                                    nothing here to unify it with. The
-                                   frames of locals are on it too, and 16 KB
-                                   of the 80 are for those. */
+                                   frames of locals are on it too. */
+
+.if (DATA_STACK_SIZE % GUARD_SIZE) || (THREAD_RSTACK_SIZE % GUARD_SIZE)
+.error "a stack must be a multiple of GUARD_SIZE, or its guards cannot be set"
+.endif
 
 /* --- signals ------------------------------------------------------------- */
 
@@ -106,6 +110,6 @@
 /* The REPL's stacks are reserved in .bss by core.s; a worker's are carved from
  * the single allocate block in threads.fs. Different mechanisms, same numbers:
  * threads.fs repeats none of them, reading each back through the
- * (dstack-size) / (thread-rsize) primitives, so the Forth side
+ * (dstack-size) / (thread-rsize) / (guard-size) primitives, so the Forth side
  * and the assembler side cannot disagree about how big a stack is or where to
  * fence it. */
