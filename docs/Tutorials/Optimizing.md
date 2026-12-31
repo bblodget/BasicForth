@@ -226,22 +226,38 @@ A defining word can make your program nicer to read, and cost nothing.
 
 ## Switch it off
 
-All of this can be turned off. In another terminal, start BasicForth with
+The word `optimize` takes a flag, and changes how the definitions after it
+are compiled. Make the same words again, without the optimizations:
 
-    \ $ BASICFORTH_OPTIMIZE=0 basicforth
+    false optimize
+    : seven0  3 4 + ;
+    : spin0 ( n -- sum )  0 swap 0 do  i +  loop ;
+    : run0  100000000 spin0 drop ;
+    true optimize
+    dis seven0
+    time run0
+    time run1
 
-and there type `require disasm.fs`, the definition of `seven`, and `dis
-seven`. Now it has the 3, the 4 and a call to `+`. Then type `spin`, `run1`
-and `time run1`: it takes several times as long.
+`seven0` has the 3, the 4 and a call to `+`. `run0` normally takes several
+times as long as `run1`, which is as it was: a word keeps the code it was
+compiled with. `next`.
 
-The answers are the same, and they have to be: BasicForth's own tests
+## The same answers
+
+`seven` and `seven0` both give 7, and they have to: BasicForth's own tests
 compile thousands of random definitions both ways and compare what they do.
 
 One difference is expected. Normally a word that ends by calling itself can
-repeat without limit. With the switch off it fills the return stack and
-stops (`help optimize`). If a program gives a different answer in any other
-way, you have found a bug in BasicForth, and we would like to hear of it.
-`next`.
+repeat without limit. Without the optimizations it fills the return stack
+and stops. If a program gives a different answer in any other way, you have
+found a bug in BasicForth, and we would like to hear of it.
+
+BasicForth's own words are still compiled with the optimizations. To try
+everything without them, start it like this in the shell:
+
+    \ $ BASICFORTH_OPTIMIZE=0 basicforth
+
+`help unoptimized` says more. `next`.
 
 ## What to take away
 
@@ -261,7 +277,7 @@ way, you have found a bug in BasicForth, and we would like to hear of it.
 
 - `tutorial Machine-Code` reads the listings line by line.
 - `tutorial Locals` is about writing with names.
-- `help optimize` describes the switch.
+- `help optimize` and `help unoptimized` describe the two switches.
 - docs/Compiler.md is the whole story, for those who want to see how it is
   done. The notes in this lesson are its "waiting items".
 - docs/Optimizing_BasicForth.md tells how it was built, step by step, with

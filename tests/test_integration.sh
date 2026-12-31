@@ -12751,6 +12751,17 @@ hw_check "BASICFORTH_OPTIMIZE=0: off"     "$(export BASICFORTH_OPTIMIZE=0; opt_r
 hw_check "BASICFORTH_OPTIMIZE=1: on"      "$(export BASICFORTH_OPTIMIZE=1; opt_run "$opt_src")"    "99 42"
 assert_result "(optimize) can be changed while running" \
 '42 constant k 0 (optimize) ! : a k ; true (optimize) ! : b k ; a b + .'  "84"
+# The word for it. The length of `3 4 +` says which way a definition was compiled:
+# a 7, or two numbers and a call.
+opt_len=': len ( xt -- u )  (xt>nt) drop (nt>code) nip ;'
+assert_result "optimize: off is longer, on is not, and both give 7" \
+"$opt_len true optimize : a 3 4 + ; false optimize : b 3 4 + ; true optimize : c 3 4 + ;
+a b c + + . ' b len ' a len > . ' c len ' a len = ."  "21 -1 -1"
+assert_result "optimize: any flag but 0 is on" \
+    "0 optimize (optimize) @ . 5 optimize (optimize) @ . false optimize (optimize) @ . true optimize (optimize) @ ."  "0 -1 0 -1"
+assert_result "optimize: a word compiled before keeps its code" \
+"$opt_len true optimize : a 3 4 + ; ' a len false optimize ' a len = . true optimize"  "-1"
+assert_error "optimize wants a flag"  "optimize"  "stack underflow"
 
 # =========================================================================
 section "Data Words: Code and Cells"

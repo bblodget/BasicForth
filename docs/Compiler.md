@@ -567,7 +567,7 @@ own stub, which goes on to the one copy of the code in the defining word.
 `does>` is compiled in place, no probe is left out,
 and every definition ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
 `core.fs` loads, so the whole system is compiled that way; any other value
-leaves it on. A change while running applies to what is compiled after it.
+leaves it on. `optimize` changes it while running, for what is compiled after it.
 `make gates` runs the integration, lessons and standard suites both ways.
 
 ## Waiting Items

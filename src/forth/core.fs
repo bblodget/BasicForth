@@ -3722,6 +3722,11 @@ variable (cb-a)  variable (cb-u)  variable (cb-p)
         2drop  (msg:) type ."  not found" cr
     then ;
 
+\ ===== OPTIMIZE: choose how the definitions that follow are compiled =====
+\ Only what is compiled from here on. BASICFORTH_OPTIMIZE=0 is for the whole
+\ system: main.s reads it before this file loads.
+: optimize ( flag -- )  0<> (optimize) ! ;
+
 \ ===================== require — load a file only once =====================
 \ A successful include/included/require records a no-op sentinel word
 \ (inc:<basename>) in the dictionary; REQUIRE skips a file whose sentinel is
