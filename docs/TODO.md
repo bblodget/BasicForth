@@ -5603,6 +5603,25 @@ smaller risk surface.
     underflow is still reported, and `i 7 / drop` and `i 7 mod drop` in
     `tests/bench/run.py` are timed before and after on both machines.
 
+- [ ] **Algebra on known operands and pairs that cancel. IDEA 2026-12-30, low
+  priority, nothing agreed or built.** Some of it is done: `1+ 1+` and
+  `3 + 4 +` are one add, `0 +` is nothing, and `2*` and `cells` are shifts.
+  These are not, on either architecture:
+  - *Multiply by 1* is still a multiply. It could be nothing.
+  - *Multiply by a power of two* (`2 *`, `8 *`) is still a multiply. On ARM64
+    the number is also loaded into a register first. A shift gives the same
+    cell, for negative numbers and on overflow too.
+  - *Pairs that cancel*: `invert invert` and `negate negate` are two
+    instructions. They could be none.
+  - *Harder:* `over + swap -` and the like need to know how a waiting value
+    was made, which the notes do not hold.
+  - *Where it goes.* The multiplies are a case in what `known_table` does for
+    `*`. A pair needs the operation before to be remembered.
+  - *Count first,* in `src/forth`, `examples` and the benchmark programs: how
+    often is `*` given a power of two, and does any row move.
+  - *Done when* results agree with the optimizations off for random and
+    extreme values on both architectures, and an underflow is still reported.
+
 - [ ] **`+to` and `+!` on the same cell in a loop. IDEA 2026-12-30, low
   priority, nothing agreed or built.** 100 million rounds, in ms, a loop
   that does nothing else, v0.32.0:
