@@ -2256,6 +2256,31 @@ and 0.89 on the sieve; step 13, with it, came to 1.02, 0.85 and 0.94,
 and step 14 on top of that to 0.95, 0.84 and 0.93. For the Pi they gave
 0.53 to 0.61 on the three, and step 13 came to 0.60 to 0.67.
 
+## Where the Ideas Came From
+
+The techniques here are known ones:
+
+- **A model of the stack while compiling,** written out at calls and
+  branches: Stephen Pelc, "Inside the MPE VFX Code Generator", 2000
+  ([notes](Papers/Inside-the-MPE-VFX-Code-Generator.md)), and static stack
+  caching, M. Anton Ertl, "Stack Caching for Interpreters", 1995
+  ([notes](Papers/Stack-Caching-for-Interpreters.md)).
+- **Running a word while compiling when its inputs are known:** Matthias
+  Koch's Mecrisp-Stellaris, described in *Vierte Dimension*, 2015 ARM
+  special issue.
+- **Compiling what a short word is made of in place of a call:** Pelc
+  again, and David Gregg and M. Anton Ertl, "Inlining in Gforth: Early
+  Experiences", 2004
+  ([notes](Papers/Inlining-in-Gforth-Early-Experiences.md)), which also
+  shows how many calls can become jumps.
+
+What BasicForth does is put them together in one pass, in assembly on two
+architectures, while you type. Numbers, results, the loop index, locals
+and what short words are made of are all items in one queue, so each step
+made the earlier ones worth more. A stack underflow is still reported
+exactly. We have not looked for this combination in other systems beyond
+the papers named here and in `docs/Papers/`.
+
 ## Doing It Again
 
     tests/bench/run.py --save before.json
