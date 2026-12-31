@@ -172,11 +172,14 @@ it.
     dis framed1
     dis framed2
 
-The one with names is normally no longer than the other. A local is one more
-note about where a value is, so in a word that is a single block it needs no
-place in memory. In a word with calls the locals do live in memory, on the
-return stack, and reading one is a single load. Write whichever is easier to
-read. `next`.
+The one with names is normally the shorter. `{:` says at the start that three
+items are needed, so one stack check does. `framed1` reaches deeper as it
+goes, and checks three times.
+
+A local is one more note about where a value is, so in a word that is a
+single block it needs no place in memory. In a word with calls the locals do
+live in memory, on the return stack, and reading one is a single load. Write
+whichever is easier to read. `next`.
 
 ## Names in a loop
 
