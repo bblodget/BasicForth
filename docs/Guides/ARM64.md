@@ -3,8 +3,8 @@
 What you are looking at when `dis` prints a listing. BasicForth compiles
 straight to machine code, so a definition is not a thread of tokens to be
 decoded — it is AArch64, and `objdump` will show you every byte of it. The
-vocabulary is small: five reserved registers, and about six instruction
-shapes the compiler ever emits.
+vocabulary is small: five reserved registers, two for the index of a loop, and
+a few dozen instructions that come up again and again.
 
 This is the reading guide, not an assembler tutorial. For the instruction
 set itself see `docs/ARM64_Quick_Reference.md` in the source tree, and
@@ -85,7 +85,7 @@ avoid all three. `SP` must stay 16-byte aligned.
 ## arm64-frame
 
 **This is the difference that will confuse you first.** A colon
-definition that calls another word opens and closes with a pair of
+definition with a `bl` in it opens and closes with a pair of
 instructions that have no x86 counterpart:
 
     stp x29, x30, [sp, #-16]!      // prologue: save frame pointer and LR
@@ -100,21 +100,22 @@ is faster for a leaf function and fatal for a nested one: the moment a
 definition calls another word, that `BL` overwrites X30 and the way home is
 gone.
 
-So every definition that calls anything must spill X30 before its first
-`BL` and restore it before its `ret`. BasicForth spills X29 alongside it to
-keep SP 16-byte aligned, which the ABI requires.
+So a definition with a `BL` in it must spill X30 before the first one and
+restore it before it leaves. BasicForth spills X29 alongside it to keep SP
+16-byte aligned, which the ABI requires.
 
 Two practical consequences when reading a listing:
 
 - The first and last instructions are bookkeeping. **The word's actual
   behavior starts on line two.** The prologue is four bytes and the epilogue
   eight, where x86 has no prologue and a one-byte `ret`.
-- **A definition whose last word is a call ends in a jump to it.** The `ldp`
+- **A definition whose last word is a call ends in a jump to it.** Any `ldp`
   comes first and a `b` takes the place of the `bl` and the `ret`, so that
   word returns straight to the caller.
-- **A definition that calls nothing has a `nop` in their place.** With no
-  `BL` in it, X30 still holds the way home at the end, so there is nothing
-  to save. `: sq dup * ;` starts with a `nop` and ends `nop`, `ret`. A word
+- **A definition with no `bl` in it has a `nop` in their place.** X30 still
+  holds the way home at the end, so there is nothing to save. `: sq dup * ;`
+  starts with a `nop` and ends `nop`, `ret`; `: hi ." hello" ;`, whose only
+  call is its last word, starts with a `nop` and ends `nop`, `b`. A word
   that uses `r>` for more than its own `>r` has put on the return stack keeps the pair.
 - **Primitives usually have no prologue.** `dis dup` is three instructions
   with no `stp`, because it calls nothing and never disturbs X30. A `stp`
@@ -473,9 +474,9 @@ you read FFI or inline assembly.
 | Special             | `X16`/`X17` veneers, `X18` platform, `X29` FP, `X30` LR |
 
 `SP` must be 16-byte aligned at all times, not merely at a call — a stricter
-rule than x86's. Forth's return stack is deliberately *not* ABI-aligned, so
-a C call cannot simply be made from Forth code; see `docs/Core_Primitives.md`
-for how the boundary is crossed.
+rule than x86's. Forth's return stack keeps to that too: an item, a call and a
+loop each take a multiple of 16 bytes. So `(ccall)` moves the arguments from
+the data stack to their registers and makes the call, with nothing to realign.
 
 **Linux syscalls**, which the platform layer uses instead of libc:
 

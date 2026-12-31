@@ -198,11 +198,11 @@ bitwise over -1/0 flags too — that is `invert` here.
 ## Why `<=` costs less than `> 0=`
 
 `<=` and its three companions are not in the Forth 2012 standard; the classic
-set stops at `<` and `>`, leaving you to write `> 0=`. That is correct, and it
-is also three subroutine calls to recompute a condition the processor already
-had in its flags register after the compare. Each of these words is a single
-primitive — the same instructions as `<`, with one condition code changed — so
-it costs what `<` costs. See `docs/Performance.md` for the measurement.
+set stops at `<` and `>`, leaving you to write `> 0=`. That is correct, but it
+makes a flag from the compare and then has to test that flag. Each of these
+words is a single comparison — the same instructions as `<`, with one condition
+code changed — so it costs what `<` costs. See `docs/Performance.md` for the
+measurement.
 
 One tempting shortcut is worth naming: `: <= 1+ < ;` is **wrong**. It breaks
 when `n2` is the largest cell value, where `1+` wraps to the most negative.

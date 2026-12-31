@@ -321,13 +321,12 @@ The capture log lives in a heap-backed buffer (see the MEMORY wordset). The
 interactive REPL (`main.s`) drives four hook words defined in `core.fs` and
 registered with the internal `(hook!)` primitive:
 
-- `(session-init)` — at startup, records the `-session` restore point, marks the
-  run interactive, sets the current file from the startup arg (if any), and seeds
-  the log from it — the log holds the file's own text followed by session
-  captures, and `save` writes it back verbatim. (The restore mark itself is
-  captured at the *end of `core.fs`*, before any module loads, so `-session`/
-  `new`/`load` forget the whole module — the loaded file's words plus interactive
-  ones.)
+- `(session-init)` — at startup, marks the run interactive, sets the current file
+  from the startup arg (if any), seeds the log from it, and runs `on-start` — the
+  log holds the file's own text followed by session captures, and `save` writes it
+  back verbatim. (The `-session` restore point is captured at the *end of
+  `core.fs`*, before any module loads, so `-session`/`new`/`load` forget the whole
+  module — the loaded file's words plus interactive ones.)
 - `(capture-line)` — after each interpreted line; flushes a completed definition
   to the log (detected by `LATEST` advancing while `STATE` is back to interpret,
   or by the bytes in use having grown, as with a bare `ALLOT`/`,`/`C,`).
@@ -342,4 +341,5 @@ whole loop at the prompt in about ten minutes.
 `save` writes the log to a temporary `<name>.new` and then `rename-file`s it over
 `<name>` — an atomic replace, so a write failure (e.g. a full disk) leaves the
 existing file untouched rather than truncating it. The `-session` restore point
-is a HERE/LATEST mark (the same mechanism as [Marker.md](Marker.md)).
+is a record of `LATEST`, `HERE` and the ends of the code, string and header
+regions (the same mechanism as [Marker.md](Marker.md)).

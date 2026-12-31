@@ -56,11 +56,8 @@ four bytes are 0 for every other word made while running. A primitive has no suc
 ### Alignment
 
 The name is variable-length, so padding is inserted after it to align the
-CodePtr field to an 8-byte boundary. This ensures:
-
-- 8-byte pointer loads are naturally aligned on both architectures
-- ARM64 code (if inline) starts on a 4-byte boundary (instructions must be
-  aligned)
+CodePtr field to an 8-byte boundary. This makes 8-byte pointer loads naturally
+aligned on both architectures.
 
 ### Flags Byte
 
@@ -144,7 +141,7 @@ A region cannot borrow from another. A full one is an error, `code space full`,
 `string space full`, `dictionary full` for headers or `data space full`, and what was
 being defined is dropped. (Only the list of a short word is no error: with no room for it,
 the word, or the child of one with a `does>`, is called like any other.) `unused` reports what is left for data. `core.fs` takes about
-90 KB of code on x86-64 and 83 KB on ARM64, 7 KB of strings, 45 KB of headers and 45 KB of data.
+86 KB of code on x86-64 and 81 KB on ARM64, 7 KB of strings, 45 KB of headers and 45 KB of data.
 
 **A header takes `align8(10 + N) + 32` bytes**, the chain link included, for a name of N
 characters: 48 for one of up to 6, or for a `:noname`, and 80 for the longest, 31. A short word, or one with short code after its `does>`, takes 8 more for
@@ -238,16 +235,17 @@ at `dict_dup` (tail, link=0) and ends at the last DEFWORD entry
 - **Logic**: and, or, xor, invert
 - **Memory**: @, !, c@, c!
 - **I/O**: emit, key, accept, type, .", s", write-file
-- **File access**: open-file, create-file, close-file, read-file, read-line, file-size, reposition-file, rename-file, delete-file
-- **Dynamic memory**: allocate, free, resize (heap separate from the dictionary, via mmap)
-- **Module persistence**: save \<name\> (write the module's definitions to a file), load \<file\> (open a module), new (clear it), reload (re-read the current file), -session (forget the module's words), see (print a word's most recent source)
-- **Help system**: help (list topics / topic summary / one word's entry), tutorials (list lessons), apropos (keyword search) — docs found via BASICFORTH_DOCS
+- **File access**: open-file, create-file, close-file, read-file, file-size, reposition-file, rename-file, delete-file
 - **Return stack**: >r, r>, r@ (COMPILE_ONLY)
 - **Compiler**: :, ;, immediate, ', evaluate, included
 - **Control flow**: if, then, else, begin, until, again, while, repeat, recurse, do, loop, +loop, i, j, unloop, leave (IMMEDIATE+COMPILE_ONLY)
-- **Defining**: here, allot, , (comma), c,, create, constant, does>, marker
+- **Defining**: here, allot, , (comma), c,, create, constant, does>
 - **Scripting**: argc, argv, arg, next-arg, shift-args, bye-code
 - **Other**: find, parse-word, execute, ., .s, bye, number, lit (HIDDEN)
+
+The words that are written in Forth, such as `allocate`, `read-line`,
+`marker`, `save`, `see` and `help`, are not in the static dictionary. `core.fs`
+adds them at startup.
 
 See docs/Forth_Core_Words.md for the complete vocabulary with stack effects.
 
@@ -339,8 +337,8 @@ link is in front of `E` and does not count.
 ## Execution Tokens
 
 An execution token (xt) is the address stored in the CodePtr field. For
-assembly primitives, it points directly to the code in `.text`. For future
-compiled words, it will point to inline STC code in the code region.
+assembly primitives, it points directly to the code in `.text`. For compiled
+words, it points to their code in the code region.
 
 To execute an xt: load it into a register and call it (`call *%rax` on
 x86-64, `BLR X9` on ARM64).
@@ -352,8 +350,8 @@ entry's name (offset 10, length from the low 5 bits at offset 8). `.module`
 walks the same list but stops early, at a **module boundary** — the value of
 `LATEST` captured the moment `core.fs` finished loading. Everything newer than
 that boundary was added on top of the core vocabulary, which spares the reader the
-~330 built-ins. Within that range each header's `SrcId` says where the word came
-from: typed words (0) and words from the module's own file are listed, and words
+more than 1,000 built-in words. Within that range each header's `SrcId` says
+where the word came from: typed words (0) and words from the module's own file are listed, and words
 from any other file are counted per file. The boundary is recorded in
 a plain Forth variable on the last line of `core.fs` (`(latest@) (sw-mark) !`),
 so `.module` and its helpers — defined just before it — fall below the mark and

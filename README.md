@@ -398,8 +398,8 @@ BasicForth/
       sdl3.fs               SDL3 display backend (on-demand)
       sound.fs              SDL3 audio backend (on-demand)
   tests/
-    test_basicforth.c       Unit test harness (119 tests)
-    test_integration.sh     Integration tests (610 tests, piped I/O)
+    test_basicforth.c       Unit test harness
+    test_integration.sh     Integration tests (piped I/O)
     test_line_editor_pty.py Line-editor tests under a pseudo-terminal
     test_helper_arm64.s     ARM64 test bridge
     test_helper_x86.s       x86-64 test bridge

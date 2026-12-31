@@ -42,14 +42,16 @@ the check happens in hardware, at the speed of every other memory access.
 
 ### Setup (platform_linux.s)
 
-At startup, `platform_init_guard_pages` does four things:
+At startup, `platform_init_guard_pages` does five things:
 
 1. `mprotect(guard_page_underflow, 4096, PROT_NONE)` — make the underflow
    page inaccessible
 2. `mprotect(guard_page_overflow, 4096, PROT_NONE)` — make the overflow
    page inaccessible
-3. `sigaltstack` — give the handler a stack of its own (below)
-4. `rt_sigaction(SIGSEGV, handler, SA_SIGINFO | SA_ONSTACK)`, and the same for
+3. `mprotect(code_base, code_limit - code_base, PROT_READ|PROT_WRITE|PROT_EXEC)`
+   — make the code region executable, and only that region
+4. `sigaltstack` — give the handler a stack of its own (below)
+5. `rt_sigaction(SIGSEGV, handler, SA_SIGINFO | SA_ONSTACK)`, and the same for
    SIGBUS — register the signal handler
 
 On x86-64, the kernel requires `SA_RESTORER` with an `rt_sigreturn`
@@ -278,9 +280,9 @@ architecture's `forth_quit` writes DSP. Worth stating because `QUIT` sits beside
 the full-reset paths in the source and reads like one of them.
 
 **Interpreter error return** — an undefined word, a compile-only word used
-while interpreting, a control-flow mismatch. These return a status from
-`forth_interpret_line` rather than resetting, and **deliberately leave the data
-stack alone**:
+while interpreting, a control-flow mismatch. In the line typed at the prompt
+these return a status from `forth_interpret_line` rather than resetting, and
+**deliberately leave the data stack alone**:
 
     > 1 2 nosuchword
     ? nosuchword
@@ -300,31 +302,39 @@ The resets above go all the way to the REPL. The Forth 2012 exception
 wordset bounds that: `catch` snapshots both stack pointers (plus the input
 source) in a frame on the return stack, and a `throw` — including `abort`,
 which is `-1 throw` — restores to that frame instead of to `sp0`/`rp0`.
-Guard-page faults and interpreter errors are *not* throws (v1) and still
-recover as described here. Design and safety rules (the `handler` chain,
-who clears it where): [Exceptions.md](Exceptions.md).
+Guard-page faults are *not* throws, nor is an interpreter error in the line
+typed at the prompt: they recover as described here. An interpreter error
+inside an `evaluate` or a load is reported and then thrown as -260, and if
+nothing catches that it is a full reset, which empties the data stack. Design
+and safety rules (the `handler` chain, who clears it where):
+[Exceptions.md](Exceptions.md).
 
 ## Startup Script Errors (Exit Non-Zero)
 
 The recovery above returns to the interactive REPL, which is correct when a
 human is at the keyboard. But a Forth file run as a utility (`basicforth
 foo.fs` or `./foo.fs`) should *fail* on an error, not silently drop the user
-into a prompt. So errors that occur while the startup script is running exit
-the process with a non-zero status instead.
+into a prompt. So an error that occurs while the startup script is running
+exits the process with a non-zero status instead, unless the session is
+interactive.
 
 A `script_running` flag (in `main.s`) is set around the user-script load and
 cleared on clean completion. Both error channels honor it:
 
 - **Line errors** — an undefined word or failed parse makes `INCLUDED` print
   `file:line: ? token` and return a non-zero code; `main.s` checks that return
-  and exits 1 instead of falling into the REPL.
+  and exits 1 (see below).
 - **Faults / `ABORT` / `QUIT`** — these recover through `repl_loop` as above,
   but a guard at the top of `repl_loop` sees `script_running` still set and
-  exits 1.
+  does the same.
 
-For the fault path to work, `rp0` is initialized *before* the startup load
-(previously it was only set on the first `repl_loop` iteration, so a fault
-during startup would have recovered onto an invalid return stack). Errors while
+Both exit only if the session would not be interactive. `BASICFORTH_SESSION`
+decides if it is set: `0` exits, `1` goes on. If it is unset, they exit when
+stdin is not a terminal. Otherwise `script_running` is cleared and the REPL
+starts, so that a broken file can be fixed in place.
+
+For the fault path to work, `rp0` is initialized *before* the startup load,
+so a fault during startup recovers onto a valid return stack. Errors while
 loading `core.fs` are deliberately excluded — a broken bootstrap drops to the
 REPL for debugging. See also `bye-code` in `docs/Language-Reference/Scripting.md`.
 

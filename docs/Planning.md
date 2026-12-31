@@ -73,11 +73,12 @@ unreasonably painful:
 | Files      | open/read/write/lseek    | —                        | Syscalls    |
 | Graphics   | DRM/KMS ioctl (2D)       | SDL3 (+ SDL_GPU for 3D)  | SDL3 — the compositor owns the desktop display (see Graphics Direction) |
 | Sound      | ALSA ioctl               | SDL3 audio / PipeWire    | SDL3 — the sound server owns the hw PCM device, same story as the display (sound.fs) |
-| Threading  | clone() syscall          | pthread                  | TBD         |
+| Threading  | clone() syscall          | pthread                  | pthreads, through the FFI (threads.fs) |
 
 The build already links with `gcc -nostartfiles` (dynamic, own `_start`);
-the dictionary is made executable at startup with mprotect, since the old
-`ld -N` single-RWX-segment layout doesn't survive dynamic linking.
+the code region is made executable at startup with mprotect, since `.bss` is
+mapped read-write only. The regions for data, strings and headers are not
+executable.
 
 ### Graphics Direction
 
@@ -151,16 +152,19 @@ Both architectures use GNU as (`.s` files). Comment style differs:
 src/
   arch/
     arm64/
-      main.s              _start, test harness
+      main.s              _start, REPL
       core.s              ASM primitives (DUP, DROP, +, EMIT, KEY, ...)
+      regions.s           The memory regions of the dictionary
       platform_linux.s    Linux syscalls, terminal raw mode
       Makefile            Cross-compile or native ARM64 build
     x86/
-      main.s              _start, test harness
+      main.s              _start, REPL
       core.s              ASM primitives (same words, x86-64 instructions)
+      regions.s           The memory regions of the dictionary
       platform_linux.s    Linux syscalls, terminal raw mode
       Makefile            Native x86-64 build
-  forth/                  Shared Forth source (future core.fs)
+  forth/                  Shared Forth source: core.fs and the libraries
+  config.inc              Sizes, shared by both architectures
 Makefile                  Top-level dispatcher
 docs/
   Planning.md             This file
@@ -203,6 +207,7 @@ docs/
 | R13      | Callee-saved          | Code pointer                      |
 | R14      | Callee-saved          | The top item of the data stack    |
 | R15      | Callee-saved          | Data stack pointer (DSP)          |
+| RBX, RBP | Callee-saved          | The index of the innermost loop   |
 | RSP      | Stack pointer         | Return stack                      |
 
 Both use callee-saved registers for engine state, ensuring compatibility
@@ -221,8 +226,9 @@ ARM64:                    x86-64:
   RET                       ret
 ```
 
-The exceptions are words that only hold data and short primitives, which are
-compiled in place (see [Compiler.md](Compiler.md)).
+Much is compiled in place and not called: numbers, control flow, counted loops, locals, words
+that only hold data, short primitives and short colon words. Between two calls or branches
+the top of the stack stays in registers (see [Compiler.md](Compiler.md)).
 
 ARM64 advantage: every instruction is exactly 4 bytes (fixed-width encoding).
 x86-64: CALL is 5 bytes (1-byte opcode + 4-byte relative offset).
@@ -256,21 +262,22 @@ and calling conventions differ.
 - `platform_bye` — restore terminal, exit
 - `platform_raw_mode` — ioctl TCGETS/TCSETS (disable ECHO, ICANON, IXON; set VMIN=1)
 - `platform_restore_term` — ioctl TCSETS with saved original termios
-- Future: mmap, open/read/write/lseek, clone
+- files, memory maps, processes, pipes and signals: see [Platform_Layer.md](Platform_Layer.md)
 
-### core.s — Minimal ASM Primitives (~30-35 words)
+### core.s — ASM Primitives (about 260 words)
 
 Per-architecture, platform-independent. The goal is to minimize this layer —
 only what *must* be asm for performance or because it can't be expressed
 in Forth.
 
-**Stack:**       `DUP`, `DROP`, `SWAP`, `OVER`, `>R`, `R>`
+**Stack:**       `DUP`, `DROP`, `SWAP`, `OVER`, `>R`, `R>`, `2DUP`, `2DROP`, `ROT`, `NIP`, `TUCK`, `?DUP`
 **Arithmetic:**  `+`, `-`, `*`, `/MOD`, `NEGATE`
 **Logic:**       `AND`, `OR`, `XOR`, `INVERT`
-**Comparison:**  `0=`, `0<`
+**Comparison:**  `0=`, `0<`, `=`, `<>`, `<`, `>`, `MIN`, `MAX`
 **Memory:**      `@`, `!`, `C@`, `C!`
-**I/O:**         `EMIT`, `KEY` (wrappers around platform layer)
+**I/O:**         `EMIT`, `KEY` (wrappers around platform layer), `.`, `.S`, `TYPE`
 **Compiler:**    `LIT`, `:`, `;`, `BRANCH`, `0BRANCH`, `,`, `EXECUTE`, `IMMEDIATE`, `'`
+**Control flow:** `IF`, `ELSE`, `THEN`, `BEGIN`, `UNTIL`, `WHILE`, `REPEAT`, `DO`, `LOOP`
 **System:**      `HERE`, `LATEST`, `STATE`, `EXIT`
 **Engine:**      Outer interpreter, number parsing, dictionary search
 
@@ -278,18 +285,18 @@ in Forth.
 
 Pure Forth, shared across all architectures. Built from the asm primitives.
 
-**Derived stack:**       `2DUP`, `2DROP`, `ROT`, `NIP`, `TUCK`, `?DUP`
-**Derived arithmetic:**  `MOD`, `*/`
-**Comparisons:**         `=`, `<>`, `<`, `>`, `MIN`, `MAX`, `WITHIN`
-**Control flow:**        `IF`, `ELSE`, `THEN`, `BEGIN`, `UNTIL`, `WHILE`, `REPEAT`, `DO`, `LOOP`
-**Formatting:**          `.`, `CR`, `SPACE`, `SPACES`, `.S`, `U.`
-**Strings:**             `TYPE`, `COUNT`, `S"`
+**Arithmetic:**  `MOD`, `*/`
+**Comparison:**  `WITHIN`
+**Formatting:**  `CR`, `SPACE`, `SPACES`, `U.`
+**Strings:**     `COUNT`, `S"`
+**Memory:**      `ALLOCATE`, `FREE`, `RESIZE`, `ERASE`
+**Tools:**       `SEE`, `EDIT`, `SAVE`
 
 ### Inspiration: seedForth
 
 The layered approach is inspired by Ulrich Hoffmann's seedForth/preForth,
 which bootstraps a full Forth from just 13 asm primitives. We use more
-primitives (~30-35) for a pragmatic balance between minimalism and
+primitives (about 260) for a pragmatic balance between minimalism and
 usability, but the principle is the same: define the minimum in asm,
 build the rest in the language itself.
 
@@ -298,9 +305,9 @@ build the rest in the language itself.
 BasicForth's register usage follows each platform's C calling convention,
 keeping the door open for linking with C and C++ libraries.
 
-On both architectures, our engine registers (DSP, HERE, LATEST) live in
-callee-saved registers. This means C functions won't clobber them, and we
-preserve them if C calls into Forth.
+On both architectures, our engine registers (DSP, the top item, the code pointer,
+LATEST) live in callee-saved registers. This means C functions won't clobber
+them, and we preserve them if C calls into Forth.
 
 To call a C library function from Forth:
 1. Move Forth stack arguments into the platform's argument registers
@@ -320,19 +327,17 @@ integer/pointer args. Calling Forth *from* C (callbacks) is still future work.
 
 ## Concurrency (OS Threads)
 
-BasicForth will support concurrency via Linux OS threads (clone() syscall
-or pthread).
+BasicForth supports concurrency with Linux OS threads, through pthreads: see
+[Threading.md](Threading.md).
 
 Per-thread state: data stack pointer, return stack (SP/RSP), engine registers.
 Shared state: dictionary (read-only once compiled), block buffers (need sync).
 
 The register-based design supports this naturally:
 - Engine state lives in registers — context switch is save/restore ~10 registers
-- No global variables for stack pointers — registers are per-core by nature
+- What is not in a register but belongs to a thread (`sp0`, `base`, `handler`)
+  is in TLS
 - Dictionary is immutable once compiled — safe for concurrent read access
-
-This is a later-phase feature, but the register-based design is chosen now to
-keep the path open.
 
 ## Project Phases
 
@@ -350,17 +355,17 @@ keep the path open.
 - Outer interpreter loop (PARSE-WORD, FIND, EXECUTE, NUMBER)
 - Multi-architecture build system (ARM64 + x86-64)
 
-### Phase 3: Dictionary and Compiler — IN PROGRESS
+### Phase 3: Dictionary and Compiler — COMPLETE
 - Dictionary structure with case-insensitive lookup — done
 - `:` and `;` — compile call sequences (STC) — done
 - Control flow: IF/ELSE/THEN, BEGIN/UNTIL/AGAIN, WHILE/REPEAT, RECURSE — done
 - EVALUATE, INCLUDED, core.fs bootstrap — done
 - Comments: `(` and `\` — done
-- Remaining: `CONSTANT`, `VARIABLE`, `CREATE/DOES>`, DO/LOOP
+- `CONSTANT`, `VARIABLE`, `CREATE/DOES>`, DO/LOOP — done
 
 ### Phase 4: File System and Storage
 - File-based source loading (INCLUDED) — done
-- Remaining: SAVE / persistence of user definitions
+- SAVE / persistence of user definitions — done
 
 ### Phase 5: Graphics and Sound
 See **Graphics Direction** (Design Decisions) for the philosophy and roadmap.
@@ -403,11 +408,7 @@ See **Graphics Direction** (Design Decisions) for the philosophy and roadmap.
    could never show a window where development happens. See the Graphics
    Direction design decision. fbdev is rejected; legacy OpenGL and raw Vulkan
    are bypassed in favor of SDL_GPU (raw Vulkan stays possible via the FFI).
-
-## Open Questions
-
-1. **License?** GPL v2 (same as BareMetalForth)?
-2. **Threading?** Raw clone() or pthread?
+8. **License?** The GPL, version 2 (same as BareMetalForth).
 
 ## References
 

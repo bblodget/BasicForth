@@ -275,7 +275,7 @@ to quit:
 
 It's a real game already, and we still haven't touched a monster. Curious what
 you've built? At the prompt, type `.module` — it lists just the words *you've*
-defined (skipping the ~330 built-ins), so you can watch your vocabulary grow as
+defined (skipping the thousand or so built-ins), so you can watch your vocabulary grow as
 you fill in seams. Type `next`.
 
 ## A table of monsters

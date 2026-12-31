@@ -113,10 +113,12 @@ defer monster-brain
 \ currently: ' hunt is monster-brain
 ```
 
-The report has three forms: `uninitialized` (nothing installed yet — read
+The report has four forms: `uninitialized` (nothing installed yet — read
 straight from the action cell), `' <word> is <name>` (bound to a named word —
-also read from the cell), or — for a `:noname` action — the **full recorded
-source** of the anonymous definition, multi-line included:
+also read from the cell), for a `:noname` action the **full recorded source**
+of the anonymous definition, multi-line included, or, if the action has neither
+a name nor a recorded source, `an unnamed word (no recorded source)`. For a
+`:noname` action:
 
 ```
 > see render

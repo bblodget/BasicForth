@@ -113,10 +113,11 @@ loads, so the whole system is compiled that way, not only your words:
 
     BASICFORTH_OPTIMIZE=0 basicforth
 
-With them off every word in a definition is compiled as a plain call:
+With them off a word in a definition is compiled as a plain call, all but
+numbers, strings, locals, control flow, `i` and `j`:
 no number is folded into the word that uses it, no short word is copied
 in place, and every definition ends in a return. The same program runs
-slower, and its code is a little smaller.
+slower, and its code is about the same size.
 
 Two uses. `dis` then shows a definition one call per word, which is
 the easiest listing to read (`tutorial Machine-Code`). And a program
@@ -126,8 +127,8 @@ worth a bug report.
 One difference is expected. With them on, a definition that ends by
 calling a word jumps to it and uses no return-stack space, so a word
 that ends by calling itself can repeat without limit. With them off
-each of those calls takes a cell of the return stack, and a deep enough
-run of them overflows it.
+each of those calls takes a cell of the return stack, two on ARM64, and a
+deep enough run of them overflows it.
 
 ## speaking
 

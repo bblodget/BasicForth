@@ -418,15 +418,17 @@ Read one character from stdin and push it onto the stack.
 
 | ARM64                           | x86-64                         |
 |---------------------------------|--------------------------------|
-| `STP X29, X30, [SP, #-16]!`   | `call platform_key`            |
+| `STP X29, X30, [SP, #-16]!`   | `call platform_raw_mode`       |
+| `BL platform_raw_mode`         | `call platform_key`            |
 | `BL platform_key`              | `sub $CELL, %r15`              |
 | `STR X20, [X19, #-CELL]!`     | `mov %r14, (%r15)`             |
 | `MOV X20, X0`                 | `mov %rdi, %r14`               |
 | `LDP X29, X30, [SP], #16`     | `ret`                          |
 | `RET`                           |                                 |
 
-Call `platform_key`, push the returned character. KEY cannot use a tail
-call because we need to push the return value after the platform call.
+Put the terminal in raw mode if it is not yet, call `platform_key`, push the
+returned character. KEY cannot use a tail call because we need to push the
+return value after the platform call.
 ARM64 must save/restore X30 (link register) since BL overwrites it.
 
 `platform_key` returns the character in X0 (ARM64) or RDI (x86-64).

@@ -25,9 +25,10 @@ idioms.
 - `0 throw` does nothing; an ior of 0 means "fine".
 - Uncaught non-zero `throw` behaves like `abort` always has (clear stacks,
   reset to the prompt), first reporting `uncaught exception: n` — except for
-  the standard codes -1 (`abort`) and -2 (`abort"`), which stay silent
-  because any message was already printed, and -28 (Ctrl-C), which prints
-  `interrupted` and puts back the terminal's color and cursor.
+  the codes -1 (`abort`), -2 (`abort"`) and -260 (an error in an `evaluate`
+  or a load), which stay silent because any message was already printed, and
+  -28 (Ctrl-C), which prints `interrupted` and puts back the terminal's color
+  and cursor.
 - **Ctrl-C is `-28 throw`**, raised wherever the program happens to be. See
   Ctrl-C below.
 - `abort` **is** `-1 throw` and `abort"` throws `-2` (Forth 2012), so
@@ -122,9 +123,11 @@ mapping of a file whose load was cut short.
   a bad address inside a caught word still recovers to the REPL (the fault handler cannot
   unwind to a Forth frame safely); the `catch` never returns. The session
   survives either way.
-- **Interpreter errors are not throws** (v1): an undefined word inside an
-  `evaluate` reports `? word` and makes `evaluate` return normally, as
-  before — the outer `catch` sees 0.
+- **An interpreter error is a throw only in a nested line.** An undefined
+  word inside an `evaluate`, or in a file loaded with `include`, `included`
+  or `require`, is reported (`? word`, or `file:line: ? word`) and then
+  thrown as -260, so an outer `catch` sees -260. In the line typed at the
+  prompt it is no throw: the line ends, and the data stack is left alone.
 - A throw out of an `included` file stops the load, and the file can be loaded
   again: `included` catches it, takes the file off the list of files being
   loaded, and throws it on. A fault skips that, so the next `included` clears
@@ -161,6 +164,6 @@ its tests are in `tests/test_line_editor_pty.py` (section 14).
 - Whether `catch` should replace the remaining fallible-open pattern outright
   is still open; the ior convention is the smaller change and matches the
   rest of the system.
-- Converting interpreter errors and guard faults into standard throw codes
-  (-4 stack underflow, -13 undefined word, ...) would let programs trap
-  those too; revisit if a real need appears.
+- Giving interpreter errors and guard faults the standard throw codes
+  (-4 stack underflow, -13 undefined word, ...) would let programs tell the
+  errors apart and trap faults too; revisit if a real need appears.

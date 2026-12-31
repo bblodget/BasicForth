@@ -31,7 +31,7 @@ It also works for `core.fs` words and labels assembly primitives:
 > see spaces
 : SPACES  dup 0 > if 0 do space loop else drop then ;
 > see dup
-see: dup is a primitive (assembly) — try: help dup
+see: dup is a primitive (assembly) — try: help dup  or: dis dup  (require disasm.fs)
 ```
 
 Multi-line definitions and non-colon defining words come back whole:
@@ -80,7 +80,7 @@ live xt) and dispatches on the source-id:
 
 - **not found** → *not found*.
 - **primitive sentinel** → *`<name>` is a primitive (assembly)* + a `help
-  <name>` hint.
+  <name>` and a `dis <name>` hint.
 - **source-id 0** (typed at the REPL, not yet saved) → scan the capture-log
   directory for the matching xt and `type` that slice (below).
 - **source-id ≥ 1** (loaded from a file) → `(source-path)` gives the file's

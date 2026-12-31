@@ -26,7 +26,7 @@ architectures, built entirely from the ASM primitives in core.s.
   `src/forth/` and is loaded identically on both architectures.
 - **Layered.** Words build on each other — derived stack operations first,
   then arithmetic, then control flow, then formatting.
-- **Extensible.** Additional standard word sets (see Future Extensions)
+- **Extensible.** Additional standard word sets (see Other Standard Word Sets)
   and BasicForth-specific words can be added as optional libraries.
 
 ## Standard Core Words (6.1)
@@ -151,7 +151,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | CR      | ( -- )                                        | forth | (x)    | 10 EMIT (in core.fs)    |
 | SPACE   | ( -- )                                        | forth | (x)    | 32 EMIT (in core.fs)    |
 | SPACES  | ( n -- )                                      | forth | (x)    | core.fs                  |
-| .       | ( n -- )                                      | asm   | (x)    | Print signed number      |
+| .       | ( n -- )                                      | forth | (x)    | Print signed number (core.fs) |
 | U.      | ( u -- )                                      | forth | (x)    | core.fs: 0 <# #S #> TYPE |
 | ."      | ( "ccc" -- )                                  | both  | (x)    | Compile string + TYPE; interpreted: types now |
 | BL      | ( -- char )                                   | forth | (x)    | 32 (in core.fs)         |
@@ -177,7 +177,7 @@ two things it used to mean. See `docs/Language-Reference/Comparison.md`.
 | ;         | ( -- )                                        | asm   | (x)    | End compilation (IMMEDIATE) |
 | CREATE    | ( "name" -- )                                 | asm   | (x)    | Compiles push-data-addr  |
 | DOES>     | ( -- a-addr )                                 | asm   | (x)    | Attach runtime to CREATE'd word |
-| VARIABLE  | ( "name" -- )                                 | forth | (x)    | CREATE 1 CELLS ALLOT (core.fs) |
+| VARIABLE  | ( "name" -- )                                 | forth | (x)    | CREATE 0 , (core.fs)    |
 | CONSTANT  | ( x "name" -- )                               | asm   | (x)    | Compiles push-value code |
 | IMMEDIATE | ( -- )                                        | asm   | (x)    | Mark word as immediate   |
 | '         | ( "name" -- xt )                              | asm   | (x)    | Find xt (IMMEDIATE)      |
@@ -292,10 +292,10 @@ commonly useful ones:
 
 | Word  | Stack effect      | Status | Notes                   |
 |-------|-------------------|--------|-------------------------|
-| .S    | ( -- )            | (x)    | asm                     |
+| .S    | ( -- )            | (x)    | core.fs                 |
 | ?     | ( a-addr -- )     | (x)    | core.fs                 |
 | DUMP  | ( addr u -- )     | (x)    | core.fs                 |
-| SEE   | ( "name" -- )     | ( )    | future                  |
+| SEE   | ( "name" -- )     | (x)    | core.fs                 |
 | WORDS | ( -- )            | (x)    | asm                     |
 | [IF]  | ( flag -- )       | (x)    | core.fs (IMMEDIATE)     |
 | [ELSE] | ( -- )           | (x)    | core.fs (IMMEDIATE)     |
@@ -345,19 +345,21 @@ commonly useful ones:
 | DNEGATE | ( d -- d )                      | (x)    | core.fs                 |
 | DABS    | ( d -- d )                      | (x)    | core.fs                 |
 
-## Future Standard Word Sets
+## Other Standard Word Sets
 
-The Forth 2012 standard defines additional optional word sets that we may
-implement as separate libraries:
+The Forth 2012 standard defines more optional word sets. Of these, BasicForth
+has Exception ([Exceptions.md](Exceptions.md)) and Memory-Allocation
+([Memory.md](Language-Reference/Memory.md)), most of File-Access
+([Files.md](Language-Reference/Files.md)), and `{:` of Locals
+([Locals.md](Locals.md)). They are in core.s and core.fs, with no library to
+load.
+
+These are not implemented yet:
 
 | Word Set          | Section | Words | Notes                              |
 |-------------------|---------|-------|------------------------------------|
 | Block             | 7       | 12    | Block file I/O                     |
-| Exception         | 9       | 5     | CATCH and THROW                    |
-| File-Access       | 11      | 27    | File I/O                           |
 | Floating-Point    | 12      | 51    | Floating-point math                |
-| Locals            | 13      | 2     | Local variables                    |
-| Memory-Allocation | 14      | 3     | ALLOCATE, FREE, RESIZE             |
 | Search-Order      | 16      | 10    | Vocabulary / wordlist management   |
 
 ## BasicForth-Specific Words
@@ -366,10 +368,10 @@ Words not in the standard, specific to BasicForth's goals:
 
 | Word        | Stack effect      | Layer | Status | Notes                                  |
 |-------------|-------------------|-------|--------|----------------------------------------|
-| BYE         | ( -- )            | asm   | (x)    | Print "Goodbye!" (not from a script writing to a file or pipe), restore terminal, exit |
-| .S          | ( -- )            | asm   | (x)    | Print stack non-destructively          |
-| INCLUDED    | ( c-addr u -- )   | asm   | (x)    | Load and interpret a Forth source file |
-| INCLUDE     | ( "name" -- )     | asm   | (x)    | Parse filename and load it (INCLUDE foo.fs) |
+| BYE         | ( -- )            | both  | (x)    | core.fs asks first if work is unsaved. Print "Goodbye!" (not from a script writing to a file or pipe), restore terminal, exit |
+| .S          | ( -- )            | forth | (x)    | Print stack non-destructively (core.fs) |
+| INCLUDED    | ( c-addr u -- )   | both  | (x)    | Load and interpret a Forth source file; core.fs keeps the list of files and throws if a load fails |
+| INCLUDE     | ( "name" -- )     | forth | (x)    | Parse filename and load it (INCLUDE foo.fs) |
 | TRUE        | ( -- -1 )         | forth | (x)    | -1 (in core.fs)                        |
 | FALSE       | ( -- 0 )          | forth | (x)    | 0 (in core.fs)                         |
 | KEY_ESCAPE  | ( -- 27 )         | forth | (x)    | ESC key constant                       |
@@ -377,7 +379,7 @@ Words not in the standard, specific to BasicForth's goals:
 | KEY_DOWN    | ( -- 130 )        | forth | (x)    | Arrow key constant                     |
 | KEY_RIGHT   | ( -- 131 )        | forth | (x)    | Arrow key constant                     |
 | KEY_LEFT    | ( -- 132 )        | forth | (x)    | Arrow key constant                     |
-| random      | ( -- n )          | forth | (x)    | LCG random number                      |
+| random      | ( -- n )          | forth | (x)    | Random 64-bit number (splitmix64)      |
 | rnd         | ( n -- 0..n-1 )   | forth | (x)    | Random in range                        |
 | <=          | ( n1 n2 -- flag ) | asm   | (x)    | Signed less-or-equal; `<` with one condition changed |
 | >=          | ( n1 n2 -- flag ) | asm   | (x)    | Signed greater-or-equal                |
