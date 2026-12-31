@@ -52,29 +52,24 @@ keeps its counter in memory. Both facts come straight out of the compiled code.
     : b1 1000000000 0 do loop ;
     dis b1
 
-    b1: 48 bytes at 0046A9D0 (dictionary)
-      46a9d0:  ba 00 ca 9a 3b     mov    $0x3b9aca00,%edx  \ the limit
-      46a9d5:  b8 00 00 00 00     mov    $0x0,%eax         \ the start
-      46a9da:  48 3b d0           cmp    %rax,%rdx         \ DO: zero-trip check
-      46a9dd:  0f 84 1c 00 00 00  je     0x46a9ff
-      46a9e3:  55                 push   %rbp              \ save the registers
-      46a9e4:  53                 push   %rbx              \  of a loop around it
-      46a9e5:  48 8b ea           mov    %rdx,%rbp         \ and load them
-      46a9e8:  48 0f ba fd 3f     btc    $0x3f,%rbp
-      46a9ed:  48 8b d8           mov    %rax,%rbx
-      46a9f0:  48 29 eb           sub    %rbp,%rbx
-      46a9f3:  48 83 c3 01        add    $0x1,%rbx         \ LOOP: index+1
-      46a9f7:  0f 81 f6 ff ff ff  jno    0x46a9f3          \  round again
-      46a9fd:  5b                 pop    %rbx              \ put them back
-      46a9fe:  5d                 pop    %rbp
-      46a9ff:  c3                 ret
+    b1: 35 bytes at 0046A860 (dictionary)
+      46a860:  55                             push   %rbp             \ save the registers
+      46a861:  53                             push   %rbx             \  of a loop around it
+      46a862:  48 bd 00 ca 9a 3b 00 00 00 80  movabs $0x800000003b9aca00,%rbp  \ and load them
+      46a86c:  48 bb 00 36 65 c4 ff ff ff 7f  movabs $0x7fffffffc4653600,%rbx
+      46a876:  48 83 c3 01                    add    $0x1,%rbx         \ LOOP: index+1
+      46a87a:  0f 81 f6 ff ff ff              jno    0x46a876          \  round again
+      46a880:  5b                             pop    %rbx              \ put them back
+      46a881:  5d                             pop    %rbp
+      46a882:  c3                             ret
 
 The two bounds are built straight into instructions and run once, at entry.
-The loop itself is the two instructions at `46a9f3` and `46a9f7`. The index is
-in two registers, as a sum, chosen so that adding 1 overflows just when the limit
-is reached (docs/Conditionals.md, "Counted Loops"). So there is no compare, the
-loop touches no memory, and **nothing in it is a subroutine call**. That is the whole
-explanation for 0.20 s: one pass a clock cycle.
+The loop itself is the two instructions at `46a876` and `46a87a`. Both bounds are known
+when it is compiled, so there is no check whether it runs at all. The index is in two
+registers, as a sum, chosen so that adding 1 overflows just when the limit is reached
+(docs/Conditionals.md, "Counted Loops"). So there is no compare, the loop touches no
+memory, and **nothing in it is a subroutine call**. That is the whole explanation for
+0.20 s: one pass a clock cycle.
 
 It is also why we beat gforth here by 5×: a threaded-code system pays an
 indirect dispatch per loop iteration, and we pay none.

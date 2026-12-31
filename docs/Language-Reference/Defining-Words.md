@@ -202,7 +202,7 @@ start out as zeros.
     80 buffer: line
     line 80 erase   65 line c!   line c@ .   \ 65
 
-## does> ( -- )
+## does> ( -- )   →   the code after it starts with: ( -- addr )
 Used inside a defining word to give the words it creates a custom run-time
 action. Everything after `does>` runs when a created word is *used*, with that
 word's data address on the stack.
@@ -210,6 +210,15 @@ word's data address on the stack.
     : constant2  create , does> @ ;   \ a home-grown CONSTANT
     99 constant2 x
     x .               \ 99
+
+What the created word is given is under the address, so a word that takes an
+index starts with a `swap`:
+
+    : array  ( n -- )  create cells allot
+       does> ( index addr -- addr' )  swap cells + ;
+    10 array scores
+    42 3 scores !
+    3 scores @ .      \ 42
 
 The newest word has to be one that `create` made (or a constant, value or
 deferred word). On a colon definition `does>` is refused:

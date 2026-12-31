@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.32.1 — 2026-12-31
+
+### Added: `tutorial Optimizing`
+
+A lesson on how the compiler thinks: why a sum of numbers, a stack word, a
+short word or a local costs little or nothing, and what makes a loop slow.
+It goes on from `tutorial Machine-Code`.
+
+- **The page on `BASICFORTH_OPTIMIZE`** is now `help unoptimized`. `help
+  optimizing` shows the lesson, and `help optimize` the new word.
+
+### Added: `optimize`
+
+`false optimize` turns the compiler's optimizations off for the definitions
+that follow, and `true optimize` turns them on again, so one session can hold
+a word compiled both ways. `BASICFORTH_OPTIMIZE=0` still turns them off for
+the whole system.
+
+### Fixed: bold and italic text that goes over a line break
+
+`help` and `tutorial` ended every span at the end of its line, so where one
+went on to the next line, the wrong words were bold, italic or colored. A
+span now goes on to the end of its paragraph.
+
+### Added: an exception to the license, for programs
+
+BasicForth is under the GPL, version 2 only, as before. The new file
+`LICENSE-EXCEPTION` lets a program written in BasicForth be distributed with
+it, or as one executable with it, under any license its author chooses.
+Changes to BasicForth itself stay under the GPL. `license` says so.
+
+### Changed: `require` loads a file in decimal
+
+`require` and `required` set BASE to decimal while the file loads, and put
+it back afterward, also when the load fails. Before, a library loaded in
+`hex` had its own numbers read as hex, with no message: `dis` then said
+`cannot identify the running binary`.
+
+- **A file that sets BASE for whoever loads it** does so only through
+  `include` or `included`, which leave BASE as the file leaves it.
+
 ## v0.32.0 — 2026-12-28
 
 ### Changed: locals are kept in registers

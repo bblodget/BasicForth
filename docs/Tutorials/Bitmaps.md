@@ -11,7 +11,8 @@ also a first look at keeping a session.
 The `Sprites` lesson is a good warm-up but not required; you do need a
 display, and the frame sandwich from `Graphics` (`sdl-frame` … `sdl-show`).
 
-`next` continues, `back` re-reads, `end-tutorial` stops. Type `next` to begin.
+`next` continues, `back` goes back a step, `step` shows this one again,
+`end-tutorial` stops. Type `next` to begin.
 
 ## Set the stage
 

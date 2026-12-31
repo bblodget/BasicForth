@@ -6601,6 +6601,36 @@ else
     printf "  ${RED}FAIL${NC}  where/save/reload: repl=%s file=%s\n" "$wh_still" "$wh_now"; ((failed++))
 fi
 
+# A library's numbers are decimal, whatever BASE is where it is required. BASE is
+# put back, when the load fails too, and `include` leaves it to the file.
+rb_dir=$(mktemp -d)
+printf '10 constant rb-ten\nhex\n' > "$rb_dir/lib.fs"
+printf 'hex\nrequire lib.fs\n10 constant rb-sixteen\n' > "$rb_dir/outer.fs"
+printf '10 constant rb-ten\nno-such-word\n' > "$rb_dir/bad.fs"
+assert_result "require loads in decimal, and puts BASE back" \
+              "hex
+require $rb_dir/lib.fs
+rb-ten 10 decimal . ."                                     "16 10"
+assert_result "required does too, with the stack as it was" \
+              "7 2 base !
+s\" $rb_dir/lib.fs\" required
+rb-ten 10 decimal . . . depth ."                            "2 10 7 0"
+assert_result "a require inside a file puts back that file's BASE" \
+              "require $rb_dir/outer.fs
+rb-ten . rb-sixteen . 10 ."                                "10 16 10"
+assert_result "a require that fails puts BASE back" \
+              "hex
+: rb-try s\" $rb_dir/bad.fs\" required ;
+' rb-try catch 10 decimal . ."                              "16 -260"
+assert_result "include leaves BASE as the file leaves it" \
+              "include $rb_dir/lib.fs
+rb-ten 10 decimal . ."                                     "16 10"
+assert_result "disasm.fs required in hex has its own numbers" \
+              "hex
+require disasm.fs
+(d-find-bin) decimal ."                                    "-1"
+rm -rf "$rb_dir"
+
 # where-path RETURNS the path instead of printing it. Only a file-loaded word
 # has one; the other three cases answer false, which is what makes it safe to
 # hand straight to a word that opens files.
@@ -7986,29 +8016,32 @@ else
     printf "    Would render as italics:\n%s\n" "$md_star"; ((failed++))
 fi
 
-# Markdown lint: an inline `code span` must open and close on ONE line. The
-# renderer clears its span state at every newline ((mk-flush) in core.fs), so
-# a span that wraps leaves the NEXT line's backtick parity inverted -- the
-# closing backtick opens a span instead, and code and prose swap colors for
-# the rest of that line. CommonMark allows the wrap; our renderer does not.
-# Nine shipped that way: four reference entries (`help fonts`, `help font!`,
-# `help thread`, `help defer`) and five tutorial steps across four lessons.
-# An odd backtick count on a line is the tell.
-# Skipped: indented lines (verbatim code blocks) and fenced blocks, whose ```
-# would itself count three -- there are no fences in these dirs today, but a
-# future one must not be reported as a wrapped span.
-md_span=$(for f in "$REPO_ROOT"/docs/Language-Reference/*.md "$REPO_ROOT"/docs/Tutorials/*.md; do
-    awk '/^ {4}|^\t/            { next }
-         /^[ \t]*```/           { fence = !fence; next }
-         fence                  { next }
-         gsub(/`/, "`") % 2     { printf "%d: %s\n", FNR, substr($0, 1, 58) }' "$f" \
+# Markdown lint: every span has to end in the paragraph, list item or table row
+# that it starts in. The renderer closes it there ((mk-close) in core.fs), so a
+# marker without its partner puts the wrong attribute on all the text up to
+# there. Skipped: headings, indented lines and fenced blocks, as they are not
+# scanned for spans. `code` is taken out first, since a star in it is a star.
+md_span=$(for f in "$REPO_ROOT"/docs/Language-Reference/*.md "$REPO_ROOT"/docs/Tutorials/*.md \
+                   "$REPO_ROOT"/docs/Guides/*.md; do
+    awk 'function flush(  t) {
+             t = para; para = ""
+             gsub(/`[^`]*`/, "", t)
+             if (t ~ /`/ || gsub(/\*\*/, "", t) % 2) printf "%d: %s\n", at, first
+         }
+         /^[ \t]*```/                    { flush(); fence = !fence; next }
+         fence                           { next }
+         /^ {4}|^\t|^#|^[ \t]*$/         { flush(); next }
+         /^ *([-*] |\|)/                 { flush() }
+         para == ""                      { at = FNR; first = substr($0, 1, 58) }
+                                         { para = para " " $0 }
+         END                             { flush() }' "$f" \
         | sed "s|^|$(basename "$f"):|"
 done)
 if [ -z "$md_span" ]; then
-    printf "  ${GREEN}PASS${NC}  help prose has no wrapped code span\n"; ((passed++))
+    printf "  ${GREEN}PASS${NC}  every span in help prose is closed in its paragraph\n"; ((passed++))
 else
-    printf "  ${RED}FAIL${NC}  help prose has no wrapped code span\n"
-    printf "    Inverts code and prose on the next line:\n%s\n" "$md_span"; ((failed++))
+    printf "  ${RED}FAIL${NC}  every span in help prose is closed in its paragraph\n"
+    printf "    Left open in the paragraph at:\n%s\n" "$md_span"; ((failed++))
 fi
 
 # =========================================================================
@@ -8203,6 +8236,7 @@ if [[ "$real_tuts" == *"Arrays              Your First Data Structure"* \
    && "$real_tuts" == *"Strings             Text on the Stack"* \
    && "$real_tuts" == *"Sprites             Pixel Art That Moves"* \
    && "$real_tuts" == *"Machine-Code        What Your Words Compile To"* \
+   && "$real_tuts" == *"Optimizing          How the Compiler Thinks"* \
    && "$real_tuts" == *"Snake               Build Your First Game"* ]]; then
     printf "  ${GREEN}PASS${NC}  tutorials lists real names with descriptions\n"; ((passed++))
 else
@@ -8455,6 +8489,7 @@ fi
 # banner promising a word that errors is worse than no banner) and must carry
 # both halves of the GPL notice.
 assert_contains "license names the GPL" "license"  "GNU General Public License"
+assert_contains "license names the exception" "license"  "See LICENSE-EXCEPTION"
 assert_contains "license disclaims"     "license"  "WITHOUT ANY WARRANTY"
 assert_contains "license is copyright"  "license"  "Copyright (C) 2026 Brandon Blodget"
 assert_contains "license stack clean"   "license depth ."  "0"
@@ -12716,6 +12751,17 @@ hw_check "BASICFORTH_OPTIMIZE=0: off"     "$(export BASICFORTH_OPTIMIZE=0; opt_r
 hw_check "BASICFORTH_OPTIMIZE=1: on"      "$(export BASICFORTH_OPTIMIZE=1; opt_run "$opt_src")"    "99 42"
 assert_result "(optimize) can be changed while running" \
 '42 constant k 0 (optimize) ! : a k ; true (optimize) ! : b k ; a b + .'  "84"
+# The word for it. The length of `3 4 +` says which way a definition was compiled:
+# a 7, or two numbers and a call.
+opt_len=': len ( xt -- u )  (xt>nt) drop (nt>code) nip ;'
+assert_result "optimize: off is longer, on is not, and both give 7" \
+"$opt_len true optimize : a 3 4 + ; false optimize : b 3 4 + ; true optimize : c 3 4 + ;
+a b c + + . ' b len ' a len > . ' c len ' a len = ."  "21 -1 -1"
+assert_result "optimize: any flag but 0 is on" \
+    "0 optimize (optimize) @ . 5 optimize (optimize) @ . false optimize (optimize) @ . true optimize (optimize) @ ."  "0 -1 0 -1"
+assert_result "optimize: a word compiled before keeps its code" \
+"$opt_len true optimize : a 3 4 + ; ' a len false optimize ' a len = . true optimize"  "-1"
+assert_error "optimize wants a flag"  "optimize"  "stack underflow"
 
 # =========================================================================
 section "Data Words: Code and Cells"

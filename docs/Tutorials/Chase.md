@@ -14,8 +14,9 @@ The game is **Chase**: you're `@`, you roam a walled arena scooping up gold
 *brain* — one chases, one ambushes, one drifts — Pac-Man style.
 
 This is hands-on. After each step BasicForth returns to the prompt so you can
-**type the examples yourself**. Type `next` for the next step, `back` to
-re-read one, `bye` to stop. Ready? Type `next` to begin.
+**type the examples yourself**. Type `next` for the next step, `back` for the
+one before, `step` to see this one again, `bye` to stop. Ready? Type `next` to
+begin.
 
 ## Top-down — sketch the shape first
 
@@ -275,7 +276,7 @@ to quit:
 
 It's a real game already, and we still haven't touched a monster. Curious what
 you've built? At the prompt, type `.module` — it lists just the words *you've*
-defined (skipping the ~330 built-ins), so you can watch your vocabulary grow as
+defined (skipping the thousand or so built-ins), so you can watch your vocabulary grow as
 you fill in seams. Type `next`.
 
 ## A table of monsters

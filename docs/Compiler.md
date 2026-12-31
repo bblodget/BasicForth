@@ -42,14 +42,14 @@ call in it has nothing to save: see
 
 | Architecture | CALL/BL | RET     | Number (immediate) | Named cell (CALL LIT + value) |
 |--------------|---------|---------|--------------------|-------------------------------|
-| x86-64       | 5 bytes | 1 byte  | 11 or 17 bytes     | 13 bytes                      |
+| x86-64       | 5 bytes | 1 byte  | 13, 14 or 17 bytes | 13 bytes                      |
 | ARM64        | 4 bytes | 4 bytes | 8 to 20 bytes      | 12 bytes                      |
 
 A number compiles to an **immediate** — the value built into the instruction
-stream, no call and no inline data. x86 uses 11 bytes when the value fits a
-signed 32-bit immediate (smaller than the old idiom) and 17 otherwise; ARM64
-needs one `MOVZ`, or one `MOVN` for a small negative, up to four moves for an
-arbitrary 64-bit value, plus the push.
+stream, no call and no inline data. x86 uses 13 bytes for a value of 0 to
+2^32-1, 14 for a negative one that fits a signed 32-bit immediate, and 17
+otherwise; ARM64 needs one `MOVZ`, or one `MOVN` for a small negative, up to
+four moves for an arbitrary 64-bit value, plus the push.
 
 The `CALL LIT` + cell form is what `[']` and `POSTPONE` compile, so that `dis` can
 read the xt or the header back out of the code and name the word. Nothing writes
@@ -70,10 +70,8 @@ it. `:` cannot know that, and compiles the STP as always. `;` knows, and
 ```
 : sq dup * ;                        : a2 a1 ;       \ a1 is not a short word
   nop                                 nop
-  ldr xzr, [x19]        \ dup         nop
-  str x20, [x19, #-8]!                b   a1
-  ldr x9, [x19], #8     \ *
-  mul x20, x9, x20
+  ldr xzr, [x19]        \ the probe   nop
+  mul x20, x20, x20                   b   a1
   nop
   ret
 ```
@@ -109,28 +107,29 @@ time.
 
 ## STATE Variable
 
-The `state` variable (in `.data`) controls the outer interpreter's behavior:
+The `state` variable (in `.bss`, at the start of `compiler_state`) controls the
+outer interpreter's behavior:
 
 | Value    | Mode        | Behavior                              |
 |----------|-------------|---------------------------------------|
 | 0        | Interpreting | Words execute, numbers push to stack |
 | non-zero | Compiling    | Words are compiled, numbers become literals |
 
-Only `:` sets state to compiling.  `;` and the error handler reset it to
-interpreting.
+`:` and `:noname` set state to compiling, and so does `]` inside a definition.
+`;`, `[` and the error handler reset it to interpreting.
 
 ## Compile-Mode Dispatch
 
 When the outer interpreter finds a word (via FIND), the dispatch depends on
-both STATE and the word's IMMEDIATE flag:
+both STATE and the word's IMMEDIATE and compile-only flags:
 
 ```
 FIND returns ( xt flag ):
   flag == 0    not found        try NUMBER
   flag != 0    found:
-    STATE == 0?                 EXECUTE (always, when interpreting)
-    flag == 1  (IMMEDIATE)?     EXECUTE (even in compile mode)
-    flag == -1 (normal)?        compile_ref (compile a reference to xt)
+    STATE == 0?                 EXECUTE, but a compile-only word (flag 2 or -2) is refused
+    flag == 1 or 2 (IMMEDIATE)? EXECUTE (even in compile mode)
+    flag == -1 or -2?           compile_ref (compile a reference to xt)
 ```
 
 For numbers:
@@ -332,7 +331,7 @@ stops it before it has written anything.
 **These stay calls:**
 
 - a primitive that is not marked, because it loops, branches, calls, traps, or
-  uses an address: `/` `mod` `depth` `base` `popcount` `execute` `>body` `type`;
+  uses an address: `/mod` `depth` `base` `popcount` `execute` `>body` `type`;
 - a reference with no header, from `compile,`;
 - a reference to LATEST;
 - the calls the compiler lays down itself, such as the `type` of `."`.
@@ -415,7 +414,7 @@ after it (`DEPTH_MARK`). What ends the count without laying down code says so:
 a value, `i`, `j`, and a local read or written.
 
 **In a copied primitive** the last three arguments of its `DEFWORD` are `need`, `net`
-and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 49 that
+and where the probe is. On ARM64 it is the first instruction (`P_FIRST`) in all 50 that
 have one, and the copy starts after it. The other 15 are those of the last row below, and
 `nip`, whose one instruction reads the second item and moves X19. On x86-64 the probe is
 the first instruction or the last, so the copy starts later or ends sooner, or it is
@@ -423,7 +422,7 @@ among the others and stays:
 
 | x86-64 | Words | |
 |---|---|---|
-| `P_FIRST` | `dup` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 30 |
+| `P_FIRST` | `dup` `?dup` `swap` `over` `rot` `-rot` `nip` `tuck` `2dup` `pick` `negate` `abs` `1+` `1-` `2*` `2/` `cells` `cell+` `invert` `s>d` `um*` `m*` `0=` `0<>` `0<` `0>` `@` `c@` `w@` `l@` `2@` | 31 |
 | `P_LAST` | `+` `*` `and` `or` `xor` `=` `<>` `<` `>` `<=` `>=` `u<` `u>` `u<=` `u>=` | 15 |
 | `P_KEPT` | `-` `min` `max` `lshift` `rshift`: it is among the others, and stays | 5 |
 | none | `drop` `2drop` `!` `c!` `w!` `l!` `+!` `2!` and the six on the return stack, whose own loads do it or which take nothing | 14 |
@@ -502,7 +501,7 @@ which is how to have a call where one is wanted.
 cannot name the word they came from.
 
 On the laptop `mandel` takes about 0.49 of the time it takes with calls and `cd16sim` 0.59,
-and `core.fs` is 90 KB of code where calls would make it 84 KB.
+and `core.fs` is 86 KB of code on x86-64 where calls would make it 81 KB.
 
 ### The Code After does>
 
@@ -568,7 +567,7 @@ own stub, which goes on to the one copy of the code in the defining word.
 `does>` is compiled in place, no probe is left out,
 and every definition ends in a return. It is on by default. `BASICFORTH_OPTIMIZE=0` in the environment turns it off before
 `core.fs` loads, so the whole system is compiled that way; any other value
-leaves it on. A change while running applies to what is compiled after it.
+leaves it on. `optimize` changes it while running, for what is compiled after it.
 `make gates` runs the integration, lessons and standard suites both ways.
 
 ## Waiting Items
@@ -849,8 +848,8 @@ x86-64                               ARM64
 
 These are not taken as one:
 
-- a comparison and its branch with `[ ]` between them, or on different lines, but for a file on
-  x86-64;
+- a comparison and its branch with `[ ]` between them, or on different lines, unless they are
+  lines of a file;
 - a branch that a macro compiles, since `postpone` leaves nothing waiting;
 - `within`, which is a colon word;
 - `?do`, which has a compare of its own. Its limit and start may be
@@ -1132,8 +1131,9 @@ taken keeps its register for as long as it is held.
 | `!` `c!` `w!` `l!` `+!` `2!` | the store, with a number in the instruction |
 | the comparisons | [wait for a branch](#a-comparison-and-its-branch) with their operands where they are |
 
-`2swap`, `2over`, `char+` and the like are [short words](#short-words-compiled-in-place) made
-of these. Every other word has all of it written out first.
+`2over`, `char+` and the like are [short words](#short-words-compiled-in-place) made
+of these. `2swap` uses `>r` and `r>`, so it is a call. Every other word has all of it
+written out first.
 
 - **Loads, stores and probes are laid down where their word stands.** Only pushes, pops and
   the moves of stack words are put off. A `0 @` faults behind the store in front of it and
@@ -1161,7 +1161,7 @@ and `r@` copies it. If the pair is in one block nothing goes to the return stack
 
 ```
 : k ( a b -- n )  swap >r 1+ r> * ;
-x86-64                               ARM64, between STP and LDP
+x86-64                               ARM64, between the two NOPs
   mov  8(%r15),%rax                    ldr xzr, [x19, #8]    \ probe
                                        ldr x1, [x19], #8
   add  $1,%r14                         add x20, x20, #1
@@ -1793,9 +1793,9 @@ is laid down all the same.
 
 **The definition keeps its frame,** and its code is the one it has without all this, if
 
-- there is a call, a branch, a loop, an `exit`, `+to`, `[ ]`, a copied primitive such as `/`, or anything else behind
-  `{:` that [ends a block](#writing-out), the end of a typed line among them. In a file the
-  definition can go on over lines;
+- there is a call (as in `/`, which calls `/mod`), a branch, a loop, an `exit`, `+to`, `[ ]`, a copied
+  primitive such as `um*`, or anything else behind `{:` that [ends a block](#writing-out), the end of a
+  typed line among them. In a file the definition can go on over lines;
 - it has more than eight locals (`CARRY_LOCALS`), or more than 64 items and words behind `{:` (`CARRY_MAX`);
 - it runs out of registers the second time, so that something is written out on the way, or something that `>r` took
   is still held at the end. Then `whole_end` goes back once more, and lays down the frame and what is noted
@@ -1818,7 +1818,7 @@ same. A chain of calls that ends in such a word takes that much less of the stac
   `reg_result` takes the register that any result gets, X20 if it is free.
 - **Such a word has no BL,** unless there is one in front of `{:`, and so
   [saves no return address](#arm64-no-saved-return-address-without-a-call). The same holds as for any other
-  word: one with `>r`, `r>` or `r@` does save it.
+  word: `>r`, `r>` and `r@` are no obstacle if they stay with what the word has put there itself.
 
 The kinds `locals` and `localfaults` of `tests/block_cases.py` have about as many words that are one block
 as others, and say how many had no frame.
@@ -2023,7 +2023,8 @@ FIND during its own definition.
 
 When `;` executes (it runs even in compile mode because it is IMMEDIATE):
 
-1. Guards against use outside compile mode (no-op if STATE == 0)
+1. Does nothing if no definition is open (LATEST is not hidden and STATE == 0).
+   STATE alone does not decide, since `[` makes it 0 inside a definition
 2. Compiles the way out: the release of the locals, if there are any, and
    - x86: RET (1 byte), or JMP in place of a last CALL
    - ARM64: LDP + RET (8 bytes), or LDP + B in place of a last BL
@@ -2192,15 +2193,16 @@ the full technical details.
 
 The static dictionary includes these compiler-related entries:
 
-| Entry          | Word        | Flags     | Purpose                        |
-|----------------|-------------|-----------|--------------------------------|
-| dict_lit       | lit         | HIDDEN    | Runtime literal (not callable) |
-| dict_colon     | :           | (none)    | Start a new definition         |
-| dict_semicolon | ;           | IMMEDIATE | End a definition               |
-| dict_immediate | immediate   | (none)    | Mark latest word as immediate  |
-| dict_tick      | '           | IMMEDIATE | Find xt / compile xt           |
+| Entry          | Word        | Flags                   | Purpose                        |
+|----------------|-------------|-------------------------|--------------------------------|
+| dict_lit       | lit         | HIDDEN                  | Runtime literal (not callable) |
+| dict_colon     | :           | (none)                  | Start a new definition         |
+| dict_semicolon | ;           | IMMEDIATE, COMPILE_ONLY | End a definition               |
+| dict_immediate | immediate   | (none)                  | Mark latest word as immediate  |
+| dict_tick      | '           | IMMEDIATE               | Find xt / compile xt           |
 
-These are chained after `dict_bye` at the end of the built-in dictionary.
+The first four follow `dict_bye`, and `dict_tick` comes after the return stack
+words.
 
 ## Compiler Variables
 
@@ -2292,17 +2294,17 @@ internally:
 
 | Helper            | x86-64        | ARM64         | Purpose                    |
 |-------------------|---------------|---------------|----------------------------|
-| `compile_word`    | 5-18 bytes    | 4-20 bytes    | Compile a reference to a word, by its type |
+| `compile_word`    | what the word takes: 5 for a call | what the word takes: 4 for a call | Compile a reference to a word, by its type |
 | `compile_ref`     | the same      | the same      | The same, and may leave a number, an address or a comparison waiting |
 | `wait_push`       | nothing       | nothing       | Add a number or an address to what waits |
 | `wait_flush`      | each item's   | each item's   | Write out everything that waits |
 | `wait_flag`       | 4-35 bytes    | 8-28 bytes    | Compile a comparison that waits as its flag |
-| `compile_test`    | 16-26 bytes   | 12-28 bytes   | The branch of `if`, `while`, `until` and `of`, with a comparison if one waits |
+| `compile_test`    | from 9 bytes  | from 4 bytes  | The branch of `if`, `while`, `until` and `of`, with a comparison if one waits. What else waits is written out in it |
 | `body_replay`     | each item's   | each item's   | Compile a short word in place of a call to it |
 | `body_ref`, `body_number` | nothing | nothing     | Add a word or a number to the list of what the definition is made of |
 | `body_keep`       | nothing       | nothing       | At `;`: keep that list behind the header |
 | `known_word`      | what it takes | 0-44 bytes    | Fold a primitive, let a comparison wait, or compile it with its operands where they are |
-| `carry_loop`      | the body and the end of the loop | n/a | At `loop` and `+loop`: compile the body again with its items in registers |
+| `carry_loop`      | the body and the end of the loop | the same | At `loop` and `+loop`: compile the body again with its items in registers |
 | `compile_call`    | 5 bytes/call  | 4 bytes/call  | Emit CALL/BL at the code pointer |
 | `compile_call_tail` | 5 bytes/call | 4 bytes/call | The same, for a call that may become a jump |
 | `tail_judge`      | nothing       | nothing       | Decide that for a word, from its header |

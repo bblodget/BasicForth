@@ -7,7 +7,8 @@ the word you already know, `stamp`, is doing all the work underneath.
 Do the `Bitmaps` lesson first if you haven't. This one assumes you know
 `stamp` and the frame sandwich (`sdl-frame` ... `sdl-show`).
 
-`next` continues, `back` re-reads, `end-tutorial` stops. Type `next` to begin.
+`next` continues, `back` goes back a step, `step` shows this one again,
+`end-tutorial` stops. Type `next` to begin.
 
 ## Set the stage
 

@@ -94,5 +94,17 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the suite works with a space in the temporary directory",
           rc == 0 and "WRONG" not in out and "FAILED" not in out, out)
 
-print(f"{13 - len(failures)} passed, {len(failures)} failed")
+    # Gforth's sieve keeps the end of its table in a variable (0.7.3) or in a
+    # constant (1.0). Only the variable may be stored to.
+    sys.path.insert(0, HERE)
+    import run
+    for kind, line, stored in (("variable", "Variable eflag", True),
+                               ("constant", "FLAGS 8190 + CONSTANT EFLAG", False)):
+        with open(os.path.join(tmp, "siev.fs"), "w") as f:
+            f.write(f"create flags 8190 allot\n{line}\n")
+        text = run.program(tmp, "siev")
+        check(f"a sieve whose end is a {kind} is {'set' if stored else 'not stored to'}",
+              ("eflag !" in text) == stored and ": check " in text, text)
+
+print(f"{15 - len(failures)} passed, {len(failures)} failed")
 sys.exit(bool(failures))

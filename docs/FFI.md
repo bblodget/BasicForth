@@ -21,7 +21,7 @@ Forth wrappers (`require ffi.fs`, on demand):
 | Word | Stack | Meaning |
 |------|-------|---------|
 | `>z` | ( c-addr u -- zaddr ) | copy to a scratch buffer, NUL-terminate |
-| `dlopen` | ( c-addr u -- handle ) | `>z (dlopen)`, aborts on failure |
+| `dlopen` | ( c-addr u -- handle ) | the handle `needs-lib` kept, or else `>z (dlopen)`; names the library and aborts on failure |
 | `dlsym` | ( handle c-addr u -- fnptr ) | `>z (dlsym)`, aborts on failure |
 
 Example:
@@ -115,10 +115,9 @@ process. Keep the C prototype next to the binding.
   so they survive any C call unscathed.
 - `(ccall)` and `(ccallf)` read the deepest argument before they call. With too few
   items on the stack that is a stack underflow, and nothing is called.
-- Dynamic linking cost one build change elsewhere: the old `ld -N` link put
-  the whole binary in one RWX segment, which is what made compiled code
-  executable. Now `.bss` is mapped read-write only, so startup makes the code
-  region executable with `mprotect` — see `platform_init_guard_pages`.
+- `.bss` is mapped read-write only in the dynamically linked binary, so startup
+  makes the code region executable with `mprotect` — see
+  `platform_init_guard_pages`.
 
 ## Testing
 

@@ -2017,9 +2017,15 @@ variable (mk-i)                          \ *italic* span open?
 variable (mk-c)                          \ `code` span open?
 variable (mk-x)                          \ any attribute emitted on this line?
 : (attr+) ( n -- )  (attr!) true (mk-x) ! ;
-: (mk-flush) ( -- )                      \ end of line: reset attrs + span state
-    (mk-x) @ if 18 (attr!) then
-    false (mk-b) !  false (mk-i) !  false (mk-c) !  false (mk-x) ! ;
+: (mk-flush) ( -- )                      \ end of line: reset attrs, spans stay open
+    (mk-x) @ if 18 (attr!) then  false (mk-x) ! ;
+: (mk-close) ( -- )                      \ end of paragraph: no span goes on past it
+    false (mk-b) !  false (mk-i) !  false (mk-c) ! ;
+: (mk-start) ( -- )  true (mk?) !  false (mk-x) !  (mk-close) ;   \ a new page
+: (mk-live) ( -- )                       \ the attributes of the spans still open
+    (mk-b) @ if 16 (attr+) then
+    (mk-i) @ if 19 (attr+) then
+    (mk-c) @ if (mk-code) (attr+) then ;
 : (mk-hashes) ( c-addr u -- n )          \ length of the leading '#' run
     0 swap 0 ?do over i + c@ [char] # <> if leave then 1+ loop nip ;
 : (mk-spaces) ( c-addr u -- n )          \ length of the leading blank run
@@ -2034,10 +2040,7 @@ variable (mk-x)                          \ any attribute emitted on this line?
 \ still live, so `code` inside **bold …** comes back bold when it closes.
 : (mk-tog) ( var on-code -- )
     over @ if
-        drop  false swap !  18 (attr+)
-        (mk-b) @ if 16 (attr+) then
-        (mk-i) @ if 19 (attr+) then
-        (mk-c) @ if (mk-code) (attr+) then
+        drop  false swap !  18 (attr+)  (mk-live)
     else
         swap true swap !  (attr+)
     then ;
@@ -2064,12 +2067,22 @@ variable (mk-x)                          \ any attribute emitted on this line?
             over c@ emit  1 /string
         then then
     repeat 2drop ;
+: (mk-new?) ( c-addr u -- f )             \ blank, a list item or a table row?
+    dup 0= if  2drop true exit  then     \ (its leading blanks are off)
+    over c@ [char] | = if  2drop true exit  then
+    2dup (mk-next) bl = if  drop c@ dup [char] - = swap [char] * = or exit  then
+    2drop false ;
+\ A span may go on from one line to the next, up to the end of its paragraph.
+\ The attributes do not: they are reset at the end of each line and set again
+\ behind the next one's indentation, so a pause or a quit finds none left on.
 : (mk-line) ( c-addr u -- )              \ render one markdown line
     2dup (mk-head?) ?dup if
-        16 (attr+)  /string type  (mk-flush) exit then
-    2dup (mk-spaces) 4 u< 0= if
-        (mk-code) (attr+)  type  (mk-flush) exit then
-    (mk-span) (mk-flush) ;
+        (mk-close)  16 (attr+)  /string type  (mk-flush) exit then
+    2dup (mk-spaces) dup 4 u< 0= if
+        drop  (mk-close)  (mk-code) (attr+)  type  (mk-flush) exit then
+    >r  over r@ type  r> /string
+    2dup (mk-new?) if (mk-close) then
+    (mk-live)  (mk-span) (mk-flush) ;
 
 \ --- pager: print a file fd, pausing each screenful ---
 256 constant (pg-bufsz)
@@ -2184,7 +2197,7 @@ variable (pm-a)  variable (pm-u)          \ the block being paged: addr, bytes l
 
 \ Page a file's preamble: top of file to the first "## " heading. Closes the fd.
 : (page-preamble) ( fileid -- read-error? )
-    0 (pg-row) ! false (pg-quit) !  true (mk?) !    \ help pages are markdown
+    0 (pg-row) ! false (pg-quit) !  (mk-start)      \ help pages are markdown
     (bl0) >r
     begin
         r@ (bl-line)                        ( u flag ior )
@@ -2318,7 +2331,7 @@ variable (hw-t)  variable (hw-tn)          \ this file's topic name, sans .md
 \ `begin` heads several entries (begin…until, begin…again, begin…while…repeat).
 \ Each heading re-decides whether the lines after it print. Closes the fd.
 : (page-entry) ( fileid -- found? )
-    0 (pg-row) ! false (pg-quit) !  true (mk?) !    \ help pages are markdown
+    0 (pg-row) ! false (pg-quit) !  (mk-start)      \ help pages are markdown
     false (hw-hit) !  false (hw-any) !
     (bl0) >r
     begin
@@ -2567,6 +2580,8 @@ variable (ap-l)  variable (ap-ln)  variable (ap-k)  variable (ap-kn)   \ scratch
     ." This program is free software; you can redistribute it and/or modify" cr
     ." it under the terms of the GNU General Public License version 2 as" cr
     ." published by the Free Software Foundation." cr cr
+    ." As a special exception, programs written in BasicForth may be" cr
+    ." distributed with it under any license. See LICENSE-EXCEPTION." cr cr
     ." This program is distributed in the hope that it will be useful, but" cr
     ." WITHOUT ANY WARRANTY; without even the implied warranty of" cr
     ." MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU" cr
@@ -2736,7 +2751,7 @@ variable (ts-any)                          \ printed any line of the wanted step
     \ NORMAL first: a color or background the reader left on would otherwise
     \ be what PAGE clears to, and would last until the first styled line.
     normal  (tty?) if page then
-    0 (pg-row) ! false (pg-quit) !  true (mk?) !    \ tutorials are markdown
+    0 (pg-row) ! false (pg-quit) !  (mk-start)      \ tutorials are markdown
     1 (ts-cur) !  false (ts-any) !
     (bl0) >r
     begin
@@ -3707,6 +3722,11 @@ variable (cb-a)  variable (cb-u)  variable (cb-p)
         2drop  (msg:) type ."  not found" cr
     then ;
 
+\ ===== OPTIMIZE: choose how the definitions that follow are compiled =====
+\ Only what is compiled from here on. BASICFORTH_OPTIMIZE=0 is for the whole
+\ system: main.s reads it before this file loads.
+: optimize ( flag -- )  0<> (optimize) ! ;
+
 \ ===================== require — load a file only once =====================
 \ A successful include/included/require records a no-op sentinel word
 \ (inc:<basename>) in the dictionary; REQUIRE skips a file whose sentinel is
@@ -4082,8 +4102,12 @@ variable (loc-args)
     parse-word dup 0= if  2drop ." usage: include <file>" cr exit  then
     included ;
 
+\ A library writes its numbers in decimal, so that is what BASE is while one
+\ loads. The caller's BASE comes back even if the load fails. `include` leaves
+\ BASE alone: a file loaded that way may be there to set it.
 : required ( c-addr u -- )                  \ include only if not yet loaded
-    2dup (inc-recorded?) if  2drop exit  then  included ;
+    2dup (inc-recorded?) if  2drop exit  then
+    base @ >r  decimal  ['] included catch  r> base !  throw ;
 
 : require ( "name" -- )
     parse-word dup 0= if  2drop ." usage: require <file>" cr exit  then

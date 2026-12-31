@@ -8,9 +8,10 @@ It makes two files in the current directory, `scores.txt` and `best.txt`, and
 deletes them at the end. If you already have files with those names, `cd`
 somewhere else first.
 
-This is a *lesson*: short steps, one idea each. After each step you're back
-at the prompt to try it. Type `next` to continue, `back` to re-read, and
-`end-tutorial` to stop (your definitions stay).
+This is a *lesson*: short steps, one idea each. After each step you're back at
+the prompt to try it. Type `next` to continue, `back` for the step before,
+`step` to see this one again, and `end-tutorial` to stop (your definitions
+stay).
 
 Type `next` to begin.
 

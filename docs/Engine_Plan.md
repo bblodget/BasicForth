@@ -166,7 +166,7 @@ No speed gain. Every later step stands on it.
 the header and jumps through `compile_table`, 16 entries indexed by the
 type code, every one a plain call. Type codes 4 (constant), 5 (`create`)
 and 6 (`does>`) join 1 to 3. The switch is the flag at `(optimize)`,
-cleared at startup by `BASICFORTH_OPTIMIZE=0`; it has no public word yet.
+cleared at startup by `BASICFORTH_OPTIMIZE=0`; the public word is `optimize`.
 `make gates` runs the integration, lessons and standard suites both ways.
 
 - **Byte for byte:** the dictionary after `core.fs`, and after four more

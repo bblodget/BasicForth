@@ -1,0 +1,23 @@
+BasicForth Program Exception
+
+BasicForth is licensed under the GNU General Public License, version 2 only
+(see the file LICENSE). As a special exception, the copyright holders of
+BasicForth give you the following additional permission.
+
+An "Independent Program" is a work that runs on BasicForth or uses its words,
+but is not itself a copy or a modified version of any part of BasicForth.
+
+You may combine BasicForth, modified or not, with Independent Programs, and
+copy and distribute the result, as an executable or in any other form, under
+terms of your choice. Using BasicForth in this way does not by itself cause
+an Independent Program to be covered by the GNU General Public License.
+
+If the result contains a modified version of BasicForth, you must make the
+source code of that modified version available under the GNU General Public
+License, version 2. This does not include the source code of the Independent
+Program.
+
+This exception applies to the files of BasicForth that are marked
+GPL-2.0-only. Material under another license, such as the Terminus font,
+stays under that license. If you modify BasicForth, you may extend this
+exception to your version, but you are not obligated to do so.

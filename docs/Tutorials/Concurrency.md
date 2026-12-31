@@ -6,8 +6,9 @@ times both — so you can see the difference rather than take it on faith. About
 fifteen minutes, typing as you go.
 
 This is a *lesson*: short steps, one idea each. After each step you're back at
-the prompt to try it. Type `next` to continue, `back` to re-read, and
-`end-tutorial` to stop (your definitions stay).
+the prompt to try it. Type `next` to continue, `back` for the step before,
+`step` to see this one again, and `end-tutorial` to stop (your definitions
+stay).
 
 Type `next` to begin.
 
@@ -150,7 +151,7 @@ not.
 
 Look again at what each worker got. `n0` starts at 3 and steps by 2 — every
 odd number. `n1` starts at 4 and steps by 2 — every **even** number. And
-`prime?` throws an even number out on its second line, before dividing by
+`prime?` throws an even number out on its third line, before dividing by
 anything.
 
 So one worker did all the real work and the other raced through nothing. Two

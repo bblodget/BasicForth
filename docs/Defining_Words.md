@@ -163,11 +163,11 @@ data word that pushes the value. CONSTANT has no data field.
 Defined in `core.fs` as:
 
 ```forth
-: variable  create 1 cells allot ;
+: variable  create 0 , ;
 ```
 
-Creates a word via CREATE with one cell (8 bytes) of uninitialized data
-space. At runtime, the word pushes the address of that cell.
+Creates a word via CREATE with one cell (8 bytes) of data space, which
+holds 0. At runtime, the word pushes the address of that cell.
 
 ## DOES>
 
@@ -309,8 +309,8 @@ the value at runtime. No data field — a definition that uses the word has the
 value in its own code.
 
 ### VARIABLE ( "name" -- )
-Defined in core.fs. Equivalent to `CREATE 1 CELLS ALLOT`. The word
-pushes the address of one uninitialized cell.
+Defined in core.fs. Equivalent to `CREATE 0 ,`. The word pushes the
+address of one cell, which starts at 0.
 
 ### DOES> ( -- )
 Compile-time: end the defining word's code path, begin compiling the

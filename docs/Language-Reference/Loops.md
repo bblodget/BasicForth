@@ -130,8 +130,9 @@ inside a `do` loop still needs one.
 
 A missing `unloop` — or one that is not needed — corrupts the return stack.
 The word then returns to the wrong place, usually an `invalid memory address`.
-Nothing else does what `unloop` does: `r> r> 2drop` takes the same two cells off, and
-the loop around it has lost its index.
+Nothing else does what `unloop` does. Taking the saved index off with `r>` loses it
+for the loop around, and how many `r>` that would take is not the same on every
+machine.
 
 ## recurse ( -- )
 Call the current definition from within itself — the iterative alternative for

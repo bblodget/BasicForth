@@ -5,9 +5,10 @@ it. You'll build arrays yourself from three small words: `create`, `allot`,
 and `cells`, the same way every Forth program does. About ten minutes,
 typing as you go.
 
-This is a *lesson*: short steps, one idea each. After each step you're back
-at the prompt to try it. Type `next` to continue, `back` to re-read, and
-`end-tutorial` to stop (your definitions stay).
+This is a *lesson*: short steps, one idea each. After each step you're back at
+the prompt to try it. Type `next` to continue, `back` for the step before,
+`step` to see this one again, and `end-tutorial` to stop (your definitions
+stay).
 
 Type `next` to begin.
 

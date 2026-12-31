@@ -30,7 +30,7 @@ At a glance — each of these is `help <topic>`:
     requirements    what is genuinely needed, to build and to run
     clone           getting the source
     build           x86-64, ARM64 cross-compile, or both
-    verify          the four test suites
+    verify          the five test suites
     installing      make install, for a permanent copy
     package-root    installing and using add-on packages
     chip            the packaging commands, from a shell
@@ -199,7 +199,9 @@ works out where its own files are from the path of the running binary, so
 
     $ env -i /usr/local/bin/basicforth
     > help dup
-    ## dup        ( x -- x x )
+    Stack:
+
+    dup        ( x -- x x )
 
 That also means the installed tree is **relocatable** — move or rename it and
 it keeps working, with no rebuild and nothing to edit.

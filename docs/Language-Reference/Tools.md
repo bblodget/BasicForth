@@ -203,7 +203,9 @@ an installed binary that has no source tree to look in.
     license           \ GPL-2.0-only, no warranty, where the full text lives
 
 BasicForth is free software under the GNU General Public License, version 2.
-The complete text ships as `LICENSE` in the source distribution.
+The complete text ships as `LICENSE` in the source distribution. A program
+written in BasicForth may be distributed with it, also as one executable, under any
+license its author chooses: `LICENSE-EXCEPTION` has the exact terms.
 
 ## Shelling out
 
@@ -242,7 +244,7 @@ The front door to the reference manual. Three forms:
     help allot        \ a word: print that word's reference entry
 
 A topic name matches its `.md` file case-insensitively, folding `-` and `_`
-(`help help-system` finds `Help_System.md`). Anything that isn't a topic is
+(`help return_stack` finds `Return-Stack.md`). Anything that isn't a topic is
 looked up as a word across the reference pages — and every entry naming it
 is shown, so `help begin` prints all three `begin …` loop forms. Each page's
 entries come under its name, such as `Memory:`, the topic to ask for related

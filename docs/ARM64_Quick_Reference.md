@@ -100,13 +100,13 @@ X22 = LATEST pointer               — reserved, newest dictionary entry
 SP  = Return stack                 — hardware stack
 X27 = biased index of the loop     — index = X27 + X28
 X28 = offset of the loop           — limit - 0x8000000000000000
-X30 = Link register                — written by every BL; a definition that
-                                     calls anything must spill it first
+X30 = Link register                — written by every BL; a definition with
+                                     a BL in it must spill it first
 ```
 
 The first five are the engine state and are held across every call. Everything
 else but `X27` and `X28` is scratch, including the registers that look spare. `X23`-`X26`
-are in heavy scratch use (`X23`/`X24` are pushed as a pair at 32
+are in heavy scratch use (`X23`/`X24` are pushed as a pair at some 40
 sites in `core.s`), not held in reserve for STATE or BASE. `X27` and `X28` belong
 to the innermost `do` loop that is running (docs/Conditionals.md, "Counted Loops").
 All six are callee-saved, so whoever borrows one saves and restores it.
@@ -394,7 +394,6 @@ SVC #0                  // invoke kernel
 ```asm
 // C-style line comment (preferred)
 /* C-style block comment */
-@ Legacy ARM comment (also works)
 ```
 
 ### Labels
@@ -443,13 +442,11 @@ afford that because its instructions are variable-length.
 That one fails loudly. The quiet failure is writing `ADRP` and forgetting the
 `ADD`: no error, and an address up to 4095 bytes below the one you wanted.
 
-**Q: Why `as` + `ld` instead of `gcc -nostdlib`?**
+**Q: Why link with `gcc -nostartfiles` and not `ld`?**
 
-You can use `gcc -nostdlib -static -o basicforth main.s core.s platform_linux.s`
-and it works. We use `as` + `ld` separately to make the build steps explicit.
-GCC just calls them under the hood anyway. When we add C library dependencies
-later, we'll switch to `gcc -nostartfiles` to get dynamic linking while
-keeping our own `_start`.
+`as` assembles each file, and `gcc -nostartfiles -no-pie` links them. The binary
+is dynamically linked so that the FFI can `dlopen` C libraries, and gcc knows
+where the dynamic loader and libc are. `-nostartfiles` keeps our own `_start`.
 
 **Q: Why are ARM64 syscall numbers different from x86?**
 

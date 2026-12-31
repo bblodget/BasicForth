@@ -5,9 +5,10 @@ compose a scene, and animate it — all live from the prompt, watching every
 step appear on screen. You need a display for this one: a desktop, or the
 console on a board.
 
-This is a *lesson*: short steps, one idea each. After each step you're back
-at the prompt to try it — the window waits patiently while you read. Type
-`next` to continue, `back` to re-read, and `end-tutorial` to stop.
+This is a *lesson*: short steps, one idea each. After each step you're back at
+the prompt to try it — the window waits patiently while you read. Type `next`
+to continue, `back` for the step before, `step` to see this one again, and
+`end-tutorial` to stop.
 
 Type `next` to begin.
 

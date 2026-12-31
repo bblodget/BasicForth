@@ -993,7 +993,7 @@ carry no such limit and run in parallel freely.
       `docs/Engine_Plan.md`.
       The off switch is the environment variable
       `BASICFORTH_OPTIMIZE=0` (*decided 2026-12-22*), described in
-      `help optimizing`; `(optimize)` is the internal flag.
+      `help optimize`; `(optimize)` is the internal flag.
 
 - [x] **`[ENGINE]` Engine plan, step 1: the small wins. DONE
       2026-12-21.** `2@`, `2!` and `+!` are primitives on both
@@ -5574,6 +5574,72 @@ smaller risk surface.
   - *When.* After stubs, folding and inlining, then measure again: calls
     and returns hide part of the gain while every short word is a call.
   The table and the history are in `docs/Papers/Forth-for-ARM-64-CPUs.md`.
+
+- [ ] **Division by a known number as a multiplication. IDEA 2026-12-30,
+  nothing agreed or built.** `7 /` compiles the 7 and calls `/mod`, which
+  divides. When the divisor is known while compiling, a multiply and a shift
+  give the same quotient. It is the one row where Gforth is ahead on the Pi:
+  12.1 ns for a round with `i 7 /` in it to Gforth's 10.6
+  (`docs/Optimizing_BasicForth.md`, "Still Open"). A talk on an x86-64 Linux
+  Forth (Andrew McKewan, "x86 Linux Forth", SVFIG, 2026-12-19,
+  <https://www.youtube.com/watch?v=A3Gemeh6oXE>, at 15:02) does it, and gives
+  no separate timing for it.
+  - *Count first.* In `src/forth` and `examples` nearly every divisor written
+    as a number is 2 or 8, one is 3, and a few are named constants. In the
+    two large benchmark programs a search found one, `2 /mod` in `cd16sim`.
+    So powers of two matter most, and no program of the suite may move.
+  - *Where it goes.* A known divisor is a waiting operand, so `/`, `mod` and
+    `/mod` would take it as `+` does. `/` and `mod` are colon words in
+    `core.fs` that are compiled in place, so the number has to reach them
+    before their `/mod` does.
+  - *Powers of two.* A shift rounds down and our division rounds toward zero,
+    so a negative number needs a correction before the shift.
+  - *`mod`* is the quotient multiplied back and subtracted.
+  - *Edge cases stay as they are.* A divisor of 0 gives 0 0, and the most
+    negative cell over -1 gives remainder 0 and that cell back. Leave 0 to
+    the divide, and treat 1 and -1 by themselves.
+  - *Done when* random and extreme values agree with the plain divide for
+    many divisors, on both architectures, with optimizations on and off, an
+    underflow is still reported, and `i 7 / drop` and `i 7 mod drop` in
+    `tests/bench/run.py` are timed before and after on both machines.
+
+- [ ] **Algebra on known operands and pairs that cancel. IDEA 2026-12-30, low
+  priority, nothing agreed or built.** Some of it is done: `1+ 1+` and
+  `3 + 4 +` are one add, `0 +` is nothing, and `2*` and `cells` are shifts.
+  These are not, on either architecture:
+  - *Multiply by 1* is still a multiply. It could be nothing.
+  - *Multiply by a power of two* (`2 *`, `8 *`) is still a multiply. On ARM64
+    the number is also loaded into a register first. A shift gives the same
+    cell, for negative numbers and on overflow too.
+  - *Pairs that cancel*: `invert invert` and `negate negate` are two
+    instructions. They could be none.
+  - *Harder:* `over + swap -` and the like need to know how a waiting value
+    was made, which the notes do not hold.
+  - *Where it goes.* The multiplies are a case in what `known_table` does for
+    `*`. A pair needs the operation before to be remembered.
+  - *Count first,* in `src/forth`, `examples` and the benchmark programs: how
+    often is `*` given a power of two, and does any row move.
+  - *Done when* results agree with the optimizations off for random and
+    extreme values on both architectures, and an underflow is still reported.
+
+- [ ] **`+to` and `+!` on the same cell in a loop. IDEA 2026-12-30, low
+  priority, nothing agreed or built.** 100 million rounds, in ms, a loop
+  that does nothing else, v0.32.0:
+
+  | | laptop | Pi 400 |
+  |---|---|---|
+  | `v @ 1+ v !` | 20 | 443 |
+  | `w 1+ to w` | 20 | 433 |
+  | `1 +to w` | 94 | 407 |
+  | `1 v +!` | 131 | 432 |
+
+  - *`+to`* on a value is 53 bytes for `1 +to w` and goes through the data
+    stack, where `w 1+ to w` is 19. It could compile to what that does.
+  - *`+!`* with a known address is one add to memory on x86-64, the shortest
+    form. The laptop is slower with it than with a load, an add and a store.
+    Why is not measured. Look at a program that adds to different cells
+    before changing it: there the short form may be the better one.
+  - The Pi gains nothing from either.
 
 ### Measured 2026-08-15 on the Pi 400 — the literal is the engine's slowest step
 

@@ -76,6 +76,15 @@ and project phases.
 
 ## Status
 
+**v0.32.1** — **A lesson on the optimizations, and a switch for them.**
+`tutorial Optimizing` shows what a sum of numbers, a stack word, a short word
+or a local costs, and what makes a loop slow. `false optimize` compiles the
+definitions after it without the optimizations, and `true optimize` turns
+them on again. `require` loads a file in decimal, whatever the base is, and
+bold and italic text in `help` and `tutorial` goes on over a line break. A
+program written in BasicForth may be distributed with it under any license
+its author chooses ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)).
+
 **v0.32.0** — **Locals and loops stay in registers.** A word written
 with `{: a b c :}` compiles to about what the same word written with
 `over` and `>r` does: with no call, branch or loop in it, it has no frame
@@ -115,8 +124,8 @@ run, and on v0.25.0, in which the compiler optimizes: numbers,
 constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
-turns the optimizations off (`help optimizing`).
-242 unit tests, 5388 integration tests, 159 PTY tests, 35 lesson replays and
+turns the optimizations off for the whole system (`help unoptimized`).
+242 unit tests, 5399 integration tests, 166 PTY tests, 36 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -352,8 +361,9 @@ BasicForth uses a three-layer design:
 +---------------------------------------------+
 ```
 
-- **Subroutine Threaded Code (STC)**: compiled words are native CALL/RET
-  (x86) or BL/RET (ARM64) sequences. No interpreter overhead.
+- **Subroutine Threaded Code (STC)**: a compiled word is native machine code
+  that ends in a return. What it uses is called (`CALL` on x86-64, `BL` on
+  ARM64) or, if it is short, compiled in place. No interpreter overhead.
 - **Data stack**: its top item is in a register, X20 on ARM64 and R14 on x86-64,
   and the rest is in memory, from `[DSP]` on.
 - **64-bit cells**: native word size on both architectures.
@@ -364,12 +374,14 @@ BasicForth uses a three-layer design:
 
 ### Register Allocation
 
-| Register | ARM64 | x86-64 | Purpose            |
-|----------|-------|--------|--------------------|
-| DSP      | X19   | R15    | Data stack pointer |
-| HERE     | X21   | R13    | Dictionary pointer |
-| LATEST   | X22   | R12    | Latest dict entry  |
-| RSP      | SP    | RSP    | Return stack       |
+| Register     | ARM64    | x86-64   | Purpose                                      |
+|--------------|----------|----------|----------------------------------------------|
+| DSP          | X19      | R15      | Data stack pointer, at the second item       |
+| Top item     | X20      | R14      | The top of the data stack                    |
+| Code pointer | X21      | R13      | Where the next compiled code goes            |
+| LATEST       | X22      | R12      | Latest dictionary entry                      |
+| RSP          | SP       | RSP      | Return stack                                 |
+| Loop index   | X27, X28 | RBX, RBP | The index of the innermost running `do` loop |
 
 ## Project Structure
 
@@ -395,8 +407,8 @@ BasicForth/
       sdl3.fs               SDL3 display backend (on-demand)
       sound.fs              SDL3 audio backend (on-demand)
   tests/
-    test_basicforth.c       Unit test harness (119 tests)
-    test_integration.sh     Integration tests (610 tests, piped I/O)
+    test_basicforth.c       Unit test harness
+    test_integration.sh     Integration tests (piped I/O)
     test_line_editor_pty.py Line-editor tests under a pseudo-terminal
     test_helper_arm64.s     ARM64 test bridge
     test_helper_x86.s       x86-64 test bridge
@@ -423,6 +435,10 @@ BasicForth/
 ## License
 
 This program is free software; you can redistribute it and/or modify it
-under the terms of the GNU General Public License as published by the
-Free Software Foundation; either version 2 of the License, or (at your
-option) any later version. See [LICENSE](LICENSE) for details.
+under the terms of the GNU General Public License version 2 as published
+by the Free Software Foundation. See [LICENSE](LICENSE) for details.
+
+A program you write in BasicForth is yours, under any license you choose, also
+when it is distributed together with BasicForth or as one executable with it.
+Changes to BasicForth itself stay under the GPL.
+[LICENSE-EXCEPTION](LICENSE-EXCEPTION) says this exactly.

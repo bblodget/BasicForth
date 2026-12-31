@@ -7,9 +7,10 @@ the definition. This lesson builds up to a collision test with six arguments —
 a word you would not want to write any other way. About ten minutes, typing as
 you go.
 
-This is a *lesson*: short steps, one idea each. After each step you're back
-at the prompt to try it. Type `next` to continue, `back` to re-read, and
-`end-tutorial` to stop (your definitions stay).
+This is a *lesson*: short steps, one idea each. After each step you're back at
+the prompt to try it. Type `next` to continue, `back` for the step before,
+`step` to see this one again, and `end-tutorial` to stop (your definitions
+stay).
 
 Type `next` to begin.
 
@@ -201,7 +202,8 @@ loop — identical loops, so only the *difference* means anything:
 they arrived in, and nothing is built for them. A word that does have one of
 those after `{:` gets a frame: memory for its locals, set up when the word
 starts and released when it ends, and a reference is then a memory load, never
-a call. That is a little more work: too little to measure on a laptop, and about
+a call. (In a loop without a call or an `if` the first few locals are kept in
+registers.) That is a little more work: too little to measure on a laptop, and about
 four nanoseconds a call on a Raspberry Pi 400. (Started with
 `BASICFORTH_OPTIMIZE=0`, every stack word is a call, and on x86-64 the locals
 win.)
