@@ -76,6 +76,15 @@ and project phases.
 
 ## Status
 
+**v0.32.1** — **A lesson on the optimizations, and a switch for them.**
+`tutorial Optimizing` shows what a sum of numbers, a stack word, a short word
+or a local costs, and what makes a loop slow. `false optimize` compiles the
+definitions after it without the optimizations, and `true optimize` turns
+them on again. `require` loads a file in decimal, whatever the base is, and
+bold and italic text in `help` and `tutorial` goes on over a line break. A
+program written in BasicForth may be distributed with it under any license
+its author chooses ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)).
+
 **v0.32.0** — **Locals and loops stay in registers.** A word written
 with `{: a b c :}` compiles to about what the same word written with
 `over` and `>r` does: with no call, branch or loop in it, it has no frame
@@ -115,8 +124,8 @@ run, and on v0.25.0, in which the compiler optimizes: numbers,
 constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
-turns the optimizations off (`help optimize`).
-242 unit tests, 5388 integration tests, 159 PTY tests, 36 lesson replays and
+turns the optimizations off for the whole system (`help unoptimized`).
+242 unit tests, 5399 integration tests, 166 PTY tests, 36 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 

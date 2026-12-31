@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.32.1 — 2026-12-31
 
 ### Added: `tutorial Optimizing`
 
