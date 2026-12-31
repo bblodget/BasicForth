@@ -34,9 +34,9 @@ R14 on x86-64, and the others are in a memory region in .bss. The data stack poi
 ```
                     Low addresses
                     ┊
-  guard_page_overflow   4096 bytes   PROT_NONE
+  guard_page_overflow   64 KB        PROT_NONE
   ──────────────────────────────────────────────
-  data_stack_bottom     page-aligned
+  data_stack_bottom     64 KB aligned
                     │
                     │   ... unused space ...
                     │                                 X20 / R14: top item
@@ -47,7 +47,7 @@ R14 on x86-64, and the others are in a memory region in .bss. The data stack poi
                     ├── a spare cell
   data_stack_top ──►
   ──────────────────────────────────────────────
-  guard_page_underflow  4096 bytes   PROT_NONE
+  guard_page_underflow  64 KB        PROT_NONE
                     High addresses
 ```
 
@@ -436,8 +436,8 @@ ARM64 must save/restore X30 (link register) since BL overwrites it.
 
 ## Data Stack Memory
 
-Allocated in the .bss section with guard pages, both ends of each on a
-multiple of `GUARD_SIZE`, so that they are whole pages whatever the kernel's page is:
+Allocated in the .bss section, by `regions.s`. Both ends of each guard are a multiple
+of `GUARD_SIZE`, so that it is whole pages whatever size the kernel's are:
 
 ```asm
 .bss
@@ -456,8 +456,9 @@ guard_page_underflow:               # mprotect PROT_NONE at startup
 initialize the DSP register:
 
 ```asm
-# ARM64:                          # x86-64:
-ADR X19, data_stack_top           lea data_stack_top(%rip), %r15
+# ARM64:                                # x86-64:
+ADRP X19, data_stack_top                lea data_stack_top(%rip), %r15
+ADD X19, X19, :lo12:data_stack_top
 ```
 
 On an empty stack, DSP equals `sp0` and no items exist, in memory or in a register.

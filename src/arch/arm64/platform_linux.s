@@ -1038,7 +1038,8 @@ platform_init_guard_pages:
     STP X29, X30, [SP, #-16]!
 
     // mprotect(guard_page_underflow, GUARD_SIZE, PROT_NONE)
-    ADR X0, guard_page_underflow
+    ADRP X0, guard_page_underflow
+    ADD X0, X0, :lo12:guard_page_underflow
     MOV X1, #GUARD_SIZE
     MOV X2, #PROT_NONE
     MOV X8, #SYS_mprotect
@@ -1046,7 +1047,8 @@ platform_init_guard_pages:
     CBNZ X0, .Lguard_fail
 
     // mprotect(guard_page_overflow, GUARD_SIZE, PROT_NONE)
-    ADR X0, guard_page_overflow
+    ADRP X0, guard_page_overflow
+    ADD X0, X0, :lo12:guard_page_overflow
     MOV X1, #GUARD_SIZE
     MOV X2, #PROT_NONE
     MOV X8, #SYS_mprotect

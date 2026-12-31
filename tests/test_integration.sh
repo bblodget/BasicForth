@@ -9968,7 +9968,7 @@ gp_ends=$(readelf -sW "${FORTH##* }" 2>/dev/null | awk '
     $8 ~ /^(guard_page_overflow|data_stack_bottom|data_stack_top|guard_page_underflow)$/ {
         n++; if ($2 !~ /0000$/) bad = bad " " $8 " " $2 }
     END { print n bad }')
-hw_check "the guards of the data stack start and end on a page, also where one is 64 KB" "$gp_ends"  "4"
+hw_check "the guards of the data stack start and end on a page, also where one is 64 KB" "[$gp_ends]"  "[4]"
 thr_check "...and those of a worker" 'require threads.fs
 variable go1  : w begin go1 @ until ;  : 64k? 65535 and 0= . ;
 : ends ( t -- )  dup (t>g0) 64k? dup (t>dlow) 64k? dup (t>g1) 64k? dup (t>rlow) 64k? dup (t>g2) 64k? (t>ctx) 64k? ;
@@ -13411,7 +13411,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 260 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 261 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -14895,10 +14895,10 @@ depth . v @ .'  "stack underflow 0 3"
 stx "pick of the deepest"     ': many 0 do i loop ; : sum + + + + + + + ;
 (optimize) @ 0 (optimize) ! : a 4095 pick 5 6 7 8 9 10 11 sum ; : b drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
 (optimize) ! : c 4095 pick 5 6 7 8 9 10 11 sum ; : d drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
-variable s 900 many a s ! c s @ = . b s ! 5 5 d s @ = . depth .'  "-1 -1 898"
+variable s 4200 many a s ! c s @ = . b s ! 5 5 d s @ = . depth .'  "-1 -1 4198"
 stx "...with two items taken off in front of it"  ': many 0 do i loop ;
 (optimize) @ 0 (optimize) ! : a drop drop 4095 pick ; (optimize) ! : b drop drop 4095 pick ;
-variable s 900 many a s ! 5 5 b s @ = . depth .'  "-1 898"
+variable s 4200 many a s ! 5 5 b s @ = . depth .'  "-1 4198"
 stx "a flag that is on the stack as well"  ': t over rot if . . else 10 + . . then ; 0 5 t 3 1 t depth .'  "10 5 3 1 0"
 stx "pick behind a load, and both of them bad"  ': t 0 @ 3 pick ; 1 t'  "invalid memory address"
 stx "pick of an item that is worked out"  ': t + dup 1+ 1 pick over 2 pick * ; 3 4 t . . . . depth .'  "64 7 8 7 0"

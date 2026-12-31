@@ -14933,13 +14933,7 @@ DEFWORD dict_fill,        "fill",         forth_fill,        dict_move
 .global dict_catch
 .global dict_fill
 
-// ---------- Data Stack Memory ----------
-// Layout (grows downward):
-//   guard_page_underflow  GUARD_SIZE bytes — mprotect PROT_NONE at startup
-//   data_stack_top (sp0)  a multiple of GUARD_SIZE
-//   data_stack            DATA_STACK_SIZE bytes
-//   data_stack_bottom     a multiple of GUARD_SIZE
-//   guard_page_overflow   GUARD_SIZE bytes — mprotect PROT_NONE at startup
+// ---------- Data in Memory ----------
 .bss
 // The chains FIND walks (name_chain): the newest header of each, or 0.
 .align 4
@@ -14987,19 +14981,6 @@ src_table_lens:                     // length of each registered path (u64)
 .global src_table_paths
 src_table_paths:                    // registered absolute path strings (SRC_PATH_MAX each)
     .space SRC_TABLE_MAX * SRC_PATH_MAX
-
-.balign GUARD_SIZE
-.global guard_page_overflow
-guard_page_overflow:
-    .space GUARD_SIZE
-.global data_stack_bottom
-data_stack_bottom:
-    .space DATA_STACK_SIZE
-.global data_stack_top
-data_stack_top:
-.global guard_page_underflow
-guard_page_underflow:
-    .space GUARD_SIZE
 
 // ---------- Compiler state ----------
 // Everything the compiler holds in memory while a definition is open, in one

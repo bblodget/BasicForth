@@ -8,9 +8,10 @@ program — the user always gets an error message and a clean prompt.
 ## Guard Pages (Stack Underflow/Overflow)
 
 The data stack is bracketed by two **guard pages** — 64 KB memory
-regions (`GUARD_SIZE` in `src/config.inc`) marked `PROT_NONE` via `mprotect` at startup.  Any read or write
-to a guard page triggers a hardware page fault (SIGSEGV), which our
-signal handler catches and recovers from.
+regions (`GUARD_SIZE` in `src/config.inc`) marked `PROT_NONE` via
+`mprotect` at startup.  Any read or write to a guard page triggers a
+hardware page fault (SIGSEGV), which our signal handler catches and
+recovers from.
 
 ### Memory Layout
 
@@ -50,9 +51,9 @@ the check happens in hardware, at the speed of every other memory access.
 
 At startup, `platform_init_guard_pages` does five things:
 
-1. `mprotect(guard_page_underflow, 4096, PROT_NONE)` — make the underflow
+1. `mprotect(guard_page_underflow, GUARD_SIZE, PROT_NONE)` — make the underflow
    page inaccessible
-2. `mprotect(guard_page_overflow, 4096, PROT_NONE)` — make the overflow
+2. `mprotect(guard_page_overflow, GUARD_SIZE, PROT_NONE)` — make the overflow
    page inaccessible
 3. `mprotect(code_base, code_limit - code_base, PROT_READ|PROT_WRITE|PROT_EXEC)`
    — make the code region executable, and only that region
