@@ -2567,6 +2567,8 @@ variable (ap-l)  variable (ap-ln)  variable (ap-k)  variable (ap-kn)   \ scratch
     ." This program is free software; you can redistribute it and/or modify" cr
     ." it under the terms of the GNU General Public License version 2 as" cr
     ." published by the Free Software Foundation." cr cr
+    ." As a special exception, programs written in BasicForth may be" cr
+    ." distributed with it under any license. See LICENSE-EXCEPTION." cr cr
     ." This program is distributed in the hope that it will be useful, but" cr
     ." WITHOUT ANY WARRANTY; without even the implied warranty of" cr
     ." MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU" cr

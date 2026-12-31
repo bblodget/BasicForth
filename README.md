@@ -428,3 +428,8 @@ BasicForth/
 This program is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License version 2 as published
 by the Free Software Foundation. See [LICENSE](LICENSE) for details.
+
+A program you write in BasicForth is yours, under any license you choose, also
+when it is distributed together with BasicForth or as one executable with it.
+Changes to BasicForth itself stay under the GPL.
+[LICENSE-EXCEPTION](LICENSE-EXCEPTION) says this exactly.

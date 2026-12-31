@@ -8485,6 +8485,7 @@ fi
 # banner promising a word that errors is worse than no banner) and must carry
 # both halves of the GPL notice.
 assert_contains "license names the GPL" "license"  "GNU General Public License"
+assert_contains "license names the exception" "license"  "See LICENSE-EXCEPTION"
 assert_contains "license disclaims"     "license"  "WITHOUT ANY WARRANTY"
 assert_contains "license is copyright"  "license"  "Copyright (C) 2026 Brandon Blodget"
 assert_contains "license stack clean"   "license depth ."  "0"

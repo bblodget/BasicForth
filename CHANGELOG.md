@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added: an exception to the license, for programs
+
+BasicForth is under the GPL, version 2 only, as before. The new file
+`LICENSE-EXCEPTION` lets a program written in BasicForth be distributed with
+it, or as one executable with it, under any license its author chooses.
+Changes to BasicForth itself stay under the GPL. `license` says so.
+
 ### Changed: `require` loads a file in decimal
 
 `require` and `required` set BASE to decimal while the file loads, and put
