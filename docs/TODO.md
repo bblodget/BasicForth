@@ -3914,11 +3914,11 @@ docs/Graphics.md for the API.
 
 ## Future / Usability
 
-- [x] **Intel syntax from the disassembler — DONE 2027-01-01** as a word of its own,
-  `dis-intel`. See `docs/Disassembler.md`, "Intel syntax".
+- [x] **Intel syntax from the disassembler — DONE 2027-01-01.** `dis` shows it, and
+  `dis-att` AT&T. See `docs/Disassembler.md`, "Intel and AT&T syntax".
 
 - [ ] **`dis` looks at one number in a line. FOUND 2027-01-01, low priority.** Where an
-  address is stored in the data stack at an offset (`buf 5 6 f`: `movq $0x587cb10,0x8(%r15)`)
+  address is stored in the data stack at an offset (`buf 5 6 f`: `mov QWORD PTR [r15+0x8],0x587cb10`)
   the number it looks at is the offset, so `buf` is not named. 80 or so lines of the
   libraries have that. It could try each number in the line.
 

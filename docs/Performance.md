@@ -53,14 +53,14 @@ keeps its counter in memory. Both facts come straight out of the compiled code.
     dis b1
 
     b1: 35 bytes at 0046A860 (dictionary)
-      46a860:  55                             push   %rbp             \ save the registers
-      46a861:  53                             push   %rbx             \  of a loop around it
-      46a862:  48 bd 00 ca 9a 3b 00 00 00 80  movabs $0x800000003b9aca00,%rbp  \ and load them
-      46a86c:  48 bb 00 36 65 c4 ff ff ff 7f  movabs $0x7fffffffc4653600,%rbx
-      46a876:  48 83 c3 01                    add    $0x1,%rbx         \ LOOP: index+1
-      46a87a:  0f 81 f6 ff ff ff              jno    0x46a876          \  round again
-      46a880:  5b                             pop    %rbx              \ put them back
-      46a881:  5d                             pop    %rbp
+      46a860:  55                             push   rbp                     \ save the registers
+      46a861:  53                             push   rbx                     \  of a loop around it
+      46a862:  48 bd 00 ca 9a 3b 00 00 00 80  movabs rbp,0x800000003b9aca00  \ and load them
+      46a86c:  48 bb 00 36 65 c4 ff ff ff 7f  movabs rbx,0x7fffffffc4653600
+      46a876:  48 83 c3 01                    add    rbx,0x1                 \ LOOP: index+1
+      46a87a:  0f 81 f6 ff ff ff              jno    0x46a876                \  round again
+      46a880:  5b                             pop    rbx                     \ put them back
+      46a881:  5d                             pop    rbp
       46a882:  c3                             ret
 
 The two bounds are built straight into instructions and run once, at entry.
@@ -82,8 +82,8 @@ Now put one word in the body:
     dis b2
 
       ...
-      46a920:  49 83 c6 01        add    $0x1,%r14     \ 1+     <-- new
-      46a924:  48 83 c3 01        add    $0x1,%rbx
+      46a920:  49 83 c6 01        add    r14,0x1  \ 1+     <-- new
+      46a924:  48 83 c3 01        add    rbx,0x1
       46a928:  0f 81 f2 ff ff ff  jno    0x46a920
       ...
 
@@ -125,9 +125,9 @@ Same count, different loop structure:
     : b3 0 begin 1+ dup 1000000000 = until . ;
     dis b3
 
-      46bf6d:  49 8b 07              mov    (%r15),%rax
-      46bf70:  49 83 c6 01           add    $0x1,%r14
-      46bf74:  49 81 fe 00 ca 9a 3b  cmp    $0x3b9aca00,%r14
+      46bf6d:  49 8b 07              mov    rax,QWORD PTR [r15]
+      46bf70:  49 83 c6 01           add    r14,0x1
+      46bf74:  49 81 fe 00 ca 9a 3b  cmp    r14,0x3b9aca00
       46bf7b:  0f 85 ec ff ff ff     jne    0x46bf6d
 
 No calls here either, and nothing goes to memory. The limit is inside the compare, and the `=` and
@@ -156,8 +156,8 @@ all. The two reads compile to the same one load with a different address in it, 
 writes to the same two instructions: one takes `i` from the registers it is in, and the other
 stores it. With the number known as well a write is one instruction:
 
-    : wval  7 to n ;      movq $7, <addr>
-    : wvar  7 v ! ;       movq $7, <addr>
+    : wval  7 to n ;      mov QWORD PTR <addr>,0x7
+    : wvar  7 v ! ;       mov QWORD PTR <addr>,0x7
 
 So choose between them by meaning and not by speed (`help defining-words`).
 

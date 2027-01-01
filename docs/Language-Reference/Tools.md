@@ -139,40 +139,42 @@ the word it targets, each short primitive that was copied in place as it is with
 shows as what it is made of),
 and each address of a variable, a value or a deferred word
 with its name; primitives show their assembly from the binary, bounded
-by symbol. Needs `require disasm.fs` and binutils `objdump` on PATH. See
-docs/Disassembler.md.
+by symbol. Needs `require disasm.fs` and binutils `objdump` on PATH. On x86-64 the
+listing is in Intel syntax, the destination first, and `help x86` explains how to read
+one. See docs/Disassembler.md.
 
     require disasm.fs
     : clip dup 100 > if drop 100 then ;
     : up2 s>d clip s>d clip ;
     dis up2
     \ up2: 38 bytes at 0046A970 (dictionary)
-    \   46a970:  49 8b 07        mov    (%r15),%rax  \ s>d
-    \   46a973:  49 83 ef 08     sub    $0x8,%r15
-    \   46a977:  4d 89 37        mov    %r14,(%r15)
-    \   46a97a:  49 c1 fe 3f     sar    $0x3f,%r14
-    \   46a97e:  e8 cd ff ff ff  call   0x46a950     \ clip
-    \   46a983:  49 8b 07        mov    (%r15),%rax  \ s>d
-    \   46a986:  49 83 ef 08     sub    $0x8,%r15
-    \   46a98a:  4d 89 37        mov    %r14,(%r15)
-    \   46a98d:  49 c1 fe 3f     sar    $0x3f,%r14
-    \   46a991:  e9 ba ff ff ff  jmp    0x46a950     \ clip
+    \   46a970:  49 8b 07        mov    rax,QWORD PTR [r15]  \ s>d
+    \   46a973:  49 83 ef 08     sub    r15,0x8
+    \   46a977:  4d 89 37        mov    QWORD PTR [r15],r14
+    \   46a97a:  49 c1 fe 3f     sar    r14,0x3f
+    \   46a97e:  e8 cd ff ff ff  call   0x46a950             \ clip
+    \   46a983:  49 8b 07        mov    rax,QWORD PTR [r15]  \ s>d
+    \   46a986:  49 83 ef 08     sub    r15,0x8
+    \   46a98a:  4d 89 37        mov    QWORD PTR [r15],r14
+    \   46a98d:  49 c1 fe 3f     sar    r14,0x3f
+    \   46a991:  e9 ba ff ff ff  jmp    0x46a950             \ clip
 
-## dis-intel ( "name" -- )
-The listing of `dis` in Intel syntax, on x86-64: the destination comes first, and
-there is no `%` or `$`. The names on the right are the same. `help x86-order` has
-more about the two. Needs `require disasm.fs`, like `dis`.
+## dis-att ( "name" -- )
+The listing of `dis` in AT&T syntax, on x86-64: the one the assembly source of
+BasicForth is written in, for comparing the two. The destination comes last, a
+register has a `%` in front and a number a `$`. The names on the right are the
+same. `help x86-att` has more. Needs `require disasm.fs`, like `dis`.
 
     require disasm.fs
     : area ( w h -- n )  * ;
-    dis-intel area
+    dis-att area
     \ area: 13 bytes at 0048AD30 (dictionary)
-    \   48ad30:  49 8b 47 08     mov    rax,QWORD PTR [r15+0x8]
-    \   48ad34:  4d 0f af 37     imul   r14,QWORD PTR [r15]
-    \   48ad38:  49 83 c7 08     add    r15,0x8
+    \   48ad30:  49 8b 47 08     mov    0x8(%r15),%rax
+    \   48ad34:  4d 0f af 37     imul   (%r15),%r14
+    \   48ad38:  49 83 c7 08     add    $0x8,%r15
     \   48ad3c:  c3              ret
 
-On ARM64 there is one syntax, which `dis` shows, and `dis-intel` only says so.
+On ARM64 there is one syntax, which `dis` shows, and `dis-att` only says so.
 
 ## time ( "name" -- )
 The benchmarking front door: run `<name>` and print how long it took, as

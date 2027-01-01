@@ -28,9 +28,9 @@ At a glance:
                        the prologue and epilogue of a definition
 
 **Destination first**, then the sources: `add x19, x19, #8` is
-`x19 = x19 + 8`. Note this is the opposite of x86's AT&T syntax, where the
-destination comes last — the single easiest thing to trip over when reading
-both. See `help x86-order`.
+`x19 = x19 + 8`. On x86-64 `dis` shows the same order, but the x86 assembly
+source of BasicForth is in AT&T syntax, where the destination comes last — the
+single easiest thing to trip over when reading both. See `help x86-att`.
 
 The sections — each of these is `help <topic>`:
 
@@ -174,7 +174,7 @@ The top of the data stack is in a register, `X20`. The rest is a plain array of 
 cells that grows **downward**, with `X19` pointing at the second item. A word that only
 changes the top works in `X20` and has nothing to store.
 
-**Square brackets mean "the memory at"**, the way parentheses do in AT&T —
+**Square brackets mean "the memory at"**, as they do in an x86 listing —
 `X19` is the address, `[X19]` is what is stored there. Unlike x86 there is
 no exception to learn: brackets appear only on `LDR`/`STR` and their kin,
 because arithmetic here never touches memory. To get an address without

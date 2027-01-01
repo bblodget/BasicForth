@@ -39,7 +39,7 @@ The banner tells you where the code lives (an address in the
 listing, one machine instruction to a line. It is a short one.
 
 On x86-64 it is normally two instructions that do the work and a `ret`. The first only sees
-that there is a number on the stack. The second is `imul %r14,%r14`: the top number, times
+that there is a number on the stack. The second is `imul r14,r14`: the top number, times
 itself. On ARM64 it is the same two, and the second is `mul x20, x20, x20`. There is a `nop`
 before and after them: in a longer word an `stp` and an `ldp` there save the return address
 and restore it.
@@ -78,10 +78,10 @@ This time the banner says *primitive*: `dup` isn't compiled Forth, it's
 hand-written assembly living in the BasicForth binary itself, under the
 symbol `forth_dup`. Three instructions on x86-64: see that there is something to copy,
 grow the stack, store it. Two on ARM64, which grows the stack and stores in one. Then a `ret`.
-The register there (`%r15` on x86-64,
+The register there (`r15` on x86-64,
 `x19` on ARM64) is the **data stack pointer** — the stack your numbers
 live on is just memory it points at. All but the top one: that number has a register of
-its own, `%r14` or `x20`, and the work gets done there. The memory starts with the number
+its own, `r14` or `x20`, and the work gets done there. The memory starts with the number
 under it. `next`.
 
 ## A short word of your own
@@ -234,7 +234,7 @@ for when you type its name. A constant's number and a `value`'s contents are
 reached the same way, with no call.
 
 There is normally no call to `+!` either. The 1 and the address were both held
-back when `+!` came along, so on x86-64 the whole of `bump` is one `addq` and a
+back when `+!` came along, so on x86-64 the whole of `bump` is one `add` and a
 `ret`. ARM64 cannot add to memory directly: it loads the cell, adds 1 and
 stores it back. `next`.
 

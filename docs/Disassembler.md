@@ -10,26 +10,26 @@ on-demand Linux dev module:
  ok
 > dis sq
 sq: 8 bytes at 0046BBE0 (dictionary)
-  46bbe0:  49 8b 07     mov    (%r15),%rax
-  46bbe3:  4d 0f af f6  imul   %r14,%r14
+  46bbe0:  49 8b 07     mov    rax,QWORD PTR [r15]
+  46bbe3:  4d 0f af f6  imul   r14,r14
   46bbe7:  c3           ret
 > : cube dup sq * ;
  ok
 > dis cube
 cube: 15 bytes at 0046BBF0 (dictionary)
-  46bbf0:  49 8b 07     mov    (%r15),%rax
-  46bbf3:  49 8b f6     mov    %r14,%rsi
-  46bbf6:  48 0f af f6  imul   %rsi,%rsi
-  46bbfa:  4c 0f af f6  imul   %rsi,%r14
+  46bbf0:  49 8b 07     mov    rax,QWORD PTR [r15]
+  46bbf3:  49 8b f6     mov    rsi,r14
+  46bbf6:  48 0f af f6  imul   rsi,rsi
+  46bbfa:  4c 0f af f6  imul   r14,rsi
   46bbfe:  c3           ret
 > dis dup
 dup: primitive at 00401B40 (in the binary)
 0000000000401b40 <forth_dup>:
-  401b40:  49 8b 07         mov    (%r15),%rax
-  401b43:  49 83 ef 08      sub    $0x8,%r15
-  401b47:  4d 89 37         mov    %r14,(%r15)
+  401b40:  49 8b 07         mov    rax,QWORD PTR [r15]
+  401b43:  49 83 ef 08      sub    r15,0x8
+  401b47:  4d 89 37         mov    QWORD PTR [r15],r14
   401b4a:  c3               ret
-  401b4b:  0f 1f 44 00 00   nopl   0x0(%rax,%rax,1)
+  401b4b:  0f 1f 44 00 00   nop    DWORD PTR [rax+rax*1+0x0]
 ```
 
 (The `nopl` after the `ret` is never run. It fills up to the next primitive, which
@@ -64,20 +64,22 @@ which (the `CodeLen` field — see docs/Defining_Words.md):
   symbol table bounds the listing (`dis` stops at the next symbol header),
   and objdump labels call targets and globals by name for free.
 
-## Intel syntax
+## Intel and AT&T syntax
 
-`dis` shows AT&T syntax on x86-64, which is what `objdump` prints by itself and what
-`core.s` is written in. `dis-intel` adds `-M intel` to the same commands. Each of the
-two sets `(d-intel)`, so neither depends on which was used last.
+On x86-64 `dis` adds `-M intel` to the `objdump` commands. Intel syntax is the one in the
+processor manuals, and it has the destination first, as ARM64 does. `dis-att` leaves the
+option out, and `objdump` then prints AT&T syntax, which is what `core.s` is written in.
+Each of the two sets `(d-intel)`, so neither depends on which was used last. ARM64 has
+one syntax: `dis` shows it, and `dis-att` only says so.
 
 Most of the names come from the bytes of the code, and those do not change. Two things
 are read from the text of the line, and allow for the syntax:
 
-- **Which number is the address.** `(d-find-0x)` takes the last one in a line of AT&T.
-  Intel syntax has the operands the other way around, so it takes the first, but for the
-  address objdump adds in a comment, `# 0x`, which is last in both.
-- **Whether a number is data.** AT&T has a `$` in front of it. In Intel syntax it is a
-  second operand, after a comma, or what `push` has.
+- **Which number is the address.** In Intel syntax `(d-find-0x)` takes the first one in
+  the line, and in AT&T and on ARM64 the last. An address objdump adds in a comment,
+  `# 0x`, is last in each, and is the one to take.
+- **Whether a number is data.** In Intel syntax it is a second operand, after a comma, or
+  what `push` has. AT&T has a `$` in front of it.
 
 ## Annotation — the STC payoff
 
@@ -103,14 +105,14 @@ probe and without (see "Probes Left Out" there), and takes the longest that matc
  ok
 > dis names
 names: 27 bytes at 0046A9A0 (dictionary)
-  46a9a0:  49 8b 07     mov    (%r15),%rax  \ s>d
-  46a9a3:  49 83 ef 08  sub    $0x8,%r15
-  46a9a7:  4d 89 37     mov    %r14,(%r15)
-  46a9aa:  49 c1 fe 3f  sar    $0x3f,%r14
-  46a9ae:  4c 89 f0     mov    %r14,%rax    \ um*
-  46a9b1:  49 f7 27     mulq   (%r15)
-  46a9b4:  49 89 07     mov    %rax,(%r15)
-  46a9b7:  49 89 d6     mov    %rdx,%r14
+  46a9a0:  49 8b 07     mov    rax,QWORD PTR [r15]  \ s>d
+  46a9a3:  49 83 ef 08  sub    r15,0x8
+  46a9a7:  4d 89 37     mov    QWORD PTR [r15],r14
+  46a9aa:  49 c1 fe 3f  sar    r14,0x3f
+  46a9ae:  4c 89 f0     mov    rax,r14              \ um*
+  46a9b1:  49 f7 27     mul    QWORD PTR [r15]
+  46a9b4:  49 89 07     mov    QWORD PTR [r15],rax
+  46a9b7:  49 89 d6     mov    r14,rdx
   46a9ba:  c3           ret
 ```
 
@@ -141,7 +143,7 @@ Some things follow from the way names are found:
   address in a register, the name is beside the `add` in front of the loop, and the loads and stores in
   it that use the register have none.
 
-In this loop `i @` loads into a register that is free, and what is added to is in `%r14` all
+In this loop `i @` loads into a register that is free, and what is added to is in `r14` all
 along. The last two are `8 +loop`:
 
 ```
@@ -150,9 +152,9 @@ along. The last two are `8 +loop`:
 > dis total
 total: 75 bytes at 0046A940 (dictionary)
   ...
-  46a977:  48 8b 34 2b        mov    (%rbx,%rbp,1),%rsi  \ i @
-  46a97b:  4c 03 f6           add    %rsi,%r14
-  46a97e:  48 83 c3 08        add    $0x8,%rbx
+  46a977:  48 8b 34 2b        mov    rsi,QWORD PTR [rbx+rbp*1]  \ i @
+  46a97b:  4c 03 f6           add    r14,rsi
+  46a97e:  48 83 c3 08        add    rbx,0x8
   46a982:  0f 81 ef ff ff ff  jno    0x46a977
   ...
 ```
@@ -176,11 +178,11 @@ With an array the load has its address as well, and the index is added up first:
 > dis sum
 sum: 63 bytes at 0046A8B0 (dictionary)
   ...
-  46a8d3:  48 8d 04 2b           lea    (%rbx,%rbp,1),%rax  \ i
-  46a8d7:  48 8b 34 c5 10 cb 85  mov    0x585cb10(,%rax,8),%rsi  \ i cells arr + @
+  46a8d3:  48 8d 04 2b           lea    rax,[rbx+rbp*1]                  \ i
+  46a8d7:  48 8b 34 c5 10 cb 85  mov    rsi,QWORD PTR [rax*8+0x585cb10]  \ i cells arr + @
   46a8de:  05
-  46a8df:  4c 03 f6              add    %rsi,%r14
-  46a8e2:  48 83 c3 01           add    $0x1,%rbx
+  46a8df:  4c 03 f6              add    r14,rsi
+  46a8e2:  48 83 c3 01           add    rbx,0x1
   46a8e6:  0f 81 e7 ff ff ff     jno    0x46a8d3
   ...
 ```
@@ -205,9 +207,9 @@ its body, and shows no `\ does> of`:
  ok
 > dis low
 low: 14 bytes at 0046BD40 (dictionary)
-  46bd40:  48 8b 35 b9 10 3f 05  mov    0x53f10b9(%rip),%rsi        # 0x585ce00  \ &lo
-  46bd47:  49 8b 07              mov    (%r15),%rax
-  46bd4a:  4c 23 f6              and    %rsi,%r14
+  46bd40:  48 8b 35 b9 10 3f 05  mov    rsi,QWORD PTR [rip+0x53f10b9]        # 0x585ce00  \ &lo
+  46bd47:  49 8b 07              mov    rax,QWORD PTR [r15]
+  46bd4a:  4c 23 f6              and    r14,rsi
   46bd4d:  c3                    ret
 ```
 
@@ -228,10 +230,10 @@ prints those after the code, as what they are:
  ok
 > dis answer
 answer: 20 bytes at 0045D328 (dictionary)
-  45d328:  49 83 ef 08             sub    $0x8,%r15
-  45d32c:  4d 89 37                mov    %r14,(%r15)
-  45d32f:  4c 8b 35 5a f4 3e 05    mov    0x53ef45a(%rip),%r14        # 0x584c790
-  45d336:  ff 25 5c f4 3e 05       jmp    *0x53ef45c(%rip)        # 0x584c798
+  45d328:  49 83 ef 08             sub    r15,0x8
+  45d32c:  4d 89 37                mov    QWORD PTR [r15],r14
+  45d32f:  4c 8b 35 5a f4 3e 05    mov    r14,QWORD PTR [rip+0x53ef45a]        # 0x584c790
+  45d336:  ff 25 5c f4 3e 05       jmp    QWORD PTR [rip+0x53ef45c]        # 0x584c798
   584c790:  2a 00 00 00 00 00 00 00  \ pushes: 42
   584c798:  50 53 40 00 00 00 00 00  \ then: return
 ```
@@ -263,12 +265,12 @@ word that owns the address:
  ok
 > dis t
 t: 32 bytes at 0046BDC0 (dictionary)
-  46bdc0:  48 8b 35 51 10 3f 05  mov    0x53f1051(%rip),%rsi        # 0x585ce18  \ hits
-  46bdc7:  49 83 ef 10           sub    $0x10,%r15
-  46bdcb:  4d 89 77 08           mov    %r14,0x8(%r15)
-  46bdcf:  49 89 37              mov    %rsi,(%r15)
-  46bdd2:  4c 8b 35 47 10 3f 05  mov    0x53f1047(%rip),%r14        # 0x585ce20  \ lives
-  46bdd9:  ff 15 51 10 3f 05     call   *0x53f1051(%rip)        # 0x585ce30  \ brain
+  46bdc0:  48 8b 35 51 10 3f 05  mov    rsi,QWORD PTR [rip+0x53f1051]        # 0x585ce18  \ hits
+  46bdc7:  49 83 ef 10           sub    r15,0x10
+  46bdcb:  4d 89 77 08           mov    QWORD PTR [r15+0x8],r14
+  46bdcf:  49 89 37              mov    QWORD PTR [r15],rsi
+  46bdd2:  4c 8b 35 47 10 3f 05  mov    r14,QWORD PTR [rip+0x53f1047]        # 0x585ce20  \ lives
+  46bdd9:  ff 15 51 10 3f 05     call   QWORD PTR [rip+0x53f1051]        # 0x585ce30  \ brain
   46bddf:  c3                    ret
 ```
 
@@ -299,15 +301,15 @@ place that needs them.)
  ok
 > dis t
 t: 45 bytes at 0046BE20 (dictionary)
-  46be20:  49 8b 07              mov    (%r15),%rax
-  46be23:  48 8b 35 26 10 3f 05  mov    0x53f1026(%rip),%rsi        # 0x585ce50  \ v
-  46be2a:  48 c7 05 1b 10 3f 05  movq   $0x5,0x53f101b(%rip)        # 0x585ce50  \ v
+  46be20:  49 8b 07              mov    rax,QWORD PTR [r15]
+  46be23:  48 8b 35 26 10 3f 05  mov    rsi,QWORD PTR [rip+0x53f1026]        # 0x585ce50  \ v
+  46be2a:  48 c7 05 1b 10 3f 05  mov    QWORD PTR [rip+0x53f101b],0x5        # 0x585ce50  \ v
   46be31:  05 00 00 00
-  46be35:  49 83 ef 10           sub    $0x10,%r15
-  46be39:  49 8d 46 04           lea    0x4(%r14),%rax
-  46be3d:  49 89 47 08           mov    %rax,0x8(%r15)
-  46be41:  49 89 37              mov    %rsi,(%r15)
-  46be44:  44 0f b6 35 2c 10 3f  movzbl 0x53f102c(%rip),%r14d        # 0x585ce78  \ buf + 16
+  46be35:  49 83 ef 10           sub    r15,0x10
+  46be39:  49 8d 46 04           lea    rax,[r14+0x4]
+  46be3d:  49 89 47 08           mov    QWORD PTR [r15+0x8],rax
+  46be41:  49 89 37              mov    QWORD PTR [r15],rsi
+  46be44:  44 0f b6 35 2c 10 3f  movzx  r14d,BYTE PTR [rip+0x53f102c]        # 0x585ce78  \ buf + 16
   46be4b:  05
   46be4c:  c3                    ret
 ```
@@ -321,17 +323,17 @@ taken when the answer is false:
  ok
 > dis t
 t: 49 bytes at 0046BE50 (dictionary)
-  46be50:  49 83 fe 05        cmp    $0x5,%r14
-  46be54:  4d 8b 37           mov    (%r15),%r14
-  46be57:  4d 8d 7f 08        lea    0x8(%r15),%r15
+  46be50:  49 83 fe 05        cmp    r14,0x5
+  46be54:  4d 8b 37           mov    r14,QWORD PTR [r15]
+  46be57:  4d 8d 7f 08        lea    r15,[r15+0x8]
   46be5b:  0f 8d 12 00 00 00  jge    0x46be73
-  46be61:  49 83 ef 08        sub    $0x8,%r15
-  46be65:  4d 89 37           mov    %r14,(%r15)
-  46be68:  41 be 01 00 00 00  mov    $0x1,%r14d
+  46be61:  49 83 ef 08        sub    r15,0x8
+  46be65:  4d 89 37           mov    QWORD PTR [r15],r14
+  46be68:  41 be 01 00 00 00  mov    r14d,0x1
   46be6e:  e9 0d 00 00 00     jmp    0x46be80
-  46be73:  49 83 ef 08        sub    $0x8,%r15
-  46be77:  4d 89 37           mov    %r14,(%r15)
-  46be7a:  41 be 02 00 00 00  mov    $0x2,%r14d
+  46be73:  49 83 ef 08        sub    r15,0x8
+  46be77:  4d 89 37           mov    QWORD PTR [r15],r14
+  46be7a:  41 be 02 00 00 00  mov    r14d,0x2
   46be80:  c3                 ret
 ```
 
@@ -378,11 +380,11 @@ number that is an address in the string space has the text beside it:
  ok
 > dis hi
 hi: 26 bytes at 0046BE90 (dictionary)
-  46be90:  49 83 ef 10           sub    $0x10,%r15
-  46be94:  4d 89 77 08           mov    %r14,0x8(%r15)
-  46be98:  49 c7 07 40 1f 45 04  movq   $0x4451f40,(%r15)  \ s" hello"
-  46be9f:  41 be 05 00 00 00     mov    $0x5,%r14d
-  46bea5:  e9 96 c6 f9 ff        jmp    0x408540  \ type
+  46be90:  49 83 ef 10           sub    r15,0x10
+  46be94:  4d 89 77 08           mov    QWORD PTR [r15+0x8],r14
+  46be98:  49 c7 07 40 1f 45 04  mov    QWORD PTR [r15],0x4451f40  \ s" hello"
+  46be9f:  41 be 05 00 00 00     mov    r14d,0x5
+  46bea5:  e9 96 c6 f9 ff        jmp    0x408540                  \ type
 ```
 
 On ARM64 the address is built by a `mov` and a `movk`, and the text is beside
