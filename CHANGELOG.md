@@ -19,6 +19,11 @@ written in that, and `help x86-att` explains it.
 It stopped with `stack underflow` in v0.32.2, since `cr` is the first word in the code
 region and `dis` looked at what was in front of it. No other word was affected.
 
+### Fixed: building SDL3 on Ubuntu 24.04
+
+`help sdl3-source` left out the development packages SDL needs, and its `cmake` step
+stopped without them. They are in the first command now.
+
 ## v0.32.2 — 2026-12-31
 
 ### Fixed: BasicForth starts on a Raspberry Pi 5
