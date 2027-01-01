@@ -76,6 +76,10 @@ and project phases.
 
 ## Status
 
+**v0.32.2** — **BasicForth starts on a Raspberry Pi 5.** It stopped with
+`fatal: guard page setup failed` on a system whose memory pages are larger
+than 4 KB. The data stack now holds 8192 items, where it was 1024.
+
 **v0.32.1** — **A lesson on the optimizations, and a switch for them.**
 `tutorial Optimizing` shows what a sum of numbers, a stack word, a short word
 or a local costs, and what makes a loop slow. `false optimize` compiles the
@@ -125,7 +129,7 @@ constants, variables and comparisons compile into the word that uses
 them, short words are copied in place, and tail recursion does not use
 the return stack. `dis` shows the code, and `BASICFORTH_OPTIMIZE=0`
 turns the optimizations off for the whole system (`help unoptimized`).
-242 unit tests, 5399 integration tests, 166 PTY tests, 36 lesson replays and
+242 unit tests, 5401 integration tests, 166 PTY tests, 36 lesson replays and
 822 lines of the standard's core tests.
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 

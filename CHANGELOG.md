@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.32.2 — 2026-12-31
 
 ### Fixed: BasicForth starts on a Raspberry Pi 5
 
