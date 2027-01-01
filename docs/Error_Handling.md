@@ -7,22 +7,29 @@ program — the user always gets an error message and a clean prompt.
 
 ## Guard Pages (Stack Underflow/Overflow)
 
-The data stack is bracketed by two **guard pages** — 4096-byte memory
-regions marked `PROT_NONE` via `mprotect` at startup.  Any read or write
-to a guard page triggers a hardware page fault (SIGSEGV), which our
-signal handler catches and recovers from.
+The data stack is bracketed by two **guard pages** — 64 KB memory
+regions (`GUARD_SIZE` in `src/config.inc`) marked `PROT_NONE` via
+`mprotect` at startup.  Any read or write to a guard page triggers a
+hardware page fault (SIGSEGV), which our signal handler catches and
+recovers from.
 
 ### Memory Layout
 
 ```
-  guard_page_underflow   4096 bytes  PROT_NONE
+  guard_page_underflow   65536 bytes  PROT_NONE
   ──────────────────────────────────────────────
-  data_stack_top (sp0)   page-aligned             ← DSP starts here (empty)
-  data_stack             8192 bytes  PROT_READ|PROT_WRITE (1024 cells)
-  data_stack_bottom      page-aligned
+  data_stack_top (sp0)   64 KB aligned            ← DSP starts here (empty)
+  data_stack             65536 bytes  PROT_READ|PROT_WRITE (8192 cells)
+  data_stack_bottom      64 KB aligned
   ──────────────────────────────────────────────
-  guard_page_overflow    4096 bytes  PROT_NONE
+  guard_page_overflow    65536 bytes  PROT_NONE
 ```
+
+The kernel protects whole pages, and refuses an address that does not start
+one. How large a page is depends on the kernel: 4 KB on x86-64, and 4, 16 or
+64 KB on ARM64. A Raspberry Pi 5 normally has 16 KB (`getconf PAGESIZE` shows
+it). So both ends of a guard are a multiple of 64 KB, and the size of a stack
+is too, on every machine alike. It costs address space, not memory.
 
 Stack grows downward.  The top item is in a register (X20 on ARM64, R14 on
 x86-64) and DSP points to the second (or equals sp0 when the stack is empty).
@@ -31,7 +38,7 @@ x86-64) and DSP points to the second (or equals sp0 when the stack is empty).
   page.  Example: `.` on an empty stack reads `[DSP]` which is in the
   guard page.
 - **Overflow**: pushing past the bottom of the stack touches the overflow
-  guard page.  Example: a DUP loop that exceeds 1024 cells.
+  guard page.  Example: a DUP loop that exceeds 8192 cells.
 
 ### Zero Runtime Cost
 
@@ -44,9 +51,9 @@ the check happens in hardware, at the speed of every other memory access.
 
 At startup, `platform_init_guard_pages` does five things:
 
-1. `mprotect(guard_page_underflow, 4096, PROT_NONE)` — make the underflow
+1. `mprotect(guard_page_underflow, GUARD_SIZE, PROT_NONE)` — make the underflow
    page inaccessible
-2. `mprotect(guard_page_overflow, 4096, PROT_NONE)` — make the overflow
+2. `mprotect(guard_page_overflow, GUARD_SIZE, PROT_NONE)` — make the overflow
    page inaccessible
 3. `mprotect(code_base, code_limit - code_base, PROT_READ|PROT_WRITE|PROT_EXEC)`
    — make the code region executable, and only that region
@@ -365,8 +372,8 @@ it goes through `throw`, so a program can catch it.
   behavior may differ from real hardware in edge cases. qemu-user 6.2 lets data be
   executed. Without `-R` its own memory can turn up at address 0; the Makefile
   passes it.
-- **The underflow guard page is 4096 bytes** (512 cells).  A single word
-  cannot underflow by more than 512 cells without going past the guard
+- **The underflow guard page is 64 KB** (8192 cells).  A single word
+  cannot underflow by more than 8192 cells without going past the guard
   page.  What it reaches there may be memory in use, or `invalid memory address`.
 - **A bad address that is mapped is no fault.** A store through a wrong pointer
   into memory the process owns goes ahead.

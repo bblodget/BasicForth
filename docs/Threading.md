@@ -222,8 +222,9 @@ channel the prompt-peek drains; a control loop receiving setpoints).
   sound work paid this cost in advance. No change needed.
 - **Locals** have their frames on the return stack, so a worker has its own.
 - **Stack sizing**: the data stack is the same size in every thread,
-  `DATA_STACK_SIZE` (8 KB), and a worker's return stack is `THREAD_RSTACK_SIZE`
-  (80 KB). Both are in `src/config.inc`.
+  `DATA_STACK_SIZE` (64 KB), and a worker's return stack is `THREAD_RSTACK_SIZE`
+  (128 KB). Both are in `src/config.inc`, and a multiple of `GUARD_SIZE`, the size
+  of a fence.
 
 ## Sequencing
 

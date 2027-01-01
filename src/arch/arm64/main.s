@@ -195,7 +195,8 @@ _start:
 .Lno_startup_dir:
 
     // Initialize engine registers
-    ADR X19, data_stack_top  // DSP = sp0 (empty stack)
+    ADRP X19, data_stack_top        // DSP = sp0 (empty stack)
+    ADD X19, X19, :lo12:data_stack_top
     TLS_ADDR X9, sp0
     STR X19, [X9]  // save initial DSP for .S / guards
     MOV X20, XZR                    // no top item: any value will do

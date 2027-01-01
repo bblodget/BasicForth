@@ -9948,17 +9948,32 @@ thr_out=$(thr_run "require threads.fs
 variable h  variable go1  : w begin go1 @ until ;
 ' w thread drop h !
 h @ (t>g0) c@
-h @ (t>g0) 4095 + c@
+h @ (t>g0) (t-guard) 1- + c@
 h @ (t>g1) c@
-h @ (t>g1) 4095 + c@
+h @ (t>g1) (t-guard) 1- + c@
 h @ (t>g2) c@
-h @ (t>g2) 4095 + c@
+h @ (t>g2) (t-guard) 1- + c@
 h @ (t>dlow) c@ h @ (t>dtop) 1- c@ h @ (t>rlow) c@ h @ (t>rtop) 1- c@ 2drop 2drop
 h @ (t>dtop) h @ (t>dlow) - . h @ (t>rtop) h @ (t>rlow) - .
 h @ (t>ctx) @ ' w = . 1 go1 ! h @ join . ." | sed '/^> /d; s/ *ok$//' | tr -s ' \n' ' ')
 thr_bad="invalid memory address "
 hw_check "a worker's stacks have a fence at each end, and the context is behind the last" \
-    "=$thr_out"  "=$thr_bad$thr_bad$thr_bad$thr_bad$thr_bad${thr_bad}8192 81920 -1 0 0"
+    "=$thr_out"  "=$thr_bad$thr_bad$thr_bad$thr_bad$thr_bad${thr_bad}65536 131072 -1 0 0"
+
+# The kernel protects whole pages, and refuses an address that does not start one. A page is
+# 4 KB on the machines this usually runs on, 16 KB on a Raspberry Pi 5 and up to 64 KB, so what
+# is wrong there does not show here. The numbers do: both ends of every guard are a multiple of
+# 64 KB, on the REPL's stack (the symbols of the binary) and in a worker's block.
+gp_ends=$(readelf -sW "${FORTH##* }" 2>/dev/null | awk '
+    $8 ~ /^(guard_page_overflow|data_stack_bottom|data_stack_top|guard_page_underflow)$/ {
+        n++; if ($2 !~ /0000$/) bad = bad " " $8 " " $2 }
+    END { print n bad }')
+hw_check "the guards of the data stack start and end on a page, also where one is 64 KB" "[$gp_ends]"  "[4]"
+thr_check "...and those of a worker" 'require threads.fs
+variable go1  : w begin go1 @ until ;  : 64k? 65535 and 0= . ;
+: ends ( t -- )  dup (t>g0) 64k? dup (t>dlow) 64k? dup (t>g1) 64k? dup (t>rlow) 64k? dup (t>g2) 64k? (t>ctx) 64k? ;
+: go ['"'"'] w thread drop dup ends 1 go1 ! join 2drop ; go' \
+"-1 -1 -1 -1 -1 -1"
 
 # --- words there are none of ---
 # What a stack for locals beside the return stack would need. (lframe,) is what {: uses.
@@ -13396,7 +13411,7 @@ for ck_arch in x86 arm64; do
     ck_out=$(python3 "$REPO_ROOT/tests/check_called_primitives.py" \
         "$REPO_ROOT/src/arch/$ck_arch/core.s" 2>&1); ck_status=$?
     hw_check "$ck_arch: the primitives that have to be called are marked, and no others" \
-        "$ck_status $ck_out"  "0 260 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
+        "$ck_status $ck_out"  "0 261 primitives, 8 have to be called: 2>r 2r> 2r@ >r execute lit r> r@"
 done
 
 # =========================================================================
@@ -14880,10 +14895,10 @@ depth . v @ .'  "stack underflow 0 3"
 stx "pick of the deepest"     ': many 0 do i loop ; : sum + + + + + + + ;
 (optimize) @ 0 (optimize) ! : a 4095 pick 5 6 7 8 9 10 11 sum ; : b drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
 (optimize) ! : c 4095 pick 5 6 7 8 9 10 11 sum ; : d drop drop 3900 pick 5 6 7 8 9 10 11 sum ;
-variable s 900 many a s ! c s @ = . b s ! 5 5 d s @ = . depth .'  "-1 -1 898"
+variable s 4200 many a s ! c s @ = . b s ! 5 5 d s @ = . depth .'  "-1 -1 4198"
 stx "...with two items taken off in front of it"  ': many 0 do i loop ;
 (optimize) @ 0 (optimize) ! : a drop drop 4095 pick ; (optimize) ! : b drop drop 4095 pick ;
-variable s 900 many a s ! 5 5 b s @ = . depth .'  "-1 898"
+variable s 4200 many a s ! 5 5 b s @ = . depth .'  "-1 4198"
 stx "a flag that is on the stack as well"  ': t over rot if . . else 10 + . . then ; 0 5 t 3 1 t depth .'  "10 5 3 1 0"
 stx "pick behind a load, and both of them bad"  ': t 0 @ 3 pick ; 1 t'  "invalid memory address"
 stx "pick of an item that is worked out"  ': t + dup 1+ 1 pick over 2 pick * ; 3 4 t . . . . depth .'  "64 7 8 7 0"
@@ -17231,78 +17246,78 @@ ds "data stack: a pick or a roll one too deep" \
 .s 7 8 2 roll
 .s' \
     'stack underflow <0> stack underflow <0>'
-# There is room for 1024 items. 1023 and one more are all right, and 1024 and one
+# There is room for 8192 items. 8191 and one more are all right, and 8192 and one
 # more are not.
 ds "data stack: one more than there is room for: 5" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 5 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 5 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: 300000" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 300000 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 300000 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: dup" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full dup 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full dup 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: over" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full over 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full over 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: depth" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full depth 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full depth 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: (cur-src)" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full (cur-src) 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full (cur-src) 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: b @" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full b @ 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full b @ 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: b" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full b 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full b 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: val" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full val 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full val 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: cre" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full cre 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full cre 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: 2 pick" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 2 pick 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 2 pick 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: 0 pick" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 0 pick 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 0 pick 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: f" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full f 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full f 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: r@" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full >r r@ r@ [ ] r> drop 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full >r r@ r@ [ ] r> drop 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
     'stack overflow 0'
 ds "data stack: one more than there is room for: i" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 1 0 [ ] do i loop 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full 1 0 [ ] do i loop 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
     'stack overflow 0'
 ds "data stack: one more than there is room for: x" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full {: x :} x x 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full {: x :} x x 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: one more than there is room for: tuck" \
-    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full tuck 2drop 2drop ; 1023 t depth . 0 1020 0 ?do + loop drop 1024 t
+    '5 value val variable b create cre 5 , : f 5 ; : full 0 do i loop ; : t full tuck 2drop 2drop ; 8191 t depth . 0 8188 0 ?do + loop drop 8192 t
 depth .' \
-    '1020 stack overflow 0'
+    '8188 stack overflow 0'
 ds "data stack: two more than there is room for: 2dup" \
-    ': full 0 do i loop ; : t full 2dup 2drop 2drop 2drop ; 1022 t depth . 1023 t
+    ': full 0 do i loop ; : t full 2dup 2drop 2drop 2drop ; 1022 t depth . 8191 t
 depth .' \
     '1018 stack overflow 0'
 
@@ -17582,8 +17597,8 @@ mf_twice "a return stack popped too far"  ': t begin r> drop again ;'  't'  "$mf
 mf_twice "a full return stack"            ': t 1 2 begin dup >r again ;'  't'  "$mf_rs"
 mf_twice "recursion with no end"          ': t recurse 1+ ;'           't'  "$mf_rs"
 mf_twice "...by way of evaluate"          'create s 116 c, 32 c, : t s 1 evaluate ;'  't'  "$mf_rs"
-mf_twice "a page that may not be read"    'require threads.fs create b 12288 allot : p b 4095 + -4096 and ; p 4096 (prot-none) drop'  'p @'  "$mf_bad"
-mf_twice "...nor run"                     'require threads.fs create b 12288 allot : p b 4095 + -4096 and ; p 4096 (prot-none) drop'  'p execute'  "$mf_bad"
+mf_twice "a page that may not be read"    'require threads.fs create b 196608 allot : p b 65535 + -65536 and ; p 65536 (prot-none) drop'  'p @'  "$mf_bad"
+mf_twice "...nor run"                     'require threads.fs create b 196608 allot : p b 65535 + -65536 and ; p 65536 (prot-none) drop'  'p execute'  "$mf_bad"
 mf_twice "a C function at 0"              'require ffi.fs'             '0 0 (ccall)'  "$mf_bad"
 # The end of the stack is where the process has it, not where it was here.
 mf_small=$(ulimit -s 512; mf_run ': t 1 2 begin dup >r again ; t

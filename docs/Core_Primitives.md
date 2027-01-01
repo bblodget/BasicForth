@@ -34,9 +34,9 @@ R14 on x86-64, and the others are in a memory region in .bss. The data stack poi
 ```
                     Low addresses
                     ┊
-  guard_page_overflow   4096 bytes   PROT_NONE
+  guard_page_overflow   64 KB        PROT_NONE
   ──────────────────────────────────────────────
-  data_stack_bottom     page-aligned
+  data_stack_bottom     64 KB aligned
                     │
                     │   ... unused space ...
                     │                                 X20 / R14: top item
@@ -47,7 +47,7 @@ R14 on x86-64, and the others are in a memory region in .bss. The data stack poi
                     ├── a spare cell
   data_stack_top ──►
   ──────────────────────────────────────────────
-  guard_page_underflow  4096 bytes   PROT_NONE
+  guard_page_underflow  64 KB        PROT_NONE
                     High addresses
 ```
 
@@ -59,7 +59,7 @@ it. When the stack is empty, DSP equals `sp0` (which points to
 
 ### Guard Pages
 
-The data stack is bracketed by two 4096-byte guard pages marked
+The data stack is bracketed by two 64 KB guard pages marked
 `PROT_NONE` via `mprotect` at startup. Any access to a guard page
 triggers a SIGSEGV, which our signal handler catches and recovers from,
 as it does any other bad address in Forth code.
@@ -79,8 +79,9 @@ item is in a register, reads a cell for this alone: see
 | Parameter       | Value                   | Notes                        |
 |-----------------|-------------------------|------------------------------|
 | CELL            | 8 bytes                 | 64-bit cells, native word    |
-| DATA_STACK_SIZE | 8192                    | 1024 cells; src/config.inc   |
-| Alignment       | page-aligned            | Required for guard pages     |
+| DATA_STACK_SIZE | 65536                   | 8192 cells; src/config.inc   |
+| GUARD_SIZE      | 65536                   | The largest page there is    |
+| Alignment       | GUARD_SIZE              | Required for guard pages     |
 
 ### Register Allocation
 
@@ -435,29 +436,29 @@ ARM64 must save/restore X30 (link register) since BL overwrites it.
 
 ## Data Stack Memory
 
-Allocated in the .bss section with page-aligned guard pages:
+Allocated in the .bss section, by `regions.s`. Both ends of each guard are a multiple
+of `GUARD_SIZE`, so that it is whole pages whatever size the kernel's are:
 
 ```asm
 .bss
-.balign 4096
+.balign GUARD_SIZE
 guard_page_overflow:                # mprotect PROT_NONE at startup
-    .space 4096
-.balign 4096
+    .space GUARD_SIZE
 data_stack_bottom:
-    .space DATA_STACK_SIZE          # 8192 bytes = 1024 cells
+    .space DATA_STACK_SIZE          # 65536 bytes = 8192 cells
 .global data_stack_top
 data_stack_top:                     # DSP starts here (empty stack)
-.balign 4096
 guard_page_underflow:               # mprotect PROT_NONE at startup
-    .space 4096
+    .space GUARD_SIZE
 ```
 
 `data_stack_top` is exported as a global symbol so that main.s can
 initialize the DSP register:
 
 ```asm
-# ARM64:                          # x86-64:
-ADR X19, data_stack_top           lea data_stack_top(%rip), %r15
+# ARM64:                                # x86-64:
+ADRP X19, data_stack_top                lea data_stack_top(%rip), %r15
+ADD X19, X19, :lo12:data_stack_top
 ```
 
 On an empty stack, DSP equals `sp0` and no items exist, in memory or in a register.

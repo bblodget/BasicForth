@@ -58,6 +58,7 @@ LEFT_OUT = {
     "(loc-max)": "a number, asked for once",
     "(dstack-size)": "a number, asked for once",
     "(thread-rsize)": "a number, asked for once",
+    "(guard-size)": "a number, asked for once",
 }
 
 # Any instruction not on its architecture's list is not safe to copy, so a new one
