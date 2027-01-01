@@ -2,10 +2,17 @@
 
 ## Unreleased
 
-### Added: `dis-intel`
+### Changed: `dis` shows Intel syntax on x86-64
 
-`dis-intel <name>` is `dis` in Intel syntax, on x86-64, with the same names beside
-the instructions. `dis` is as it was. Load both with `require disasm.fs`.
+A listing has the destination first, as on ARM64 and in the processor manuals, and no `%`
+or `$`: `mov r14,QWORD PTR [r15]` where it was `mov (%r15),%r14`. The names beside the
+instructions are the same. On ARM64 nothing changes. The x86 guide (`help x86`) and the
+lesson `Machine-Code` show the new listings.
+
+### Added: `dis-att`
+
+`dis-att <name>` shows a word in AT&T syntax, as `dis` did before. The assembly source is
+written in that, and `help x86-att` explains it.
 
 ### Fixed: `dis cr`
 

@@ -9243,7 +9243,7 @@ dis dup" | grep -q 'x20' && dis_arm=1
     hw_check "dis shows the two instructions that a loop goes round" \
         "$(run_forth "$dis_pre
 : e 1000 0 do loop ;
-dis e" | awk '/add +\$0x1,%rbx|adds\tx27, x27, #0x1/ { sub(":", "", $1); at = $1; next }
+dis e" | awk '/add +rbx,0x1$|adds\tx27, x27, #0x1/ { sub(":", "", $1); at = $1; next }
               at { print ($NF == "0x" at && /jno|b\.vc/) ? "round" : $0; exit }')"  "round"
     hw_check "dis does not take an if for a drop" \
         "$(dis_names "if s>d then v")"  '\ s>d \ v '
@@ -9270,7 +9270,7 @@ dis $dis_w" | sed '/^> /d')
         "$(printf '%s\n: w 5 ;\ndis w' "$dis_pre")"  "then: "
     # ...and a plain number is now an immediate: no call, and no cell to split.
     # Asserted as an ABSENCE because the instruction that replaced it differs
-    # per architecture (movq $0x5 against movz #5), and this suite runs on both.
+    # per architecture (mov r14d,0x5 against mov x20, #0x5), and this suite runs on both.
     assert_absent "dis: a number compiles no call to lit" \
         "$(printf '%s\n: five 5 ;\ndis five' "$dis_pre")"  "literal: 5"
     # The text of a string is found by the address the code holds.
@@ -9362,14 +9362,14 @@ dis t" | sed '/^> /d' | grep -E 'bytes at|s" xyz|ret' | wc -l)"  "3"
 dis cr" | sed '/^> /d')
     hw_check "dis lists the first word there is" \
         "=$(grep -P '^ +[0-9a-f]+:\t' <<< "$dis_out" | head -1 | wc -l) $(grep -c 'bytes at' <<< "$dis_out") $(grep -c underflow <<< "$dis_out")="  "=1 1 0="
-    assert_contains "dis-intel without a name" \
-        "$(printf '%s\ndis-intel' "$dis_pre")"  "usage: dis-intel <word>"
+    assert_contains "dis-att without a name" \
+        "$(printf '%s\ndis-att' "$dis_pre")"  "usage: dis-att <word>"
     if [ "$dis_arm" = 1 ]; then
-        hw_check "dis-intel is for x86-64, and takes the name all the same" \
+        hw_check "dis-att is for x86-64, and takes the name all the same" \
             "$(run_forth "$dis_pre
 : t 111 . ;
-dis-intel t
-222 ." | sed '/^> /d' | tr '\n' ' ')"  "dis-intel: for x86-64 only -- use dis  ok 222  ok "
+dis-att t
+222 ." | sed '/^> /d' | tr '\n' ' ')"  "dis-att: for x86-64 only -- use dis  ok 222  ok "
     else
         # Each line has the same address, bytes and note in both, and after that dis has
         # its own syntax again. The notes come from a call, a cell, a place in a body, a
@@ -9384,19 +9384,22 @@ create buf 64 allot variable v 5 value q : f [ ] dup 100 > if drop 100 then ;
 dis t
 dis dup
 dis q")
-        dis_int=$(run_forth "$dis_both
-dis-intel t
-dis-intel dup
-dis-intel q")
-        hw_check "dis-intel has the lines of dis, with the same names" \
-            "$(cmp -s <(dis_note <<< "$dis_out") <(dis_note <<< "$dis_int") && echo same) $(dis_note <<< "$dis_int" | grep -cF '\ s" pushed"')"  "same 1"
-        hw_check "dis-intel shows Intel syntax, for both kinds of word" \
-            "=$(grep -c '[%$]' <<< "$dis_int") $(grep -c 'sub  *r15,0x8' <<< "$dis_int" | sed 's/^[1-9][0-9]*$/some/') $(run_forth "$dis_pre
-dis-intel dup" | grep -c 'mov  *QWORD PTR \[r15\],r14')="  "=0 some 1="
-        hw_check "dis has its own syntax after dis-intel" \
+        dis_att=$(run_forth "$dis_both
+dis-att t
+dis-att dup
+dis-att q")
+        hw_check "dis-att has the lines of dis, with the same names" \
+            "$(cmp -s <(dis_note <<< "$dis_out") <(dis_note <<< "$dis_att") && echo same) $(dis_note <<< "$dis_att" | grep -cF '\ s" pushed"')"  "same 1"
+        hw_check "dis shows Intel syntax, for both kinds of word" \
+            "=$(grep -c '[%$]' <<< "$dis_out") $(grep -c 'sub  *r15,0x8' <<< "$dis_out" | sed 's/^[1-9][0-9]*$/some/') $(run_forth "$dis_pre
+dis dup" | grep -c 'mov  *QWORD PTR \[r15\],r14')="  "=0 some 1="
+        hw_check "dis-att shows AT&T syntax, for both kinds of word" \
+            "=$(grep -c ' PTR ' <<< "$dis_att") $(grep -c 'sub  *\$0x8,%r15' <<< "$dis_att" | sed 's/^[1-9][0-9]*$/some/') $(run_forth "$dis_pre
+dis-att dup" | grep -c 'mov  *%r14,(%r15)')="  "=0 some 1="
+        hw_check "dis has its own syntax after dis-att" \
             "$(run_forth "$dis_pre
-dis-intel dup
-dis dup" | grep -o 'r14,(%r15)\|\[r15\],r14' | tr '\n' ' ')"  '[r15],r14 r14,(%r15) '
+dis-att dup
+dis dup" | grep -o 'r14,(%r15)\|\[r15\],r14' | tr '\n' ' ')"  'r14,(%r15) [r15],r14 '
     fi
     # the temp file (dictionary path) must not survive the command; a private
     # TMPDIR keeps this assertion blind to other sessions' files in /tmp
@@ -15251,13 +15254,15 @@ lb "to neighbors, in both orders"  ': t {: a b c d :} 1 2 3 4 to a to b to d to 
 lb "to the same one twice, and to one that is no neighbor"  ': t {: a b c d :} 0 to b 0 to b 0 to d a b c d ; 6 7 8 9 t . . . .'  "0 8 0 6"
 lb "arguments that are sums, numbers and cells, in pairs"  ': t 1+ 7 5000000000 {: a b c d :} a b c d ; 3 4 t . . . . depth .'  "5000000000 7 5 3 0"
 lb "arguments that are an index and a flag"  ': t i 5 + i 1 = i 0 {: a b c d | e :} a b c d e ; : u 2 1 do t loop ; u . . . . . depth .'  "0 0 1 -1 6 0"
+# These read the listing in AT&T syntax on x86-64. ARM64 has one syntax, which `dis` shows.
+lb_list=dis-att; [ $wk_arch = arm64 ] && lb_list=dis
 lb_dis() {  # <definition of t>, one instruction a line
     run_forth "include $FORTH_LIB/disasm.fs
 true (optimize) !
 : f-juggle over + >r + r> * ;
 : warm {: p q r :} 0 5 0 do p + q + dup to r loop r ;  variable w
 : t $1 ;
-dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | cut -f3-
+$lb_list t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | cut -f3-
 }
 lb_tls='%fs:'; [ $wk_arch = arm64 ] && lb_tls='tpidr_el0'
 lb_shape() {  # <name> <definition of t> <how many instructions on x86-64> <on ARM64>
@@ -15726,7 +15731,7 @@ lc_round() {  # <name> <definition of t> <loads> <the instructions> <pointers> <
 variable v
 true (optimize) !
 : t $2 ;
-dis t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | sed 's/^ *//; s/  \\.*//' | tr -s ' ' | awk -F'\t' \
+$lb_list t" | grep -P '^\s+[0-9a-f]+:\t.*\t' | sed 's/^ *//; s/  \\.*//' | tr -s ' ' | awk -F'\t' \
             -v arm=$([ $wk_arch = arm64 ] && echo 1 || echo 0) -v pairs="${7:+1}" '
         function locals(o, get) {       # how many of them an instruction loads, or stores
             if (!arm) return get ? o ~ /^mov (0x[0-9a-f]+)?\(%r[a-ds]/ : o ~ /^mov .*,(0x[0-9a-f]+)?\(%r[a-ds]/
@@ -16000,7 +16005,7 @@ if command -v $lb_objdump >/dev/null 2>&1; then
         lr_code=$(run_forth "include $FORTH_LIB/disasm.fs
 $w (optimize) !  variable v : c [ ] ;
 : t {: a b | d e :} a c 5 to d d >r a if b to e r> exit then 9 0 do a i + to d b c drop i 3 = if leave then loop a b 5 0 do a + d xor to d loop r> d e c ;
-dis t")
+$lb_list t")
         hw_check "locals: a frame on the return stack, optimizations $w"  \
             "$(grep -c "tpidr_el0\|%fs:" <<< "$lr_code") $(grep -c "$lr_lay" <<< "$lr_code") $(grep -c "$lr_off" <<< "$lr_code")"  "0 1 2"
     done

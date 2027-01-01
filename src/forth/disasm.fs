@@ -9,7 +9,7 @@
 \   require disasm.fs
 \   dis dup        \ a primitive: code lives in the binary's .text
 \   dis half       \ a colon word: code lives in the code region
-\   dis-intel half \ the same in Intel syntax, on x86-64
+\   dis-att half   \ the same in AT&T syntax, on x86-64, where `dis` has Intel's
 \
 \ Two paths, because BasicForth code lives in two places:
 \  - dictionary words (header CodeLen != 0): the word is scanned for the
@@ -70,10 +70,10 @@ wants-cmd objdump         install binutils
     repeat ;
 
 \ Find the tail after the LAST "0x" in the line (objdump prints branch
-\ targets last, but immediates like $0x8 appear earlier -- those parse
+\ targets last, but immediates like #0x8 appear earlier -- those parse
 \ to small numbers no dictionary entry matches, so they annotate nothing).
-\ Intel syntax has the operands the other way around, so there it is the FIRST,
-\ but for an address in a comment, `# 0x`, which is last in both.
+\ Intel syntax has the destination first, so there it is the FIRST "0x",
+\ but for an address in a comment, `# 0x`, which is last in every syntax.
 variable (d-intel)                          \ is it Intel syntax this time?
 variable (d0x-a)  variable (d0x-u)
 : (d-0x?) ( a -- f )                        \ is the "0x" here the one to take?
@@ -224,10 +224,9 @@ variable (d-newer)
         then
         dup (d-data-word?) if dup (nt>cell) (d-newer) ! then  @
     repeat nip ;
-\ Only where the line holds data and not a place to go: objdump writes `$0x` or
-\ `# 0x` on x86-64, and a second operand, `, 0x`, on ARM64. In Intel syntax a
-\ number has nothing in front of it, but it is a second operand, `,0x`, or what
-\ PUSH has.
+\ Only where the line holds data and not a place to go. In Intel syntax that is a
+\ second operand, `,0x`, or what PUSH has, in AT&T syntax `$0x`, and on ARM64 a
+\ second operand, `, 0x`. An address in a comment, `# 0x`, is data too.
 : (d-pushed?) ( -- f )  (d0x-a) @ 9 - 4 s" push" compare 0= ;
 : (d-number?) ( -- f )                      \ on x86-64
     (d0x-a) @ 3 - c@
@@ -639,7 +638,7 @@ variable (d-in)                             \ inside our symbol's block?
     repeat (cmd-close)
     (d-in) @ 0= if ." dis: no code at that address (stripped binary?)" cr then ;
 
-\ --- dis <name>, dis-intel <name> ---
+\ --- dis <name>, dis-att <name> ---
 : (d-banner) ( xt nt -- xt nt )
     dup (nt>name) type ." : "
     dup (nt>clen) ?dup if
@@ -656,11 +655,11 @@ variable (d-in)                             \ inside our symbol's block?
     swap >r (d-dict)  r> dup (d-data-word?) if (d-record) else drop then ;
 : dis ( "name" -- )                         \ disassemble a word's machine code
     parse-name dup 0= if 2drop ." usage: dis <word>" cr exit then
+    (d-x86?) (d-intel) !  (dis) ;
+: dis-att ( "name" -- )                     \ the same in AT&T syntax
+    parse-name dup 0= if 2drop ." usage: dis-att <word>" cr exit then
+    (d-x86?) 0= if 2drop ." dis-att: for x86-64 only -- use dis" cr exit then
     false (d-intel) !  (dis) ;
-: dis-intel ( "name" -- )                   \ the same in Intel syntax
-    parse-name dup 0= if 2drop ." usage: dis-intel <word>" cr exit then
-    (d-x86?) 0= if 2drop ." dis-intel: for x86-64 only -- use dis" cr exit then
-    true (d-intel) !  (dis) ;
 
 \ --- self-calibration (runs now, at load) ---
 \ Compile a probe and read the address of LIT out of its first call. If the

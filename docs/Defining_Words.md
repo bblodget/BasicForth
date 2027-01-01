@@ -261,10 +261,10 @@ cell. `dis` shows them after the code:
  ok
 > dis answer
 answer: 20 bytes at 0045D348 (dictionary)
-  45d348:  49 83 ef 08             sub    $0x8,%r15
-  45d34c:  4d 89 37                mov    %r14,(%r15)
-  45d34f:  4c 8b 35 3a f4 3e 05    mov    0x53ef43a(%rip),%r14        # 0x584c790
-  45d356:  ff 25 3c f4 3e 05       jmp    *0x53ef43c(%rip)        # 0x584c798
+  45d348:  49 83 ef 08             sub    r15,0x8
+  45d34c:  4d 89 37                mov    QWORD PTR [r15],r14
+  45d34f:  4c 8b 35 3a f4 3e 05    mov    r14,QWORD PTR [rip+0x53ef43a]        # 0x584c790
+  45d356:  ff 25 3c f4 3e 05       jmp    QWORD PTR [rip+0x53ef43c]        # 0x584c798
   584c790:  a0 c7 84 05 00 00 00 00  \ pushes: its body
   584c798:  30 d3 45 00 00 00 00 00  \ then: does> of myconst
 ```
