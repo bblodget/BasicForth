@@ -1618,8 +1618,7 @@ the innermost `do` have 8 bits and stay at 255.
 those take what is there, which may be a local.
 
 **The return stack goes back as a whole** after a fault, an `abort` or `quit`, and to the `catch` with a
-`throw`, and so the frames go with it. A worker's return stack has 80 KB (`THREAD_RSTACK_SIZE`), 16 KB of which are for
-frames.
+`throw`, and so the frames go with it. A worker's return stack has 128 KB (`THREAD_RSTACK_SIZE`).
 
 ##### What ARM64 Does Its Own Way With a Frame
 

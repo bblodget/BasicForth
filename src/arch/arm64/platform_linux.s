@@ -1011,7 +1011,6 @@ platform_bye:
 .equ SA_ONSTACK,       0x08000000
 .equ SYS_sigaltstack,  132
 .equ SS_DISABLE,       2
-.equ PAGE_SIZE,        4096
 
 // ucontext_t offsets for ARM64 (from kernel headers)
 // uc_mcontext starts at offset 176
@@ -1038,17 +1037,19 @@ platform_bye:
 platform_init_guard_pages:
     STP X29, X30, [SP, #-16]!
 
-    // mprotect(guard_page_underflow, PAGE_SIZE, PROT_NONE)
-    ADR X0, guard_page_underflow
-    MOV X1, #PAGE_SIZE
+    // mprotect(guard_page_underflow, GUARD_SIZE, PROT_NONE)
+    ADRP X0, guard_page_underflow
+    ADD X0, X0, :lo12:guard_page_underflow
+    MOV X1, #GUARD_SIZE
     MOV X2, #PROT_NONE
     MOV X8, #SYS_mprotect
     SVC #0
     CBNZ X0, .Lguard_fail
 
-    // mprotect(guard_page_overflow, PAGE_SIZE, PROT_NONE)
-    ADR X0, guard_page_overflow
-    MOV X1, #PAGE_SIZE
+    // mprotect(guard_page_overflow, GUARD_SIZE, PROT_NONE)
+    ADRP X0, guard_page_overflow
+    ADD X0, X0, :lo12:guard_page_overflow
+    MOV X1, #GUARD_SIZE
     MOV X2, #PROT_NONE
     MOV X8, #SYS_mprotect
     SVC #0
@@ -1537,11 +1538,11 @@ sigsegv_handler:
     TLS_ADDR X9, sp0
     LDR X9, [X9]
     SUB X9, X3, X9
-    CMP X9, #PAGE_SIZE
+    CMP X9, #GUARD_SIZE
     B.LO .Lsig_underflow
-    LDR X10, =(DATA_STACK_SIZE + PAGE_SIZE)
+    LDR X10, =(DATA_STACK_SIZE + GUARD_SIZE)
     ADD X9, X9, X10
-    CMP X9, #PAGE_SIZE
+    CMP X9, #GUARD_SIZE
     B.LO .Lsig_overflow
 
     CBNZ X5, .Lsig_badaddr

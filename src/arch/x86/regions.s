@@ -5,14 +5,38 @@
 # Where compiled code, the text of strings, headers and data go, and the one routine
 # that says where each of them starts and ends. Everything else asks the region table
 # in core.s, so to move a region or to give it another size is a change here and
-# in config.inc.
+# in config.inc. The data stack is here as well, in front of them.
 #
 # This file is linked last. The regions are large, and what lies behind them is
 # far from everything else.
 
 .include "../../config.inc"
 
+# ---------- Data Stack Memory ----------
+# Layout (grows downward):
+#   guard_page_underflow  GUARD_SIZE bytes — mprotect PROT_NONE at startup
+#   data_stack_top (sp0)  a multiple of GUARD_SIZE
+#   data_stack            DATA_STACK_SIZE bytes
+#   data_stack_bottom     a multiple of GUARD_SIZE
+#   guard_page_overflow   GUARD_SIZE bytes — mprotect PROT_NONE at startup
+#
+# Reading past sp0 hits the underflow guard page → SIGSEGV → handler recovers.
+# Writing past bottom hits the overflow guard page → SIGSEGV → handler recovers.
+# With its guards it is large too, so it is not in the way of what core.s has.
 .bss
+.balign GUARD_SIZE
+.global guard_page_overflow
+guard_page_overflow:
+    .space GUARD_SIZE
+.global data_stack_bottom
+data_stack_bottom:
+    .space DATA_STACK_SIZE
+.global data_stack_top
+data_stack_top:
+.global guard_page_underflow
+guard_page_underflow:
+    .space GUARD_SIZE
+
 .balign REGION_ALIGN
 code_space:
     .space CODE_SPACE_SIZE

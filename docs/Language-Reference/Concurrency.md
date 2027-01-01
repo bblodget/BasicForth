@@ -142,7 +142,7 @@ A `catch` in the worker does not see these. A fault inside a C function, called 
     go                \ 10
 
 ## thread-dstack thread-rstack ( -- n )
-The size in bytes of a worker's data stack and return stack — 8192 and 81920
+The size in bytes of a worker's data stack and return stack — 65536 and 131072
 as shipped. `constant`s, read when `thread` allocates: they describe what a
 worker gets, and changing them is a source edit, not a `to`.
 
