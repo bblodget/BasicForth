@@ -64,6 +64,21 @@ which (the `CodeLen` field — see docs/Defining_Words.md):
   symbol table bounds the listing (`dis` stops at the next symbol header),
   and objdump labels call targets and globals by name for free.
 
+## Intel syntax
+
+`dis` shows AT&T syntax on x86-64, which is what `objdump` prints by itself and what
+`core.s` is written in. `dis-intel` adds `-M intel` to the same commands. Each of the
+two sets `(d-intel)`, so neither depends on which was used last.
+
+Most of the names come from the bytes of the code, and those do not change. Two things
+are read from the text of the line, and allow for the syntax:
+
+- **Which number is the address.** `(d-find-0x)` takes the last one in a line of AT&T.
+  Intel syntax has the operands the other way around, so it takes the first, but for the
+  address objdump adds in a comment, `# 0x`, which is last in both.
+- **Whether a number is data.** AT&T has a `$` in front of it. In Intel syntax it is a
+  second operand, after a comma, or what `push` has.
+
 ## Annotation — the STC payoff
 
 Compiled code under Subroutine Threaded Code calls one word after another,

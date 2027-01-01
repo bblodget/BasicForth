@@ -158,6 +158,22 @@ docs/Disassembler.md.
     \   46a98d:  49 c1 fe 3f     sar    $0x3f,%r14
     \   46a991:  e9 ba ff ff ff  jmp    0x46a950     \ clip
 
+## dis-intel ( "name" -- )
+The listing of `dis` in Intel syntax, on x86-64: the destination comes first, and
+there is no `%` or `$`. The names on the right are the same. `help x86-order` has
+more about the two. Needs `require disasm.fs`, like `dis`.
+
+    require disasm.fs
+    : area ( w h -- n )  * ;
+    dis-intel area
+    \ area: 13 bytes at 0048AD30 (dictionary)
+    \   48ad30:  49 8b 47 08     mov    rax,QWORD PTR [r15+0x8]
+    \   48ad34:  4d 0f af 37     imul   r14,QWORD PTR [r15]
+    \   48ad38:  49 83 c7 08     add    r15,0x8
+    \   48ad3c:  c3              ret
+
+On ARM64 there is one syntax, which `dis` shows, and `dis-intel` only says so.
+
 ## time ( "name" -- )
 The benchmarking front door: run `<name>` and print how long it took, as
 seconds with three decimals.

@@ -9357,6 +9357,47 @@ dis t" | sed '/^> /d' | grep -E 'bytes at|s" xyz|ret' | wc -l)"  "3"
         "$(printf '%s\ndis nosuchword' "$dis_pre")"  "? nosuchword"
     assert_contains "dis without a name" \
         "$(printf '%s\ndis' "$dis_pre")"  "usage: dis <word>"
+    # Nothing is read from in front of the first word of the code region.
+    dis_out=$(run_forth "$dis_pre
+dis cr" | sed '/^> /d')
+    hw_check "dis lists the first word there is" \
+        "=$(grep -P '^ +[0-9a-f]+:\t' <<< "$dis_out" | head -1 | wc -l) $(grep -c 'bytes at' <<< "$dis_out") $(grep -c underflow <<< "$dis_out")="  "=1 1 0="
+    assert_contains "dis-intel without a name" \
+        "$(printf '%s\ndis-intel' "$dis_pre")"  "usage: dis-intel <word>"
+    if [ "$dis_arm" = 1 ]; then
+        hw_check "dis-intel is for x86-64, and takes the name all the same" \
+            "$(run_forth "$dis_pre
+: t 111 . ;
+dis-intel t
+222 ." | sed '/^> /d' | tr '\n' ' ')"  "dis-intel: for x86-64 only -- use dis  ok 222  ok "
+    else
+        # Each line has the same address, bytes and note in both, and after that dis has
+        # its own syntax again. The notes come from a call, a cell, a place in a body, a
+        # string in a register, in memory and pushed, and the index of a loop. In `buf 5 6 f` a
+        # line has two numbers, and the address is not the one that is looked at.
+        dis_both="$dis_pre
+create buf 64 allot variable v 5 value q : f [ ] dup 100 > if drop 100 then ;
+: t 7 v ! 600 v ! 5 buf 16 + ! buf 16 + @ q + f buf 5 6 f 2drop drop s\" hello\" type ['] dup drop
+  10 0 do i cells buf + @ v +! s\" pushed\" drop >r depth drop r> drop loop ;"
+        dis_note() { grep -P '^ +[0-9a-f]+:\t' | sed -E 's/^([^\t]*\t[^\t]*)\t.*(  [\] .*)$/\1\2/; t; s/^([^\t]*\t[^\t]*)\t.*/\1/'; }
+        dis_out=$(run_forth "$dis_both
+dis t
+dis dup
+dis q")
+        dis_int=$(run_forth "$dis_both
+dis-intel t
+dis-intel dup
+dis-intel q")
+        hw_check "dis-intel has the lines of dis, with the same names" \
+            "$(cmp -s <(dis_note <<< "$dis_out") <(dis_note <<< "$dis_int") && echo same) $(dis_note <<< "$dis_int" | grep -cF '\ s" pushed"')"  "same 1"
+        hw_check "dis-intel shows Intel syntax, for both kinds of word" \
+            "=$(grep -c '[%$]' <<< "$dis_int") $(grep -c 'sub  *r15,0x8' <<< "$dis_int" | sed 's/^[1-9][0-9]*$/some/') $(run_forth "$dis_pre
+dis-intel dup" | grep -c 'mov  *QWORD PTR \[r15\],r14')="  "=0 some 1="
+        hw_check "dis has its own syntax after dis-intel" \
+            "$(run_forth "$dis_pre
+dis-intel dup
+dis dup" | grep -o 'r14,(%r15)\|\[r15\],r14' | tr '\n' ' ')"  '[r15],r14 r14,(%r15) '
+    fi
     # the temp file (dictionary path) must not survive the command; a private
     # TMPDIR keeps this assertion blind to other sessions' files in /tmp
     dis_tmp="$(mktemp -d)"
