@@ -13,7 +13,8 @@ those around the stacks of a thread, now fit all three.
   word that leaves items behind in an endless loop still stops with
   `stack overflow`, a little later.
 - **A thread's data stack is 64 KB,** where it was 8, and its return stack 128
-  KB, where it was 80. `thread-dstack` and `thread-rstack` say so.
+  KB, where it was 80. `thread-dstack` and `thread-rstack` in `threads.fs`
+  say so.
 
 ## v0.32.1 — 2026-12-31
 
