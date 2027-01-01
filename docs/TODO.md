@@ -4021,8 +4021,8 @@ docs/Graphics.md for the API.
     then opened a window and drew on it. cmake's default prefix is
     `/usr/local`; `sudo ldconfig` afterwards is required, not optional.
   - **cmake's "Enabled backends" summary is the check that matters.** SDL
-    builds happily with no video or audio backend when the dev headers are
-    missing, and the failure only shows up later at `sdl-open`. SDL's own
+    3.4.12 stops if it finds neither X11 nor Wayland, but builds without a
+    sound driver when those headers are missing, and that only shows up later. SDL's own
     `docs/README-linux.md` has the per-distribution package list, so the page
     points at it rather than copying a list that would rot.
   - **A missing library does not degrade gracefully in the way you might

@@ -446,7 +446,7 @@ On a distribution that packages SDL3, the whole optional half is one command:
     sudo apt install libsdl3-dev libflite1
 
 **If `apt` cannot find `libsdl3-dev`, your distribution is older than SDL3.**
-Ubuntu 22.04 and Debian bookworm both are. Check with
+Ubuntu 22.04, Ubuntu 24.04 and Debian bookworm all are. Check with
 
     apt-cache policy libsdl3-dev
 
@@ -559,7 +559,7 @@ render — only to play the result back.
 Only if `apt` has no `libsdl3-dev` — see `help libraries` first, because most
 current distributions do package it and this whole page is then unnecessary.
 
-    sudo apt install cmake
+    sudo apt install cmake libsdl2-dev libxtst-dev
     git clone --depth 1 --branch release-3.4.12 \
         https://github.com/libsdl-org/SDL.git
     cmake -S SDL -B sdl-build -DCMAKE_BUILD_TYPE=Release
@@ -570,23 +570,27 @@ current distributions do package it and this whole page is then unnecessary.
 `release-3.4.12` is the version BasicForth is developed against; any SDL 3.x
 should work. The build takes a few minutes.
 
+Those two `-dev` packages are for Ubuntu 24.04. SDL 3 needs nearly what SDL 2
+does, so `libsdl2-dev` brings in the development packages for X11, Wayland, ALSA
+and PulseAudio, and `libxtst-dev` is the one it leaves out. Without them
+`cmake -S` stops, and says "SDL could not find X11 or Wayland development
+libraries on your system", or which part of X11 is missing.
+
 **Two things to watch:**
 
-**Read the "Enabled backends" summary that `cmake -S` prints.** SDL builds
-happily with no video or audio backend at all if the development headers for
-them are missing, and you only find out later when `sdl-open` fails on a
-machine that looks correctly set up. You want real drivers listed, not just
+**Read the "Enabled backends" summary that `cmake -S` prints.** A missing sound
+driver is not an error, and you only find out later, when there is no sound on
+a machine that looks correctly set up. You want real drivers listed, not just
 `dummy`:
 
     -- Enabled backends:
     --   Video drivers: dummy kmsdrm(dynamic) offscreen wayland(dynamic) x11(dynamic)
     --   Audio drivers: alsa(dynamic) disk dummy jack(dynamic) pulseaudio(dynamic) …
 
-If you see only `dummy offscreen`, install your distribution's X11, Wayland
-and ALSA development packages and configure again. SDL's own
-`docs/README-linux.md`, in the checkout you just made, lists them per
-distribution — it is the authoritative list, and longer than BasicForth
-needs.
+If one you need is not there, install its development package and configure
+again. SDL's own `docs/README-linux.md`, in the checkout you just made, lists
+them per distribution — it is the authoritative list, and longer than
+BasicForth needs.
 
 **Do not skip `sudo ldconfig`.** The install lands in `/usr/local/lib`, which
 is on the loader's search path but only via a cache that `ldconfig` rebuilds.
