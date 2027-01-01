@@ -9,6 +9,7 @@
 \   require disasm.fs
 \   dis dup        \ a primitive: code lives in the binary's .text
 \   dis half       \ a colon word: code lives in the code region
+\   dis-intel half \ the same in Intel syntax, on x86-64
 \
 \ Two paths, because BasicForth code lives in two places:
 \  - dictionary words (header CodeLen != 0): the word is scanned for the
@@ -71,13 +72,19 @@ wants-cmd objdump         install binutils
 \ Find the tail after the LAST "0x" in the line (objdump prints branch
 \ targets last, but immediates like $0x8 appear earlier -- those parse
 \ to small numbers no dictionary entry matches, so they annotate nothing).
+\ Intel syntax has the operands the other way around, so there it is the FIRST,
+\ but for an address in a comment, `# 0x`, which is last in both.
+variable (d-intel)                          \ is it Intel syntax this time?
 variable (d0x-a)  variable (d0x-u)
-: (d-last-0x) ( a u -- a' u' true | false )
+: (d-0x?) ( a -- f )                        \ is the "0x" here the one to take?
+    (d-intel) @ 0= if drop true exit then
+    (d0x-a) @ 0=  swap 2 - c@ [char] # =  or ;
+: (d-find-0x) ( a u -- a' u' true | false )
     0 (d0x-a) !
     begin dup 1 > while
         over c@ [char] 0 = if
             over 1+ c@ [char] x = if
-                over 2 + (d0x-a) !  dup 2 - (d0x-u) !
+                over (d-0x?) if  over 2 + (d0x-a) !  dup 2 - (d0x-u) !  then
             then
         then
         1 /string
@@ -218,9 +225,15 @@ variable (d-newer)
         dup (d-data-word?) if dup (nt>cell) (d-newer) ! then  @
     repeat nip ;
 \ Only where the line holds data and not a place to go: objdump writes `$0x` or
-\ `# 0x` on x86-64, and a second operand, `, 0x`, on ARM64.
+\ `# 0x` on x86-64, and a second operand, `, 0x`, on ARM64. In Intel syntax a
+\ number has nothing in front of it, but it is a second operand, `,0x`, or what
+\ PUSH has.
+: (d-pushed?) ( -- f )  (d0x-a) @ 9 - 4 s" push" compare 0= ;
+: (d-number?) ( -- f )                      \ on x86-64
+    (d0x-a) @ 3 - c@
+    (d-intel) @ if [char] , =  (d-pushed?) or else [char] $ = then ;
 : (d-data?) ( -- f )
-    (d0x-a) @ 3 - c@ [char] $ =
+    (d-number?)
     (d0x-a) @ 4 - c@ dup [char] # = swap [char] , = or  or ;
 \ The code after does> has no header of its own: it is inside the defining
 \ word. The word being listed is left out, since what points into that is its
@@ -288,7 +301,7 @@ variable (d-newer)
     (d-data?) if (d-place.) else drop then ;
 : (d-annotate) ( a u -- )   \ print the line; name the address it holds
     2dup type
-    (d-last-0x) if (d-hexnum) if (d-name.) then then cr ;
+    (d-find-0x) if (d-hexnum) if (d-name.) then then cr ;
 
 \ --- naming a primitive copied in place ---
 \ A reference to a short primitive is a copy of its instructions (docs/Compiler.md)
@@ -451,6 +464,9 @@ variable (d-w)                              \ the instruction
 
 \ On x86-64 it is all in the operand of one instruction, but for an offset too wide for
 \ that, which is loaded into rax or rcx two instructions before.
+\ Nothing is read from in front of the word: there may be no memory there.
+: (d-before) ( addr u -- x )                \ 4 bytes, u before that, or 0
+    over (d-xt) @ - over < if 2drop 0 else - l@ then ;
 variable (d-16)   variable (d-rex)   variable (d-op)   variable (d-rm)
 : (d-disp) ( a u -- a' n )                  \ a displacement of u bytes
     case 0 of 0 endof
@@ -464,7 +480,7 @@ variable (d-16)   variable (d-rex)   variable (d-op)   variable (d-rm)
     dup c@ (d-rm) !  1+
     (d-rm) @ 7 and 4 <>  (d-rm) @ $BF > or if r> 2drop false exit then
     dup c@ swap 1+ swap  dup 6 rshift (d-scale) !                       ( a sib )
-    dup $3E and $28 = r@ 14 - w@ $FEFF and $B848 = and if               \ (%rax,%rbp,8)
+    dup $3E and $28 = r@ 14 (d-before) $FEFF and $B848 = and if          \ (%rax,%rbp,8)
         drop r@ 12 - @ (d-off) !  (d-rm) @ 6 rshift
     else 0 (d-off) !
         dup $2B = if drop (d-rm) @ 6 rshift                             \ (%rbx,%rbp)
@@ -489,7 +505,7 @@ variable (d-16)   variable (d-rex)   variable (d-op)   variable (d-rm)
         2drop false exit
     endcase  rot drop true ;
 : (d-doubled) ( addr -- u )                 \ shifts the sum that the line before made
-    dup 4 - l@ dup $FFC7FFFB and $2B048D48 <> if 2drop 0 exit then
+    dup 4 (d-before) dup $FFC7FFFB and $2B048D48 <> if 2drop 0 exit then
     dup 19 rshift 7 and  swap 4 and if 8 + then                         ( addr reg )
     over l@ $FFFFFF and  over 7 and 9 * 16 lshift $C00148 +             \ add reg, reg
     2 pick 8 and if 5 + then  = if 2drop 1 exit then
@@ -518,9 +534,11 @@ variable (d-16)   variable (d-rex)   variable (d-op)   variable (d-rm)
     -rot type ."   \ " (nt>name) type cr ;
 
 \ --- dictionary words: split into code spans (objdump) + data spans ---
+: (d-cmd0) ( -- )                           \ start the command: objdump, and the syntax
+    (cmd0) (d-od) (d-od#) @ (cmd+)  (d-intel) @ if s"  -M intel" (cmd+) then ;
 : (d-rm-tmp) ( -- ) (d-tmp) (d-tmp#) @ (sh-rm) ;
 : (d-objdump) ( start end -- )              \ decode one code span
-    (cmd0) (d-od) (d-od#) @ (cmd+)
+    (d-cmd0)
     s"  -D -b binary -m " (cmd+)  (d-arch) (d-arch#) @ (cmd+)
     s"  --adjust-vma=" (cmd+)  (d-xt) @ (cmd+x)
     s"  --stop-address=" (cmd+)  (cmd+x)
@@ -600,7 +618,7 @@ variable (d-p)  variable (d-span)  variable (d-end)
 \ --- primitives: let objdump bound the code by symbol ---
 variable (d-in)                             \ inside our symbol's block?
 : (d-prim) ( xt -- )
-    (cmd0) (d-od) (d-od#) @ (cmd+)
+    (d-cmd0)
     s"  -d --start-address=" (cmd+)  (cmd+x)
     s"  " (cmd+)  (d-bin) (d-bin#) @ (cmd+q)
     (cmd-open) 0= if ." dis: objdump failed to start" cr exit then
@@ -621,7 +639,7 @@ variable (d-in)                             \ inside our symbol's block?
     repeat (cmd-close)
     (d-in) @ 0= if ." dis: no code at that address (stripped binary?)" cr then ;
 
-\ --- dis <name> ---
+\ --- dis <name>, dis-intel <name> ---
 : (d-banner) ( xt nt -- xt nt )
     dup (nt>name) type ." : "
     dup (nt>clen) ?dup if
@@ -629,14 +647,20 @@ variable (d-in)                             \ inside our symbol's block?
     else
         ." primitive at " over h.addr ."  (in the binary)" cr
     then ;
-: dis ( "name" -- )                         \ disassemble a word's machine code
-    parse-name dup 0= if 2drop ." usage: dis <word>" cr exit then
+: (dis) ( c-addr u -- )                      \ list the word of that name
     find ?dup 0= if ." ? " type cr exit then drop   ( xt )
     (d-probe) 0= if drop exit then
     dup (dis-xt>nt) dup 0= if 2drop ." dis: word has no dictionary entry" cr exit then
     (d-banner)
     dup (nt>clen) ?dup 0= if drop (d-prim) exit then    ( xt nt len )
     swap >r (d-dict)  r> dup (d-data-word?) if (d-record) else drop then ;
+: dis ( "name" -- )                         \ disassemble a word's machine code
+    parse-name dup 0= if 2drop ." usage: dis <word>" cr exit then
+    false (d-intel) !  (dis) ;
+: dis-intel ( "name" -- )                   \ the same in Intel syntax
+    parse-name dup 0= if 2drop ." usage: dis-intel <word>" cr exit then
+    (d-x86?) 0= if 2drop ." dis-intel: for x86-64 only -- use dis" cr exit then
+    true (d-intel) !  (dis) ;
 
 \ --- self-calibration (runs now, at load) ---
 \ Compile a probe and read the address of LIT out of its first call. If the

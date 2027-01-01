@@ -3914,19 +3914,13 @@ docs/Graphics.md for the API.
 
 ## Future / Usability
 
-- [ ] **Intel syntax in `dis`, as an option. IDEA 2027-01-01, nothing agreed
-  on how it looks or built.** A viewer of the optimization video asked for it.
-  Only what `dis` prints on x86-64 would change; the source stays AT&T.
-  - *How.* `dis` runs `objdump`, and `objdump -M intel` prints that syntax.
-  - *What else has to change.* `dis` reads the lines to add names, and some of
-    that expects AT&T. `(d-data?)` knows a number that is data by the `$` of
-    `$0x`, and Intel syntax has no `$`. Look for the same in the rest of
-    `disasm.fs`.
-  - *To decide:* how it is switched on (a word for the session, an environment
-    variable or both), and whether AT&T stays the default. `help x86`, the
-    `Optimizing` lesson and `docs/x86_Quick_Reference.md` show AT&T.
-  - *Done when* `dis` gives the same names and notes in both syntaxes on
-    x86-64, the option changes nothing on ARM64, and `help dis` has it.
+- [x] **Intel syntax from the disassembler — DONE 2027-01-01** as a word of its own,
+  `dis-intel`. See `docs/Disassembler.md`, "Intel syntax".
+
+- [ ] **`dis` looks at one number in a line. FOUND 2027-01-01, low priority.** Where an
+  address is stored in the data stack at an offset (`buf 5 6 f`: `movq $0x587cb10,0x8(%r15)`)
+  the number it looks at is the offset, so `buf` is not named. 80 or so lines of the
+  libraries have that. It could try each number in the line.
 
 - [ ] **`(` across lines in a file. DECIDED 2026-12-21: not now.** The
   standard's File word set has `(` carry on to the next line of a file

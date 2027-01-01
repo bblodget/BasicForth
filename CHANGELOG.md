@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added: `dis-intel`
+
+`dis-intel <name>` is `dis` in Intel syntax, on x86-64, with the same names beside
+the instructions. `dis` is as it was. Load both with `require disasm.fs`.
+
+### Fixed: `dis cr`
+
+It stopped with `stack underflow` in v0.32.2, since `cr` is the first word in the code
+region and `dis` looked at what was in front of it. No other word was affected.
+
 ## v0.32.2 — 2026-12-31
 
 ### Fixed: BasicForth starts on a Raspberry Pi 5
