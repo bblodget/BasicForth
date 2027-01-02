@@ -1806,6 +1806,23 @@ else
         printf "  ${RED}FAIL${NC}  SDL3 open+draw+readback\n    Got: %q\n" "$sdl_px"; ((failed++))
     fi
 
+    # Which video driver sdl-open asks for. SDL_Init is swapped for
+    # SDL_WasInit, which answers 0 for "nothing started": sdl-open sets its
+    # hints, takes that as a failure and stops, so no window opens on a desktop
+    # and no display is needed. Then the hint is read back from SDL. A driver
+    # named in the environment must win, under both of the names SDL reads.
+    sdl_drv() {
+        printf 'require sdl3.fs\n(sdl3) s" SDL_WasInit" dlsym to (SDL_Init)\n: t 32 16 sdl-open ;\n'"' t catch drop"'\n.( DRV=) (z-driver) 1 (sdl3) s" SDL_GetHint" dlsym (ccall) ztype .( .) cr\nbye\n' \
+            | env -u SDL_VIDEO_DRIVER -u SDL_VIDEODRIVER "$@" BASICFORTH_PATH="$FORTH_LIB" timeout 10 $FORTH 2>&1
+    }
+    sdl_d1=$(sdl_drv); sdl_d2=$(sdl_drv SDL_VIDEO_DRIVER=wayland); sdl_d3=$(sdl_drv SDL_VIDEODRIVER=dummy)
+    if [[ "$sdl_d1" == *"DRV=x11,wayland,kmsdrm."* && "$sdl_d2" == *"DRV=wayland."* \
+       && "$sdl_d3" == *"DRV=dummy."* ]]; then
+        printf "  ${GREEN}PASS${NC}  sdl-open asks for X11 first, and the environment wins\n"; ((passed++))
+    else
+        printf "  ${RED}FAIL${NC}  sdl-open driver preference\n    Got: %q\n    Got: %q\n    Got: %q\n" "$sdl_d1" "$sdl_d2" "$sdl_d3"; ((failed++))
+    fi
+
     # The DEGRADED path, on a machine that HAS SDL3: hide the library with
     # bwrap and check the dep block does its job. This is the run a new user
     # gets, and it is the one no suite could see before — the qemu sysroot has

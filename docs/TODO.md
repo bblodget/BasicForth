@@ -3697,6 +3697,18 @@ docs/Graphics.md for the API.
   piper into a `voice/` directory beside the game, played through `wav.fs`, so
   the game gained no new runtime dependency and self-rendered audio sidesteps
   the rights question hanging over the original's art.
+- [ ] **`[ENGINE]` Pump SDL events while the prompt waits for a key.** Agreed
+  2027-01-01 as the step before the GPU work. `sdl-open` prefers X11 because a
+  Wayland compositor pings each window and SDL answers only while events are
+  pumped, so an idle prompt brings up GNOME's "not responding" dialog. The
+  wait for a key (`platform_key_or_eof`, both architectures) would wake now
+  and then while a window is open and pump, with Ctrl-C and the line editor
+  working as before. Then the X11 preference in `sdl3.fs` goes, and SDL picks
+  the driver. A long-running word that never pumps can still bring up the
+  dialog on Wayland.
+  **Done when:** with `SDL_VIDEO_DRIVER=wayland`, a window left open at the
+  prompt answers GNOME's check and no dialog appears; `sdl-open` sets no
+  driver; the docs (`Graphics.md`, `help display`, `help sdl-open`) say so.
 - [ ] SDL_GPU 3D backend behind the surface API (SDL3-only API; see Planning.md)
 - [ ] Game demos (snake, sprites)
 

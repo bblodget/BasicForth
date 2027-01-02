@@ -125,6 +125,8 @@ create sdl-event 128 allot   \ SDL_Event (type is a 32-bit int at offset 0)
 \ buffer -- so these live as static NUL-terminated strings in the dictionary.
 create (z-wm-ping)  s" SDL_VIDEO_X11_NET_WM_PING" here over allot swap cmove 0 c,
 create (z-off)      char 0 c,  0 c,
+create (z-driver)   s" SDL_VIDEO_DRIVER" here over allot swap cmove 0 c,
+create (z-drivers)  s" x11,wayland,kmsdrm" here over allot swap cmove 0 c,
 
 : sdl-error ( -- )  ." sdl: " 0 (SDL_GetError) (ccall) ztype cr abort ;
 
@@ -158,6 +160,10 @@ s" BasicForth" 2dup (z-title) swap cmove   \ default title...
     \ doesn't pump events, so the WM would pop "not responding" dialogs at a
     \ perfectly healthy prompt. Must be set before the window is created.
     (z-wm-ping) (z-off) 2 (SDL_SetHint) (ccall) drop
+    \ Wayland has the same ping and no way to turn it off, so ask for X11
+    \ first. SDL tries the names in order, and drivers it does not have are
+    \ passed over. A driver named in the environment wins over this.
+    (z-driver) (z-drivers) 2 (SDL_SetHint) (ccall) drop
     (SDL_INIT_VIDEO) 1 (SDL_Init) (ccall) (c-bool) 0= if sdl-error then
     (z-title)  sdl-width sdl-scale *  sdl-height sdl-scale *  0
     4 (SDL_CreateWindow) (ccall)  dup 0= if sdl-error then  to (sdl-win)

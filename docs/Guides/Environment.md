@@ -28,7 +28,7 @@ The sections — each of these is `help <topic>`:
     editing         which editor `edit` opens, and the line editor
     unoptimized     turning the compiler's optimizations off
     speaking        the command `voice` shells out to
-    display         SDL: running with no window, and the ibus hang
+    display         SDL: X11 or Wayland, no window at all, the ibus hang
     system          HOME and PATH
     setup           what `. ./setup.sh` exports, and why
     precedence      why the environment beats an installed binary
@@ -149,7 +149,15 @@ worth knowing about:
 **`XMODIFIERS=@im=none`** — skips the X input-method handshake, which can hang
 `SDL_Init` on a desktop with a wedged ibus. `setup.sh` sets it.
 
-**`SDL_VIDEODRIVER=dummy`** — runs the graphics words with no window at all.
+**`SDL_VIDEO_DRIVER`** — which video driver SDL uses: `x11`, `wayland`,
+`kmsdrm`, or several with commas between them, tried in order. Unset,
+`sdl-open` asks for `x11,wayland,kmsdrm`. X11 is first because a Wayland
+desktop checks that each window still answers, and a window does not answer
+while BasicForth waits at the prompt: with `wayland`, GNOME may say that
+`basicforth` is not responding. Nothing is wrong, and **Wait** closes the
+message.
+
+**`SDL_VIDEO_DRIVER=dummy`** — runs the graphics words with no window at all.
 This is how the lesson suite exercises the drawing lessons on a machine with no
 display, and it is a good way to smoke-test a game without one.
 
