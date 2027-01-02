@@ -42,6 +42,10 @@ skips the window manager's liveness ping, so sitting at the REPL between
 frames doesn't trigger "not responding" dialogs — draw interactively at
 your own pace.
 
+SDL is asked for X11 first, then Wayland, then the bare console. A Wayland
+desktop runs X11 windows through XWayland. To choose for yourself, set
+`SDL_VIDEO_DRIVER` before starting; see `help display`.
+
     \ 640 360 sdl-open
     \ 4 to sdl-scale  320 180 sdl-open   ( 1280x720 window )
 

@@ -9,6 +9,13 @@ or `$`: `mov r14,QWORD PTR [r15]` where it was `mov (%r15),%r14`. The names besi
 instructions are the same. On ARM64 nothing changes. The x86 guide (`help x86`) and the
 lesson `Machine-Code` show the new listings.
 
+### Changed: `sdl-open` asks for X11 first
+
+On a recent Wayland desktop such as Ubuntu 26.04, GNOME could say that `basicforth` was
+not responding while a window was open and BasicForth waited at the prompt. `sdl-open` now
+asks SDL for X11, then Wayland, then the bare console, and X11 windows are not checked
+that way. Set `SDL_VIDEO_DRIVER` to choose another driver; see `help display`.
+
 ### Added: `dis-att`
 
 `dis-att <name>` shows a word in AT&T syntax, as `dis` did before. The assembly source is

@@ -177,13 +177,22 @@ XMODIFIERS=@im=none basicforth
 To escape the frozen session, press Ctrl-C until it exits: it warns you first,
 because the stuck C call cannot be stopped and unsaved work is lost.
 
-**"Application is not responding" dialogs** (historical): the window
-manager pings each window and SDL only answers while events are being
-pumped (`sdl-poll`) — and an idle REPL pumps nothing, so the WM used to
-declare a perfectly healthy prompt hung. `sdl-open` now disables the ping
-(`SDL_VIDEO_X11_NET_WM_PING=0`) so interactive windows sit quietly at the
-prompt. The flip side: a *genuinely* wedged program won't be offered a
-Force Quit dialog either — `pkill basicforth` is the way out.
+**"Application is not responding" dialogs**: the window manager pings each
+window, and SDL only answers while events are being pumped (`sdl-show`,
+`sdl-poll`). An idle REPL pumps nothing, so a healthy prompt can look hung.
+`sdl-open` sets two hints against that:
+
+- `SDL_VIDEO_X11_NET_WM_PING=0` takes the window out of the ping on X11. The
+  flip side: a *genuinely* wedged program won't be offered a Force Quit
+  dialog either — `pkill basicforth` is the way out.
+- `SDL_VIDEO_DRIVER=x11,wayland,kmsdrm` asks for X11 first. Wayland has a ping
+  of its own (`xdg_wm_base.ping`) and SDL has no hint for it. Left to itself,
+  SDL picks Wayland when the compositor has the `fifo-v1` protocol, and X11
+  through XWayland when it does not. The names are the drivers SDL tries on a
+  Linux desktop, so nothing is lost where X11 is missing.
+
+A hint gives way to the environment, so `SDL_VIDEO_DRIVER=wayland basicforth`
+still selects Wayland, and there the dialog can appear.
 
 ## Scope and what's next
 
